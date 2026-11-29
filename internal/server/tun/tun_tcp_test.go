@@ -295,7 +295,9 @@ func TestTunServer_TCPShutdownDuringHandshake(t *testing.T) {
 	cancel()
 
 	upstream := dialer.upstream(t, 0)
-	require.NoError(t, upstream.SetReadDeadline(time.Now().Add(2*time.Second)))
+	// net.Pipe refuses a deadline once the other end is closed, which is the
+	// outcome the test waits for, so only the read decides.
+	_ = upstream.SetReadDeadline(time.Now().Add(2 * time.Second))
 	_, err := upstream.Read(make([]byte, 1))
 	assert.ErrorIs(t, err, io.EOF, "the connection to the server must be closed")
 }

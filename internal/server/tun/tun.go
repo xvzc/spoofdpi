@@ -281,7 +281,14 @@ func (s *TunServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 	ep, tcpErr := r.CreateEndpoint(&wq)
 	if tcpErr != nil {
 		closeOnShutdown()
-		logger.Error().
+		// The server is dialed before the handshake, so an application that
+		// gave up on this connection meanwhile, as Happy Eyeballs does with
+		// the attempts it does not use, answers the SYN/ACK with a RST.
+		level := zerolog.ErrorLevel
+		if _, ok := tcpErr.(*tcpip.ErrConnectionRefused); ok {
+			level = zerolog.DebugLevel
+		}
+		logger.WithLevel(level).
 			Str("type", fmt.Sprintf("%T", tcpErr)).
 			Str("local", id.LocalAddress.String()).
 			Str("remote", id.RemoteAddress.String()).
