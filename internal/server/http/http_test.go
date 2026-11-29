@@ -430,38 +430,6 @@ func TestHTTPProxy_HandleNewConnection_ConnectLinkLocal(t *testing.T) {
 	assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 }
 
-func TestResolveDestination_Zone(t *testing.T) {
-	tcs := []struct {
-		host     string
-		wantIP   string
-		wantZone string
-	}{
-		{"fe80::1%en0", "fe80::1", "en0"},
-		{"fe80::1", "fe80::1", ""},
-		{"192.0.2.1", "192.0.2.1", ""},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.host, func(t *testing.T) {
-			resolver := &fakeResolver{err: errors.New("lookup failed")}
-			dst, _, _, err := resolveDestination(
-				context.Background(),
-				zerolog.Nop(),
-				resolver,
-				rule.NewRuleSet(),
-				nil,
-				&config.RuntimeConfig{},
-				tc.host,
-				443,
-			)
-			require.NoError(t, err)
-			require.Len(t, dst.Addrs, 1)
-			assert.Equal(t, tc.wantIP, dst.Addrs[0].String())
-			assert.Equal(t, tc.wantZone, dst.Zone)
-			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
-		})
-	}
-}
-
 // A destination at the proxy's own address gets a 403, and then the conn
 // is closed without dialing anything.
 func TestHTTPProxy_HandleNewConnection_ForbiddenSelf(t *testing.T) {

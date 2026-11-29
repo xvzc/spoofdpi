@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 
@@ -45,8 +44,11 @@ func (d *proxyDeps) selectDestination(
 		return nil, nil, nil, false
 	}
 
-	dst, matched, cfg, err := resolveDestination(
-		ctx, logger, d.resolver, d.ruleSet, d.translator, d.cfg, host, port,
+	if _, err := netip.ParseAddr(host); err == nil {
+		logger.Trace().Msgf("skipping dns lookup for non-domain host %q", host)
+	}
+	res, err := server.ResolveDestination(
+		ctx, logger, d.ruleSet, d.resolver, d.translator, d.cfg, host,
 	)
 	if err != nil {
 		_ = proto.HTTPBadGatewayResponse().Write(conn)
@@ -54,7 +56,13 @@ func (d *proxyDeps) selectDestination(
 		return nil, nil, nil, false
 	}
 
-	return dst, matched, cfg, true
+	dst := &netutil.Destination{
+		Host:  host,
+		Addrs: res.Addrs,
+		Zone:  res.Zone,
+		Port:  port,
+	}
+	return dst, res.Matched, res.Config, true
 }
 
 // checkDestination writes a 403 to conn for a destination that is the proxy
@@ -76,72 +84,6 @@ func (d *proxyDeps) checkDestination(
 	default:
 		return true
 	}
-}
-
-// resolveDestination resolves host and selects the rule for it with
-// server.SelectRule. An IP literal is not looked up, and its zone, if any,
-// is the zone of the destination; an IPv4 literal is dialed at the address
-// translator gives it (server.DialLiteral). A domain name is
-// resolved with the DNS options of the domain rule it matches, else with
-// base's; the rule is selected with the whole answer, which is then
-// dialed as server.NAT64Answer gives it. It returns the destination at port, the selected rule (nil when
-// none matches) and the config to apply. An empty host is an error.
-func resolveDestination(
-	ctx context.Context,
-	logger zerolog.Logger,
-	resolver dns.Resolver,
-	rules *rule.RuleSet,
-	translator *nat64.Translator,
-	base *config.RuntimeConfig,
-	host string,
-	port int,
-) (*netutil.Destination, *config.Rule, *config.RuntimeConfig, error) {
-	var addrs []net.IP
-	var zone string
-	var hostRule *config.Rule
-	isName := false
-
-	if ip, err := netip.ParseAddr(host); err == nil {
-		logger.Trace().Msgf("skipping dns lookup for non-domain host %q", host)
-		addrs = []net.IP{server.DialLiteral(logger, translator, ip.AsSlice())}
-		zone = ip.Zone()
-	} else {
-		if host == "" {
-			return nil, nil, nil, errors.New("no host to look up")
-		}
-
-		// Matching the host alone gives the DNS options to resolve it with.
-		var hostCfg *config.RuntimeConfig
-		hostRule, hostCfg = server.SelectRule(rules, base, host, nil)
-		resolved, err := resolver.Resolve(ctx, &hostCfg.DNS, host)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		addrs = netutil.IPsFromAddrs(resolved)
-		isName = true
-	}
-
-	matched, cfg := server.SelectRule(rules, base, "", addrs, hostRule)
-	if isName {
-		dialed, err := server.NAT64Answer(logger, matched, host, addrs, translator)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		addrs = dialed
-	}
-
-	if matched != nil && logger.GetLevel() == zerolog.TraceLevel {
-		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
-	}
-
-	dst := &netutil.Destination{
-		Host:  host,
-		Addrs: addrs,
-		Zone:  zone,
-		Port:  port,
-	}
-
-	return dst, matched, cfg, nil
 }
 
 // destinationVerdict is what verifyDestination decides about a destination.

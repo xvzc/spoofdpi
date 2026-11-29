@@ -249,80 +249,51 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 }
 
 // resolveDestination resolves the request's destination and selects its
-// rule with server.SelectRule. A domain name is resolved with the DNS
-// options of the domain rule it matches, else with the base ones; the rule
-// is selected with the whole answer, which is then dialed as
-// server.NAT64Answer gives it. An IP
-// literal sent as a name is not looked up, and its zone, if any, is the
-// zone of the destination. An IPv4 address, sent as such or as a name, is
-// dialed at the address h.translator gives it (server.DialLiteral). It sets
-// the destination, the selected rule (nil when none matches) and the config
-// to apply. It leaves the destination nil, without an error, when the
-// request names no address to connect to. An empty domain name is
-// malformed: it gets the failure reply, and the destination stays nil.
+// rule with server.ResolveDestination: an IP address, sent as such or as a
+// name, is not looked up, and a domain name is. It sets the destination,
+// the selected rule (nil when none matches) and the config to apply. It
+// leaves the destination nil, without an error, when the request names no
+// address to connect to. An empty domain name is malformed: it gets the
+// failure reply, and the destination stays nil.
 func (c *connectConn) resolveDestination(ctx context.Context) error {
 	h, req, logger := c.h, c.req, c.logger
 
-	var addrs []net.IP
-	var zone string
-	var nameRule *config.Rule
-	isName := false
-
+	var host string
 	if req.IP != nil {
-		addrs = []net.IP{server.DialLiteral(logger, h.translator, req.IP)}
+		// proto.ReadSocks5Request gives a 4- or 16-byte address, which
+		// netip.Addr keeps as it is, an IPv4-mapped one too.
+		addr, ok := netip.AddrFromSlice(req.IP)
+		if !ok {
+			logger.Warn().Msg("invalid address in request")
+			_ = proto.SOCKS5FailureResponse().Write(c.conn)
+			return nil
+		}
+		host = addr.String()
 	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN && req.FQDN == "" {
 		logger.Warn().Msg("empty domain name in request")
 		_ = proto.SOCKS5FailureResponse().Write(c.conn)
 		return nil
 	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN {
-		name := req.FQDN
-		if ip, err := netip.ParseAddr(name); err == nil {
-			addrs = []net.IP{server.DialLiteral(logger, h.translator, ip.AsSlice())}
-			zone = ip.Zone()
-		} else {
-			// Matching the name alone gives the DNS options to resolve it with.
-			var nameCfg *config.RuntimeConfig
-			nameRule, nameCfg = server.SelectRule(h.ruleSet, h.cfg, name, nil)
-			resolved, err := h.resolver.Resolve(ctx, &nameCfg.DNS, name)
-			if err != nil {
-				logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
-				_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
-				return err
-			}
-			addrs = netutil.IPsFromAddrs(resolved)
-			isName = true
-		}
+		host = req.FQDN
 	} else {
 		logger.Trace().Msg("no addrs specified for this request. skipping")
 		return nil
 	}
 
-	c.matched, c.cfg = server.SelectRule(
-		h.ruleSet,
-		h.cfg,
-		"",
-		addrs,
-		nameRule,
+	res, err := server.ResolveDestination(
+		ctx, logger, h.ruleSet, h.resolver, h.translator, h.cfg, host,
 	)
-
-	if c.matched != nil && logger.GetLevel() == zerolog.TraceLevel {
-		logger.Trace().RawJSON("summary", c.matched.JSON()).Msg("match")
+	if err != nil {
+		logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
+		_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
+		return err
 	}
 
-	if isName {
-		dialed, err := server.NAT64Answer(logger, c.matched, req.FQDN, addrs, h.translator)
-		if err != nil {
-			logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
-			_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
-			return err
-		}
-		addrs = dialed
-	}
-
+	c.matched, c.cfg = res.Matched, res.Config
 	c.dst = &netutil.Destination{
 		Host:  req.FQDN,
-		Addrs: addrs,
-		Zone:  zone,
+		Addrs: res.Addrs,
+		Zone:  res.Zone,
 		Port:  req.Port,
 	}
 	return nil

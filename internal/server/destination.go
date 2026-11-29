@@ -1,0 +1,91 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+
+	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/dns"
+	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/rule"
+)
+
+// Resolution is a destination host as ResolveDestination resolves it.
+type Resolution struct {
+	// Addrs are the addresses to dial.
+	Addrs []net.IP
+	// Zone is the zone of an IPv6 literal host, else "".
+	Zone string
+	// Matched is the selected rule, nil when none matches.
+	Matched *config.Rule
+	// Config is the config to apply: Matched's, or base when no rule
+	// matches.
+	Config *config.RuntimeConfig
+	// IsName reports whether the host is a domain name, not an IP literal.
+	IsName bool
+}
+
+// ResolveDestination resolves host, a domain name or an IP literal that a
+// client gave as its destination, and selects its rule with SelectRule.
+//
+// An IP literal is not looked up, and its zone, if any, is the zone of the
+// destination; it is dialed at the address translator gives it
+// (DialLiteral). A domain name is resolved by resolver with the DNS
+// options of the domain rule it matches, else with base's; the rule is
+// selected with the whole answer, which is then dialed as NAT64Answer
+// gives it. The selected rule, if any, is logged at trace level before
+// the NAT64 addresses are synthesized.
+//
+// An empty host is an error, and so is a failed lookup or a NAT64Answer
+// error.
+func ResolveDestination(
+	ctx context.Context,
+	logger zerolog.Logger,
+	rules *rule.RuleSet,
+	resolver dns.Resolver,
+	translator *nat64.Translator,
+	base *config.RuntimeConfig,
+	host string,
+) (Resolution, error) {
+	var res Resolution
+	var nameRule *config.Rule
+
+	if ip, err := netip.ParseAddr(host); err == nil {
+		res.Addrs = []net.IP{DialLiteral(logger, translator, ip.AsSlice())}
+		res.Zone = ip.Zone()
+	} else {
+		if host == "" {
+			return Resolution{}, errors.New("no host to look up")
+		}
+
+		// Matching the name alone gives the DNS options to resolve it with.
+		var nameCfg *config.RuntimeConfig
+		nameRule, nameCfg = SelectRule(rules, base, host, nil)
+		resolved, err := resolver.Resolve(ctx, &nameCfg.DNS, host)
+		if err != nil {
+			return Resolution{}, err
+		}
+		res.Addrs = netutil.IPsFromAddrs(resolved)
+		res.IsName = true
+	}
+
+	res.Matched, res.Config = SelectRule(rules, base, "", res.Addrs, nameRule)
+
+	if res.Matched != nil && logger.GetLevel() == zerolog.TraceLevel {
+		logger.Trace().RawJSON("summary", res.Matched.JSON()).Msg("match")
+	}
+
+	if res.IsName {
+		dialed, err := NAT64Answer(logger, res.Matched, host, res.Addrs, translator)
+		if err != nil {
+			return Resolution{}, err
+		}
+		res.Addrs = dialed
+	}
+
+	return res, nil
+}

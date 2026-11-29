@@ -320,7 +320,9 @@ func (c *udpAssociateConn) selectRule(
 	// matches. A datagram goes to one address: the first one that the rule
 	// lets it be sent to, from the answer in the order of RFC 6724, or
 	// from its NAT64 form on an IPv6-only network.
-	answer, dstRule, err := c.h.resolveUDPTarget(ctx, c.logger, dstHost)
+	res, err := server.ResolveDestination(
+		ctx, c.logger, c.h.ruleSet, c.h.resolver, c.h.translator, c.h.cfg, dstHost,
+	)
 	if err != nil {
 		c.logger.Warn().
 			Err(err).
@@ -328,27 +330,7 @@ func (c *udpAssociateConn) selectRule(
 			Msg("failed to resolve udp target")
 		return nil, nil, nil, false
 	}
-	literal := net.ParseIP(dstHost)
-
-	matched, cfg := server.SelectRule(c.h.ruleSet, c.h.cfg, "", answer, dstRule)
-	if matched != nil {
-		c.logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
-	}
-
-	dstIPs := answer
-	if literal == nil {
-		dstIPs, err = server.NAT64Answer(
-			c.logger, matched, dstHost, answer, c.h.translator,
-		)
-		if err != nil {
-			c.logger.Warn().
-				Err(err).
-				Str("addr", dstAddrStr).
-				Msg("failed to resolve udp target")
-			return nil, nil, nil, false
-		}
-	}
-	allowed, err := server.AllowedAddrs(matched, dstIPs, c.h.translator)
+	allowed, err := server.AllowedAddrs(res.Matched, res.Addrs, c.h.translator)
 	if err != nil {
 		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
 		return nil, nil, nil, false
@@ -362,10 +344,10 @@ func (c *udpAssociateConn) selectRule(
 	dstAddr = &net.UDPAddr{IP: allowed[0], Port: dstPort}
 
 	peerAddr = dstAddr
-	if literal != nil {
-		peerAddr = &net.UDPAddr{IP: literal, Port: dstPort}
+	if !res.IsName {
+		peerAddr = &net.UDPAddr{IP: net.ParseIP(dstHost), Port: dstPort}
 	}
-	return dstAddr, peerAddr, cfg, true
+	return dstAddr, peerAddr, res.Config, true
 }
 
 // fetchFlow returns the open flow for key and marks it the most recently
@@ -506,30 +488,6 @@ func (c *udpAssociateConn) relayInbound(
 				Msg("dropped a datagram to the client")
 		}
 	}
-}
-
-// resolveUDPTarget returns the addresses of a datagram's destination host:
-// the host itself when it is an IP literal, at the address h.translator
-// gives it (server.DialLiteral), else the addresses h.resolver resolves it
-// to, with the DNS options of the domain rule the host matches, else the
-// base ones. It also returns that domain rule, nil for an IP literal or
-// when none matches.
-func (h *UdpAssociateHandler) resolveUDPTarget(
-	ctx context.Context,
-	logger zerolog.Logger,
-	host string,
-) ([]net.IP, *config.Rule, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return []net.IP{server.DialLiteral(logger, h.translator, ip)}, nil, nil
-	}
-
-	nameRule, nameCfg := server.SelectRule(h.ruleSet, h.cfg, host, nil)
-	resolved, err := h.resolver.Resolve(ctx, &nameCfg.DNS, host)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return netutil.IPsFromAddrs(resolved), nameRule, nil
 }
 
 func parseUDPHeader(b []byte) (string, []byte, error) {
