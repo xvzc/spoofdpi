@@ -418,50 +418,73 @@ func TestNAT64Answer(t *testing.T) {
 		in      []net.IP
 		want    []net.IP
 		wantErr error
+		// wantVia is the address the debug line names, "" for no line.
+		wantVia string
 	}{
 		{
-			"A and AAAA: AAAA dialed",
-			nil,
-			ips("2001:db8::5", "1.2.3.5"),
-			ips("2001:db8::5"),
-			nil,
-		},
-		{"A only: synthesized", nil, ips("1.2.3.5"), ips("64:ff9b::102:305"), nil},
-		{
-			"DNS64 answer: NAT64 address dialed",
-			nil,
-			ips("64:ff9b::102:305", "1.2.3.5"),
-			ips("64:ff9b::102:305"),
-			nil,
+			name: "A and AAAA: AAAA dialed",
+			in:   ips("2001:db8::5", "1.2.3.5"),
+			want: ips("2001:db8::5"),
 		},
 		{
-			"ipv6 = false, A and AAAA: NAT64 form of the A record",
-			ipv4Only,
-			ips("2001:db8::5", "1.2.3.5"),
-			ips("64:ff9b::102:305"),
-			nil,
+			name:    "A only: synthesized",
+			in:      ips("1.2.3.5", "1.2.3.6"),
+			want:    ips("64:ff9b::102:305", "64:ff9b::102:306"),
+			wantVia: "64:ff9b::102:305",
 		},
 		{
-			"ipv6 = false, AAAA only: left to AllowedAddrs",
-			ipv4Only,
-			ips("2001:db8::5"),
-			ips("2001:db8::5"),
-			nil,
+			name: "DNS64 answer: NAT64 address dialed",
+			in:   ips("64:ff9b::102:305", "1.2.3.5"),
+			want: ips("64:ff9b::102:305"),
 		},
-		{"private A only: not found", nil, ips("10.0.0.1"), nil, ErrNoNAT64Address},
+		{
+			name:    "ipv6 = false, A and AAAA: NAT64 form of the A record",
+			matched: ipv4Only,
+			in:      ips("2001:db8::5", "1.2.3.5"),
+			want:    ips("64:ff9b::102:305"),
+			wantVia: "64:ff9b::102:305",
+		},
+		{
+			name:    "ipv6 = false, AAAA only: left to AllowedAddrs",
+			matched: ipv4Only,
+			in:      ips("2001:db8::5"),
+			want:    ips("2001:db8::5"),
+		},
+		{
+			name:    "private A only: not found",
+			in:      ips("10.0.0.1"),
+			wantErr: ErrNoNAT64Address,
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := NAT64Answer(tc.matched, tc.in, translator)
+			var buf bytes.Buffer
+			logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
+
+			got, err := NAT64Answer(logger, tc.matched, "example.com", tc.in, translator)
+
 			assert.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(t, tc.want, got)
+			if tc.wantVia == "" {
+				assert.Empty(t, buf.String())
+				return
+			}
+			assert.Equal(t,
+				`{"level":"debug","name":"example.com","via":"`+tc.wantVia+
+					`","message":"dial via nat64"}`+"\n",
+				buf.String())
 		})
 	}
 
 	t.Run("nil translator: unchanged", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
 		in := ips("2001:db8::5", "1.2.3.5", "10.0.0.1")
-		got, err := NAT64Answer(ipv4Only, in, nil)
+
+		got, err := NAT64Answer(logger, ipv4Only, "example.com", in, nil)
+
 		require.NoError(t, err)
 		assert.Equal(t, in, got)
+		assert.Empty(t, buf.String())
 	})
 }

@@ -168,14 +168,21 @@ func discoverWithoutIPv4(
 			return startupNet{}, errIPv6OnlyNeedsIPv6
 		}
 		// newNAT64Translator warns about it once the NAT64 prefix is known.
+		logIPv6OnlyNetwork(logger, egress6)
 		return startupNet{Kind: netIPv6Only}, nil
 	}
 	logEgress(logger, netutil.FamilyV6, egress6)
+	logIPv6OnlyNetwork(logger, egress6)
+	return startupNet{Kind: netIPv6Only, V6: egress6}, nil
+}
+
+// logIPv6OnlyNetwork logs the network line of an IPv6-only network whose
+// IPv6 egress is egress6, with IPv6 on or off.
+func logIPv6OnlyNetwork(logger zerolog.Logger, egress6 *route.Egress) {
 	logger.Info().
 		Str("kind", netIPv6Only.String()).
 		Str("egress6", egress6.Route.Iface.Name).
 		Msg("network")
-	return startupNet{Kind: netIPv6Only, V6: egress6}, nil
 }
 
 // errIPv6OnlyNeedsIPv6 is the error of fake packets or TUN mode with

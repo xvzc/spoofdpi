@@ -62,7 +62,7 @@ func resolveDestination(
 	// A blocked name is refused as such by verifyDestination, whatever its
 	// answer.
 	if isName && (matched == nil || !matched.Block) {
-		dialed, err := server.NAT64Answer(matched, addrs, translator)
+		dialed, err := server.NAT64Answer(logger, matched, host, addrs, translator)
 		if err != nil {
 			return nil, nil, nil, err
 		}

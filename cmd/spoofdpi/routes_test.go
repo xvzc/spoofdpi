@@ -343,7 +343,8 @@ func TestDiscoverEgresses_IPv6Only(t *testing.T) {
 
 // TestDiscoverEgresses_IPv6OnlyIPv6Off checks that ipv6 = false on an
 // IPv6-only network fails fake packets and TUN mode, and lets the proxy
-// modes without fake packets run, which newNAT64Translator warns about.
+// modes without fake packets run, which newNAT64Translator warns about, with
+// the same network line as with IPv6 on.
 func TestDiscoverEgresses_IPv6OnlyIPv6Off(t *testing.T) {
 	noRoute := fmt.Errorf("discover egress: %w", route.ErrNoIPv4)
 	for _, mode := range []startupMode{proxyFakes, tunMode} {
@@ -370,7 +371,14 @@ func TestDiscoverEgresses_IPv6OnlyIPv6Off(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, startupNet{Kind: netIPv6Only}, got)
-		assert.Empty(t, logLines(t, &buf))
+		var entry map[string]string
+		require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &entry))
+		assert.Equal(t, map[string]string{
+			"level":   "info",
+			"kind":    "ipv6-only",
+			"egress6": "en0",
+			"message": "network",
+		}, entry)
 		assert.False(t, cfg.IPv6Enabled())
 	})
 }

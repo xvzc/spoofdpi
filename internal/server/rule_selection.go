@@ -122,9 +122,12 @@ var ErrNoNAT64Address = errors.New(
 // count as IPv4 alone when the rule sets ipv6 = false and the answer has
 // any; else addrs itself. Rules are matched with the whole answer instead
 // (rule.RuleSet.SetTranslator). It fails with ErrNoNAT64Address when
-// nothing is left to dial.
+// nothing is left to dial. When it synthesizes NAT64 addresses for name,
+// it logs the first one at debug level.
 func NAT64Answer(
+	logger zerolog.Logger,
 	matched *config.Rule,
+	name string,
 	addrs []net.IP,
 	translator *nat64.Translator,
 ) ([]net.IP, error) {
@@ -149,6 +152,13 @@ func NAT64Answer(
 	dial := translator.SynthesizeAnswers(answer)
 	if len(dial) == 0 {
 		return nil, ErrNoNAT64Address
+	}
+	// An address that the answer does not hold is a synthesized one; a
+	// DNS64 answer is dialed as it is.
+	if i := slices.IndexFunc(dial, func(a netip.Addr) bool {
+		return !slices.Contains(answer, a)
+	}); i >= 0 {
+		logger.Debug().Str("name", name).Stringer("via", dial[i]).Msg("dial via nat64")
 	}
 	return netutil.IPsFromAddrs(dial), nil
 }

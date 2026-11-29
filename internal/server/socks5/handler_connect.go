@@ -313,7 +313,7 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 	// A blocked name is refused as such by checkDestination, whatever its
 	// answer.
 	if isName && (c.matched == nil || !c.matched.Block) {
-		dialed, err := server.NAT64Answer(c.matched, addrs, h.translator)
+		dialed, err := server.NAT64Answer(logger, c.matched, req.FQDN, addrs, h.translator)
 		if err != nil {
 			logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
 			_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)

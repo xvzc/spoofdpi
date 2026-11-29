@@ -343,7 +343,10 @@ func (c *udpAssociateConn) selectRule(
 
 	dstIPs := answer
 	if literal == nil {
-		if dstIPs, err = server.NAT64Answer(matched, answer, c.h.translator); err != nil {
+		dstIPs, err = server.NAT64Answer(
+			c.logger, matched, dstHost, answer, c.h.translator,
+		)
+		if err != nil {
 			c.logger.Warn().
 				Err(err).
 				Str("addr", dstAddrStr).
