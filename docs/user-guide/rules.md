@@ -40,7 +40,7 @@ TUN mode ignores the `ipv6` of rules (see [IPv6 in TUN Mode](app.md#ipv6-in-tun-
 
 ## Rule Selection
 
-Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `block`, `ipv6`, `tls`, `udp`, `connection` and `dns`. When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
+Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `block`, `ipv6`, `tls`, `udp`, `connection` and `dns`, except for TUN TCP, where the connection to the server is made before the domain name is known (see below). When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
 
 | Traffic                | Address                           | Domain name                                  |
 | :--------------------- | :-------------------------------- | :------------------------------------------- |
@@ -49,6 +49,8 @@ Each TCP connection, and each UDP datagram, uses exactly one rule. Its address i
 | TUN TCP                | Destination of the packets        | TLS SNI, if present and not an IP literal    |
 | TUN UDP                | Destination of the packets        | None                                         |
 | SOCKS5 `UDP ASSOCIATE` | Resolved address of each datagram | Name the datagram is sent to, if any         |
+
+In TUN mode, spoofdpi connects to the server before it completes the application's TCP handshake, so that an application whose server cannot be reached sees its connection refused and can try another address. Only the destination address is known then, so the rule matched by the address alone decides whether the connection is blocked, which resets it, and gives the [`tcp-timeout`](connection.md#tcp-timeout) of the connection to the server. The rule selected with the SNI then applies to the Client Hello: its `block` closes the connection, so a host blocked by its SNI sees a TCP handshake but no data, and its `tls` settings desync the Client Hello. Its `tcp-timeout` does not apply.
 
 When a name resolves to several addresses, an address rule matches if any of them is in its `cidrs`, even one that is never connected to. In TUN mode, and for each SOCKS5 `UDP ASSOCIATE` datagram, only the single destination address is matched; a datagram that a rule with `ipv6 = false` sends to another address is matched again by that address (see [IPv6](#ipv6)).
 

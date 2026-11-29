@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -26,6 +27,13 @@ type TCPHandler struct {
 	// firstByteWait is how long Handle waits for the first byte of the
 	// client to tell TLS from other TCP.
 	firstByteWait time.Duration
+	// dial connects to the destination; it is netutil.DialFastest.
+	dial func(
+		ctx context.Context,
+		dst *netutil.Destination,
+		network string,
+		o netutil.DialOptions,
+	) (net.Conn, error)
 }
 
 // firstByteWait is the default of TCPHandler.firstByteWait. A client on
@@ -49,18 +57,82 @@ func NewTCPHandler(
 		alerts:   alerts,
 
 		firstByteWait: firstByteWait,
+		dial:          netutil.DialFastest,
 	}
 }
 
+// Dial connects to dst before the client's connection is accepted, so a
+// destination that cannot be reached is refused to the client. Only the
+// address of dst is known then, so the rule matched by the address alone
+// decides whether dst is blocked, with netutil.ErrBlocked, and gives the
+// timeout of the dial.
+func (h *TCPHandler) Dial(
+	ctx context.Context,
+	dst *netutil.Destination,
+	sysNet TUNSystemNetwork,
+) (net.Conn, error) {
+	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
+
+	cfg, ok := h.selectRule(logger, "", dst)
+	if !ok {
+		return nil, netutil.ErrBlocked
+	}
+
+	// The sniffer learns the hop count and sequence numbers of a connection
+	// from its SYN/ACK only for a registered destination, and the SNI, whose
+	// rule may send fakes, comes after it: dst is registered whatever the
+	// rule.
+	h.desyncer.RegisterHopTrack(dst.Addrs)
+
+	rConn, err := h.dial(ctx, dst, "tcp", netutil.DialOptions{
+		Timeout: cfg.Conn.TCPTimeout,
+		Bind:    sysNet.BindDialer,
+		Control: netutil.NoAutoFlowLabelControl(logger),
+	})
+	if err != nil {
+		logger.WithLevel(dialFailureLevel(ctx, err)).Msgf("failed to dial %v", err)
+		return nil, err
+	}
+
+	return rConn, nil
+}
+
+// dialFailureLevel returns the log level of the dial failure err: debug
+// when ctx ended, as at shutdown, warn when the destination refused the
+// connection, could not be reached or did not answer in time, and error
+// otherwise.
+func dialFailureLevel(ctx context.Context, err error) zerolog.Level {
+	var netErr net.Error
+	switch {
+	case ctx.Err() != nil:
+		return zerolog.DebugLevel
+	case errors.Is(err, syscall.ECONNREFUSED),
+		errors.Is(err, syscall.EHOSTUNREACH),
+		errors.Is(err, syscall.ENETUNREACH),
+		errors.As(err, &netErr) && netErr.Timeout():
+		return zerolog.WarnLevel
+	default:
+		return zerolog.ErrorLevel
+	}
+}
+
+// Handle relays lConn, the client's connection, to rConn, the connection
+// Dial made to dst, and closes both when it returns. A TLS ClientHello is
+// desynced with the rule selected by its SNI, which may block it.
 func (h *TCPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
+	rConn net.Conn,
 	dst *netutil.Destination,
-	sysNet TUNSystemNetwork,
 ) {
-	defer netutil.CloseConns(lConn)
+	defer netutil.CloseConns(lConn, rConn)
 
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
+
+	logger.Debug().
+		Str("local", rConn.LocalAddr().String()).
+		Str("remote", rConn.RemoteAddr().String()).
+		Msg("new remote conn")
 
 	// Wait a while for the first byte, to tell TLS from other TCP. A
 	// client that sends nothing by then may be waiting for the server to
@@ -83,32 +155,13 @@ func (h *TCPHandler) Handle(
 			ctx,
 			logger,
 			lBufferedConn,
+			rConn,
 			dst,
-			sysNet,
 		); err != nil {
 			logger.Debug().Err(err).Msg("tls handler failed")
 		}
 		return
 	}
-
-	cfg, ok := h.selectRule(logger, "", dst)
-	if !ok {
-		return
-	}
-
-	rConn, err := netutil.DialFastest(ctx, dst, "tcp", netutil.DialOptions{
-		Timeout: cfg.Conn.TCPTimeout,
-		Bind:    sysNet.BindDialer,
-	})
-	if err != nil {
-		logger.Error().Msgf("failed to dial %v", err)
-		return
-	}
-
-	logger.Debug().
-		Str("local", rConn.LocalAddr().String()).
-		Str("remote", rConn.RemoteAddr().String()).
-		Msg("new remote conn")
 
 	err = netutil.RelayBidirectional(
 		ctx,
@@ -126,8 +179,8 @@ func (h *TCPHandler) handleTLS(
 	ctx context.Context,
 	logger zerolog.Logger,
 	lConn net.Conn,
+	rConn net.Conn,
 	dst *netutil.Destination,
-	sysNet TUNSystemNetwork,
 ) error {
 	// Read ClientHello
 	tlsMsg, err := proto.ReadTLSMessage(lConn)
@@ -151,22 +204,6 @@ func (h *TCPHandler) handleTLS(
 	if !ok {
 		return nil
 	}
-
-	// Dial Remote
-	h.desyncer.PrepareHopTrack(dst.Addrs, &cfg.HTTPS)
-
-	rConn, err := netutil.DialFastest(ctx, dst, "tcp", netutil.DialOptions{
-		Timeout: cfg.Conn.TCPTimeout,
-		Bind:    sysNet.BindDialer,
-	})
-	if err != nil {
-		return err
-	}
-	defer netutil.CloseConns(rConn)
-
-	logger.Debug().
-		Str("local", rConn.LocalAddr().String()).
-		Msgf("new remote conn (%s -> %s)", lConn.RemoteAddr(), rConn.RemoteAddr())
 
 	// Send ClientHello with Desync
 	if _, err := h.desyncer.Desync(

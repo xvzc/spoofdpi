@@ -61,6 +61,16 @@ func (d *TLSDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.HTTPSOptions) 
 	d.hops.Register(ProtoTCP, addrs)
 }
 
+// RegisterHopTrack registers addrs for TCP hop-count and sequence-number
+// learning whatever the config, for a caller that dials before it knows
+// the config that applies. It does nothing when d or its hop store is nil.
+func (d *TLSDesyncer) RegisterHopTrack(addrs []net.IP) {
+	if d == nil || d.hops == nil {
+		return
+	}
+	d.hops.Register(ProtoTCP, addrs)
+}
+
 func (d *TLSDesyncer) Desync(
 	ctx context.Context,
 	conn net.Conn,

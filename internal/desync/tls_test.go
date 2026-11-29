@@ -1,8 +1,10 @@
 package desync
 
 import (
+	"net"
 	"testing"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/proto"
@@ -183,5 +185,41 @@ func TestApplySegmentPlans(t *testing.T) {
 			assert.GreaterOrEqual(t, splitLen, 5)
 			assert.LessOrEqual(t, splitLen, 15)
 		}
+	})
+}
+
+// registeringHops records the registrations for hop-count learning.
+type registeringHops struct {
+	HopReader
+	protos []Proto
+	addrs  [][]net.IP
+}
+
+func (h *registeringHops) Register(p Proto, addrs []net.IP) {
+	h.protos = append(h.protos, p)
+	h.addrs = append(h.addrs, addrs)
+}
+
+func TestTLSDesyncer_RegisterHopTrack(t *testing.T) {
+	addrs := []net.IP{net.ParseIP("203.0.113.7"), net.ParseIP("2001:db8::1")}
+
+	t.Run("registers whatever the config", func(t *testing.T) {
+		hops := &registeringHops{}
+		d := NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil)
+
+		d.RegisterHopTrack(addrs)
+
+		assert.Equal(t, []Proto{ProtoTCP}, hops.protos)
+		assert.Equal(t, [][]net.IP{addrs}, hops.addrs)
+	})
+
+	t.Run("no hop store", func(t *testing.T) {
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		assert.NotPanics(t, func() { d.RegisterHopTrack(addrs) })
+	})
+
+	t.Run("nil desyncer", func(t *testing.T) {
+		var d *TLSDesyncer
+		assert.NotPanics(t, func() { d.RegisterHopTrack(addrs) })
 	})
 }

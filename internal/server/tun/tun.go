@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -56,21 +57,8 @@ const ipv6RejectWarning = "IPv6 traffic is routed into the TUN and refused so " 
 	"applications fall back to IPv4; IPv6-only destinations are unreachable " +
 	"in TUN mode"
 
-// ipv6Policy decides what the TUN server does with connections to IPv6
-// destinations.
-type ipv6Policy int
-
-const (
-	// ipv6PolicyReject refuses them: TCP gets a RST and UDP an ICMPv6 port
-	// unreachable, so dual-stack clients fall back to IPv4, which goes
-	// through the desync path.
-	ipv6PolicyReject ipv6Policy = iota
-)
-
 type TunServer struct {
 	logger zerolog.Logger
-
-	v6Policy ipv6Policy
 
 	tcpHandler *TCPHandler
 	udpHandler *UDPHandler
@@ -96,7 +84,6 @@ func NewTUNServer(
 ) server.Server {
 	return &TunServer{
 		logger:     logger,
-		v6Policy:   ipv6PolicyReject,
 		tcpHandler: tcpHandler,
 		udpHandler: udpHandler,
 		sysNet:     sysNet,
@@ -115,7 +102,18 @@ func (s *TunServer) Listen(ctx context.Context) error {
 	stk := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
 			ipv4.NewProtocol,
-			ipv6.NewProtocol,
+			// The stack must not speak IPv6 on its own: the TUN carries
+			// only the connections it forwards, and messages such as MLD
+			// reports, router solicitations or DAD probes would leak onto
+			// the host's links. These are gVisor's defaults, set on purpose
+			// so that a change of them in gVisor cannot start such
+			// messages.
+			ipv6.NewProtocolWithOptions(ipv6.Options{
+				NDPConfigs:       ipv6.NDPConfigurations{MaxRtrSolicitations: 0},
+				AutoGenLinkLocal: false,
+				MLD:              ipv6.MLDOptions{Enabled: false},
+				DADConfigs:       stack.DADConfigurations{DupAddrDetectTransmits: 0},
+			}),
 		},
 		TransportProtocols: []stack.TransportProtocolFactory{
 			tcp.NewProtocol,
@@ -157,39 +155,7 @@ func (s *TunServer) Listen(ctx context.Context) error {
 
 	// 4. Register TCP Forwarder
 	tcpFwd := tcp.NewForwarder(stk, 0, 65535, func(r *tcp.ForwarderRequest) {
-		if s.refuses(r.ID()) {
-			logger.Debug().
-				Str("dst", r.ID().LocalAddress.String()).
-				Msg("refusing tcp connection to ipv6 destination")
-			r.Complete(true)
-			return
-		}
-
-		var wq waiter.Queue
-		ep, err := r.CreateEndpoint(&wq)
-		if err != nil {
-			logger.Error().
-				Str("type", fmt.Sprintf("%T", err)).
-				Str("local", r.ID().LocalAddress.String()).
-				Str("remote", r.ID().RemoteAddress.String()).
-				Msgf("failed to create tcp endpoint: %v", err)
-
-			r.Complete(true)
-			return
-		}
-		r.Complete(false)
-
-		conn := gonet.NewTCPConn(&wq, ep)
-
-		dst, dstErr := connToDst(conn)
-		if dstErr != nil {
-			logger.Error().Err(dstErr).Msg("failed to resolve tcp destination")
-			_ = conn.Close()
-			return
-		}
-		s.conns.Go(s.serveCtx, conn, func(ctx context.Context) {
-			s.tcpHandler.Handle(ctx, conn, dst, s.sysNet)
-		})
+		s.forwardTCP(logger, r)
 	})
 	stk.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpFwd.HandlePacket)
 
@@ -273,11 +239,121 @@ func (s *TunServer) Serve(ctx context.Context) error {
 	return nil
 }
 
+// forwardTCP handles the connection request r. It connects to the
+// destination first and accepts the client's connection only once that
+// succeeds: a destination that is blocked or cannot be reached gets a RST
+// and never a SYN/ACK, so the client sees a refused connection and, if it
+// can, tries another address. The forwarder ignores the client's SYN
+// retransmits while r is pending, so each request dials once.
+func (s *TunServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
+	id := r.ID()
+	if s.refuses(id) {
+		logger.Debug().
+			Str("dst", id.LocalAddress.String()).
+			Msg("refusing tcp connection to ipv6 destination")
+		r.Complete(true)
+		return
+	}
+
+	// The connection's trace ID is chosen before the dial, so the logs of
+	// the dial and of the handler share it.
+	traceID := logging.NewTraceID()
+	dst := endpointDst(id)
+	rConn, err := s.tcpHandler.Dial(
+		logging.ContextWithTraceID(s.serveCtx, traceID), dst, s.sysNet,
+	)
+	if err != nil {
+		r.Complete(true)
+		return
+	}
+	// A dial that ends as Serve shuts down must not start a handshake on
+	// the stack being destroyed.
+	if s.serveCtx.Err() != nil {
+		_ = rConn.Close()
+		r.Complete(true)
+		return
+	}
+
+	// The handshake waits for the client, so the upstream is closed at once
+	// if Serve shuts down meanwhile.
+	closeOnShutdown := context.AfterFunc(s.serveCtx, func() { _ = rConn.Close() })
+	var wq waiter.Queue
+	ep, tcpErr := r.CreateEndpoint(&wq)
+	if tcpErr != nil {
+		closeOnShutdown()
+		logger.Error().
+			Str("type", fmt.Sprintf("%T", tcpErr)).
+			Str("local", id.LocalAddress.String()).
+			Str("remote", id.RemoteAddress.String()).
+			Msgf("failed to create tcp endpoint: %v", tcpErr)
+
+		_ = rConn.Close()
+		r.Complete(true)
+		return
+	}
+	r.Complete(false)
+	if !closeOnShutdown() {
+		ep.Close()
+		return
+	}
+
+	lConn := gonet.NewTCPConn(&wq, ep)
+	s.conns.Go(
+		s.serveCtx,
+		connPair{Conn: lConn, upstream: rConn},
+		func(ctx context.Context) {
+			s.tcpHandler.Handle(logging.ContextWithTraceID(ctx, traceID), lConn, rConn, dst)
+		},
+	)
+}
+
+// connPair is the client's connection of a forwarded TCP connection, and
+// closes the upstream connection with it, so neither stays open when the
+// connection tracker closes it.
+type connPair struct {
+	net.Conn
+	upstream net.Conn
+}
+
+func (p connPair) Close() error {
+	return errors.Join(p.Conn.Close(), p.upstream.Close())
+}
+
+// endpointDst builds a Destination from the local address of id, the
+// original packet destination.
+func endpointDst(id stack.TransportEndpointID) *netutil.Destination {
+	ip := net.IP(id.LocalAddress.AsSlice())
+	return &netutil.Destination{
+		Host:  ip.String(),
+		Port:  int(id.LocalPort),
+		Addrs: []net.IP{ip},
+	}
+}
+
 // refuses reports whether the server refuses the connection id, whose local
-// address is the original packet destination.
+// address is the original packet destination. It refuses IPv6 unless the
+// system network forwards it: TCP then gets a RST and UDP an ICMPv6 port
+// unreachable, so dual-stack clients fall back to IPv4, which goes through
+// the desync path.
 func (s *TunServer) refuses(id stack.TransportEndpointID) bool {
 	return id.LocalAddress.Len() == header.IPv6AddressSize &&
-		s.v6Policy == ipv6PolicyReject
+		!s.sysNet.IPv6Forwarding()
+}
+
+// ipv6GlobalUnicast is 2000::/3, the global unicast range the TUN captures.
+var ipv6GlobalUnicast = netip.MustParsePrefix(ipv6CaptureCIDR)
+
+// dropsIPv6 reports whether the IPv6 packet read from the TUN is dropped
+// before it reaches the stack: one too short for an IPv6 header, or one
+// whose destination is not global unicast. Such packets are the host's own
+// link traffic, such as MLD reports, router solicitations or link-local and
+// unique local traffic, and the stack must not answer them.
+func dropsIPv6(packet []byte) bool {
+	if len(packet) < header.IPv6MinimumSize {
+		return true
+	}
+	dst := header.IPv6(packet).DestinationAddress().As16()
+	return !ipv6GlobalUnicast.Contains(netip.AddrFrom16(dst))
 }
 
 // networkProtocol returns the network protocol of the IP packet from its
@@ -399,6 +475,10 @@ func (s *TunServer) tunToStack(
 			proto, ok := networkProtocol(packet)
 			if !ok {
 				logger.Trace().Int("version", int(packet[0]>>4)).Msg("skipping non-ip packet")
+				continue
+			}
+			if proto == ipv6.ProtocolNumber && dropsIPv6(packet) {
+				logger.Trace().Int("len", len(packet)).Msg("dropping non-global ipv6 packet")
 				continue
 			}
 
