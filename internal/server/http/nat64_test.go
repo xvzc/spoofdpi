@@ -24,10 +24,9 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 }
 
 func TestResolveDestination_NAT64Literal(t *testing.T) {
-	block := &config.Rule{
-		Name:     "block",
+	v4 := &config.Rule{
+		Name:     "v4",
 		Priority: 10,
-		Block:    true,
 		Match:    &config.MatchAttrs{CIDRs: []string{"1.2.3.0/24"}},
 	}
 	tcs := []struct {
@@ -58,7 +57,7 @@ func TestResolveDestination_NAT64Literal(t *testing.T) {
 			}
 			rs := rule.NewRuleSet()
 			rs.SetTranslator(translator)
-			require.NoError(t, rs.Add(block))
+			require.NoError(t, rs.Add(v4))
 			resolver := &fakeResolver{}
 
 			dst, matched, _, err := resolveDestination(
@@ -142,10 +141,9 @@ func TestResolveDestination_NAT64DualAnswer(t *testing.T) {
 		netip.MustParseAddr("2001:db8::5"),
 		netip.MustParseAddr("1.2.3.5"),
 	}
-	block := &config.Rule{
-		Name:     "block",
+	v4 := &config.Rule{
+		Name:     "v4",
 		Priority: 10,
-		Block:    true,
 		Match:    &config.MatchAttrs{CIDRs: []string{"1.2.3.0/24"}},
 	}
 	v4Only := ipv6Rule(config.MatchAttrs{Domains: []string{"dual.test"}}, &off)
@@ -158,11 +156,11 @@ func TestResolveDestination_NAT64DualAnswer(t *testing.T) {
 		wantRule   string
 	}{
 		{
-			"IPv4 rule matches by the A record; a blocked answer is left as is",
-			block,
+			"IPv4 rule matches by the A record; the AAAA record is dialed",
+			v4,
 			true,
-			[]string{"2001:db8::5", "1.2.3.5"},
-			"block",
+			[]string{"2001:db8::5"},
+			"v4",
 		},
 		{
 			"ipv6 = false dials the NAT64 form",
@@ -173,10 +171,10 @@ func TestResolveDestination_NAT64DualAnswer(t *testing.T) {
 		},
 		{
 			"dual-stack: unchanged",
-			block,
+			v4,
 			false,
 			[]string{"2001:db8::5", "1.2.3.5"},
-			"block",
+			"v4",
 		},
 	}
 	for _, tc := range tcs {
@@ -204,30 +202,4 @@ func TestResolveDestination_NAT64DualAnswer(t *testing.T) {
 			assert.Equal(t, tc.wantRule, matched.Name)
 		})
 	}
-}
-
-// A blocked name whose answer NAT64 cannot reach is refused as blocked,
-// not as a failed lookup.
-func TestResolveDestination_BlockedBeforeNAT64(t *testing.T) {
-	translator := wellKnownTranslator(t)
-	rs := rule.NewRuleSet()
-	rs.SetTranslator(translator)
-	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "blocked name",
-		Priority: 10,
-		Block:    true,
-		Match:    &config.MatchAttrs{Domains: []string{"private.test"}},
-	}))
-	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("10.0.0.1")}}
-
-	dst, matched, _, err := resolveDestination(
-		context.Background(), zerolog.Nop(), resolver, rs, translator,
-		&config.RuntimeConfig{}, "private.test", 443,
-	)
-	require.NoError(t, err)
-	got := verifyDestination(
-		zerolog.Nop(), dst, matched, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		translator,
-	)
-	assert.Equal(t, destinationBlocked, got)
 }

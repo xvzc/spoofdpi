@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -253,13 +254,10 @@ func proxyLogChecks(
 			continue
 		}
 		cl := caseLines(lines, r.mode, c, res)
-		if c.blocked {
-			add("log/"+c.name+"/blocked", func(lc *logCheck) { checkBlocked(lc, c, cl) })
-		} else {
-			add("log/"+c.name+"/remote", func(lc *logCheck) {
-				checkRemotes(lc, r, info, c, res, cl)
-			})
-		}
+		add("log/"+c.name+"/remote", func(lc *logCheck) {
+			checkRemotes(lc, r, info, c, res, cl)
+		})
+		add("log/"+c.name+"/rule", func(lc *logCheck) { checkRule(lc, c, cl) })
 		if info.kind == kindIPv6Only && !info.noNAT64 {
 			add("log/"+c.name+"/dial-via-nat64", func(lc *logCheck) {
 				checkDialViaNAT64(lc, r, info, c, cl)
@@ -309,21 +307,30 @@ func proxyLogChecks(
 	return checks
 }
 
-// checkBlocked checks that a blocked case was refused by the rule and never
-// dialed.
-func checkBlocked(lc *logCheck, c proxyCase, cl []string) {
-	if len(cl) == 0 {
-		lc.fail("no request line for %s", c.host)
-		return
+// checkRule checks the trace `match` lines of c, which name the rule each
+// request selected: they name the rule of c, and c that matches no rule has
+// none.
+func checkRule(lc *logCheck, c proxyCase, cl []string) {
+	matches := linesWith(cl, " match; summary=")
+	if c.rule != "" && len(matches) == 0 {
+		lc.fail("no 'match' line for %s", c.host)
 	}
-	blocked := linesWith(cl, "request is blocked by policy;")
-	if len(blocked) == 0 {
-		lc.fail("no 'request is blocked by policy' line for %s", c.host)
+	for _, line := range matches {
+		// The summary is JSON with spaces in its values, such as
+		// "1 items", so it is decoded from the rest of the line.
+		_, rest, _ := strings.Cut(line, " summary=")
+		var summary struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(strings.NewReader(rest)).Decode(&summary); err != nil {
+			lc.fail("bad match summary (%v): %s", err, line)
+			continue
+		}
+		if summary.Name != c.rule {
+			lc.fail("%s matched the rule %q, want %q", c.host, summary.Name, c.rule)
+		}
+		lc.evidence = append(lc.evidence, "rule="+summary.Name)
 	}
-	for _, line := range linesWith(cl, "new remote conn;") {
-		lc.fail("dialed although blocked: %s", line)
-	}
-	lc.evidence = blocked
 }
 
 // checkRemotes checks the addresses that c was dialed at, from its
@@ -371,7 +378,7 @@ func checkRemotes(
 
 // checkDialViaNAT64 checks, on an IPv6-only network with a NAT64 prefix,
 // that c logs a `dial via nat64` line exactly when spoofdpi dials it through
-// NAT64: an IPv4 literal, also a blocked one, with its dst, and a name
+// NAT64: an IPv4 literal, with its dst, and a name
 // with IPv4 addresses only, or any name with IPv6 off, with its name. A
 // DNS64 resolver, such as the system one, answers such a name with NAT64
 // addresses itself, which spoofdpi dials without a line; then every
@@ -388,7 +395,7 @@ func checkDialViaNAT64(
 		key = "dst"
 	}
 	via := linesWith(cl, "dial via nat64;")
-	if !c.isLiteral() && (c.blocked || (!c.ipv4Only && !r.ipv6Off)) {
+	if !c.isLiteral() && !c.ipv4Only && !r.ipv6Off {
 		for _, line := range via {
 			lc.fail("not dialed through NAT64, but logged: %s", line)
 		}

@@ -137,50 +137,25 @@ func TestTunServer_TCPDialsBeforeHandshake(t *testing.T) {
 	}
 }
 
-// A destination that cannot be dialed, or that the address rule blocks,
-// gets a RST and never a SYN/ACK, so the client sees a refused connection.
+// A destination that cannot be dialed gets a RST and never a SYN/ACK, so
+// the client sees a refused connection.
 func TestTunServer_TCPRefusedWithoutHandshake(t *testing.T) {
-	tcs := []struct {
-		name      string
-		block     bool
-		dialErr   error
-		wantDials bool
-	}{
-		{name: "dial fails", dialErr: errors.New("connection refused"), wantDials: true},
-		{name: "address rule blocks", block: true},
-	}
-	for _, tc := range tcs {
-		for _, f := range tcpFamilies {
-			t.Run(tc.name+"/"+f.name, func(t *testing.T) {
-				rs := rule.NewRuleSet()
-				require.NoError(t, rs.Add(&config.Rule{
-					Name:     "addr",
-					Priority: 10,
-					Block:    tc.block,
-					Match: &config.MatchAttrs{
-						CIDRs: []string{"203.0.113.0/24", "2001:db8::/32"},
-					},
-				}))
-				s, dialer := listenTCPForwarder(t, rs)
-				dialer.err = tc.dialErr
+	for _, f := range tcpFamilies {
+		t.Run(f.name, func(t *testing.T) {
+			s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
+			dialer.err = errors.New("connection refused")
 
-				injectTCP(t, s, f, clientSYN())
+			injectTCP(t, s, f, clientSYN())
 
-				rst := readTCP(t, s, 2*time.Second)
-				require.NotNil(t, rst, "the stack must answer the SYN")
-				assert.True(t, rst.RST, "the answer must be a RST")
-				assert.False(t, rst.SYN, "the connection must not be accepted")
-				assert.Equal(t, uint32(1001), rst.Ack)
-				assert.Nil(t, readTCP(t, s, 200*time.Millisecond), "nothing follows the RST")
-				assert.Zero(t, s.conns.Active())
-
-				if tc.wantDials {
-					assert.Equal(t, []string{f.dial}, dialer.dials())
-				} else {
-					assert.Empty(t, dialer.dials())
-				}
-			})
-		}
+			rst := readTCP(t, s, 2*time.Second)
+			require.NotNil(t, rst, "the stack must answer the SYN")
+			assert.True(t, rst.RST, "the answer must be a RST")
+			assert.False(t, rst.SYN, "the connection must not be accepted")
+			assert.Equal(t, uint32(1001), rst.Ack)
+			assert.Nil(t, readTCP(t, s, 200*time.Millisecond), "nothing follows the RST")
+			assert.Zero(t, s.conns.Active())
+			assert.Equal(t, []string{f.dial}, dialer.dials())
+		})
 	}
 }
 

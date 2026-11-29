@@ -19,7 +19,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/dns"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -156,19 +155,17 @@ func TestConnectHandler_Handle(t *testing.T) {
 
 	echo, accepted := startTCPEcho(t)
 
-	domainRule := func(priority uint16, block bool) *config.Rule {
+	domainRule := func(priority uint16) *config.Rule {
 		return &config.Rule{
 			Name:     "domain",
 			Priority: priority,
-			Block:    block,
 			Match:    &config.MatchAttrs{Domains: []string{name}},
 		}
 	}
-	addrRule := func(priority uint16, block bool) *config.Rule {
+	addrRule := func(priority uint16) *config.Rule {
 		return &config.Rule{
 			Name:     "addr",
 			Priority: priority,
-			Block:    block,
 			Match:    &config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}},
 		}
 	}
@@ -190,32 +187,32 @@ func TestConnectHandler_Handle(t *testing.T) {
 		name        string
 		req         *proto.SOCKS5Request
 		rules       []*config.Rule
-		wantBlocked bool
-		wantLookups int32 // through the base DNS options
+		wantRule    string // the name of the selected rule, "" for none
+		wantLookups int32  // through the base DNS options
 	}{
-		{"address, no rule", byAddr, nil, false, 0},
-		{"name, no rule", byName, nil, false, 1},
-		{"address block", byAddr, []*config.Rule{addrRule(10, true)}, true, 0},
-		{"domain block", byName, []*config.Rule{domainRule(10, true)}, true, 1},
+		{"address, no rule", byAddr, nil, "", 0},
+		{"name, no rule", byName, nil, "", 1},
+		{"address rule", byAddr, []*config.Rule{addrRule(10)}, "addr", 0},
+		{"domain rule", byName, []*config.Rule{domainRule(10)}, "domain", 1},
 		{
-			"higher-priority domain allow overrides an address block",
+			"higher-priority domain rule overrides an address rule",
 			byName,
-			[]*config.Rule{addrRule(10, true), domainRule(20, false)},
-			false,
+			[]*config.Rule{addrRule(10), domainRule(20)},
+			"domain",
 			1,
 		},
 		{
-			"higher-priority address block overrides a domain allow",
+			"higher-priority address rule overrides a domain rule",
 			byName,
-			[]*config.Rule{addrRule(20, true), domainRule(10, false)},
-			true,
+			[]*config.Rule{addrRule(20), domainRule(10)},
+			"addr",
 			1,
 		},
 		{
-			"address block wins a priority tie with a domain allow",
+			"address rule wins a priority tie with a domain rule",
 			byName,
-			[]*config.Rule{addrRule(10, true), domainRule(10, false)},
-			true,
+			[]*config.Rule{addrRule(10), domainRule(10)},
+			"addr",
 			1,
 		},
 	}
@@ -233,8 +230,9 @@ func TestConnectHandler_Handle(t *testing.T) {
 				require.NoError(t, rs.Add(r))
 			}
 
+			var logs bytes.Buffer
 			h := NewConnectHandler(
-				zerolog.Nop(),
+				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				server.NewTLSAlertWatcher(),
 				dns.NewClient(zerolog.Nop(), &base.DNS, nil),
@@ -247,21 +245,22 @@ func TestConnectHandler_Handle(t *testing.T) {
 
 			client, done := runConnect(t, h, tc.req)
 
-			if tc.wantBlocked {
-				assert.Equal(t, byte(proto.SOCKS5RCodeGenFailure), readReply(t, client))
-				assert.ErrorIs(t, <-done, netutil.ErrBlocked)
-				assert.Equal(t, acceptedBefore, accepted.Load())
-			} else {
-				require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
-				_, err := client.Write([]byte("ping"))
-				require.NoError(t, err)
-				buf := make([]byte, 4)
-				_, err = io.ReadFull(client, buf)
-				require.NoError(t, err)
-				assert.Equal(t, "ping", string(buf))
-				_ = client.Close()
-				<-done
+			require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
+			_, err := client.Write([]byte("ping"))
+			require.NoError(t, err)
+			buf := make([]byte, 4)
+			_, err = io.ReadFull(client, buf)
+			require.NoError(t, err)
+			assert.Equal(t, "ping", string(buf))
+			_ = client.Close()
+			<-done
+
+			assert.Equal(t, acceptedBefore+1, accepted.Load())
+			var wantRules []string
+			if tc.wantRule != "" {
+				wantRules = []string{tc.wantRule}
 			}
+			assert.Equal(t, wantRules, matchedRules(t, logs.String()))
 			assert.Equal(t, tc.wantLookups, baseDNS.queries.Load())
 		})
 	}
@@ -355,12 +354,12 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	require.NoError(t, rs.Add(&config.Rule{
 		Name:     "literal as domain",
 		Priority: 10,
-		Block:    true,
 		Match:    &config.MatchAttrs{Domains: []string{literal}},
 	}))
 
+	var logs bytes.Buffer
 	h := NewConnectHandler(
-		zerolog.Nop(),
+		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
 		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
@@ -381,6 +380,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	_ = client.Close()
 	<-done
 
+	assert.Empty(t, matchedRules(t, logs.String()))
 	assert.Equal(t, int32(0), baseDNS.queries.Load())
 }
 
@@ -702,6 +702,30 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 	assert.Equal(t, alert, reply)
 	<-done
 	assert.NotContains(t, logs.String(), "TLS alert")
+}
+
+// matchedRules returns the names of the rules in the trace "match"
+// summaries of logs, in the order they were logged.
+func matchedRules(t *testing.T, logs string) []string {
+	t.Helper()
+
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Message string `json:"message"`
+			Summary struct {
+				Name string `json:"name"`
+			} `json:"summary"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		if entry.Message == "match" {
+			names = append(names, entry.Summary.Name)
+		}
+	}
+	return names
 }
 
 // tunnelSizes enables trace logs for the test, and returns a function

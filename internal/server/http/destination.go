@@ -59,9 +59,7 @@ func resolveDestination(
 	}
 
 	matched, cfg := server.SelectRule(rules, base, "", addrs, hostRule)
-	// A blocked name is refused as such by verifyDestination, whatever its
-	// answer.
-	if isName && (matched == nil || !matched.Block) {
+	if isName {
 		dialed, err := server.NAT64Answer(logger, matched, host, addrs, translator)
 		if err != nil {
 			return nil, nil, nil, err
@@ -91,8 +89,6 @@ const (
 	// destinationSelf is a destination at the proxy's own address, which the
 	// proxy refuses so it doesn't query itself recursively.
 	destinationSelf
-	// destinationBlocked is a destination the selected rule blocks.
-	destinationBlocked
 	// destinationIPv4Only is a destination without an IPv4 address, while
 	// the selected rule sets ipv6 = false.
 	destinationIPv4Only
@@ -112,11 +108,6 @@ func verifyDestination(
 	if ok, err := dst.IsValid(listenAddr); !ok {
 		logger.Debug().Err(err).Msg("error validating dst addrs")
 		return destinationSelf
-	}
-
-	if matched != nil && matched.Block {
-		logger.Debug().Msg("request is blocked by policy")
-		return destinationBlocked
 	}
 
 	addrs, err := server.AllowedAddrs(matched, dst.Addrs, translator)

@@ -42,11 +42,10 @@ func nat64RuleSet(
 	return rs
 }
 
-func cidrRule(name string, block bool, cidrs ...string) *config.Rule {
+func cidrRule(name string, cidrs ...string) *config.Rule {
 	return &config.Rule{
 		Name:     name,
 		Priority: 10,
-		Block:    block,
 		Match:    &config.MatchAttrs{CIDRs: cidrs},
 	}
 }
@@ -105,7 +104,7 @@ func TestConnectConn_ResolveDestination_NAT64(t *testing.T) {
 				nil,
 				nil,
 				&stubResolver{},
-				nat64RuleSet(t, translator, cidrRule("v4", true, "1.2.3.0/24")),
+				nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
 				translator,
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 				&config.RuntimeConfig{},
@@ -156,21 +155,25 @@ func TestUdpAssociateHandler_SelectRule_NAT64Literal(t *testing.T) {
 		assert.Equal(t, []byte{8, 8, 8, 8}, header[4:8])
 	})
 
-	t.Run("IPv4 rule blocks", func(t *testing.T) {
+	t.Run("IPv4 rule matches", func(t *testing.T) {
 		c := newNAT64UdpConn(
 			t,
 			wellKnownTranslator(t),
-			cidrRule("block", true, "8.8.8.0/24"),
+			cidrRule("v4", "8.8.8.0/24"),
 		)
+		var logs bytes.Buffer
+		c.logger = zerolog.New(&logs).Level(zerolog.TraceLevel)
 
-		_, _, _, ok := c.selectRule(context.Background(), "8.8.8.8:53")
+		dstAddr, _, _, ok := c.selectRule(context.Background(), "8.8.8.8:53")
 
-		assert.False(t, ok)
+		require.True(t, ok)
+		assert.Equal(t, "[64:ff9b::808:808]:53", dstAddr.String())
+		assert.Equal(t, []string{"v4"}, matchedRules(t, logs.String()))
 	})
 
 	t.Run("ipv6 = false keeps the NAT64 address", func(t *testing.T) {
 		off := false
-		v4Only := cidrRule("v4 only", false, "8.8.8.0/24")
+		v4Only := cidrRule("v4 only", "8.8.8.0/24")
 		v4Only.IPv6 = &off
 		c := newNAT64UdpConn(t, wellKnownTranslator(t), v4Only)
 
@@ -191,9 +194,9 @@ func TestUdpAssociateHandler_SelectRule_NAT64Literal(t *testing.T) {
 	})
 }
 
-// An A and AAAA name on an IPv6-only network: a block on the A record's
-// range applies to CONNECT, and a datagram under ipv6 = false goes to the
-// NAT64 form of the A record.
+// An A and AAAA name on an IPv6-only network: a rule for the A record's
+// range applies to CONNECT, which dials the AAAA record, and a datagram
+// under ipv6 = false goes to the NAT64 form of the A record.
 func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 	answer := []netip.Addr{
 		netip.MustParseAddr("2001:db8::5"),
@@ -205,7 +208,7 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 		h := NewConnectHandler(
 			zerolog.Nop(), nil, nil,
 			&multiAddrResolver{addrs: answer},
-			nat64RuleSet(t, translator, cidrRule("block", true, "1.2.3.0/24")),
+			nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
 			translator,
 			net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			&config.RuntimeConfig{},
@@ -217,9 +220,9 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 		require.NoError(t, c.resolveDestination(context.Background()))
 
 		require.NotNil(t, c.matched)
-		assert.True(t, c.matched.Block)
-		assert.Equal(t, netutil.IPsFromAddrs(answer), c.dst.Addrs,
-			"a blocked answer is left as is")
+		assert.Equal(t, "v4", c.matched.Name)
+		assert.Equal(t, netutil.IPsFromAddrs(answer[:1]), c.dst.Addrs,
+			"the AAAA record is dialed")
 	})
 
 	t.Run("UDP: ipv6 = false dials the NAT64 form", func(t *testing.T) {
@@ -329,7 +332,7 @@ func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
 		IPv6:     &off,
 		Match:    &config.MatchAttrs{Domains: []string{"dual.test"}},
 	}
-	v6Range := cidrRule("v6 range", false, "2001:db8::/32")
+	v6Range := cidrRule("v6 range", "2001:db8::/32")
 	v6Range.Priority = 20
 
 	tcs := []struct {
@@ -337,18 +340,23 @@ func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
 		answer     []netip.Addr
 		translator bool
 		rules      []*config.Rule
-		want       string // "" when blocked
+		want       string
+		wantRule   string // the name of the selected rule, "" for none
 	}{
 		{
-			name:   "dual-stack: IPv4 block matches by the A record",
-			answer: dual,
-			rules:  []*config.Rule{cidrRule("block", true, "1.2.3.0/24")},
+			name:     "dual-stack: IPv4 rule matches by the A record",
+			answer:   dual,
+			rules:    []*config.Rule{cidrRule("v4", "1.2.3.0/24")},
+			want:     "[2001:db8::5]:53",
+			wantRule: "v4",
 		},
 		{
-			name:       "IPv6-only: IPv4 block matches by the A record",
+			name:       "IPv6-only: IPv4 rule matches by the A record",
 			answer:     dual,
 			translator: true,
-			rules:      []*config.Rule{cidrRule("block", true, "1.2.3.0/24")},
+			rules:      []*config.Rule{cidrRule("v4", "1.2.3.0/24")},
+			want:       "[2001:db8::5]:53",
+			wantRule:   "v4",
 		},
 		{
 			name:   "dual-stack: no rule, first address",
@@ -356,10 +364,11 @@ func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
 			want:   "[2001:db8::5]:53",
 		},
 		{
-			name:   "ipv6 = false name rule loses to a higher-priority address rule",
-			answer: dual,
-			rules:  []*config.Rule{nameV4Only, v6Range},
-			want:   "[2001:db8::5]:53",
+			name:     "ipv6 = false name rule loses to a higher-priority address rule",
+			answer:   dual,
+			rules:    []*config.Rule{nameV4Only, v6Range},
+			want:     "[2001:db8::5]:53",
+			wantRule: "v6 range",
 		},
 		{
 			name: "IPv6-only: the address rule is consulted before NAT64 synthesis",
@@ -370,19 +379,7 @@ func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
 			translator: true,
 			rules:      []*config.Rule{nameV4Only, v6Range},
 			want:       "[2001:db8::5]:53",
-		},
-		{
-			name: "IPv6-only: blocked name with untranslatable A records",
-			answer: []netip.Addr{
-				netip.MustParseAddr("10.0.0.1"),
-			},
-			translator: true,
-			rules: []*config.Rule{{
-				Name:     "blocked name",
-				Priority: 10,
-				Block:    true,
-				Match:    &config.MatchAttrs{Domains: []string{"dual.test"}},
-			}},
+			wantRule:   "v6 range",
 		},
 	}
 	for _, tc := range tcs {
@@ -400,44 +397,18 @@ func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
 				&config.RuntimeConfig{},
 			)
 			c := newUdpAssociateConn(h, nil, nil)
-			c.logger = zerolog.New(&logs).Level(zerolog.DebugLevel)
+			c.logger = zerolog.New(&logs).Level(zerolog.TraceLevel)
 
 			dstAddr, peerAddr, _, ok := c.selectRule(context.Background(), "dual.test:53")
 
-			if tc.want == "" {
-				assert.False(t, ok)
-				assert.Contains(t, logs.String(), "request is blocked by policy")
-				return
-			}
 			require.True(t, ok)
 			assert.Equal(t, tc.want, dstAddr.String())
 			assert.Equal(t, dstAddr, peerAddr)
+			var wantRules []string
+			if tc.wantRule != "" {
+				wantRules = []string{tc.wantRule}
+			}
+			assert.Equal(t, wantRules, matchedRules(t, logs.String()))
 		})
 	}
-}
-
-// A blocked name whose answer NAT64 cannot reach gets the block reply,
-// not a lookup failure.
-func TestConnectConn_ResolveDestination_BlockedBeforeNAT64(t *testing.T) {
-	translator := wellKnownTranslator(t)
-	h := NewConnectHandler(
-		zerolog.Nop(), nil, nil,
-		&multiAddrResolver{addrs: []netip.Addr{netip.MustParseAddr("10.0.0.1")}},
-		nat64RuleSet(t, translator, &config.Rule{
-			Name:     "blocked name",
-			Priority: 10,
-			Block:    true,
-			Match:    &config.MatchAttrs{Domains: []string{"private.test"}},
-		}),
-		translator,
-		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		&config.RuntimeConfig{},
-	)
-	c := &connectConn{h: h, logger: zerolog.Nop(), req: &proto.SOCKS5Request{
-		ATYP: proto.SOCKS5AddrTypeFQDN, FQDN: "private.test", Port: 443,
-	}}
-
-	require.NoError(t, c.resolveDestination(context.Background()))
-	require.NotNil(t, c.matched)
-	assert.True(t, c.matched.Block)
 }

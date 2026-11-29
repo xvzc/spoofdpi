@@ -131,7 +131,7 @@ Some failures come from the network, not from spoofdpi:
 
 ## Proxy Mode Test
 
-`TestProxyModes_NonRoot` checks the HTTP and SOCKS5 modes on whatever network the host is on: IPv4-only, dual-stack, or IPv6-only with NAT64 (see [IPv6-only Networks](../user-guide/app.md#ipv6-only-networks)). Its expectations follow the network kind that spoofdpi logs at startup, so it needs no setting per network. It reaches real sites and DNS servers: github.com, www.google.com, example.org, www.cloudflare.com, 1.1.1.1, 8.8.8.8, dns.google, and the system resolver; a site that is down, or whose addresses no longer fit its case, fails it (see the end of this section). It needs no root: fake packets are off (`--tls-fake-preflight 0 --udp-fake-preflight 0`). On a dual-stack macOS host, a run took 26 seconds.
+`TestProxyModes_NonRoot` checks the HTTP and SOCKS5 modes on whatever network the host is on: IPv4-only, dual-stack, or IPv6-only with NAT64 (see [IPv6-only Networks](../user-guide/app.md#ipv6-only-networks)). Its expectations follow the network kind that spoofdpi logs at startup, so it needs no setting per network. It reaches real sites and DNS servers: github.com, www.google.com, example.org, www.cloudflare.com, 1.1.1.1, 8.8.8.8, dns.google, and the system resolver; a site that is down, or whose addresses no longer fit its case, fails it (see the end of this section). It needs no root: fake packets are off (`--tls-fake-preflight 0 --udp-fake-preflight 0`). On a dual-stack macOS host, a run took about 40 seconds.
 
 Run it with `make test-e2e-proxy`, which builds spoofdpi first, or by hand after building it:
 
@@ -141,20 +141,20 @@ $ go test -tags e2e -count=1 -timeout 30m -v -run '^TestProxyModes_NonRoot$' ./t
 
 `make test-e2e` runs it too, in its `-run NonRoot` step. Both targets pass `-timeout 30m`: when every request times out, the test takes about 22 minutes, more than the default `-timeout` of 10 minutes. Before each run, the test fails if less time is left than the run may take, so that `go test` does not end the test binary without its cleanups. On Linux and FreeBSD, spoofdpi also gets SIGINT when the test binary dies; on macOS, check with `pgrep -lx spoofdpi` after a killed run. To run a part of the matrix, narrow `-run`, such as `-run 'TestProxyModes_NonRoot/socks5/udp/'` or `-run 'TestProxyModes_NonRoot/.*/.*/ipv6-false'`.
 
-The test runs spoofdpi once for each combination of the mode (`http`, `socks5`), the DNS mode (`udp`, `https`, `system`), and `ipv6` (`ipv6-default`, `ipv6-false` for `--ipv6=false`), with `--log-level debug` and the config file `proxy-modes/spoofdpi.toml` in the artifacts directory, passed with `--config`. It holds two rules with `block = true`: one for the `cidrs` `104.16.0.0/12` and `1.0.0.0/24`, one for the `domains` `example.org`. An explicit `--config` loads that file alone, so the user's own config files are not read. Each run makes these requests, each a subtest such as `TestProxyModes_NonRoot/http/udp/ipv6-default/fetch-ipv4-only-site`:
+The test runs spoofdpi once for each combination of the mode (`http`, `socks5`), the DNS mode (`udp`, `https`, `system`), and `ipv6` (`ipv6-default`, `ipv6-false` for `--ipv6=false`), with `--log-level trace` and the config file `proxy-modes/spoofdpi.toml` in the artifacts directory, passed with `--config`. It holds two rules: `e2e-cidrs` for the `cidrs` `104.16.0.0/12` and `1.0.0.0/24`, and `e2e-domain` for the `domains` `example.org`. At the trace level, spoofdpi logs a `match` line for each request that selects a rule, with the rule's `name` in its `summary`. An explicit `--config` loads that file alone, so the user's own config files are not read. Each run makes these requests, each a subtest such as `TestProxyModes_NonRoot/http/udp/ipv6-default/fetch-ipv4-only-site`:
 
 | Case | Request | Passes when |
 | --- | --- | --- |
 | `fetch-ipv4-only-site` | `https://github.com/`, a site without IPv6 | It answers 2xx or 3xx. |
 | `fetch-dual-stack-site` | `https://www.google.com/` | It answers 2xx or 3xx. |
 | `fetch-ipv4-literal` | `https://1.1.1.1/`: `CONNECT 1.1.1.1:443`, or SOCKS5 ATYP 1 | It answers 2xx or 3xx. |
-| `blocked-domain` | `https://example.org/`, blocked by the `domains` rule whatever it resolves to | It is refused. |
-| `blocked-cidr-name` | `https://www.cloudflare.com/`, blocked by the `cidrs` rule through its A records, although its AAAA records are outside it | It is refused. |
-| `blocked-ipv4-literal` | `https://1.0.0.1/` | It is refused. |
+| `rule-domain` | `https://example.org/`, which selects `e2e-domain` whatever it resolves to | It answers 2xx or 3xx. |
+| `rule-cidr-name` | `https://www.cloudflare.com/`, which selects `e2e-cidrs` through its A records, although its AAAA records are outside it | It answers 2xx or 3xx. |
+| `rule-ipv4-literal` | `https://1.0.0.1/`, which selects `e2e-cidrs` | It answers 2xx or 3xx. |
 | `udp-dns-ipv4-literal` | SOCKS5 only: a DNS query for `example.com` A to `8.8.8.8:53` through `UDP ASSOCIATE` | A reply with answers arrives, headed with ATYP 1 and `8.8.8.8:53`. |
 | `udp-dns-name` | SOCKS5 only: the same query to `dns.google:53`, sent as a name | A reply with answers arrives from port 53 of an address the network kind allows (see below). |
 
-In SOCKS5 mode, names are sent as names (ATYP 3) and IP literals as addresses. A refused request in HTTP mode is a CONNECT that spoofdpi closes without a response; in SOCKS5 mode, a `CONNECT` reply with an error code. When `blocked-cidr-name` is not refused, the test logs the addresses the name resolves to on the host, since spoofdpi logs only how many it got.
+In SOCKS5 mode, names are sent as names (ATYP 3) and IP literals as addresses. For `rule-domain` and `rule-cidr-name`, the test logs the addresses the name resolves to on the host, since spoofdpi logs only how many it got.
 
 After the requests, spoofdpi is stopped with SIGINT, and these checks read its log. The `log/<case>/...` checks read the lines of that case's requests, found by their trace ID:
 
@@ -162,12 +162,12 @@ After the requests, spoofdpi is stopped with SIGINT, and these checks read its l
 | --- | --- |
 | `graceful-exit` | spoofdpi exits 0 within 15 s of SIGINT. |
 | `log/no-errors` | The log has no `ERR`, `FTL`, or `PNC` line. |
-| `log/<case>/blocked` | A blocked case has a `request is blocked by policy` line, and no `new remote conn` line. |
-| `log/<case>/remote` | Every other case has a `new remote conn` line, and its addresses fit the network kind (see below). A UDP reply to a name comes from the address dialed. |
+| `log/<case>/remote` | Every case has a `new remote conn` line, and its addresses fit the network kind (see below). A UDP reply to a name comes from the address dialed. |
+| `log/<case>/rule` | A `rule-*` case has a `match` line, and every `match` line of a case names the rule the case selects; the other cases have none. |
 | `log/no-nat64` | On a network with IPv4: no `nat64`, `via nat64`, or `no NAT64 prefix found (ipv4only.arpa)` line. |
 | `log/nat64-prefix` | IPv6-only: a `nat64` line for each prefix, none twice, each with `source=ipv4only.arpa`; or, without a prefix, one `no NAT64 prefix found (ipv4only.arpa)` warning and no `nat64` line. |
 | `log/ipv6-off-warning` | IPv6-only with `--ipv6=false`: one warning `IPv6-only network detected (no IPv4 default route), but IPv6 is off`, which says that IPv4 destinations are reached through NAT64, or, without a prefix, that they are unreachable. |
-| `log/<case>/dial-via-nat64` | IPv6-only with a NAT64 prefix: a `dial via nat64` line with a `via` in the prefix for each case dialed through NAT64: with `dst=` for an IPv4 literal, also a blocked one, and with `name=` for the IPv4-only site, and for every name not blocked with `--ipv6=false`. A name that a DNS64 resolver, such as the system one, already answered with NAT64 addresses has no line; then every address it was dialed at must be in the prefix. Other names have no such line. |
+| `log/<case>/dial-via-nat64` | IPv6-only with a NAT64 prefix: a `dial via nat64` line with a `via` in the prefix for each case dialed through NAT64: with `dst=` for an IPv4 literal, and with `name=` for the IPv4-only site, and for every name with `--ipv6=false`. A name that a DNS64 resolver, such as the system one, already answered with NAT64 addresses has no line; then every address it was dialed at must be in the prefix. Other names have no such line. |
 | `log/dns-server-via-nat64` | IPv6-only with a NAT64 prefix and the `udp` DNS mode: a `dns server via nat64` line for `8.8.8.8:53` with a `via` in the prefix. |
 
 The network kind comes from the startup log:
@@ -181,10 +181,10 @@ The network kind comes from the startup log:
 
 When the startup log tells no kind, the run fails. Some cases skip with a reason:
 
-- On an IPv6-only network without a NAT64 prefix, the cases that need IPv4: the IPv4 destinations, every name with the `udp` DNS mode (its server, `8.8.8.8`, is IPv4), and every name that is not blocked with `--ipv6=false`.
-- On an IPv6-only macOS host with the `system` DNS mode, `blocked-cidr-name`: the system resolver may give no A records there, which its rule needs. `blocked-domain` still checks blocking.
+- On an IPv6-only network without a NAT64 prefix, the cases that need IPv4: the IPv4 destinations, every name with the `udp` DNS mode (its server, `8.8.8.8`, is IPv4), and every name with `--ipv6=false`.
+- On an IPv6-only macOS host with the `system` DNS mode, `rule-cidr-name`: the system resolver may give no A records there, which its rule needs. `rule-domain` still checks rule matching.
 
-Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-timeout`, and `-out` above. The sites must differ from each other and from the other hosts of the cases, as the log checks find a case by its host; the test fails otherwise.
+Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-timeout`, and `-out` above. The sites must differ from each other and from the other hosts of the cases, as the log checks find a case by its host; the test fails otherwise. They must also select no rule of the config, or their `log/<case>/rule` check fails.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

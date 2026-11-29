@@ -64,8 +64,7 @@ func NewTCPHandler(
 // Dial connects to dst before the client's connection is accepted, so a
 // destination that cannot be reached is refused to the client. Only the
 // address of dst is known then, so the rule matched by the address alone
-// decides whether dst is blocked, with netutil.ErrBlocked, and gives the
-// timeout of the dial.
+// gives the timeout of the dial.
 func (h *TCPHandler) Dial(
 	ctx context.Context,
 	dst *netutil.Destination,
@@ -73,10 +72,7 @@ func (h *TCPHandler) Dial(
 ) (net.Conn, error) {
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
 
-	cfg, ok := h.selectRule(logger, "", dst)
-	if !ok {
-		return nil, netutil.ErrBlocked
-	}
+	cfg := h.selectRule(logger, "", dst)
 
 	// The sniffer learns the hop count and sequence numbers of a connection
 	// from its SYN/ACK only for a registered destination, and the SNI, whose
@@ -118,7 +114,7 @@ func dialFailureLevel(ctx context.Context, err error) zerolog.Level {
 
 // Handle relays lConn, the client's connection, to rConn, the connection
 // Dial made to dst, and closes both when it returns. A TLS ClientHello is
-// desynced with the rule selected by its SNI, which may block it.
+// desynced with the rule selected by its SNI.
 func (h *TCPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
@@ -200,10 +196,7 @@ func (h *TCPHandler) handleTLS(
 	dst.Host = string(tlsMsg.Raw()[start:end])
 
 	// The SNI is matched as the domain name.
-	cfg, ok := h.selectRule(logger, dst.Host, dst)
-	if !ok {
-		return nil
-	}
+	cfg := h.selectRule(logger, dst.Host, dst)
 
 	// Send ClientHello with Desync
 	if _, err := h.desyncer.Desync(
@@ -226,21 +219,16 @@ func (h *TCPHandler) handleTLS(
 }
 
 // selectRule selects the rule for dst, matching name as its domain name
-// when it is not empty, and returns the config to apply. ok is false when
-// the rule blocks the connection, so it must not be dialed.
+// when it is not empty, and returns the config to apply.
 func (h *TCPHandler) selectRule(
 	logger zerolog.Logger,
 	name string,
 	dst *netutil.Destination,
-) (cfg *config.RuntimeConfig, ok bool) {
+) *config.RuntimeConfig {
 	matched, cfg := server.SelectRule(h.ruleSet, h.cfg, name, dst.Addrs)
 	if matched != nil {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}
-	if matched != nil && matched.Block {
-		logger.Debug().Msg("request is blocked by policy")
-		return cfg, false
-	}
 
-	return cfg, true
+	return cfg
 }
