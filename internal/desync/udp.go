@@ -28,22 +28,28 @@ func NewUDPDesyncer(
 }
 
 // PrepareHopTrack registers addrs for UDP hop-count learning, guarded by
-// the config so the LRU isn't touched when fakes won't be sent.
+// the config so the LRU isn't touched when fakes won't be sent. It does
+// nothing when d or its hop store is nil.
 func (d *UDPDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.UDPOptions) {
-	if d.hops == nil || cfg.FakePreflight == 0 {
+	if d == nil || d.hops == nil || cfg.FakePreflight == 0 {
 		return
 	}
 	d.hops.Register(ProtoUDP, addrs)
 }
 
 // Desync sends fake packets on the flow of rConn, the connection to the
-// server.
+// server. It sends none when d is nil or opts.Skip is set; the caller sends
+// the real payload either way.
 func (d *UDPDesyncer) Desync(
 	ctx context.Context,
 	rConn net.Conn,
 	opts *config.UDPOptions,
 	connOpts *config.ConnOptions,
 ) (int, error) {
+	if d == nil || opts.Skip {
+		return 0, nil
+	}
+
 	logger := logging.WithLocalScope(ctx, d.logger, "udp_desync")
 
 	if opts.FakePreflight == 0 || d.hops == nil || d.writer == nil {

@@ -53,9 +53,10 @@ func NewTLSDesyncer(
 }
 
 // PrepareHopTrack registers addrs for TCP hop-count learning, guarded by
-// the config so the LRU isn't touched when fakes won't be sent.
+// the config so the LRU isn't touched when fakes won't be sent. It does
+// nothing when d or its hop store is nil.
 func (d *TLSDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.HTTPSOptions) {
-	if d.hops == nil || cfg.Skip || !cfg.UsesFakes() {
+	if d == nil || d.hops == nil || cfg.Skip || !cfg.UsesFakes() {
 		return
 	}
 	d.hops.Register(ProtoTCP, addrs)
@@ -71,6 +72,8 @@ func (d *TLSDesyncer) RegisterHopTrack(addrs []net.IP) {
 	d.hops.Register(ProtoTCP, addrs)
 }
 
+// Desync sends msg on conn, desynchronized as httpsOpts says. A nil d sends
+// msg as is.
 func (d *TLSDesyncer) Desync(
 	ctx context.Context,
 	conn net.Conn,
@@ -78,6 +81,10 @@ func (d *TLSDesyncer) Desync(
 	httpsOpts *config.HTTPSOptions,
 	connOpts *config.ConnOptions,
 ) (int, error) {
+	if d == nil {
+		return conn.Write(msg.Raw())
+	}
+
 	logger := logging.WithLocalScope(ctx, d.logger, "tls_desync")
 
 	if httpsOpts.Skip {

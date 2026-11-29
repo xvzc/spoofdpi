@@ -208,12 +208,7 @@ func (c *connectConn) forwardFirstMessage(
 	c.logger.Debug().
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
-	var n int
-	if c.cfg.HTTPS.Skip {
-		n, err = c.rConn.Write(tlsMsg.Raw())
-	} else {
-		n, err = c.h.desyncer.Desync(ctx, c.rConn, tlsMsg, &c.cfg.HTTPS, &c.cfg.Conn)
-	}
+	n, err := c.h.desyncer.Desync(ctx, c.rConn, tlsMsg, &c.cfg.HTTPS, &c.cfg.Conn)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
 	}
