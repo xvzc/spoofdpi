@@ -724,6 +724,33 @@ func tunNAT64Prefixes(
 	return tun.SelectNAT64Prefixes(logger, found)
 }
 
+// nat64Lookup returns the lookup that TUN mode gives tunNAT64Prefixes. It
+// asks the DNS servers of resolv.conf directly, as dig does, before the
+// system resolver, which can miss the AAAA records that DNS64 synthesizes,
+// such as on macOS with CLAT. It logs at debug level which one answered and
+// why the other did not.
+func nat64Lookup(logger zerolog.Logger) nat64.LookupFunc {
+	direct := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		addrs, server, err := nat64.LookupResolvConf(ctx, nat64.ResolvConfPath, host)
+		if err != nil {
+			logger.Debug().Err(err).Msg("nat64; direct lookup failed")
+			return nil, err
+		}
+		logger.Debug().Str("server", server).Msg("nat64; answered by resolv.conf server")
+		return addrs, nil
+	}
+	system := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		addrs, err := nat64.SystemLookup(ctx, host)
+		if err != nil {
+			logger.Debug().Err(err).Msg("nat64; system resolver lookup failed")
+			return nil, err
+		}
+		logger.Debug().Msg("nat64; answered by the system resolver")
+		return addrs, nil
+	}
+	return nat64.FirstLookup(direct, system)
+}
+
 // tunIgnoresSettings reports whether cfg has settings that the proxy modes
 // apply and TUN mode ignores, as the OS and the applications resolve names
 // and choose the address family there: a rule that sets its own ipv6, or
@@ -897,7 +924,7 @@ func createServer(
 			appctx,
 			logger,
 			egress6 != nil && cfg.App.AutoConfigureNetwork,
-			nat64.SystemLookup,
+			nat64Lookup(logger),
 		)
 		sysNet, err := tun.NewTUNSystemNetwork(
 			logger,
