@@ -327,27 +327,28 @@ func createServer(
 		udpCaps,
 	)
 
+	dests := &server.Destinations{
+		Rules:      ruleSet,
+		Resolver:   resolver,
+		Translator: translator,
+		Base:       &cfg.RuntimeConfig,
+	}
+
 	switch cfg.App.Mode {
 	case config.AppModeHTTP:
 		return http.NewHTTPProxy(
 			logger,
 			http.NewHTTPHandler(
 				logger,
-				resolver,
-				ruleSet,
-				translator,
+				dests,
 				cfg.App.ListenAddr,
-				&cfg.RuntimeConfig,
 			),
 			http.NewHTTPSHandler(
 				logger,
 				tlsDesyncer,
 				tlsAlerts,
-				resolver,
-				ruleSet,
-				translator,
+				dests,
 				cfg.App.ListenAddr,
-				&cfg.RuntimeConfig,
 			),
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
@@ -360,20 +361,14 @@ func createServer(
 				logger,
 				tlsDesyncer,
 				tlsAlerts,
-				resolver,
-				ruleSet,
-				translator,
+				dests,
 				cfg.App.ListenAddr,
-				&cfg.RuntimeConfig,
 			),
 			socks5.NewBindHandler(logger),
 			socks5.NewUdpAssociateHandler(
 				logger,
 				udpDesyncer,
-				resolver,
-				ruleSet,
-				translator,
-				&cfg.RuntimeConfig,
+				dests,
 			),
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,

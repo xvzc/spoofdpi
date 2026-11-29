@@ -7,24 +7,17 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 // proxyDeps is what the HTTP and HTTPS handlers share to serve a request.
 type proxyDeps struct {
-	logger   zerolog.Logger
-	resolver dns.Resolver
-	ruleSet  *rule.RuleSet
-	// translator is the NAT64 translator of an IPv6-only network, else
-	// nil.
-	translator *nat64.Translator
+	logger     zerolog.Logger
+	dests      *server.Destinations
 	listenAddr net.TCPAddr
-	cfg        *config.RuntimeConfig
 }
 
 // selectDestination resolves the request's destination and selects its
@@ -47,9 +40,7 @@ func (d *proxyDeps) selectDestination(
 	if _, err := netip.ParseAddr(host); err == nil {
 		logger.Trace().Msgf("skipping dns lookup for non-domain host %q", host)
 	}
-	res, err := server.ResolveDestination(
-		ctx, logger, d.ruleSet, d.resolver, d.translator, d.cfg, host,
-	)
+	res, err := d.dests.Resolve(ctx, logger, host)
 	if err != nil {
 		_ = proto.HTTPBadGatewayResponse().Write(conn)
 		logger.Error().Err(err).Msgf("dns lookup failed for %s", host)
@@ -74,7 +65,7 @@ func (d *proxyDeps) checkDestination(
 	dst *netutil.Destination,
 	matched *config.Rule,
 ) bool {
-	switch verifyDestination(logger, dst, matched, &d.listenAddr, d.translator) {
+	switch verifyDestination(logger, dst, matched, &d.listenAddr, d.dests.Translator) {
 	case destinationSelf:
 		_ = proto.HTTPForbiddenResponse().Write(conn)
 		return false

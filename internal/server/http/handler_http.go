@@ -7,12 +7,10 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 type HTTPHandler struct {
@@ -21,19 +19,13 @@ type HTTPHandler struct {
 
 func NewHTTPHandler(
 	logger zerolog.Logger,
-	resolver dns.Resolver,
-	ruleSet *rule.RuleSet,
-	translator *nat64.Translator,
+	dests *server.Destinations,
 	listenAddr net.TCPAddr,
-	cfg *config.RuntimeConfig,
 ) *HTTPHandler {
 	return &HTTPHandler{proxyDeps{
 		logger:     logger,
-		resolver:   resolver,
-		ruleSet:    ruleSet,
-		translator: translator,
+		dests:      dests,
 		listenAddr: listenAddr,
-		cfg:        cfg,
 	}}
 }
 

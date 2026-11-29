@@ -16,12 +16,9 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
-	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
@@ -32,14 +29,8 @@ const maxUDPFlows = 256
 type UdpAssociateHandler struct {
 	logger   zerolog.Logger
 	desyncer *desync.UDPDesyncer
-	ruleSet  *rule.RuleSet
-	cfg      *config.RuntimeConfig
+	dests    *server.Destinations
 
-	// translator is the NAT64 translator of an IPv6-only network, else
-	// nil.
-	translator *nat64.Translator
-	// resolver resolves the destinations that clients send as domain names.
-	resolver dns.Resolver
 	// maxFlows is how many remote flows one association keeps open.
 	maxFlows int
 }
@@ -47,20 +38,13 @@ type UdpAssociateHandler struct {
 func NewUdpAssociateHandler(
 	logger zerolog.Logger,
 	desyncer *desync.UDPDesyncer,
-	resolver dns.Resolver,
-	ruleSet *rule.RuleSet,
-	translator *nat64.Translator,
-	cfg *config.RuntimeConfig,
+	dests *server.Destinations,
 ) *UdpAssociateHandler {
 	return &UdpAssociateHandler{
 		logger:   logger,
 		desyncer: desyncer,
-		ruleSet:  ruleSet,
-		cfg:      cfg,
-
-		translator: translator,
-		resolver:   resolver,
-		maxFlows:   maxUDPFlows,
+		dests:    dests,
+		maxFlows: maxUDPFlows,
 	}
 }
 
@@ -320,9 +304,7 @@ func (c *udpAssociateConn) selectRule(
 	// matches. A datagram goes to one address: the first one that the rule
 	// lets it be sent to, from the answer in the order of RFC 6724, or
 	// from its NAT64 form on an IPv6-only network.
-	res, err := server.ResolveDestination(
-		ctx, c.logger, c.h.ruleSet, c.h.resolver, c.h.translator, c.h.cfg, dstHost,
-	)
+	res, err := c.h.dests.Resolve(ctx, c.logger, dstHost)
 	if err != nil {
 		c.logger.Warn().
 			Err(err).
@@ -330,7 +312,7 @@ func (c *udpAssociateConn) selectRule(
 			Msg("failed to resolve udp target")
 		return nil, nil, nil, false
 	}
-	allowed, err := server.AllowedAddrs(res.Matched, res.Addrs, c.h.translator)
+	allowed, err := c.h.dests.Allowed(res.Matched, res.Addrs)
 	if err != nil {
 		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
 		return nil, nil, nil, false

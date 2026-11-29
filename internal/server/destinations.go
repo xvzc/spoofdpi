@@ -1,0 +1,44 @@
+package server
+
+import (
+	"context"
+	"net"
+
+	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/dns"
+	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/rule"
+)
+
+// Destinations is what the proxy handlers need to resolve a destination
+// that a client gave, to select its rule, and to choose the addresses to
+// dial. Translator may be nil; the other fields are required.
+type Destinations struct {
+	// Rules selects the rule of a destination.
+	Rules *rule.RuleSet
+	// Resolver resolves the destinations that clients send as domain names.
+	Resolver dns.Resolver
+	// Translator is the NAT64 translator of an IPv6-only network, else
+	// nil.
+	Translator *nat64.Translator
+	// Base is the config that applies when no rule matches.
+	Base *config.RuntimeConfig
+}
+
+// Resolve resolves host with ResolveDestination.
+func (d *Destinations) Resolve(
+	ctx context.Context,
+	logger zerolog.Logger,
+	host string,
+) (Resolution, error) {
+	return ResolveDestination(
+		ctx, logger, d.Rules, d.Resolver, d.Translator, d.Base, host,
+	)
+}
+
+// Allowed returns the addresses of addrs that a connection under the
+// selected rule matched may use, with AllowedAddrs.
+func (d *Destinations) Allowed(matched *config.Rule, addrs []net.IP) ([]net.IP, error) {
+	return AllowedAddrs(matched, addrs, d.Translator)
+}

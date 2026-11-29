@@ -235,11 +235,12 @@ func TestConnectHandler_Handle(t *testing.T) {
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				server.NewTLSAlertWatcher(),
-				dns.NewClient(zerolog.Nop(), &base.DNS, nil),
-				rs,
-				nil,
+				&server.Destinations{
+					Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+					Rules:    rs,
+					Base:     base,
+				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-				base,
 			)
 			acceptedBefore := accepted.Load()
 
@@ -291,11 +292,12 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
-		rs,
-		nil,
+		&server.Destinations{
+			Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+			Rules:    rs,
+			Base:     base,
+		},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	client, done := runConnect(t, h, &proto.SOCKS5Request{
@@ -319,11 +321,12 @@ func TestConnectHandler_Handle_EmptyName(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		resolver,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{
+			Resolver: resolver,
+			Rules:    rule.NewRuleSet(),
+			Base:     &config.RuntimeConfig{},
+		},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		&config.RuntimeConfig{},
 	)
 
 	// An empty name is malformed: it is not looked up, and the failure
@@ -356,11 +359,8 @@ func TestConnectHandler_Handle_SingleCharName(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		resolver,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Resolver: resolver, Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	client, done := runConnect(t, h, &proto.SOCKS5Request{
@@ -399,11 +399,12 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
-		rs,
-		nil,
+		&server.Destinations{
+			Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+			Rules:    rs,
+			Base:     base,
+		},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	client, done := runConnect(t, h, &proto.SOCKS5Request{
@@ -448,11 +449,12 @@ func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				server.NewTLSAlertWatcher(),
-				resolver,
-				rule.NewRuleSet(),
-				nil,
+				&server.Destinations{
+					Resolver: resolver,
+					Rules:    rule.NewRuleSet(),
+					Base:     &config.RuntimeConfig{},
+				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-				&config.RuntimeConfig{},
 			)
 
 			client, done := runConnect(t, h, tc.req)
@@ -492,11 +494,8 @@ func TestConnectHandler_Handle_LinkLocalNameWithZone(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		resolver,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Resolver: resolver, Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	client, done := runConnect(t, h, &proto.SOCKS5Request{
@@ -547,11 +546,12 @@ func TestConnectHandler_Handle_Unspecified(t *testing.T) {
 					zerolog.Nop(),
 					desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 					server.NewTLSAlertWatcher(),
-					&stubResolver{},
-					rule.NewRuleSet(),
-					nil,
+					&server.Destinations{
+						Resolver: &stubResolver{},
+						Rules:    rule.NewRuleSet(),
+						Base:     &config.RuntimeConfig{},
+					},
 					l.listen,
-					&config.RuntimeConfig{},
 				)
 
 				client, done := runConnect(t, h, req)
@@ -573,11 +573,8 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		resolver,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Resolver: resolver, Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	client, done := runConnect(t, h, &proto.SOCKS5Request{
@@ -665,11 +662,8 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 		zerolog.New(&logs),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		nil,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	upstream := ln.Addr().(*net.TCPAddr)
@@ -728,11 +722,8 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 		zerolog.New(&logs),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		nil,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	upstream := ln.Addr().(*net.TCPAddr)
@@ -825,11 +816,8 @@ func TestConnectHandler_Handle_RelayDirections(t *testing.T) {
 		zerolog.New(zerolog.SyncWriter(&logs)),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		nil,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	upstream := ln.Addr().(*net.TCPAddr)

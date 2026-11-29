@@ -17,6 +17,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 // wellKnownTranslator returns a Translator for 64:ff9b::/96.
@@ -103,11 +104,13 @@ func TestConnectConn_ResolveDestination_NAT64(t *testing.T) {
 				zerolog.Nop(),
 				nil,
 				nil,
-				&stubResolver{},
-				nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
-				translator,
+				&server.Destinations{
+					Resolver:   &stubResolver{},
+					Rules:      nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
+					Translator: translator,
+					Base:       &config.RuntimeConfig{},
+				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-				&config.RuntimeConfig{},
 			)
 			c := &connectConn{h: h, req: tc.req, logger: zerolog.Nop()}
 
@@ -129,10 +132,12 @@ func newNAT64UdpConn(
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		nil,
-		&stubResolver{},
-		nat64RuleSet(t, translator, rules...),
-		translator,
-		&config.RuntimeConfig{},
+		&server.Destinations{
+			Resolver:   &stubResolver{},
+			Rules:      nat64RuleSet(t, translator, rules...),
+			Translator: translator,
+			Base:       &config.RuntimeConfig{},
+		},
 	)
 	c := newUdpAssociateConn(h, nil, nil)
 	c.logger = zerolog.Nop()
@@ -206,12 +211,16 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 	t.Run("CONNECT: IPv4 rule matches", func(t *testing.T) {
 		translator := wellKnownTranslator(t)
 		h := NewConnectHandler(
-			zerolog.Nop(), nil, nil,
-			&multiAddrResolver{addrs: answer},
-			nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
-			translator,
+			zerolog.Nop(),
+			nil,
+			nil,
+			&server.Destinations{
+				Resolver:   &multiAddrResolver{addrs: answer},
+				Rules:      nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
+				Translator: translator,
+				Base:       &config.RuntimeConfig{},
+			},
 			net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-			&config.RuntimeConfig{},
 		)
 		c := &connectConn{h: h, logger: zerolog.Nop(), req: &proto.SOCKS5Request{
 			ATYP: proto.SOCKS5AddrTypeFQDN, FQDN: "dual.test", Port: 443,
@@ -235,11 +244,14 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 		}
 		translator := wellKnownTranslator(t)
 		h := NewUdpAssociateHandler(
-			zerolog.Nop(), nil,
-			&multiAddrResolver{addrs: answer},
-			nat64RuleSet(t, translator, v4Only),
-			translator,
-			&config.RuntimeConfig{},
+			zerolog.Nop(),
+			nil,
+			&server.Destinations{
+				Resolver:   &multiAddrResolver{addrs: answer},
+				Rules:      nat64RuleSet(t, translator, v4Only),
+				Translator: translator,
+				Base:       &config.RuntimeConfig{},
+			},
 		)
 		c := newUdpAssociateConn(h, nil, nil)
 		c.logger = zerolog.Nop()
@@ -289,10 +301,12 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, nil),
-		&stubResolver{},
-		nat64RuleSet(t, translator),
-		translator,
-		base,
+		&server.Destinations{
+			Resolver:   &stubResolver{},
+			Rules:      nat64RuleSet(t, translator),
+			Translator: translator,
+			Base:       base,
+		},
 	)
 	a := startUdpAssociation(t, h)
 	t.Cleanup(a.end)
@@ -390,11 +404,14 @@ func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
 			}
 			var logs bytes.Buffer
 			h := NewUdpAssociateHandler(
-				zerolog.Nop(), nil,
-				&multiAddrResolver{addrs: tc.answer},
-				nat64RuleSet(t, translator, tc.rules...),
-				translator,
-				&config.RuntimeConfig{},
+				zerolog.Nop(),
+				nil,
+				&server.Destinations{
+					Resolver:   &multiAddrResolver{addrs: tc.answer},
+					Rules:      nat64RuleSet(t, translator, tc.rules...),
+					Translator: translator,
+					Base:       &config.RuntimeConfig{},
+				},
 			)
 			c := newUdpAssociateConn(h, nil, nil)
 			c.logger = zerolog.New(&logs).Level(zerolog.TraceLevel)

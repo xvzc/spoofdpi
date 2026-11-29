@@ -11,12 +11,9 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
-	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
@@ -30,20 +27,14 @@ func NewHTTPSHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
 	alerts *server.TLSAlertWatcher,
-	resolver dns.Resolver,
-	ruleSet *rule.RuleSet,
-	translator *nat64.Translator,
+	dests *server.Destinations,
 	listenAddr net.TCPAddr,
-	cfg *config.RuntimeConfig,
 ) *HTTPSHandler {
 	return &HTTPSHandler{
 		proxyDeps: proxyDeps{
 			logger:     logger,
-			resolver:   resolver,
-			ruleSet:    ruleSet,
-			translator: translator,
+			dests:      dests,
 			listenAddr: listenAddr,
-			cfg:        cfg,
 		},
 		desyncer: desyncer,
 		alerts:   alerts,

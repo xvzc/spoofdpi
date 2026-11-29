@@ -111,18 +111,16 @@ func newTestProxy(
 	base *config.RuntimeConfig,
 	listenAddr net.TCPAddr,
 ) *HTTPProxy {
+	dests := &server.Destinations{Rules: rs, Resolver: resolver, Base: base}
 	return NewHTTPProxy(
 		logger,
-		NewHTTPHandler(logger, resolver, rs, nil, listenAddr, base),
+		NewHTTPHandler(logger, dests, listenAddr),
 		NewHTTPSHandler(
 			logger,
 			desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 			server.NewTLSAlertWatcher(),
-			resolver,
-			rs,
-			nil,
+			dests,
 			listenAddr,
-			base,
 		),
 		listenAddr,
 		0,

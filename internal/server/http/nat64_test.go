@@ -15,6 +15,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 // wellKnownTranslator returns a Translator for 64:ff9b::/96.
@@ -47,12 +48,12 @@ func TestSelectDestination_Literal(t *testing.T) {
 				translator = wellKnownTranslator(t)
 			}
 			resolver := &fakeResolver{}
-			d := &proxyDeps{
-				resolver:   resolver,
-				ruleSet:    rule.NewRuleSet(),
-				translator: translator,
-				cfg:        &config.RuntimeConfig{},
-			}
+			d := &proxyDeps{dests: &server.Destinations{
+				Resolver:   resolver,
+				Rules:      rule.NewRuleSet(),
+				Translator: translator,
+				Base:       &config.RuntimeConfig{},
+			}}
 			target := net.JoinHostPort(strings.ReplaceAll(tc.host, "%", "%25"), "443")
 			req, err := proto.ReadHttpRequest(bufio.NewReader(strings.NewReader(
 				"CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n",

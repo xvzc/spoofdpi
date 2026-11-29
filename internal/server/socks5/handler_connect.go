@@ -10,47 +10,33 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
-	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 type ConnectHandler struct {
-	logger   zerolog.Logger
-	desyncer *desync.TLSDesyncer
-	alerts   *server.TLSAlertWatcher
-	resolver dns.Resolver
-	ruleSet  *rule.RuleSet
-	// translator is the NAT64 translator of an IPv6-only network, else
-	// nil.
-	translator *nat64.Translator
+	logger     zerolog.Logger
+	desyncer   *desync.TLSDesyncer
+	alerts     *server.TLSAlertWatcher
+	dests      *server.Destinations
 	listenAddr net.TCPAddr
-	cfg        *config.RuntimeConfig
 }
 
 func NewConnectHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
 	alerts *server.TLSAlertWatcher,
-	resolver dns.Resolver,
-	ruleSet *rule.RuleSet,
-	translator *nat64.Translator,
+	dests *server.Destinations,
 	listenAddr net.TCPAddr,
-	cfg *config.RuntimeConfig,
 ) *ConnectHandler {
 	return &ConnectHandler{
 		logger:     logger,
 		desyncer:   desyncer,
 		alerts:     alerts,
-		resolver:   resolver,
-		ruleSet:    ruleSet,
-		translator: translator,
+		dests:      dests,
 		listenAddr: listenAddr,
-		cfg:        cfg,
 	}
 }
 
@@ -129,7 +115,7 @@ func (c *connectConn) checkDestination() error {
 		}
 	}
 
-	addrs, err := server.AllowedAddrs(c.matched, c.dst.Addrs, c.h.translator)
+	addrs, err := c.h.dests.Allowed(c.matched, c.dst.Addrs)
 	if err != nil {
 		c.logger.Info().
 			Str("dst", c.dst.String()).
@@ -280,9 +266,7 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 		return nil
 	}
 
-	res, err := server.ResolveDestination(
-		ctx, logger, h.ruleSet, h.resolver, h.translator, h.cfg, host,
-	)
+	res, err := h.dests.Resolve(ctx, logger, host)
 	if err != nil {
 		logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
 		_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
