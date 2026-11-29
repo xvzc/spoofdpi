@@ -359,6 +359,9 @@ func TestOpenFakeSenders(t *testing.T) {
 	withMode := func(mode config.AppModeType) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = mode
+		// FreeBSD pins TUN mode's senders to this FIB, and to none when it
+		// is not set.
+		cfg.App.FreebsdFIB = 2
 		return cfg
 	}
 	failed := errors.New("protocol not available")
