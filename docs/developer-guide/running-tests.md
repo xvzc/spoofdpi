@@ -70,7 +70,7 @@ Running `sudo -v` first caches your credentials, so the test binaries don't each
 
 ## End-to-End Tests
 
-The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--tls-fake-preflight 1`. They capture the low-TTL fake packets (IPv4 TTL or IPv6 hop limit) with libpcap on the physical interfaces and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
+The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--tls-fake-preflight 1`. They capture the fake packets, those to port 443 with an IPv4 TTL or IPv6 hop limit below the default of 64, with libpcap on the physical interfaces and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
 
 Run them with `make test-e2e`, which builds spoofdpi first and then runs the commands below. The tests never build spoofdpi themselves, because the Go toolchain is usually not on root's `PATH` under `sudo`. When you run the commands by hand, build it first, and again after every source change:
 

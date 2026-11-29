@@ -264,9 +264,7 @@ func startCapture(t *testing.T, iface string) *capture {
 	if err != nil {
 		t.Fatalf("capture %s: %v", iface, err)
 	}
-	if err := handle.SetBPFFilter(
-		"tcp port 443 and (ip[8] < 16 or ip6[7] < 16)",
-	); err != nil {
+	if err := handle.SetBPFFilter(fakeFilter); err != nil {
 		handle.Close()
 		t.Fatalf("capture %s: %v", iface, err)
 	}
@@ -340,6 +338,14 @@ func (c *capture) ttls() []int {
 	}
 	return ttls
 }
+
+// fakeFilter selects the packets to a server on port 443 whose TTL or hop
+// limit is below 64, the default of macOS, Linux, and FreeBSD. spoofdpi
+// sends its fakes with the learned hop count minus one, so a fake to a
+// server 17 or more hops away is still below it, while the host's other
+// packets to the server leave with 64. Packets from the server are left
+// out, as their TTL is lowered by the path.
+const fakeFilter = "tcp dst port 443 and (ip[8] < 64 or ip6[7] < 64)"
 
 // lowTTLs returns the TTLs of ttls that expire at the first hop, or before.
 func lowTTLs(ttls []int) []int {
