@@ -91,7 +91,7 @@ $ sudo -v
 $ go test -exec sudo -tags e2e -count=1 -v -run RequireRoot ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
 ```
 
-On FreeBSD, TUN mode runs with `--freebsd-fib` set to the last FIB (`net.fibs` minus 1), or to FIB 15 when there are more, which must have no IPv4 default route. The TUN test skips on a host with one FIB or when that FIB has a default route; add a FIB with `sysctl net.fibs=2` if needed. That FIB must not be used by jails or by services started with `setfib`: the test adds and removes its routes.
+On FreeBSD, TUN mode runs with `--freebsd-fib` set to the last FIB (`net.fibs` minus 1), or to FIB 15 when there are more, which must have no IPv4 default route. The TUN test skips on a host with one FIB or when that FIB has a default route; add a FIB with `sysctl net.fibs=2` if needed. That FIB must not be used by jails or by services started with `setfib`: the test adds and removes its routes. The IPv6 TUN test (`TestIPv6Jobs_RequireRoot`) also needs `net.fibs` of at least 2 and an IPv6 egress with a link-local gateway or no gateway, and skips otherwise; while it runs, it adds an IPv6 default route (`::/0`) to the last FIB.
 
 TUN mode routes the host's traffic into the TUN for a few seconds. On a remote host, make sure the session survives that, or run it from the console.
 

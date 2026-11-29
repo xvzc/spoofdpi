@@ -222,15 +222,18 @@ func (e leftoverEnv) mainFIBLeftovers(
 	)
 }
 
-// fibLeftovers returns the default and subnet routes of fib that spoofdpi
-// adds: the tagged ones to remove and, when warnUntagged is set, the
-// untagged ones to warn about.
+// fibLeftovers returns the IPv4 default and subnet routes and the IPv6
+// default routes of fib that spoofdpi adds: the tagged ones to remove and,
+// when warnUntagged is set, the untagged ones to warn about.
 func (e leftoverEnv) fibLeftovers(
 	logger zerolog.Logger,
 	fib int,
 	warnUntagged bool,
 ) []server.Leftover {
-	return e.routeLeftovers(logger, netutil.FamilyV4, fib, isFIBRouteShape, warnUntagged)
+	return slices.Concat(
+		e.routeLeftovers(logger, netutil.FamilyV4, fib, isFIBRouteShape, warnUntagged),
+		e.routeLeftovers(logger, netutil.FamilyV6, fib, isFIBRouteShape6, warnUntagged),
+	)
 }
 
 // maxFreeBSDFIB is the largest FIB that freebsd-fib takes.
@@ -317,8 +320,8 @@ func (e leftoverEnv) routeLeftovers(
 
 // removeRoute returns the Remove of the leftover route want of fam in fib.
 // It reads the routes again and deletes want only if it is still there as
-// it was. The delete carries the gateway of want, so another route to the
-// same destination stays.
+// it was. The delete carries the gateway of want, with the scope of a
+// link-local one, so another route to the same destination stays.
 func (e leftoverEnv) removeRoute(
 	fam netutil.Family,
 	fib int,
@@ -333,9 +336,10 @@ func (e leftoverEnv) removeRoute(
 			return errors.New("the route changed or went away since it was found")
 		}
 		err = e.deleteRoute(fib, route.TableRoute{
-			Dst:         want.Dst,
-			Gateway:     want.Gateway,
-			GatewayLink: want.GatewayLink,
+			Dst:          want.Dst,
+			Gateway:      want.Gateway,
+			GatewayScope: want.GatewayScope,
+			GatewayLink:  want.GatewayLink,
 		})
 		return withRootHint(err)
 	}
@@ -398,6 +402,20 @@ func isFIBRouteShape(r route.TableRoute) bool {
 	return viaLink
 }
 
+// isFIBRouteShape6 reports whether r has the shape of the IPv6 route that
+// spoofdpi adds to its FIB, the tag aside: an IPv6 default route through a
+// link-local gateway with its scope, or through an interface.
+func isFIBRouteShape6(r route.TableRoute) bool {
+	if !isStaticRoute(r) || !r.Dst.Addr().Is6() || r.Dst.Addr().IsLoopback() ||
+		r.Dst.Bits() != 0 {
+		return false
+	}
+	viaGateway := r.Flags&unix.RTF_GATEWAY != 0 &&
+		r.Gateway.IsLinkLocalUnicast() && r.GatewayScope > 0
+	viaLink := r.Flags&unix.RTF_GATEWAY == 0 && r.GatewayLink > 0
+	return viaGateway || viaLink
+}
+
 // isMainFIBRouteShape reports whether r has the shape of a route that
 // spoofdpi adds to the main FIB, the tag aside: a route of
 // mainFIBTargetsV4 or mainFIBTargetV6 through the interface tunIndex.
@@ -407,7 +425,8 @@ func isMainFIBRouteShape(r route.TableRoute, tunIndex int) bool {
 		r.Flags&unix.RTF_GATEWAY == 0 && r.GatewayLink == tunIndex
 }
 
-// manualRouteDelete returns the route(8) command that deletes r from fib.
+// manualRouteDelete returns the route(8) command that deletes r from fib. A
+// link-local gateway carries its scope as a zone, such as fe80::1%em0.
 func manualRouteDelete(fib int, r route.TableRoute) string {
 	args := []string{"route", "-n", "delete"}
 	if r.Dst.Addr().Is6() {
@@ -419,6 +438,8 @@ func manualRouteDelete(fib int, r route.TableRoute) string {
 		args = append(args, "-net", r.Dst.String())
 	}
 	switch {
+	case r.Gateway.IsValid() && r.GatewayScope > 0:
+		args = append(args, r.Gateway.WithZone(scopeName(r)).String())
 	case r.Gateway.IsValid():
 		args = append(args, r.Gateway.String())
 	case r.IfName != "":
@@ -426,6 +447,18 @@ func manualRouteDelete(fib int, r route.TableRoute) string {
 	}
 	args = append(args, "-fib", strconv.Itoa(fib))
 	return strings.Join(args, " ")
+}
+
+// scopeName returns the name of the interface of the GatewayScope of r, or,
+// when it cannot be looked up, IfName, or else the scope's index.
+func scopeName(r route.TableRoute) string {
+	if iface, err := net.InterfaceByIndex(r.GatewayScope); err == nil {
+		return iface.Name
+	}
+	if r.IfName != "" {
+		return r.IfName
+	}
+	return strconv.Itoa(r.GatewayScope)
 }
 
 // tunInterfaceIndex returns the index of the interface name, 0 when it

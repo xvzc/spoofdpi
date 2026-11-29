@@ -3,10 +3,15 @@
 package tun
 
 import (
+	"net"
 	"net/netip"
+	"slices"
 	"testing"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"golang.org/x/sys/unix"
@@ -88,6 +93,60 @@ func testInfo() *tunNetworkInfoFreeBSD {
 		RouteTargets:      mainFIBTargetsV4,
 		IPv6Enabled:       false,
 		HasIPv6Egress:     false,
+		IPv6FIBDefault:    route.TableRoute{},
+	}
+}
+
+var testDefaultDst6 = netip.MustParsePrefix("::/0")
+
+// testIPv6CaptureJob returns the job that routes 2000::/3 into the TUN and
+// logs with logger what the netstack does with it, as sw tells.
+func testIPv6CaptureJob(sw *ipv6Switch, logger zerolog.Logger) server.NetworkJob {
+	job := testRouteJob("add IPv6 route 2000::/3 via TUN", 0, route.TableRoute{
+		Dst:         netip.MustParsePrefix("2000::/3"),
+		GatewayLink: testTUNIndex,
+		IfName:      "tun-spoofdpi",
+		Flags:       unix.RTF_PROTO2,
+	})
+	job.Apply = ipv6CaptureStartAction{add: job.Apply, sw: sw, logger: logger}
+	job.Optional = true
+	job.Group = ipv6CaptureGroup
+	return job
+}
+
+// testIPv6EgressJobs returns the jobs of ipv6EgressGroup with fibDefault as
+// the FIB's IPv6 default route.
+func testIPv6EgressJobs(
+	sw *ipv6Switch,
+	fibDefault route.TableRoute,
+) []server.NetworkJob {
+	address := server.NetworkJob{
+		Description: "configure TUN interface IPv6 address",
+		Apply: tunAddress6AddAction{
+			Name: "tun-spoofdpi",
+			Addr: netip.MustParsePrefix("fd53:7064::1/128"),
+		},
+		Reset: tunAddress6DeleteAction{
+			Name: "tun-spoofdpi",
+			Addr: netip.MustParseAddr("fd53:7064::1"),
+		},
+		Optional: true,
+		Group:    ipv6EgressGroup,
+	}
+	fibJob := testRouteJob("add FIB IPv6 default route", 3, fibDefault)
+	fibJob.Optional = true
+	fibJob.Group = ipv6EgressGroup
+	return []server.NetworkJob{address, fibJob, ipv6ForwardJob(sw)}
+}
+
+// testLinkLocalDefault6 is the FIB's IPv6 default route through fe80::1 on
+// em0.
+func testLinkLocalDefault6() route.TableRoute {
+	return route.TableRoute{
+		Dst:          testDefaultDst6,
+		Gateway:      netip.MustParseAddr("fe80::1"),
+		GatewayScope: testPhysIndex,
+		Flags:        unix.RTF_PROTO2,
 	}
 }
 
@@ -99,14 +158,9 @@ func TestBuildJobs_FreeBSD(t *testing.T) {
 			testDefaultViaGatewayJob("192.168.1.1"),
 		},
 		testTunRouteJobs()...)
-	ipv6Job := testRouteJob("add IPv6 route 2000::/3 via TUN", 0, route.TableRoute{
-		Dst:         netip.MustParsePrefix("2000::/3"),
-		GatewayLink: testTUNIndex,
-		IfName:      "tun-spoofdpi",
-		Flags:       unix.RTF_PROTO2,
-	})
-	ipv6Job.Optional = true
-	ipv6Job.Warning = ipv6RejectWarning
+	sw := &ipv6Switch{}
+	logger := zerolog.Nop()
+	ipv6Job := testIPv6CaptureJob(sw, logger)
 
 	tcs := []struct {
 		name          string
@@ -118,7 +172,7 @@ func TestBuildJobs_FreeBSD(t *testing.T) {
 		{"ipv6 off with IPv6 egress adds no IPv6 route", false, true, ipv4Jobs},
 		{"ipv6 on without IPv6 egress", true, false, ipv4Jobs},
 		{
-			"ipv6 on with IPv6 egress the IPv6 route goes last",
+			"ipv6 on with IPv6 egress but refused the IPv6 route goes last",
 			true,
 			true,
 			append(ipv4Jobs, ipv6Job),
@@ -130,7 +184,7 @@ func TestBuildJobs_FreeBSD(t *testing.T) {
 			info.IPv6Enabled = tc.ipv6Enabled
 			info.HasIPv6Egress = tc.hasIPv6Egress
 
-			assert.Equal(t, tc.want, buildJobs(info))
+			assert.Equal(t, tc.want, buildJobs(info, sw, logger))
 		})
 	}
 }
@@ -181,7 +235,7 @@ func TestBuildJobs_FreeBSD_NoGateway(t *testing.T) {
 			}
 			info.PhysIfaceP2P = tc.physIfaceP2P
 
-			assert.Equal(t, tc.want, buildJobs(info))
+			assert.Equal(t, tc.want, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
 		})
 	}
 }
@@ -203,7 +257,7 @@ func TestBuildJobs_FreeBSD_PointToPointGateway(t *testing.T) {
 			testDefaultViaGatewayJob("100.64.0.254"),
 		},
 		testTunRouteJobs()...)
-	assert.Equal(t, want, buildJobs(info))
+	assert.Equal(t, want, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
 }
 
 // TestBuildJobs_FreeBSD_RoutesAreLeftovers checks that every route the jobs
@@ -213,11 +267,22 @@ func TestBuildJobs_FreeBSD_RoutesAreLeftovers(t *testing.T) {
 	for _, p2p := range []bool{false, true} {
 		info := testInfo()
 		info.IPv6Enabled, info.HasIPv6Egress = true, true
+		info.IPv6FIBDefault = testLinkLocalDefault6()
 		if p2p {
 			info.Gateway, info.PhysIfaceP2P = netip.Addr{}, true
+			info.IPv6FIBDefault = route.TableRoute{
+				Dst:         testDefaultDst6,
+				GatewayLink: testPhysIndex,
+				IfName:      "ppp0",
+				Flags:       unix.RTF_PROTO2,
+			}
 		}
-		for _, job := range buildJobs(info) {
-			add, ok := job.Apply.(routeAddAction)
+		for _, job := range buildJobs(info, &ipv6Switch{}, zerolog.Nop()) {
+			apply := job.Apply
+			if capture, ok := apply.(ipv6CaptureStartAction); ok {
+				apply = capture.add
+			}
+			add, ok := apply.(routeAddAction)
 			if !ok {
 				continue
 			}
@@ -227,9 +292,12 @@ func TestBuildJobs_FreeBSD_RoutesAreLeftovers(t *testing.T) {
 				dumped.Flags |= unix.RTF_GATEWAY
 			}
 			assert.True(t, isTaggedRoute(dumped), job.Description)
-			if add.FIB == mainFIB {
+			switch {
+			case add.FIB == mainFIB:
 				assert.True(t, isMainFIBRouteShape(dumped, testTUNIndex), job.Description)
-			} else {
+			case dumped.Dst.Addr().Is6():
+				assert.True(t, isFIBRouteShape6(dumped), job.Description)
+			default:
 				assert.True(t, isFIBRouteShape(dumped), job.Description)
 			}
 			assert.Equal(t, add.Route, job.Reset.(routeDeleteAction).Route,
@@ -363,16 +431,226 @@ func TestBuildJobs_FreeBSD_KernelSubnetRoute(t *testing.T) {
 	want := append(
 		[]server.NetworkJob{testTunAddressJob(), testDefaultViaGatewayJob("192.168.1.1")},
 		testTunRouteJobs()...)
-	assert.Equal(t, want, buildJobs(info))
+	assert.Equal(t, want, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
 }
 
 func TestCheckFIBNumber(t *testing.T) {
-	assert.NoError(t, checkFIBNumber(1, 2))
-	assert.NoError(t, checkFIBNumber(3, 16))
+	assert.NoError(t, checkFIBNumber(1, 2, false))
+	assert.NoError(t, checkFIBNumber(3, 16, false))
+	assert.NoError(t, checkFIBNumber(3, 16, true))
 
-	err := checkFIBNumber(1, 1)
+	err := checkFIBNumber(1, 1, false)
 	assert.ErrorContains(t, err, "net.fibs")
 	assert.ErrorContains(t, err, "sysctl net.fibs=2")
-	assert.ErrorContains(t, checkFIBNumber(4, 4), "sysctl net.fibs=5")
-	assert.Error(t, checkFIBNumber(0, 16), "FIB 0 is the main FIB")
+	assert.NotContains(t, err.Error(), "jail")
+	assert.ErrorContains(t, checkFIBNumber(4, 4, false), "sysctl net.fibs=5")
+	assert.Error(t, checkFIBNumber(0, 16, false), "FIB 0 is the main FIB")
+}
+
+func TestCheckFIBNumber_VNETJail(t *testing.T) {
+	err := checkFIBNumber(2, 1, true)
+	assert.ErrorContains(t, err,
+		"net.fibs is per jail in a VNET jail, so raise it inside the jail "+
+			"with 'sysctl net.fibs=3'")
+}
+
+func TestSetFIBError(t *testing.T) {
+	err := setFIBError(3, unix.EINVAL)
+	assert.ErrorIs(t, err, unix.EINVAL)
+	assert.ErrorContains(t, err, "failed to set SO_SETFIB to 3")
+	assert.ErrorContains(t, err,
+		"FIB 3 may not exist: raise net.fibs to at least 4, "+
+			"inside the jail when spoofdpi runs in a VNET jail")
+	assert.NotContains(t, err.Error(), "(")
+
+	err = setFIBError(3, unix.EPERM)
+	assert.ErrorIs(t, err, unix.EPERM)
+	assert.EqualError(t, err, "failed to set SO_SETFIB to 3: "+unix.EPERM.Error())
+}
+
+// TestBuildJobs_FreeBSD_IPv6Egress checks the jobs with the FIB's IPv6
+// default route: the IPv4 jobs, then the egress group in order, the switch
+// last, then the capture route.
+func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
+	ipv4Jobs := append(
+		[]server.NetworkJob{
+			testTunAddressJob(),
+			testSubnetJob("192.168.1.0/24", "em0"),
+			testDefaultViaGatewayJob("192.168.1.1"),
+		},
+		testTunRouteJobs()...)
+	noGateway := route.TableRoute{
+		Dst:         testDefaultDst6,
+		GatewayLink: testPhysIndex,
+		IfName:      "em0",
+		Flags:       unix.RTF_PROTO2,
+	}
+	for name, fibDefault := range map[string]route.TableRoute{
+		"link-local gateway": testLinkLocalDefault6(),
+		"no gateway":         noGateway,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sw := &ipv6Switch{}
+			logger := zerolog.Nop()
+			info := testInfo()
+			info.IPv6Enabled, info.HasIPv6Egress = true, true
+			info.IPv6FIBDefault = fibDefault
+
+			want := slices.Concat(
+				ipv4Jobs,
+				testIPv6EgressJobs(sw, fibDefault),
+				[]server.NetworkJob{testIPv6CaptureJob(sw, logger)},
+			)
+			assert.Equal(t, want, buildJobs(info, sw, logger))
+		})
+	}
+	t.Run("ipv6 off adds no egress jobs", func(t *testing.T) {
+		info := testInfo()
+		info.HasIPv6Egress = true
+		info.IPv6FIBDefault = testLinkLocalDefault6()
+
+		assert.Equal(t, ipv4Jobs, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
+	})
+}
+
+// TestBuildJobs_FreeBSD_IPv6EgressFailureRefuses applies the jobs with a
+// failing FIB IPv6 default route and checks that the switch stays off and
+// the capture route is still added, so that IPv6 is refused.
+func TestBuildJobs_FreeBSD_IPv6EgressFailureRefuses(t *testing.T) {
+	sw := &ipv6Switch{}
+	info := testInfo()
+	info.IPv6Enabled, info.HasIPv6Egress = true, true
+	info.IPv6FIBDefault = testLinkLocalDefault6()
+	jobs := buildJobs(info, sw, zerolog.Nop())
+
+	var ran []string
+	for i, job := range jobs {
+		job.Apply = recordAction{desc: job.Description, ran: &ran, inner: job.Apply}
+		if job.Description == "add FIB IPv6 default route" {
+			job.Apply = failingAction{}
+		}
+		jobs[i] = job
+	}
+	applied, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+	require.NoError(t, err)
+	assert.False(t, sw.on.Load(), "IPv6 is refused")
+	assert.Contains(t, ran, "add IPv6 route 2000::/3 via TUN")
+	assert.NotContains(t, ran, "forward IPv6 in the TUN netstack")
+	assert.Len(t, applied, len(jobs)-2, "the failed job and the switch are left out")
+}
+
+// recordAction records desc in ran and runs inner only when it switches
+// IPv6, so that no test touches the system.
+type recordAction struct {
+	desc  string
+	ran   *[]string
+	inner server.NetworkAction
+}
+
+func (a recordAction) Run() error {
+	*a.ran = append(*a.ran, a.desc)
+	if fwd, ok := a.inner.(ipv6ForwardAction); ok {
+		return fwd.Run()
+	}
+	return nil
+}
+
+func (a recordAction) String() string { return a.desc }
+
+type failingAction struct{}
+
+func (failingAction) Run() error     { return unix.EINVAL }
+func (failingAction) String() string { return "fail" }
+
+func TestIPv6FIBDefault(t *testing.T) {
+	em0 := net.Interface{Index: testPhysIndex, Name: "em0"}
+	linkLocal := &route.Route{
+		Family:  netutil.FamilyV6,
+		Iface:   em0,
+		Gateway: net.ParseIP("fe80::1"),
+		Zone:    "em0",
+	}
+	noGateway := &route.Route{Family: netutil.FamilyV6, Iface: em0}
+	global := &route.Route{
+		Family:  netutil.FamilyV6,
+		Iface:   em0,
+		Gateway: net.ParseIP("2001:db8::1"),
+	}
+	upGw := unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_STATIC
+	foreignDefault := route.TableRoute{
+		Dst:          testDefaultDst6,
+		Gateway:      netip.MustParseAddr("fe80::1"),
+		GatewayScope: testPhysIndex,
+		IfName:       "em0",
+		Flags:        upGw,
+	}
+	taggedDefault := foreignDefault
+	taggedDefault.Flags |= unix.RTF_PROTO2
+	otherRoute := route.TableRoute{
+		Dst:         netip.MustParsePrefix("::1/128"),
+		GatewayLink: 1,
+		Flags:       unix.RTF_UP | unix.RTF_HOST | unix.RTF_STATIC,
+	}
+
+	tcs := []struct {
+		name        string
+		egress6     *route.Route
+		routes      []route.TableRoute
+		ulaConflict string
+		want        route.TableRoute
+		wantErr     string
+	}{
+		{
+			name:    "link-local gateway carries its scope without a zone",
+			egress6: linkLocal,
+			routes:  []route.TableRoute{otherRoute},
+			want:    testLinkLocalDefault6(),
+		},
+		{
+			name:    "no gateway leaves through the interface",
+			egress6: noGateway,
+			want: route.TableRoute{
+				Dst:         testDefaultDst6,
+				GatewayLink: testPhysIndex,
+				IfName:      "em0",
+				Flags:       unix.RTF_PROTO2,
+			},
+		},
+		{
+			name:    "global gateway is not supported",
+			egress6: global,
+			wantErr: "the IPv6 gateway 2001:db8::1 is not link-local, which is not supported",
+		},
+		{
+			name:    "untagged IPv6 default route in the FIB",
+			egress6: linkLocal,
+			routes:  []route.TableRoute{foreignDefault},
+			wantErr: "FIB 3 already has an IPv6 default route ::/0",
+		},
+		{
+			name:    "tagged IPv6 default route of an earlier run",
+			egress6: linkLocal,
+			routes:  []route.TableRoute{taggedDefault},
+			wantErr: "remove it with 'route -n delete -inet6 default fe80::1%",
+		},
+		{
+			name:        "unique local address in use elsewhere",
+			egress6:     linkLocal,
+			ulaConflict: "em1",
+			wantErr:     "interface em1 has an address in fd53:7064::/48",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ipv6FIBDefault(3, tc.egress6, tc.routes, tc.ulaConflict)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				assert.Equal(t, route.TableRoute{}, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
