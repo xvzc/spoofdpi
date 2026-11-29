@@ -70,7 +70,7 @@ func Destroy(name string) error {
 	}
 
 	req := ifreqName{Name: ifName}
-	if err := ioctl(unix.SIOCIFDESTROY, unsafe.Pointer(&req)); err != nil {
+	if err := ioctl(unix.AF_INET, unix.SIOCIFDESTROY, unsafe.Pointer(&req)); err != nil {
 		return fmt.Errorf("destroy %s: %w", name, err)
 	}
 	return nil
@@ -92,12 +92,12 @@ func TunOpened(name string) (bool, error) {
 	}
 
 	req := ifstat{Name: ifName}
-	if err := ioctl(unix.SIOCGIFSTATUS, unsafe.Pointer(&req)); err != nil {
+	if err := ioctl(unix.AF_INET, unix.SIOCGIFSTATUS, unsafe.Pointer(&req)); err != nil {
 		return false, fmt.Errorf("get status of %s: %w", name, err)
 	}
 	return req.ASCII[0] != 0, nil
 }
 
-func ioctlSocket() (int, error) {
-	return unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+func ioctlSocket(domain int) (int, error) {
+	return unix.Socket(domain, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
 }

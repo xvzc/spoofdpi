@@ -42,3 +42,25 @@ func TestUTUN_RequireRoot(t *testing.T) {
 	require.NoError(t, SetDown(name))
 	assert.False(t, interfaceUp(t, name))
 }
+
+// TestUTUN_Addr6_RequireRoot adds the IPv6 address of TUN mode to a new
+// utun and deletes it. darwin skips duplicate address detection for it, so
+// the address is never tentative.
+func TestUTUN_Addr6_RequireRoot(t *testing.T) {
+	testutil.RequireRoot(t)
+	dev, err := tun.CreateTUN("utun", 1500)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = dev.Close() })
+	name, err := dev.Name()
+	require.NoError(t, err)
+
+	require.NoError(t, AddAddr6(name, testLocal6))
+	line := ifconfigInet6(t, name, testLocal6.Addr())
+	require.NotEmpty(t, line)
+	assert.Contains(t, line, "prefixlen 128")
+	assert.NotContains(t, line, "tentative")
+
+	require.NoError(t, DelAddr6(name, testLocal6.Addr()))
+	assert.Empty(t, ifconfigInet6(t, name, testLocal6.Addr()))
+	assert.ErrorIs(t, DelAddr6(name, testLocal6.Addr()), unix.EADDRNOTAVAIL)
+}

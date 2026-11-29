@@ -55,3 +55,25 @@ func TestTun_RequireRoot(t *testing.T) {
 	assert.Error(t, err)
 	assert.ErrorIs(t, Destroy(testTunName), unix.ENXIO)
 }
+
+// TestTun_Addr6_RequireRoot adds the IPv6 address of TUN mode to a tun and
+// deletes it. tun.CreateTUN turns duplicate address detection off on the
+// tun (ND6_IFF_NO_DAD), as for a running spoofdpi, so the address is never
+// tentative.
+func TestTun_Addr6_RequireRoot(t *testing.T) {
+	testutil.RequireRoot(t)
+	dev, err := tun.CreateTUN(testTunName, 1500)
+	require.NoError(t, err)
+	// Close destroys the interface with its addresses.
+	t.Cleanup(func() { _ = dev.Close() })
+
+	require.NoError(t, AddAddr6(testTunName, testLocal6))
+	line := ifconfigInet6(t, testTunName, testLocal6.Addr())
+	require.NotEmpty(t, line)
+	assert.Contains(t, line, "prefixlen 128")
+	assert.NotContains(t, line, "tentative")
+
+	require.NoError(t, DelAddr6(testTunName, testLocal6.Addr()))
+	assert.Empty(t, ifconfigInet6(t, testTunName, testLocal6.Addr()))
+	assert.ErrorIs(t, DelAddr6(testTunName, testLocal6.Addr()), unix.EADDRNOTAVAIL)
+}

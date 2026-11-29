@@ -47,7 +47,7 @@ func AddAddr4(name string, local netip.Prefix, dst netip.Addr) error {
 	if dst.IsValid() {
 		req.Dstaddr = sockaddrInet4(dst)
 	}
-	if err := ioctl(siocAIFADDR, unsafe.Pointer(&req)); err != nil {
+	if err := ioctl(unix.AF_INET, siocAIFADDR, unsafe.Pointer(&req)); err != nil {
 		return fmt.Errorf("add address %s to %s: %w", local, name, err)
 	}
 	return nil
@@ -66,7 +66,7 @@ func DelAddr4(name string, addr netip.Addr) error {
 	}
 
 	req := ifreqAddr{Name: ifName, Addr: sockaddrInet4(addr)}
-	if err := ioctl(unix.SIOCDIFADDR, unsafe.Pointer(&req)); err != nil {
+	if err := ioctl(unix.AF_INET, unix.SIOCDIFADDR, unsafe.Pointer(&req)); err != nil {
 		return fmt.Errorf("delete address %s from %s: %w", addr, name, err)
 	}
 	return nil
@@ -80,7 +80,7 @@ func Flags(name string) (uint32, error) {
 	}
 
 	req := ifreqFlags{Name: ifName}
-	if err := ioctl(unix.SIOCGIFFLAGS, unsafe.Pointer(&req)); err != nil {
+	if err := ioctl(unix.AF_INET, unix.SIOCGIFFLAGS, unsafe.Pointer(&req)); err != nil {
 		return 0, fmt.Errorf("get flags of %s: %w", name, err)
 	}
 	return req.flags(), nil
@@ -98,7 +98,7 @@ func SetFlags(name string, flags uint32) error {
 	if err := req.setFlags(flags); err != nil {
 		return fmt.Errorf("set flags of %s: %w", name, err)
 	}
-	if err := ioctl(unix.SIOCSIFFLAGS, unsafe.Pointer(&req)); err != nil {
+	if err := ioctl(unix.AF_INET, unix.SIOCSIFFLAGS, unsafe.Pointer(&req)); err != nil {
 		return fmt.Errorf("set flags of %s: %w", name, err)
 	}
 	return nil
@@ -147,9 +147,11 @@ func netmask4(bits int) netip.Addr {
 	return netip.AddrFrom4(mask)
 }
 
-// ioctl runs the interface ioctl req with arg on a new AF_INET socket.
-func ioctl(req uint, arg unsafe.Pointer) error {
-	fd, err := ioctlSocket()
+// ioctl runs the interface ioctl req with arg on a new datagram socket of
+// domain, unix.AF_INET or unix.AF_INET6. The kernel passes an address
+// ioctl to the protocol of the socket, so the IPv6 ones need AF_INET6.
+func ioctl(domain int, req uint, arg unsafe.Pointer) error {
+	fd, err := ioctlSocket(domain)
 	if err != nil {
 		return fmt.Errorf("open socket: %w", err)
 	}

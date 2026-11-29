@@ -10,16 +10,22 @@ import (
 
 // The C values come from <net/if.h> and <netinet/in_var.h> of the macOS
 // SDK, the same on amd64 and arm64: struct ifreq is 32 bytes with a short
-// ifr_flags, and struct in_aliasreq has no ifra_vhid.
+// ifr_flags, and struct in_aliasreq has no ifra_vhid. The IPv6 ones come
+// from <netinet6/in6_var.h>: struct in6_ifreq is 288 bytes, and struct
+// in6_aliasreq, which has no ifra_vhid either, is 128 bytes with
+// ifra_lifetime at 104.
 //
 // The same checks as constant expressions make a wrong layout fail to
 // compile, so cross-compiling the tests with go vet checks every GOARCH.
 var (
-	_ [32]byte = [unsafe.Sizeof(ifreqFlags{})]byte{}
-	_ [32]byte = [unsafe.Sizeof(ifreqAddr{})]byte{}
-	_ [64]byte = [unsafe.Sizeof(inAliasreq{})]byte{}
-	_ [16]byte = [unsafe.Offsetof(ifreqFlags{}.Flags)]byte{}
-	_ [48]byte = [unsafe.Offsetof(inAliasreq{}.Mask)]byte{}
+	_ [32]byte  = [unsafe.Sizeof(ifreqFlags{})]byte{}
+	_ [32]byte  = [unsafe.Sizeof(ifreqAddr{})]byte{}
+	_ [64]byte  = [unsafe.Sizeof(inAliasreq{})]byte{}
+	_ [16]byte  = [unsafe.Offsetof(ifreqFlags{}.Flags)]byte{}
+	_ [48]byte  = [unsafe.Offsetof(inAliasreq{}.Mask)]byte{}
+	_ [288]byte = [unsafe.Sizeof(in6IfreqAddr{})]byte{}
+	_ [128]byte = [unsafe.Sizeof(in6Aliasreq{})]byte{}
+	_ [104]byte = [unsafe.Offsetof(in6Aliasreq{}.Lifetime)]byte{}
 )
 
 func TestLayout(t *testing.T) {
@@ -32,11 +38,33 @@ func TestLayout(t *testing.T) {
 		{"inAliasreq.Addr offset", unsafe.Offsetof(inAliasreq{}.Addr), 16},
 		{"inAliasreq.Dstaddr offset", unsafe.Offsetof(inAliasreq{}.Dstaddr), 32},
 		{"inAliasreq.Mask offset", unsafe.Offsetof(inAliasreq{}.Mask), 48},
+		{"in6IfreqAddr size", unsafe.Sizeof(in6IfreqAddr{}), 288},
+		{"in6IfreqAddr.Addr offset", unsafe.Offsetof(in6IfreqAddr{}.Addr), 16},
+		{"in6Aliasreq size", unsafe.Sizeof(in6Aliasreq{}), 128},
+		{"in6Aliasreq.Addr offset", unsafe.Offsetof(in6Aliasreq{}.Addr), 16},
+		{"in6Aliasreq.Dstaddr offset", unsafe.Offsetof(in6Aliasreq{}.Dstaddr), 44},
+		{"in6Aliasreq.Prefixmask offset", unsafe.Offsetof(in6Aliasreq{}.Prefixmask), 72},
+		{"in6Aliasreq.Flags offset", unsafe.Offsetof(in6Aliasreq{}.Flags), 100},
+		{"in6Aliasreq.Lifetime offset", unsafe.Offsetof(in6Aliasreq{}.Lifetime), 104},
+		{"in6Addrlifetime size", unsafe.Sizeof(in6Addrlifetime{}), 24},
+		{"in6Addrlifetime.Vltime offset", unsafe.Offsetof(in6Addrlifetime{}.Vltime), 16},
+		{"in6Addrlifetime.Pltime offset", unsafe.Offsetof(in6Addrlifetime{}.Pltime), 20},
 		{"SIOCAIFADDR", ioctlArgSize(siocAIFADDR), unsafe.Sizeof(inAliasreq{})},
 		{"SIOCDIFADDR", ioctlArgSize(unix.SIOCDIFADDR), unsafe.Sizeof(ifreqAddr{})},
+		{"SIOCAIFADDR_IN6", ioctlArgSize(siocAIFADDRIn6), unsafe.Sizeof(in6Aliasreq{})},
+		{"SIOCDIFADDR_IN6", ioctlArgSize(siocDIFADDRIn6), unsafe.Sizeof(in6IfreqAddr{})},
 		{"SIOCGIFFLAGS", ioctlArgSize(unix.SIOCGIFFLAGS), unsafe.Sizeof(ifreqFlags{})},
 		{"SIOCSIFFLAGS", ioctlArgSize(unix.SIOCSIFFLAGS), unsafe.Sizeof(ifreqFlags{})},
 	})
+}
+
+// TestSIOCAIFADDRIn6 checks the command against _IOW('i', 26, struct
+// in6_aliasreq) of <netinet6/in6_var.h>.
+func TestSIOCAIFADDRIn6(t *testing.T) {
+	const iocIn = 0x80000000
+	want := uint(iocIn | unsafe.Sizeof(in6Aliasreq{})<<16 | 'i'<<8 | 26)
+
+	assert.Equal(t, want, uint(siocAIFADDRIn6))
 }
 
 func TestIfreqFlags(t *testing.T) {
