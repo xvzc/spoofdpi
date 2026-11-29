@@ -549,8 +549,8 @@ func TestIPv6FromPrefixes(t *testing.T) {
 		{
 			name: "an egress prefix overlaps the TUN's ULA site",
 			egress: append(slices.Clone(egress),
-				netip.MustParsePrefix("fd53::10/32")),
-			warn: "the IPv6 prefix fd53::/32 of eth0 overlaps fd53:7064::/48",
+				netip.MustParsePrefix("fd53::10/16")),
+			warn: "the IPv6 prefix fd53::/16 of eth0 overlaps fd53:7064::/48",
 		},
 		{
 			name:   "an egress prefix holds the TUN's ULA site",
