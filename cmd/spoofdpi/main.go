@@ -731,12 +731,12 @@ func tunNAT64Prefixes(
 // why the other did not.
 func nat64Lookup(logger zerolog.Logger) nat64.LookupFunc {
 	direct := func(ctx context.Context, host string) ([]netip.Addr, error) {
-		addrs, server, err := nat64.LookupResolvConf(ctx, nat64.ResolvConfPath, host)
+		addrs, servers, err := nat64.LookupResolvConf(ctx, nat64.ResolvConfPath, host)
 		if err != nil {
 			logger.Debug().Err(err).Msg("nat64; direct lookup failed")
 			return nil, err
 		}
-		logger.Debug().Str("server", server).Msg("nat64; answered by resolv.conf server")
+		logger.Debug().Strs("servers", servers).Msg("nat64; answered by resolv.conf server")
 		return addrs, nil
 	}
 	system := func(ctx context.Context, host string) ([]netip.Addr, error) {

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
@@ -17,11 +18,8 @@ import (
 // natively.
 const ResolvConfPath = "/etc/resolv.conf"
 
-// serverTimeout caps the time that one DNS server gets to answer over UDP
-// and TCP together, so that a dead server leaves room for the next one.
-const serverTimeout = 700 * time.Millisecond
-
-// directBudget caps the time that LookupResolvConf gets as a whole, and
+// directBudget caps the time that LookupResolvConf gets, and every server
+// with it, because the servers are asked at the same time.
 // directBudgetShare is the share of the time left to the context that it
 // takes at most, so that a lookup that follows it, such as the system
 // resolver, keeps the rest of DiscoveryTimeout.
@@ -58,73 +56,95 @@ func ResolvConfLookup(path string) LookupFunc {
 	}
 }
 
-// LookupResolvConf asks the DNS servers of the resolv.conf file at path in
-// order for the AAAA records of host, and returns the records of the first
-// server that has any, with that server's address. A server gets
-// serverTimeout for UDP and TCP together, a truncated UDP answer is asked
+// LookupResolvConf asks all DNS servers of the resolv.conf file at path for
+// the AAAA records of host at the same time, and returns the records of
+// every server that has any, without duplicates and in the order of the
+// servers in the file, with the addresses of those servers in the same
+// order. A server that fails is ignored. A truncated UDP answer is asked
 // again over TCP, and the whole lookup gets about directBudget, at most
-// directBudgetShare of the time that ctx has left. It fails when the file
-// lists no server or none answers with AAAA records.
+// directBudgetShare of the time that ctx has left, so a server that does
+// not answer in time costs that time. It fails when the file lists no
+// server or none answers with AAAA records.
 func LookupResolvConf(
 	ctx context.Context,
 	path, host string,
-) ([]netip.Addr, string, error) {
+) ([]netip.Addr, []string, error) {
 	return lookupResolvConf(
-		ctx, path, dns.Fqdn(host),
-		func(int) string { return "53" }, serverTimeout, directBudget,
+		ctx, path, dns.Fqdn(host), func(int) string { return "53" }, directBudget,
 	)
 }
 
-// lookupResolvConf is LookupResolvConf with the port of the i-th server, the
-// time of a server and the time of the whole lookup as parameters.
+// lookupResolvConf is LookupResolvConf with the port of the i-th server and
+// the time of the lookup as parameters.
 func lookupResolvConf(
 	ctx context.Context,
 	path, fqdn string,
 	port func(i int) string,
-	timeout, budget time.Duration,
-) ([]netip.Addr, string, error) {
+	budget time.Duration,
+) ([]netip.Addr, []string, error) {
 	conf, err := dns.ClientConfigFromFile(path)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to read %s: %w", path, err)
+		return nil, nil, fmt.Errorf("failed to read %s: %w", path, err)
 	}
 	if len(conf.Servers) == 0 {
-		return nil, "", fmt.Errorf("no nameserver in %s", path)
+		return nil, nil, fmt.Errorf("no nameserver in %s", path)
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = min(budget, time.Duration(float64(time.Until(deadline))*directBudgetShare))
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	var errs []error
+
+	// Every goroutine ends by the deadline of ctx at the latest, as the
+	// exchange honors it, and writes only its own slot.
+	type reply struct {
+		addrs []netip.Addr
+		err   error
+	}
+	replies := make([]reply, len(conf.Servers))
+	var wg sync.WaitGroup
 	for i, server := range conf.Servers {
-		addr := net.JoinHostPort(server, port(i))
-		addrs, err := queryAAAA(ctx, addr, fqdn, timeout)
-		if err == nil {
-			return addrs, server, nil
+		wg.Go(func() {
+			addr := net.JoinHostPort(server, port(i))
+			replies[i].addrs, replies[i].err = queryAAAA(ctx, addr, fqdn)
+		})
+	}
+	wg.Wait()
+
+	var (
+		addrs   []netip.Addr
+		servers []string
+		errs    []error
+		seen    = map[netip.Addr]bool{}
+	)
+	for i, server := range conf.Servers {
+		if replies[i].err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", server, replies[i].err))
+			continue
 		}
-		errs = append(errs, fmt.Errorf("%s: %w", server, err))
-		if ctx.Err() != nil {
-			break
+		servers = append(servers, server)
+		for _, a := range replies[i].addrs {
+			if !seen[a] {
+				seen[a] = true
+				addrs = append(addrs, a)
+			}
 		}
 	}
-	return nil, "", errors.Join(errs...)
+	if len(servers) == 0 {
+		return nil, nil, errors.Join(errs...)
+	}
+	return addrs, servers, nil
 }
 
 // queryAAAA asks the DNS server at addr for the AAAA records of fqdn over
-// UDP, and over TCP when the answer is truncated.
-func queryAAAA(
-	ctx context.Context,
-	addr, fqdn string,
-	timeout time.Duration,
-) ([]netip.Addr, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+// UDP, and over TCP when the answer is truncated, until ctx ends.
+func queryAAAA(ctx context.Context, addr, fqdn string) ([]netip.Addr, error) {
 	msg := new(dns.Msg)
 	msg.SetQuestion(fqdn, dns.TypeAAAA)
 	msg.RecursionDesired = true
 	var resp *dns.Msg
 	for _, network := range [...]string{"udp", "tcp"} {
-		client := dns.Client{Net: network, Timeout: timeout}
+		client := dns.Client{Net: network}
 		var err error
 		resp, _, err = client.ExchangeContext(ctx, msg, addr)
 		if err != nil {

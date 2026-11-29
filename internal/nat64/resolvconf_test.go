@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -75,18 +76,17 @@ func TestLookupResolvConf_Answer(t *testing.T) {
 	port := startDNSServer(t, "127.0.0.1", answering(aaaaRR("ipv4only.arpa.", testAAAA)))
 	path := writeResolvConf(t, "127.0.0.1")
 
-	addrs, server, err := lookupResolvConf(
+	addrs, servers, err := lookupResolvConf(
 		context.Background(),
 		path,
 		"ipv4only.arpa.",
 		samePort(port),
 		time.Second,
-		time.Second,
 	)
 
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr(testAAAA)}, addrs)
-	assert.Equal(t, "127.0.0.1", server)
+	assert.Equal(t, []string{"127.0.0.1"}, servers)
 }
 
 func TestLookupResolvConf_IPv6Server(t *testing.T) {
@@ -98,18 +98,17 @@ func TestLookupResolvConf_IPv6Server(t *testing.T) {
 	port := startDNSServer(t, "::1", answering(aaaaRR("ipv4only.arpa.", testAAAA)))
 	path := writeResolvConf(t, "::1")
 
-	addrs, server, err := lookupResolvConf(
+	addrs, servers, err := lookupResolvConf(
 		context.Background(),
 		path,
 		"ipv4only.arpa.",
 		samePort(port),
 		time.Second,
-		time.Second,
 	)
 
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr(testAAAA)}, addrs)
-	assert.Equal(t, "::1", server)
+	assert.Equal(t, []string{"::1"}, servers)
 }
 
 func TestLookupResolvConf_CNAMEThenAAAA(t *testing.T) {
@@ -141,7 +140,6 @@ func TestLookupResolvConf_CNAMEThenAAAA(t *testing.T) {
 		"ipv4only.arpa.",
 		samePort(port),
 		time.Second,
-		time.Second,
 	)
 
 	require.NoError(t, err)
@@ -162,7 +160,6 @@ func TestLookupResolvConf_NXDOMAIN(t *testing.T) {
 		"ipv4only.arpa.",
 		samePort(port),
 		time.Second,
-		time.Second,
 	)
 
 	require.Error(t, err)
@@ -173,49 +170,180 @@ func samePort(port string) func(int) string {
 	return func(int) string { return port }
 }
 
-func TestLookupResolvConf_SecondServerAnswersAfterFirstTimesOut(t *testing.T) {
-	// A UDP socket that never answers stands for a dead server.
+// startSilentServer returns the port of a UDP socket that never answers.
+func startSilentServer(t *testing.T) string {
+	t.Helper()
 	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = silent.Close() })
-	_, silentPort, err := net.SplitHostPort(silent.LocalAddr().String())
+	_, port, err := net.SplitHostPort(silent.LocalAddr().String())
 	require.NoError(t, err)
-	answeringPort := startDNSServer(
-		t,
-		"127.0.0.1",
-		answering(aaaaRR("ipv4only.arpa.", testAAAA)),
+	return port
+}
+
+func portsByIndex(ports ...string) func(int) string {
+	return func(i int) string { return ports[i] }
+}
+
+func TestLookupResolvConf_UnionInResolvConfOrder(t *testing.T) {
+	// The first server is slower, so the order does not follow the replies.
+	slow := func(w dns.ResponseWriter, r *dns.Msg) {
+		time.Sleep(100 * time.Millisecond)
+		answering(
+			aaaaRR("ipv4only.arpa.", "64:ff9b::c000:aa"),
+			aaaaRR("ipv4only.arpa.", "64:ff9b::c000:ab"),
+		)(w, r)
+	}
+	first := startDNSServer(t, "127.0.0.1", slow)
+	second := startDNSServer(t, "127.0.0.1", answering(
+		aaaaRR("ipv4only.arpa.", "64:ff9b::c000:ab"),
+		aaaaRR("ipv4only.arpa.", "2001:db8:64::c000:aa"),
+	))
+	path := writeResolvConf(t, "127.0.0.1", "127.0.0.1")
+
+	addrs, servers, err := lookupResolvConf(
+		context.Background(), path, "ipv4only.arpa.",
+		portsByIndex(first, second), time.Second,
 	)
-	ports := []string{silentPort, answeringPort}
+
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Addr{
+		netip.MustParseAddr("64:ff9b::c000:aa"),
+		netip.MustParseAddr("64:ff9b::c000:ab"),
+		netip.MustParseAddr("2001:db8:64::c000:aa"),
+	}, addrs)
+	assert.Equal(t, []string{"127.0.0.1", "127.0.0.1"}, servers)
+}
+
+func TestLookupResolvConf_SilentServerEndsAtBudget(t *testing.T) {
+	silent := startSilentServer(t)
+	answeringPort := startDNSServer(
+		t, "127.0.0.1", answering(aaaaRR("ipv4only.arpa.", testAAAA)),
+	)
+	path := writeResolvConf(t, "127.0.0.1", "127.0.0.1")
+	const budget = 300 * time.Millisecond
+
+	start := time.Now()
+	addrs, servers, err := lookupResolvConf(
+		context.Background(), path, "ipv4only.arpa.",
+		portsByIndex(silent, answeringPort), budget,
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Addr{netip.MustParseAddr(testAAAA)}, addrs)
+	assert.Equal(t, []string{"127.0.0.1"}, servers)
+	assert.GreaterOrEqual(t, time.Since(start), budget)
+	assert.Less(t, time.Since(start), budget+time.Second)
+}
+
+func TestLookupResolvConf_AnsweringServersDoNotWaitForBudget(t *testing.T) {
+	port := startDNSServer(t, "127.0.0.1", answering(aaaaRR("ipv4only.arpa.", testAAAA)))
+	path := writeResolvConf(t, "127.0.0.1", "127.0.0.1")
+
+	start := time.Now()
+	_, servers, err := lookupResolvConf(
+		context.Background(), path, "ipv4only.arpa.", samePort(port), 5*time.Second,
+	)
+
+	require.NoError(t, err)
+	assert.Len(t, servers, 2)
+	assert.Less(t, time.Since(start), time.Second)
+}
+
+func TestLookupResolvConf_FailureDoesNotShortCircuit(t *testing.T) {
+	nodata := startDNSServer(t, "127.0.0.1", func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		_ = w.WriteMsg(m)
+	})
+	slowAnswer := startDNSServer(t, "127.0.0.1", func(w dns.ResponseWriter, r *dns.Msg) {
+		time.Sleep(150 * time.Millisecond)
+		answering(aaaaRR("ipv4only.arpa.", testAAAA))(w, r)
+	})
 	path := writeResolvConf(t, "127.0.0.1", "127.0.0.1")
 
 	addrs, _, err := lookupResolvConf(
 		context.Background(), path, "ipv4only.arpa.",
-		func(i int) string { return ports[i] }, 100*time.Millisecond, time.Second,
+		portsByIndex(nodata, slowAnswer), time.Second,
 	)
 
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr(testAAAA)}, addrs)
 }
 
+func TestLookupResolvConf_AllFailFallsBack(t *testing.T) {
+	nxdomain := startDNSServer(t, "127.0.0.1", func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetRcode(r, dns.RcodeNameError)
+		_ = w.WriteMsg(m)
+	})
+	silent := startSilentServer(t)
+	path := writeResolvConf(t, "127.0.0.1", "127.0.0.1")
+	want := []netip.Addr{netip.MustParseAddr(testAAAA)}
+	direct := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		addrs, _, err := lookupResolvConf(
+			ctx, path, dns.Fqdn(host), portsByIndex(nxdomain, silent), 200*time.Millisecond,
+		)
+		return addrs, err
+	}
+	system := func(context.Context, string) ([]netip.Addr, error) { return want, nil }
+
+	_, _, err := lookupResolvConf(
+		context.Background(), path, "ipv4only.arpa.",
+		portsByIndex(nxdomain, silent), 200*time.Millisecond,
+	)
+	addrs, fallbackErr := FirstLookup(direct, system)(context.Background(), DiscoveryHost)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "NXDOMAIN")
+	require.NoError(t, fallbackErr)
+	assert.Equal(t, want, addrs)
+}
+
 func TestLookupResolvConf_DeadServersLeaveTimeForFallback(t *testing.T) {
-	silent, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = silent.Close() })
-	_, port, err := net.SplitHostPort(silent.LocalAddr().String())
-	require.NoError(t, err)
+	port := startSilentServer(t)
 	path := writeResolvConf(t, "127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
 	start := time.Now()
-	_, _, err = lookupResolvConf(
-		ctx, path, "ipv4only.arpa.", samePort(port), 300*time.Millisecond, time.Second,
+	_, _, err := lookupResolvConf(
+		ctx,
+		path,
+		"ipv4only.arpa.",
+		samePort(port),
+		time.Second,
 	)
 
 	require.Error(t, err)
 	// The budget is 60% of the second, so 400 ms remain for a fallback.
-	assert.Less(t, time.Since(start), 700*time.Millisecond)
+	assert.Less(t, time.Since(start), 900*time.Millisecond)
 	assert.NoError(t, ctx.Err())
+}
+
+func TestLookupResolvConf_NoGoroutineLeak(t *testing.T) {
+	silent := startSilentServer(t)
+	path := writeResolvConf(t, "127.0.0.1", "127.0.0.1", "127.0.0.1")
+	before := runtime.NumGoroutine()
+
+	_, _, err := lookupResolvConf(
+		context.Background(),
+		path,
+		"ipv4only.arpa.",
+		samePort(silent),
+		100*time.Millisecond,
+	)
+
+	require.Error(t, err)
+	// assert.Eventually runs its condition in a goroutine of its own, which
+	// would count as a leak, so the test polls itself.
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
+		if runtime.NumGoroutine() <= before {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	assert.LessOrEqual(t, runtime.NumGoroutine(), before)
 }
 
 func TestLookupResolvConf_RejectsBadReplies(t *testing.T) {
@@ -243,7 +371,7 @@ func TestLookupResolvConf_RejectsBadReplies(t *testing.T) {
 
 			_, _, err := lookupResolvConf(
 				context.Background(), path, "ipv4only.arpa.", samePort(port),
-				time.Second, time.Second,
+				time.Second,
 			)
 
 			require.Error(t, err)
@@ -270,7 +398,6 @@ func TestLookupResolvConf_TruncatedRetriesOverTCP(t *testing.T) {
 		path,
 		"ipv4only.arpa.",
 		samePort(port),
-		time.Second,
 		time.Second,
 	)
 
