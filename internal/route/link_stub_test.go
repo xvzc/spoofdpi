@@ -13,5 +13,5 @@ func TestLinkStub(t *testing.T) {
 	link, err := linkInfo(3)
 	require.NoError(t, err)
 	assert.Equal(t, 3, link.Index)
-	assert.Equal(t, LinkUnknown, link.Kind)
+	assert.Equal(t, LinkOther, link.Kind)
 }

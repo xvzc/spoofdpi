@@ -40,7 +40,8 @@ const (
 
 // startupNet is what discoverEgresses found at startup.
 type startupNet struct {
-	// V4 is the IPv4 egress, or nil when the config needs none.
+	// V4 is the IPv4 egress, or nil when the config needs none. The proxy
+	// modes without fake packets look it up for the log only.
 	V4 *route.Egress
 	// V6 is the IPv6 egress, or nil when IPv6 is off.
 	V6 *route.Egress
@@ -52,8 +53,8 @@ type startupNet struct {
 // discoverEgresses discovers the egress of each address family that cfg
 // needs.
 //
-// The IPv4 egress is discovered only when cfg needs it: for fake packets
-// or TUN mode.
+// The IPv4 egress is needed for fake packets and TUN mode. Without them,
+// it is looked up and logged only, and not finding it is no error.
 //
 // The IPv6 egress is discovered only when IPv6 is enabled. When none is
 // usable, discoverEgresses turns IPv6 off in cfg for this run.
@@ -70,17 +71,22 @@ func discoverEgresses(
 	return startupNet{V4: v4, V6: v6, IPv6Off: ipv6Off}, nil
 }
 
-// discoverEgressV4 discovers the IPv4 egress when cfg needs it.
+// discoverEgressV4 discovers the IPv4 egress and logs it. It returns the
+// egress only when cfg needs it, and fails only then too.
 func discoverEgressV4(
 	logger zerolog.Logger,
 	cfg *config.Config,
 	f routeFinder,
 ) (*route.Egress, error) {
+	egress, err := f.egress(netutil.FamilyV4)
 	if !cfg.NeedsRoute() {
+		if err != nil {
+			logger.Debug().Err(err).Msg("no IPv4 egress was found")
+			return nil, nil
+		}
+		logEgress(logger, netutil.FamilyV4, egress)
 		return nil, nil
 	}
-
-	egress, err := f.egress(netutil.FamilyV4)
 	if errors.Is(err, route.ErrNoIPv4) {
 		return nil, noIPv4RouteError(err, f.hasIPv6Egress())
 	}

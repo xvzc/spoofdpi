@@ -276,9 +276,9 @@ func TestKernelRouteFromReply_Errors(t *testing.T) {
 func TestChoosePrimaryLink(t *testing.T) {
 	en0 := LinkInfo{Index: 4, Name: "en0", Kind: LinkPhysical}
 	en1 := LinkInfo{Index: 5, Name: "en1", Kind: LinkPhysical}
-	utun := LinkInfo{Index: 20, Name: "utun4", Kind: LinkVPN}
-	ppp := LinkInfo{Index: 9, Name: "ppp0", Kind: LinkPPP}
-	unknown := LinkInfo{Index: 30, Name: "x0", Kind: LinkUnknown}
+	utun := LinkInfo{Index: 20, Name: "utun4", Kind: LinkOther}
+	ppp := LinkInfo{Index: 9, Name: "ppp0", Kind: LinkOther}
+	unknown := LinkInfo{Index: 30, Name: "x0", Kind: LinkOther}
 
 	tcs := []struct {
 		name         string
@@ -353,4 +353,16 @@ func TestChoosePrimaryLink(t *testing.T) {
 func TestRouteAddr(t *testing.T) {
 	assert.Equal(t, inet4("192.0.2.1"), routeAddr(netip.MustParseAddr("192.0.2.1")))
 	assert.Equal(t, inet6("2001:db8::1"), routeAddr(netip.MustParseAddr("2001:db8::1")))
+}
+
+// TestConnectSource checks the source the kernel picks for a connected UDP
+// socket, on loopback, which every host routes.
+func TestConnectSource(t *testing.T) {
+	assert.Equal(t, netip.MustParseAddr("127.0.0.1"),
+		connectSource(netip.MustParseAddr("127.0.0.1")))
+	// Loopback ::1 is not link-local, so it counts as a source when the
+	// host has IPv6 loopback.
+	if got := connectSource(netip.MustParseAddr("::1")); got.IsValid() {
+		assert.Equal(t, netip.MustParseAddr("::1"), got)
+	}
 }

@@ -204,9 +204,6 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	if err := srv.Listen(appctx); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	// livetest waits for this message to know that spoofdpi is ready
-	// (internal/livetest/case.go).
-	logger.Info().Msgf("server started on %s", srv.Addr())
 	// shutdownCtx ends once the start of shutdown is logged, so the log
 	// comes before the ones of restoring the network and stopping the server.
 	// Shutdown begins on a signal, or when the server stops on its own.
@@ -251,6 +248,10 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		}
 	}
 
+	// livetest waits for this message to know that spoofdpi is ready
+	// (internal/livetest/case.go), so it comes after the network jobs: TUN
+	// mode has no traffic before its routes exist.
+	logger.Info().Msgf("server started on %s", srv.Addr())
 	sw.SetWriter(writer)
 
 	// Deferred last, so it runs first: before the network is restored.
@@ -652,7 +653,7 @@ func logTUNNotes(
 	default:
 		logger.Warn().Msg(
 			"IPv6 traffic bypasses spoofdpi in TUN mode; " +
-				"enable --ipv6 or disable IPv6 on the system",
+				"remove `ipv6 = false` or --ipv6=false, or disable IPv6 on the system",
 		)
 	}
 	if tunIgnoresSettings(cfg) {

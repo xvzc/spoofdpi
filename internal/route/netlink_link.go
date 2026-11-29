@@ -53,10 +53,6 @@ var (
 		"bond", "team", "bridge", "vlan", "macvlan", "macvtap", "ipvlan", "ipvtap",
 		"veth", "wwan", "rmnet",
 	}
-	vpnLinkKinds = []string{
-		"wireguard", "tun", "xfrm", "vti", "vti6", "ovpn", "ovpn-dco",
-	}
-	ipTunnelLinkKinds = []string{"sit", "ipip", "ip6tnl", "gre", "ip6gre"}
 )
 
 // netlinkLink is a decoded RTM_NEWLINK message.
@@ -113,7 +109,7 @@ func netlinkString(b []byte) string {
 // physical, unless it is PPP or loopback.
 //
 // The tun driver serves both TUN and TAP links under the kind "tun"; a TAP
-// link is the one with an Ethernet link type. Both stay VPN links, since a
+// link is the one with an Ethernet link type. Both stay LinkOther, not physical, since a
 // TAP that carries the default route is almost always an L2 VPN (OpenVPN in
 // TAP mode, ZeroTier, tinc), while a VM's TAP sits in a bridge. The detail
 // says "tap" so that a misclassification is visible in the logs.
@@ -141,17 +137,13 @@ func linuxLinkKind(l netlinkLink) LinkKind {
 	case l.flags&iffLoopback != 0 || l.arphrd == arphrdLoopback:
 		return LinkLoopback
 	case l.kind == "ppp" || l.arphrd == arphrdPPP:
-		return LinkPPP
+		return LinkOther
 	case l.kind == "":
 		return LinkPhysical
 	case slices.Contains(physicalLinkKinds, l.kind):
 		return LinkPhysical
-	case slices.Contains(vpnLinkKinds, l.kind):
-		return LinkVPN
-	case slices.Contains(ipTunnelLinkKinds, l.kind):
-		return LinkIPTunnel
 	default:
-		return LinkUnknown
+		return LinkOther
 	}
 }
 

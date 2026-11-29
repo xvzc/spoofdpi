@@ -141,12 +141,18 @@ func TestDiscoverEgresses_IPv4Matrix(t *testing.T) {
 	}
 	var tcs []tc
 
-	// Without fake packets or TUN mode, no IPv4 egress is discovered.
-	// With them, the egress is used whatever its interface is.
+	// Without fake packets or TUN mode, the IPv4 egress is logged but not
+	// used. With them, the egress is used whatever its interface is.
 	for _, e := range []*route.Egress{directEgress, pppEgress, tunnelEgress} {
 		name := e.Route.Iface.Name
 		tcs = append(tcs,
-			tc{name: name + "/" + string(proxyNoFakes), egress: e, mode: proxyNoFakes},
+			tc{
+				name:      name + "/" + string(proxyNoFakes),
+				egress:    e,
+				mode:      proxyNoFakes,
+				wantLogs:  []string{egressInfo},
+				wantCalls: []string{callV4},
+			},
 			tc{
 				name:      name + "/" + string(proxyFakes),
 				egress:    e,
@@ -231,6 +237,29 @@ func TestDiscoverEgresses_IPv4Errors(t *testing.T) {
 	}
 }
 
+// TestDiscoverEgresses_ProxyIPv4Lookup checks that a failed IPv4 lookup is
+// no error without fake packets or TUN mode, and is logged at debug level.
+func TestDiscoverEgresses_ProxyIPv4Lookup(t *testing.T) {
+	for _, err4 := range []error{
+		fmt.Errorf("discover egress: %w", route.ErrNoIPv4),
+		errors.New("discover egress: permission denied"),
+	} {
+		var buf bytes.Buffer
+		finder := fakeRouteFinder{err4: err4}
+
+		got, err := discoverEgresses(
+			zerolog.New(&buf),
+			startupConfig(proxyNoFakes, false),
+			finder.finder(),
+		)
+
+		require.NoError(t, err)
+		assert.Nil(t, got.V4)
+		assert.Equal(t, []string{"debug: no IPv4 egress was found"}, logLines(t, &buf))
+		assert.Equal(t, []string{callV4}, finder.calls)
+	}
+}
+
 // TestDiscoverEgresses_EgressLine checks the fields of the egress line,
 // for a route with a gateway and one without.
 func TestDiscoverEgresses_EgressLine(t *testing.T) {
@@ -308,8 +337,8 @@ func TestDiscoverEgresses_IPv6(t *testing.T) {
 			ipv6:      true,
 			egress6:   egress6(directEgress),
 			wantV6:    true,
-			wantLogs:  []string{egressInfo},
-			wantCalls: []string{callV6},
+			wantLogs:  []string{egressInfo, egressInfo},
+			wantCalls: []string{callV4, callV6},
 		},
 		{
 			name:      "no route",
@@ -317,8 +346,8 @@ func TestDiscoverEgresses_IPv6(t *testing.T) {
 			ipv6:      true,
 			err6:      noRoute6,
 			wantOff:   ipv6OffNoRoute,
-			wantLogs:  []string{fallback6Warn},
-			wantCalls: []string{callV6},
+			wantLogs:  []string{egressInfo, fallback6Warn},
+			wantCalls: []string{callV4, callV6},
 		},
 		{
 			name:      "address family not supported",
@@ -344,8 +373,8 @@ func TestDiscoverEgresses_IPv6(t *testing.T) {
 			ipv6:      true,
 			egress6:   egress6(tunnelEgress),
 			wantV6:    true,
-			wantLogs:  []string{egressInfo},
-			wantCalls: []string{callV6},
+			wantLogs:  []string{egressInfo, egressInfo},
+			wantCalls: []string{callV4, callV6},
 		},
 	}
 	for _, tc := range tcs {
@@ -393,13 +422,13 @@ func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 		{Name: "off", IPv6: &off, Config: cfg.RuntimeConfig},
 	}
 	require.True(t, cfg.IPv6Enabled())
-	finder := fakeRouteFinder{err6: route.ErrNoIPv6}
+	finder := fakeRouteFinder{egress4: directEgress, err6: route.ErrNoIPv6}
 
 	got, err := discoverEgresses(zerolog.Nop(), cfg, finder.finder())
 
 	require.NoError(t, err)
 	assert.Equal(t, ipv6OffNoRoute, got.IPv6Off)
-	assert.Equal(t, []string{callV6}, finder.calls)
+	assert.Equal(t, []string{callV4, callV6}, finder.calls)
 	assert.False(t, cfg.IPv6Enabled())
 	for _, r := range cfg.Rules {
 		assert.False(t, r.Config.IPv6, r.Name)
@@ -410,27 +439,28 @@ func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 
 // TestDiscoverEgresses_DefaultIPv6 checks that the default config, with
 // ipv6 on, looks for the IPv6 route and runs IPv4-only with a warning when
-// there is none, and that ipv6 = false never looks for it.
+// there is none, and that ipv6 = false never looks for it. The IPv4 egress
+// is looked up in every case, for the log.
 func TestDiscoverEgresses_DefaultIPv6(t *testing.T) {
 	t.Run("no IPv6 route", func(t *testing.T) {
 		var buf bytes.Buffer
 		cfg := config.DefaultConfig()
-		finder := fakeRouteFinder{err6: route.ErrNoIPv6}
+		finder := fakeRouteFinder{egress4: directEgress, err6: route.ErrNoIPv6}
 
 		got, err := discoverEgresses(zerolog.New(&buf), cfg, finder.finder())
 
 		require.NoError(t, err)
 		assert.Nil(t, got.V6)
 		assert.Equal(t, ipv6OffNoRoute, got.IPv6Off)
-		assert.Equal(t, []string{callV6}, finder.calls)
-		assert.Equal(t, []string{fallback6Warn}, logLines(t, &buf))
+		assert.Equal(t, []string{callV4, callV6}, finder.calls)
+		assert.Equal(t, []string{egressInfo, fallback6Warn}, logLines(t, &buf))
 		assert.False(t, cfg.IPv6Enabled())
 		assert.Equal(t, config.DNSQueryIPv4, cfg.DNS.QType)
 	})
 
 	t.Run("IPv6 route", func(t *testing.T) {
 		cfg := config.DefaultConfig()
-		finder := fakeRouteFinder{egress6: egress6(directEgress)}
+		finder := fakeRouteFinder{egress4: directEgress, egress6: egress6(directEgress)}
 
 		got, err := discoverEgresses(zerolog.Nop(), cfg, finder.finder())
 
@@ -442,13 +472,13 @@ func TestDiscoverEgresses_DefaultIPv6(t *testing.T) {
 	t.Run("ipv6 off", func(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.DisableIPv6()
-		finder := fakeRouteFinder{err6: route.ErrNoIPv6}
+		finder := fakeRouteFinder{egress4: directEgress, err6: route.ErrNoIPv6}
 
 		got, err := discoverEgresses(zerolog.Nop(), cfg, finder.finder())
 
 		require.NoError(t, err)
 		assert.Nil(t, got.V6)
 		assert.Equal(t, ipv6StayedOn, got.IPv6Off)
-		assert.Empty(t, finder.calls)
+		assert.Equal(t, []string{callV4}, finder.calls)
 	})
 }

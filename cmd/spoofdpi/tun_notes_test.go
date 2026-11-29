@@ -15,7 +15,7 @@ import (
 func TestLogTUNNotes(t *testing.T) {
 	const (
 		bypassWarn = "IPv6 traffic bypasses spoofdpi in TUN mode"
-		enableHint = "enable --ipv6 or disable IPv6 on the system"
+		enableHint = "remove `ipv6 = false` or --ipv6=false, or disable IPv6 on the system"
 		noRouteOff = "IPv6 was disabled because no usable IPv6 route was found; " +
 			"IPv6 traffic bypasses spoofdpi in TUN mode; " +
 			"disable IPv6 on the system to keep it from leaking"
