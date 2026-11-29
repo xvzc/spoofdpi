@@ -70,7 +70,7 @@ Running `sudo -v` first caches your credentials, so the test binaries don't each
 
 ## End-to-End Tests
 
-The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--tls-fake-preflight 1`. They capture the low-TTL fake packets (IPv4 TTL or IPv6 hop limit) with libpcap on the physical interface and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
+The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--tls-fake-preflight 1`. They capture the low-TTL fake packets (IPv4 TTL or IPv6 hop limit) with libpcap on the physical interfaces and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
 
 Run them with `make test-e2e`, which builds spoofdpi first and then runs the commands below. The tests never build spoofdpi themselves, because the Go toolchain is usually not on root's `PATH` under `sudo`. When you run the commands by hand, build it first, and again after every source change:
 
@@ -92,7 +92,18 @@ $ sudo -v
 $ go test -exec sudo -tags e2e -count=1 -v -run RequireRoot ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
 ```
 
-On FreeBSD, TUN mode runs with `--freebsd-fib` set to the last FIB (`net.fibs` minus 1), or to FIB 15 when there are more, which must have no IPv4 default route. The TUN test skips on a host with one FIB or when that FIB has a default route; add a FIB with `sysctl net.fibs=2` if needed. That FIB must not be used by jails or by services started with `setfib`: the test adds and removes its routes. The IPv6 TUN test (`TestIPv6Jobs_RequireRoot`) also needs `net.fibs` of at least 2 and an IPv6 egress with a link-local gateway or no gateway, and skips otherwise; while it runs, it adds an IPv6 default route (`::/0`) to the last FIB.
+The tests run on IPv4-only, dual-stack, and IPv6-only hosts. The physical interfaces come from the OS's own commands, not from spoofdpi's route code: on macOS and FreeBSD, the interface of `route -n get default` for IPv4 and of `route -n get -inet6 2606:4700:4700::1111` for IPv6; on Linux, the `dev` of `ip -4 route get 1.1.1.1` and of `ip -6 route get 2606:4700:4700::1111`. The IPv6 interface follows spoofdpi in each mode: proxy mode sends IPv6 fakes through any IPv6 route, whatever its source address, while TUN mode uses IPv6 only when the kernel picks a global source address outside `fc00::/7` for a global destination, so in TUN mode a host with link-local or unique local IPv6 addresses only counts as IPv4-only. The test logs the interfaces in a `physical interfaces: ipv4=<if> ipv6=<if>` line, with `-` for a family without one, and captures on each of them once:
+
+| Network kind | Physical interfaces | Requirements |
+| --- | --- | --- |
+| IPv4-only | the IPv4 one | an IPv4 default route |
+| Dual-stack, one interface | that interface, captured once | both routes |
+| Dual-stack, two interfaces | both; `fakes-on-physical` counts the fakes across them, and fails on IPv4 fakes on the IPv6 interface or IPv6 fakes on the IPv4 one | both routes |
+| IPv6-only | the IPv6 one | an IPv6 route, with a global source address in TUN mode; spoofdpi logs `network; egress6=<if> kind=ipv6-only` |
+
+Both root tests skip on a host with neither route. On an IPv6-only host, the TUN test also skips when spoofdpi exits at startup with one of its errors that refuse the host's IPv6 setup, which start with `IPv6-only network: interface` (an interface with an address in the TUN's unique local range, macOS), `IPv6-only network: the TUN cannot forward IPv6` (FreeBSD and Linux), or `IPv6-only network: IPv6 is disabled on` (Linux); the skip quotes the error. Other early exits fail the test.
+
+On FreeBSD, TUN mode runs with `--freebsd-fib` set to the last FIB (`net.fibs` minus 1), or to FIB 15 when there are more. The TUN test skips on a host with one FIB; add a FIB with `sysctl net.fibs=2` if needed. With an IPv4 route, that FIB must have no IPv4 default route, and the test skips when it has one. With an IPv6 route, spoofdpi refuses IPv6 in TUN mode when that FIB has an IPv6 default route or the host's IPv6 gateway is not link-local: on an IPv6-only host, where TUN mode needs IPv6, the test then skips; on a dual-stack host, it logs that the run checks IPv4 only. These checks mirror only part of spoofdpi's: the conflict with the TUN's unique local range is left to the skip on spoofdpi's own error above. That FIB must not be used by jails or by services started with `setfib`: the test adds and removes its routes. The IPv6 TUN test (`TestIPv6Jobs_RequireRoot`) also needs `net.fibs` of at least 2 and an IPv6 egress with a link-local gateway or no gateway, and skips otherwise; while it runs, it adds an IPv6 default route (`::/0`) to the last FIB.
 
 TUN mode routes the host's traffic into the TUN for a few seconds. On a remote host, make sure the session survives that, or run it from the console.
 
@@ -113,13 +124,13 @@ Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, 
 | --- | --- |
 | `no-state-file`, `no-state-file-after-exit` | spoofdpi wrote no `/tmp/spoofdpi*.state` file since the snapshot, while running and after exit. |
 | `fetch/<host>` | The site answers 2xx or 3xx through spoofdpi. |
-| `fakes-on-physical` | Low-TTL or low-hop-limit fakes, over IPv4 or IPv6, leave through the physical interface. |
+| `fakes-on-physical` | Low-TTL or low-hop-limit fakes, over IPv4 or IPv6, leave through the physical interfaces: at least one in all, and none of a family on the other family's interface. It logs the IPv4 and IPv6 counts of each interface. |
 | `fakes-ttl-above-1` | No captured fake has a TTL or hop limit of 1 or less, which expires at the first hop. |
 | `fake-log` | The log shows `sent fake packets`. |
 | `bad-checksums` | No captured fake, IPv4 or IPv6, has a wrong TCP checksum. |
 | `fakes-on-tun` | TUN mode only: no fake loops into the TUN. |
 | `graceful-exit` | TUN mode only: spoofdpi exits 0 within 15 s of SIGINT. |
-| `reset-diff` | TUN mode only: routes, rules, and interfaces match the snapshot. |
+| `reset-diff` | TUN mode only: routes, rules, and interfaces match the snapshot. It holds the IPv4 and IPv6 routes, on FreeBSD those of every FIB, and on Linux the IPv4 and IPv6 rules too. |
 | `tun-removed` | TUN mode only: the TUN interface is gone. |
 
 `TestFakeEgress_NonRoot` passes when startup without root exits non-zero and names the root requirement and the remedy.
