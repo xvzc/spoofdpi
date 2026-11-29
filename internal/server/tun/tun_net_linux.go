@@ -24,11 +24,14 @@ type tunNetworkInfoLinux struct {
 	CaptureTableID uint32
 	TUNName        string
 	TUNIndex       int
-	PhysIfaceIP    netip.Addr
-	TunLocalIP     netip.Addr
-	TunRemoteIP    netip.Addr
+	// PhysIfaceIP, TunLocalIP and TunRemoteIP are the zero Addr on an
+	// IPv6-only network.
+	PhysIfaceIP netip.Addr
+	TunLocalIP  netip.Addr
+	TunRemoteIP netip.Addr
 	// MainRulePref, FromRulePref and CaptureRulePref are the prefs of the
-	// IPv4 rules, in ascending order and consecutive.
+	// IPv4 rules, in ascending order and consecutive. They are 0 on an
+	// IPv6-only network.
 	MainRulePref    uint32
 	FromRulePref    uint32
 	CaptureRulePref uint32
@@ -48,6 +51,9 @@ type tunNetworkInfoLinux struct {
 	IPv6Enabled     bool
 	HasIPv6Egress   bool
 	TunIPv6Disabled bool
+	// IPv6Only reports an IPv6-only network: there is no IPv4 egress, so
+	// no IPv4 job is built and the IPv6 jobs are required.
+	IPv6Only bool
 }
 
 // allocateCaptureTableID allocates the capture table ID once per process.
@@ -72,45 +78,25 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 		return nil, fmt.Errorf("failed to allocate routing table ID: %w", err)
 	}
 
-	physIfaceName := sysNet.egress4.Iface.Name
-
-	physIfaceIP, err := getInterfaceIP(physIfaceName)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get IP address for interface %s: %w",
-			physIfaceName,
-			err,
-		)
+	ipv6Only := sysNet.egress4 == nil
+	var ipv4 ipv4Info
+	if !ipv6Only {
+		if ipv4, err = collectIPv4Info(sysNet); err != nil {
+			return nil, err
+		}
 	}
-
-	cidr, err := route.FindSafeCIDR()
-	if err != nil {
-		return nil, fmt.Errorf("failed to find safe subnet: %w", err)
-	}
-
-	tunLocalIP, err := addrInCIDR(cidr, 1)
-	if err != nil {
-		return nil, err
-	}
-	tunRemoteIP, err := addrInCIDR(cidr, 2)
-	if err != nil {
-		return nil, err
-	}
-
-	ipv4Rules, err := route.Rules(netutil.FamilyV4)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list IPv4 rules: %w", err)
-	}
-	ipv4Prefs, ahead, err := freeRulePrefs(ipv4Rules, 3)
-	if err != nil {
-		return nil, fmt.Errorf("failed to choose IPv4 rule prefs: %w", err)
-	}
-	warnRulesAhead(sysNet.logger, "IPv4", ahead)
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
 	_, hasIPv6Egress := route.IPv6Egress()
 	tunIPv6Disabled := ipv6Disabled(
 		fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", tunName),
 	)
+	if ipv6Only {
+		err := checkIPv6OnlyRoutable(sysNet.egress6 != nil, hasIPv6Egress, tunIPv6Disabled)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	var ipv6Prefs []uint32
 	var ipv6FromPrefixes []netip.Prefix
@@ -120,20 +106,34 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 			sysNet.egress6.Iface,
 			tunIface.Index,
 		)
-		ipv6Prefs = ipv6RulePrefs(sysNet.logger, 2+len(ipv6FromPrefixes))
+		if ipv6Only {
+			err := checkIPv6OnlyFromPrefixes(ipv6FromPrefixes, sysNet.egress6.Iface.Name)
+			if err != nil {
+				return nil, err
+			}
+		}
+		ipv6Prefs, err = ipv6RulePrefs(
+			sysNet.logger,
+			route.Rules,
+			2+len(ipv6FromPrefixes),
+			ipv6Only,
+		)
+		if err != nil {
+			return nil, err
+		}
 		if ipv6Prefs == nil {
 			ipv6FromPrefixes = nil
 		}
 	}
-	prefs := assignRulePrefs(ipv4Prefs, ipv6Prefs)
+	prefs := assignRulePrefs(ipv4.prefs, ipv6Prefs)
 
 	return &tunNetworkInfoLinux{ //exhaustruct:enforce
 		CaptureTableID:      captureTableID,
 		TUNName:             tunName,
 		TUNIndex:            tunIface.Index,
-		PhysIfaceIP:         physIfaceIP,
-		TunLocalIP:          tunLocalIP,
-		TunRemoteIP:         tunRemoteIP,
+		PhysIfaceIP:         ipv4.physIfaceIP,
+		TunLocalIP:          ipv4.tunLocalIP,
+		TunRemoteIP:         ipv4.tunRemoteIP,
 		MainRulePref:        prefs.main,
 		FromRulePref:        prefs.from,
 		CaptureRulePref:     prefs.capture,
@@ -145,7 +145,80 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 		IPv6Enabled:         sysNet.egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
 		TunIPv6Disabled:     tunIPv6Disabled,
+		IPv6Only:            ipv6Only,
 	}, nil
+}
+
+// ipv4Info is what collectNetworkInfo collects for IPv4.
+type ipv4Info struct {
+	physIfaceIP netip.Addr
+	tunLocalIP  netip.Addr
+	tunRemoteIP netip.Addr
+	// prefs are the three prefs of the IPv4 rules, in ascending order.
+	prefs []uint32
+}
+
+// collectIPv4Info collects the IPv4 addresses and rule prefs of sysNet,
+// which has an IPv4 egress.
+func collectIPv4Info(sysNet *tunSystemNetworkLinux) (ipv4Info, error) {
+	physIfaceName := sysNet.egress4.Iface.Name
+
+	physIfaceIP, err := getInterfaceIP(physIfaceName)
+	if err != nil {
+		return ipv4Info{}, fmt.Errorf("failed to get IP address for interface %s: %w",
+			physIfaceName,
+			err,
+		)
+	}
+
+	cidr, err := route.FindSafeCIDR()
+	if err != nil {
+		return ipv4Info{}, fmt.Errorf("failed to find safe subnet: %w", err)
+	}
+
+	tunLocalIP, err := addrInCIDR(cidr, 1)
+	if err != nil {
+		return ipv4Info{}, err
+	}
+	tunRemoteIP, err := addrInCIDR(cidr, 2)
+	if err != nil {
+		return ipv4Info{}, err
+	}
+
+	ipv4Rules, err := route.Rules(netutil.FamilyV4)
+	if err != nil {
+		return ipv4Info{}, fmt.Errorf("failed to list IPv4 rules: %w", err)
+	}
+	ipv4Prefs, ahead, err := freeRulePrefs(ipv4Rules, 3)
+	if err != nil {
+		return ipv4Info{}, fmt.Errorf("failed to choose IPv4 rule prefs: %w", err)
+	}
+	warnRulesAhead(sysNet.logger, "IPv4", ahead)
+	return ipv4Info{
+		physIfaceIP: physIfaceIP,
+		tunLocalIP:  tunLocalIP,
+		tunRemoteIP: tunRemoteIP,
+		prefs:       ipv4Prefs,
+	}, nil
+}
+
+// checkIPv6OnlyRoutable returns an error when IPv6 cannot be routed into
+// the TUN on an IPv6-only network, where TUN mode carries nothing without
+// it: IPv6 is off (ipv6On), the host has no IPv6 route to the internet
+// (hasIPv6Egress), or IPv6 is disabled on the TUN (tunIPv6Disabled).
+func checkIPv6OnlyRoutable(ipv6On, hasIPv6Egress, tunIPv6Disabled bool) error {
+	switch {
+	case !ipv6On:
+		return errors.New("IPv6-only network: TUN mode needs an IPv6 egress")
+	case !hasIPv6Egress:
+		return errors.New("IPv6-only network: no IPv6 route to the internet was found")
+	case tunIPv6Disabled:
+		return fmt.Errorf(
+			"IPv6-only network: IPv6 is disabled on %s (disable_ipv6 is 1)",
+			linuxTUNName,
+		)
+	}
+	return nil
 }
 
 // addrInCIDR returns the nth address of cidr.
@@ -161,26 +234,51 @@ func addrInCIDR(cidr string, n int) (netip.Addr, error) {
 	return addr, nil
 }
 
-// ipv6RulePrefs returns the n prefs of the IPv6 rules, or nil, with a
-// warning, when they cannot be chosen. IPv6 is optional in TUN mode, so
-// this does not fail it.
-func ipv6RulePrefs(logger zerolog.Logger, n int) []uint32 {
-	rules, err := route.Rules(netutil.FamilyV6)
-	if err != nil {
-		logger.Warn().
-			Err(err).
-			Msg("failed to list IPv6 rules; IPv6 is not routed into the TUN")
+// checkIPv6OnlyFromPrefixes returns an error when prefixes, the IPv6
+// prefixes of the egress interface named egressName that the IPv6 from
+// rules cover, are none on an IPv6-only network: the TUN netstack would
+// then refuse IPv6, and TUN mode carry nothing. ipv6EgressPrefixes has
+// logged why.
+func checkIPv6OnlyFromPrefixes(prefixes []netip.Prefix, egressName string) error {
+	if len(prefixes) > 0 {
 		return nil
 	}
-	prefs, ahead, err := freeRulePrefs(rules, n)
-	if err != nil {
+	return fmt.Errorf(
+		"IPv6-only network: the TUN cannot forward IPv6 from %s, "+
+			"as the warning above tells",
+		egressName,
+	)
+}
+
+// ipv6RulePrefs returns the n prefs of the IPv6 rules, which rules dumps,
+// as route.Rules does. When they cannot be chosen, it fails if required,
+// as on an IPv6-only network, and otherwise returns nil with a warning:
+// IPv6 is optional in TUN mode then, so this does not fail it.
+func ipv6RulePrefs(
+	logger zerolog.Logger,
+	rules func(netutil.Family) ([]route.Rule, error),
+	n int,
+	required bool,
+) ([]uint32, error) {
+	fail := func(err error, what string) ([]uint32, error) {
+		if required {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
 		logger.Warn().
 			Err(err).
-			Msg("failed to choose IPv6 rule prefs; IPv6 is not routed into the TUN")
-		return nil
+			Msg(what + "; IPv6 is not routed into the TUN")
+		return nil, nil
+	}
+	dump, err := rules(netutil.FamilyV6)
+	if err != nil {
+		return fail(err, "failed to list IPv6 rules")
+	}
+	prefs, ahead, err := freeRulePrefs(dump, n)
+	if err != nil {
+		return fail(err, "failed to choose IPv6 rule prefs")
 	}
 	warnRulesAhead(logger, "IPv6", ahead)
-	return prefs
+	return prefs, nil
 }
 
 // ipv6EgressPrefixes returns the prefixes of the addresses of egress, the
@@ -376,32 +474,39 @@ func kernelRelease() string {
 // the capture table is empty, it captures nothing. The rules before it
 // follow, and capture starts with the route in the capture table, last.
 // A run that crashes halfway so leaves the anchor behind with the rest.
+//
+// On an IPv6-only network (info.IPv6Only), no IPv4 job is built, and the
+// IPv6 jobs are required: the IPv6 capture rule is the first rule, and so
+// the anchor.
 func buildJobs(
 	info *tunNetworkInfoLinux,
 	sw *ipv6Switch,
 	logger zerolog.Logger,
 ) []server.NetworkJob {
 	var jobs []server.NetworkJob
-	table := info.CaptureTableID
 	ipv6 := info.IPv6Enabled && info.HasIPv6Egress && !info.TunIPv6Disabled &&
 		info.IPv6MainRulePref != 0
 
-	addr := route.InterfaceAddr{
-		Index:     info.TUNIndex,
-		Local:     info.TunLocalIP,
-		Peer:      info.TunRemoteIP,
-		PrefixLen: info.TunRemoteIP.BitLen(),
+	if !info.IPv6Only {
+		addr := route.InterfaceAddr{
+			Index:     info.TUNIndex,
+			Local:     info.TunLocalIP,
+			Peer:      info.TunRemoteIP,
+			PrefixLen: info.TunRemoteIP.BitLen(),
+		}
+		jobs = append(jobs, server.NetworkJob{
+			Description: "configure TUN interface address",
+			Apply:       addressAction{add: true, addr: addr, dev: info.TUNName},
+			Reset:       addressAction{add: false, addr: addr, dev: info.TUNName},
+		})
 	}
-	jobs = append(jobs, server.NetworkJob{
-		Description: "configure TUN interface address",
-		Apply:       addressAction{add: true, addr: addr, dev: info.TUNName},
-		Reset:       addressAction{add: false, addr: addr, dev: info.TUNName},
-	})
 
 	// The kernel would give the TUN a link-local address once it is up,
 	// which the TUN netstack does not need. It only stops doing so when told
 	// before the link goes up. The TUN goes away with this run, so there is
-	// nothing to reset, and IPv6 works without it.
+	// nothing to reset, and IPv6 works without it, on an IPv6-only network
+	// too: without it, the kernel's own IPv6 messages reach the TUN, whose
+	// netstack drops them.
 	if ipv6 {
 		jobs = append(jobs, server.NetworkJob{
 			Description: "turn off IPv6 address generation on the TUN interface",
@@ -415,6 +520,22 @@ func buildJobs(
 		Apply:       linkAction{up: true, index: info.TUNIndex, dev: info.TUNName},
 		Reset:       linkAction{up: false, index: info.TUNIndex, dev: info.TUNName},
 	})
+
+	if !info.IPv6Only {
+		jobs = append(jobs, ipv4CaptureJobs(info)...)
+	}
+
+	if ipv6 {
+		jobs = append(jobs, ipv6Jobs(info, sw, logger)...)
+	}
+	return jobs
+}
+
+// ipv4CaptureJobs returns the jobs that route IPv4 into the TUN described
+// by info, the capture rule first.
+func ipv4CaptureJobs(info *tunNetworkInfoLinux) []server.NetworkJob {
+	var jobs []server.NetworkJob
+	table := info.CaptureTableID
 
 	jobs = append(jobs, ruleJob(
 		"add capture rule for unmarked traffic",
@@ -444,10 +565,6 @@ func buildJobs(
 		captureRoute(netutil.FamilyV4, table, info.TUNIndex),
 		info.TUNName,
 	))
-
-	if ipv6 {
-		jobs = append(jobs, ipv6Jobs(info, sw, logger)...)
-	}
 	return jobs
 }
 
@@ -455,7 +572,9 @@ func buildJobs(
 // and let the TUN netstack forward it.
 //
 // Without --ipv6, IPv6 is left to the system's routes. With it, the jobs
-// are optional: IPv4 keeps working without them. The jobs of
+// are optional: IPv4 keeps working without them. On an IPv6-only network
+// they are required instead, as TUN mode carries nothing without them. The
+// jobs of
 // ipv6CaptureGroup route IPv6 into the TUN: a failed one skips the later
 // ones, so the route that starts capture is never added without the rule
 // that keeps main's specific routes ahead of it. The jobs of
@@ -552,6 +671,9 @@ func ipv6Jobs(
 		)
 		job.Optional, job.RequiresGroup = true, ipv6CaptureGroup
 		jobs = append(jobs, job)
+	}
+	if info.IPv6Only {
+		return requireJobs(jobs)
 	}
 	return jobs
 }

@@ -319,6 +319,7 @@ type stackOpeners struct {
 		runID string,
 		logger zerolog.Logger,
 		ifaces []desync.EgressIface,
+		required netutil.Family,
 		senders desync.Senders,
 		hops *desync.HopStore,
 	) (*desync.TCPStack, error)
@@ -326,6 +327,7 @@ type stackOpeners struct {
 		runID string,
 		logger zerolog.Logger,
 		ifaces []desync.EgressIface,
+		required netutil.Family,
 		senders desync.Senders,
 		hops *desync.HopStore,
 	) (*desync.UDPStack, error)
@@ -338,7 +340,8 @@ var osStackOpeners = stackOpeners{
 }
 
 // setupNetworkStack opens, with open, the senders and the stacks of the
-// fake packets that cfg sends, if it sends any. fakesV6 says why fake
+// fake packets that cfg sends, if it sends any. The stacks must capture
+// startup's required family. fakesV6 says why fake
 // packets are off for IPv6, or is nil when they are sent to IPv6 servers;
 // it is meaningful only when a stack is returned.
 func setupNetworkStack(
@@ -372,7 +375,9 @@ func setupNetworkStack(
 		return
 	}
 	closeSenders := func() {
-		_ = senders.V4.Close()
+		if senders.V4 != nil {
+			_ = senders.V4.Close()
+		}
 		if senders.V6 != nil {
 			_ = senders.V6.Close()
 		}
@@ -392,6 +397,7 @@ func setupNetworkStack(
 			runID,
 			logger,
 			ifaces,
+			startup.requiredFamily(),
 			senders,
 			hops,
 		)
@@ -408,6 +414,7 @@ func setupNetworkStack(
 			runID,
 			logger,
 			ifaces,
+			startup.requiredFamily(),
 			senders,
 			hops,
 		)
@@ -476,10 +483,11 @@ type senderOptionsFunc func(
 
 // openFakeSenders opens, with open, the senders of the fake packets of
 // the families that startup has an egress for, and returns why fake
-// packets are off for IPv6, as fakesOffV6 does. It fails if the IPv4
-// sender does not open. When the IPv6 sender does not open, a warning is
-// logged and IPv6 has no sender. Each sender gets the options that
-// options returns for the egress of its family.
+// packets are off for IPv6, as fakesOffV6 does. It fails if the sender of
+// startup's required family does not open: IPv4, or IPv6 on an IPv6-only
+// network. When the IPv6 sender of a network with IPv4 does not open, a
+// warning is logged and IPv6 has no sender. Each sender gets the options
+// that options returns for the egress of its family.
 func openFakeSenders(
 	logger zerolog.Logger,
 	cfg *config.Config,
@@ -487,17 +495,22 @@ func openFakeSenders(
 	open openSenderFunc,
 	options senderOptionsFunc,
 ) (senders desync.Senders, fakesV6 error, err error) {
-	v4, err := open(netutil.FamilyV4, options(logger, cfg, &startup.V4.Route))
-	if err != nil {
-		return desync.Senders{}, nil, fakeSenderError(err)
+	if startup.V4 != nil {
+		v4, openErr := open(netutil.FamilyV4, options(logger, cfg, &startup.V4.Route))
+		if openErr != nil {
+			return desync.Senders{}, nil, fakeSenderError(openErr)
+		}
+		senders.V4 = v4
 	}
-	senders = desync.Senders{V4: v4}
 	if startup.V6 == nil {
 		return senders, fakesOffV6(startup, nil), nil
 	}
 
 	v6, err := open(netutil.FamilyV6, options(logger, cfg, &startup.V6.Route))
 	if err != nil {
+		if startup.requiredFamily() == netutil.FamilyV6 {
+			return desync.Senders{}, nil, fakeSenderError(err)
+		}
 		logger.Warn().
 			Err(err).
 			Msg("failed to open the IPv6 fake packet sender; " +
@@ -506,6 +519,20 @@ func openFakeSenders(
 	}
 	senders.V6 = v6
 	return senders, nil, nil
+}
+
+// fakesOffV4 returns why fake packets are off for IPv4, or nil when they
+// are sent to IPv4 servers: they are off on an IPv6-only network only, as
+// IPv4 has no egress there.
+func fakesOffV4(startup startupNet) error {
+	if startup.Kind != netIPv6Only {
+		return nil
+	}
+	return &desync.FakesOffError{
+		Family: netutil.FamilyV4,
+		Kind:   desync.FakesOffIPv4Unavailable,
+		Reason: "no IPv4 route (IPv6-only network)",
+	}
 }
 
 // fakesOffV6 returns why fake packets are off for IPv6, or nil when they
@@ -586,6 +613,36 @@ func fakesPinningV6(
 	return pinned, pinned != fakesPinning(goos, cfg, rt)
 }
 
+// logFakePackets logs the startup line of fake packets on goos: whether
+// they are on for each family, as fakesOffV4 and fakesOffV6 say, and where
+// they are pinned. rt and rt6 are the IPv4 and IPv6 egresses, nil when the
+// family has none. Without an IPv4 egress, the pinning shown is the IPv6
+// one.
+func logFakePackets(
+	logger zerolog.Logger,
+	goos string,
+	cfg *config.Config,
+	rt, rt6 *route.Route,
+	fakesV4, fakesV6 error,
+) {
+	if rt == nil {
+		logger.Info().
+			Str("v4", fakesState(fakesV4)).
+			Str("v6", fakesState(fakesV6)).
+			Str("pinned", fakesPinning(goos, cfg, rt6)).
+			Msg("fake packets")
+		return
+	}
+	event := logger.Info().
+		Str("v4", fakesState(fakesV4)).
+		Str("v6", fakesState(fakesV6)).
+		Str("pinned", fakesPinning(goos, cfg, rt))
+	if pinnedV6, ok := fakesPinningV6(goos, cfg, rt, rt6, fakesV6); ok {
+		event = event.Str("pinned-v6", pinnedV6)
+	}
+	event.Msg("fake packets")
+}
+
 // fakesState describes fakesOff, the reason fake packets are off for a
 // family, for the startup log: "on" when it is nil.
 func fakesState(fakesOff error) string {
@@ -611,23 +668,6 @@ func fakeSenderError(err error) error {
 		)
 	}
 	return fmt.Errorf("fake packet sender: %w", err)
-}
-
-// noIPv4RouteError explains err, a failed IPv4 default route discovery,
-// and what the user can do about it. hasIPv6 tells whether the host has an
-// IPv6 route to the internet.
-func noIPv4RouteError(err error, hasIPv6 bool) error {
-	ipv6Route := "absent"
-	if hasIPv6 {
-		ipv6Route = "present"
-	}
-	return fmt.Errorf(
-		"fake packets and TUN mode need an IPv4 default route; none found "+
-			"(IPv6 route: %s). IPv6-only networks are not supported yet; disable "+
-			"fake packets and use HTTP or SOCKS5 mode: %w",
-		ipv6Route,
-		err,
-	)
 }
 
 // logTUNNotes logs how TUN mode treats the IPv6 and DNS settings of cfg.
@@ -759,21 +799,9 @@ func createServer(
 	if err != nil {
 		return nil, err
 	}
+	fakesV4 := fakesOffV4(startup)
 	if cfg.NeedsNetworkStack() {
-		event := logger.Info().
-			Str("v4", "on").
-			Str("v6", fakesState(fakesV6)).
-			Str("pinned", fakesPinning(runtime.GOOS, cfg, defaultRoute))
-		if pinnedV6, ok := fakesPinningV6(
-			runtime.GOOS,
-			cfg,
-			defaultRoute,
-			egress6,
-			fakesV6,
-		); ok {
-			event = event.Str("pinned-v6", pinnedV6)
-		}
-		event.Msg("fake packets")
+		logFakePackets(logger, runtime.GOOS, cfg, defaultRoute, egress6, fakesV4, fakesV6)
 	}
 
 	// A nil stack must leave the interfaces nil: a nil *HopStore stored in
@@ -788,7 +816,7 @@ func createServer(
 		udpWriter desync.Writer
 		udpCaps   desync.FakeCapability
 	)
-	fakeGate := desync.NewStaticGate(nil, fakesV6)
+	fakeGate := desync.NewStaticGate(fakesV4, fakesV6)
 	if tcpStack != nil {
 		tcpHops, tcpWriter, seqs = hops, tcpStack.Writer, tcpStack
 		tcpCaps = fakeGate

@@ -381,3 +381,68 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	assert.False(t, hasULA(), "the reset deletes the ULA")
 	assert.False(t, sw.on.Load(), "the TUN netstack refuses IPv6 again")
 }
+
+// TestIPv6OnlyJobs_RequireRoot applies the jobs of an IPv6-only network on a
+// new utun, with documentation prefixes in place of 2000::/3 and the NAT64
+// prefix so that the host's IPv6 traffic stays where it is. It checks that
+// the utun is up without an IPv4 address, that only IPv6 routes are added,
+// and that the routes go with the utun when it closes, as at the end of a
+// crashed process, so that nothing is left to clean up.
+func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
+	testutil.RequireRoot(t)
+	ipv4Info, dev := testNetworkInfo(t)
+	sw := &ipv6Switch{}
+	info := &tunNetworkInfoDarwin{
+		TUNName:        ipv4Info.TUNName,
+		TUNIndex:       ipv4Info.TUNIndex,
+		IPv6Enabled:    true,
+		HasIPv6Egress:  true,
+		IPv6Forwarding: sw,
+		NAT64Prefixes:  []netip.Prefix{netip.MustParsePrefix("2001:db8:64::/96")},
+		IPv6Only:       true,
+	}
+	jobs := buildJobs(zerolog.Nop(), info)
+	// buildJobs routes 2000::/3 into the TUN, which would take the host's
+	// IPv6: the test routes a documentation prefix instead.
+	jobs = append(jobs[:1], ipv6Jobs(zerolog.Nop(), info,
+		netip.MustParsePrefix("2001:db8:7064::/48"))...)
+	applied, err := server.ApplyJobs(zerolog.New(io.Discard), jobs)
+	require.NoError(t, err)
+	reset := sync.OnceFunc(func() { server.ResetJobs(zerolog.New(io.Discard), applied) })
+	t.Cleanup(reset)
+	require.Len(t, applied, len(jobs))
+
+	flags, err := netif.Flags(info.TUNName)
+	require.NoError(t, err)
+	assert.NotZero(t, flags&unix.IFF_UP, "%s is up", info.TUNName)
+	iface, err := net.InterfaceByName(info.TUNName)
+	require.NoError(t, err)
+	addrs, err := iface.Addrs()
+	require.NoError(t, err)
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		assert.False(t, ok && ipNet.IP.To4() != nil, "no IPv4 address on the utun: %s", a)
+	}
+	assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
+	routes6 := func() []route.TableRoute {
+		routes, err := route.DumpRoutes(netutil.FamilyV6, 0)
+		require.NoError(t, err)
+		return slices.DeleteFunc(routes, func(r route.TableRoute) bool {
+			return r.GatewayLink != info.TUNIndex || r.Flags&routeTag == 0
+		})
+	}
+	assert.Len(t, routes6(), 2, "the capture and NAT64 routes are in the table")
+	for _, a := range addedRoutes(jobs) {
+		assert.True(t, a.Dst.Addr().Is6(), "only IPv6 routes are added: %s", a)
+	}
+
+	require.NoError(t, dev.Close())
+	require.Eventually(t, func() bool {
+		_, err := net.InterfaceByName(info.TUNName)
+		return err != nil
+	}, 2*time.Second, 10*time.Millisecond, "%s goes away", info.TUNName)
+	assert.Empty(t, routes6(), "the routes go with the utun")
+	var logs bytes.Buffer
+	checkLeftoversAfterReset(zerolog.New(&logs), systemRouteTable, addedRoutes(jobs))
+	assert.Empty(t, logs.String(), "nothing is left after the crash")
+}

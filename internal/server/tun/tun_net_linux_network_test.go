@@ -97,6 +97,20 @@ func TestEgressControlLive_IPv6_RequireRoot(t *testing.T) {
 // The namespace belongs to the test's thread, so the test has no subtests,
 // which would run on other threads.
 func TestCaptureJobsLive_RequireRoot(t *testing.T) {
+	testCaptureJobsLive(t, false)
+}
+
+// TestCaptureJobsLive_IPv6Only_RequireRoot is TestCaptureJobsLive_RequireRoot
+// for a run on an IPv6-only network: only the IPv6 jobs, all required, with
+// a NAT64 route, and the IPv6 capture rule as the anchor of the leftover
+// search.
+func TestCaptureJobsLive_IPv6Only_RequireRoot(t *testing.T) {
+	testCaptureJobsLive(t, true)
+}
+
+// testCaptureJobsLive runs TestCaptureJobsLive_RequireRoot, for a run on an
+// IPv6-only network when ipv6Only is set.
+func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 	testutil.RequireRoot(t)
 	// Never unlocked: the thread ends with the test, and the namespace
 	// with it. Every netlink call must run on this goroutine: helpers that
@@ -122,6 +136,15 @@ func TestCaptureJobsLive_RequireRoot(t *testing.T) {
 	require.NotZero(t, tunIndex)
 
 	info := liveNetworkInfo(t, before, tunIndex)
+	if ipv6Only {
+		if info.IPv6MainRulePref == 0 || info.TunIPv6Disabled {
+			t.Skip("no IPv6 in the namespace")
+		}
+		info.PhysIfaceIP, info.TunLocalIP, info.TunRemoteIP = netip.Addr{}, netip.Addr{}, netip.Addr{}
+		info.MainRulePref, info.FromRulePref, info.CaptureRulePref = 0, 0, 0
+		info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
+		info.IPv6Only = true
+	}
 	run := captureRunOf(info)
 	recordThisRun(info)
 	var sw ipv6Switch
@@ -130,6 +153,13 @@ func TestCaptureJobsLive_RequireRoot(t *testing.T) {
 	applied, err := server.ApplyJobs(logger, jobs)
 	require.NoError(t, err)
 	applySnap := liveSnapshot(t, nl)
+	if ipv6Only {
+		assert.Equal(t, before.rules[netutil.FamilyV4], applySnap.rules[netutil.FamilyV4],
+			"no IPv4 rule is added")
+		for _, e := range applySnap.routes[netutil.FamilyV4] {
+			assert.NotEqual(t, info.CaptureTableID, e.Table, "no IPv4 route is added")
+		}
+	}
 	ipv6 := info.IPv6MainRulePref != 0 && !info.TunIPv6Disabled
 	if ipv6 {
 		assertLiveIPv6(t, info, applySnap)
@@ -217,12 +247,21 @@ func assertLiveIPv6(t *testing.T, info *tunNetworkInfoLinux, snap captureSnapsho
 			routes = append(routes, routeShape{e.Dst, e.Oif, e.Gateway, e.Protocol, e.Type})
 		}
 	}
-	assert.Equal(t, []routeShape{{
+	wantRoutes := []routeShape{{
 		Dst:      ipv6CapturePrefix,
 		Oif:      info.TUNIndex,
 		Protocol: captureProtocol,
 		Type:     route.RouteTypeUnicast,
-	}}, routes, "the IPv6 routes of the capture table")
+	}}
+	for _, p := range info.NAT64Prefixes {
+		wantRoutes = append(wantRoutes, routeShape{
+			Dst:      p,
+			Oif:      info.TUNIndex,
+			Protocol: captureProtocol,
+			Type:     route.RouteTypeUnicast,
+		})
+	}
+	assert.ElementsMatch(t, wantRoutes, routes, "the IPv6 routes of the capture table")
 
 	tunAddrs := snap.addrs[info.TUNIndex]
 	assert.Contains(t, tunAddrs, tunULA.Addr(), "the TUN has its ULA")

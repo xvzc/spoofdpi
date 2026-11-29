@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -46,6 +47,10 @@ type tunNetworkInfoDarwin struct {
 	// SystemScopedDefault is the scoped default route of the physical
 	// interface that is there without TUN mode, or nil when there is none.
 	SystemScopedDefault *route.TableRoute
+	// IPv6Only reports an IPv6-only network: there is no IPv4 egress, so
+	// the IPv4 fields are zero, no IPv4 job is built, and the IPv6 jobs
+	// are required.
+	IPv6Only bool
 }
 
 func createTunDevice() (tun.Device, error) {
@@ -62,22 +67,12 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 		return nil, fmt.Errorf("failed to get interface %s: %w", tunName, err)
 	}
 
-	cidr, err := route.FindSafeCIDR()
-	if err != nil {
-		return nil, fmt.Errorf("failed to find safe subnet: %w", err)
-	}
-	tunCIDR, err := netip.ParsePrefix(cidr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse safe subnet %q: %w", cidr, err)
-	}
-	tunCIDR = tunCIDR.Masked()
-	tunLocalIP := tunCIDR.Addr().Next()
-	tunRemoteIP := tunLocalIP.Next()
-
-	routeTargetCIDRs := []netip.Prefix{
-		tunCIDR,
-		netip.MustParsePrefix("0.0.0.0/1"),
-		netip.MustParsePrefix("128.0.0.0/1"),
+	ipv6Only := sysNet.egress4 == nil
+	var ipv4 ipv4InfoDarwin
+	if !ipv6Only {
+		if ipv4, err = collectIPv4InfoDarwin(sysNet); err != nil {
+			return nil, err
+		}
 	}
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
@@ -88,30 +83,107 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 	if sysNet.egress6 != nil && hasIPv6Egress {
 		ulaConflictIface, ulaCheckErr = findULAConflict(tunIface.Index)
 	}
-
-	routes, err := route.DumpRoutes(netutil.FamilyV4, 0)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read routes: %w", err)
+	if ipv6Only {
+		err := ipv6OnlyRoutableDarwin(
+			sysNet.egress6 != nil && hasIPv6Egress, ulaConflictIface, ulaCheckErr,
+		)
+		if err != nil {
+			return nil, err
+		}
 	}
-	physIface := sysNet.egress4.Iface
 
 	return &tunNetworkInfoDarwin{ //exhaustruct:enforce
-		Gateway:             gateway4(sysNet.egress4),
-		PhysIfaceName:       physIface.Name,
-		PhysIfaceIndex:      physIface.Index,
+		Gateway:             ipv4.gateway,
+		PhysIfaceName:       ipv4.physIface.Name,
+		PhysIfaceIndex:      ipv4.physIface.Index,
 		TUNName:             tunName,
 		TUNIndex:            tunIface.Index,
-		TunLocal:            netip.PrefixFrom(tunLocalIP, tunCIDR.Bits()),
-		TunRemote:           tunRemoteIP,
-		RouteTargetCIDRs:    routeTargetCIDRs,
+		TunLocal:            ipv4.tunLocal,
+		TunRemote:           ipv4.tunRemote,
+		RouteTargetCIDRs:    ipv4.routeTargetCIDRs,
 		IPv6Enabled:         sysNet.egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
 		ULAConflictIface:    ulaConflictIface,
 		ULACheckErr:         ulaCheckErr,
 		IPv6Forwarding:      &sysNet.ipv6,
 		NAT64Prefixes:       sysNet.nat64,
-		SystemScopedDefault: systemScopedDefault(routes, physIface.Index),
+		SystemScopedDefault: ipv4.systemScopedDefault,
+		IPv6Only:            ipv6Only,
 	}, nil
+}
+
+// ipv4InfoDarwin is what collectNetworkInfo collects for IPv4.
+type ipv4InfoDarwin struct {
+	gateway             netip.Addr
+	physIface           net.Interface
+	tunLocal            netip.Prefix
+	tunRemote           netip.Addr
+	routeTargetCIDRs    []netip.Prefix
+	systemScopedDefault *route.TableRoute
+}
+
+// collectIPv4InfoDarwin collects the TUN's IPv4 addresses and routes and
+// the physical interface of the IPv4 egress of sysNet.
+func collectIPv4InfoDarwin(sysNet *tunSystemNetworkDarwin) (ipv4InfoDarwin, error) {
+	cidr, err := route.FindSafeCIDR()
+	if err != nil {
+		return ipv4InfoDarwin{}, fmt.Errorf("failed to find safe subnet: %w", err)
+	}
+	tunCIDR, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return ipv4InfoDarwin{}, fmt.Errorf("failed to parse safe subnet %q: %w", cidr, err)
+	}
+	tunCIDR = tunCIDR.Masked()
+	tunLocalIP := tunCIDR.Addr().Next()
+	tunRemoteIP := tunLocalIP.Next()
+
+	routes, err := route.DumpRoutes(netutil.FamilyV4, 0)
+	if err != nil {
+		return ipv4InfoDarwin{}, fmt.Errorf("failed to read routes: %w", err)
+	}
+	physIface := sysNet.egress4.Iface
+
+	return ipv4InfoDarwin{
+		gateway:   gateway4(sysNet.egress4),
+		physIface: physIface,
+		tunLocal:  netip.PrefixFrom(tunLocalIP, tunCIDR.Bits()),
+		tunRemote: tunRemoteIP,
+		routeTargetCIDRs: []netip.Prefix{
+			tunCIDR,
+			netip.MustParsePrefix("0.0.0.0/1"),
+			netip.MustParsePrefix("128.0.0.0/1"),
+		},
+		systemScopedDefault: systemScopedDefault(routes, physIface.Index),
+	}, nil
+}
+
+// ipv6OnlyRoutableDarwin returns an error when IPv6 cannot be routed into
+// the TUN on an IPv6-only network, where TUN mode carries nothing without
+// it: hasIPv6Egress is false, when IPv6 is off or the host has no IPv6
+// route to the internet, or ulaConflictIface, an interface with an address
+// in the TUN's ULA range, or ulaCheckErr, the failure to check for one, is
+// set.
+func ipv6OnlyRoutableDarwin(
+	hasIPv6Egress bool,
+	ulaConflictIface string,
+	ulaCheckErr error,
+) error {
+	switch {
+	case !hasIPv6Egress:
+		return errors.New("IPv6-only network: no IPv6 route to the internet was found")
+	case ulaConflictIface != "":
+		return fmt.Errorf(
+			"IPv6-only network: interface %s has an address in %s, "+
+				"which the TUN takes its IPv6 address from",
+			ulaConflictIface, tunULASite,
+		)
+	case ulaCheckErr != nil:
+		return fmt.Errorf(
+			"IPv6-only network: failed to check the TUN's IPv6 range: %w",
+			ulaCheckErr,
+		)
+	}
+	return nil
 }
 
 // findULAConflict returns the name of an interface other than the one with
@@ -201,6 +273,41 @@ func buildJobs(
 ) []server.NetworkJob {
 	var jobs []server.NetworkJob
 
+	if info.IPv6Only {
+		jobs = append(jobs, server.NetworkJob{
+			Description: "bring TUN interface up",
+			Apply:       linkUpAction{name: info.TUNName},
+			Reset:       linkDownAction{name: info.TUNName},
+		})
+	} else {
+		jobs = append(jobs, ipv4Jobs(logger, info)...)
+	}
+
+	// Without --ipv6, IPv6 is left to the system's routes, and so it is
+	// when another interface has an address in the TUN's ULA range or the
+	// check for one fails. With it, the TUN netstack forwards IPv6 or, when
+	// that fails, refuses it so that applications fall back to IPv4. The
+	// IPv6 jobs are optional: IPv4 keeps working without them. If the
+	// address job fails, the forward switch stays on with no IPv6 route,
+	// which is harmless. On an IPv6-only network, the TUN gets no IPv4
+	// address, only brought up, no IPv4 route job is built, and the IPv6
+	// jobs are required, as TUN mode carries nothing without them;
+	// collectNetworkInfo then fails instead of leaving IPv6 to the system.
+	if info.IPv6Enabled && info.HasIPv6Egress &&
+		info.ULAConflictIface == "" && info.ULACheckErr == nil {
+		jobs = append(
+			jobs,
+			ipv6Jobs(logger, info, netip.MustParsePrefix(ipv6CaptureCIDR))...)
+	}
+
+	return jobs
+}
+
+// ipv4Jobs returns the IPv4 jobs of buildJobs: the TUN's address, which
+// brings it up, the routes into the TUN, and the scoped default route.
+func ipv4Jobs(logger zerolog.Logger, info *tunNetworkInfoDarwin) []server.NetworkJob {
+	var jobs []server.NetworkJob
+
 	jobs = append(jobs, server.NetworkJob{
 		Description: "configure TUN interface address",
 		Apply: tunAddrAction{
@@ -232,21 +339,6 @@ func buildJobs(
 			Reset:       resetScopedDefaultAction{logger: logger, route: r},
 		})
 	}
-
-	// Without --ipv6, IPv6 is left to the system's routes, and so it is
-	// when another interface has an address in the TUN's ULA range or the
-	// check for one fails. With it, the TUN netstack forwards IPv6 or, when
-	// that fails, refuses it so that applications fall back to IPv4. The
-	// IPv6 jobs are optional: IPv4 keeps working without them. If the
-	// address job fails, the forward switch stays on with no IPv6 route,
-	// which is harmless.
-	if info.IPv6Enabled && info.HasIPv6Egress &&
-		info.ULAConflictIface == "" && info.ULACheckErr == nil {
-		jobs = append(
-			jobs,
-			ipv6Jobs(logger, info, netip.MustParsePrefix(ipv6CaptureCIDR))...)
-	}
-
 	return jobs
 }
 
@@ -294,6 +386,9 @@ func ipv6Jobs(
 			Optional:      true,
 			RequiresGroup: ipv6CaptureGroup,
 		})
+	}
+	if info.IPv6Only {
+		return requireJobs(jobs)
 	}
 	return jobs
 }

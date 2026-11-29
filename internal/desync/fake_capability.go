@@ -22,6 +22,9 @@ const (
 	FakesOffIPv6Disabled = "ipv6-disabled"
 	// FakesOffIPv6NoSender: the sender of IPv6 fake packets did not open.
 	FakesOffIPv6NoSender = "ipv6-no-sender"
+	// FakesOffIPv4Unavailable: the network is IPv6-only, so IPv4 has no
+	// egress.
+	FakesOffIPv4Unavailable = "ipv4-unavailable"
 )
 
 // FakesOffError says that fake packets are off for an address family, or

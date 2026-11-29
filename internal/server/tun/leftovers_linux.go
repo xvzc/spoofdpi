@@ -26,13 +26,18 @@ func recordThisRun(info *tunNetworkInfoLinux) {
 	thisRun.run = &run
 }
 
-// captureRunOf returns the table and rule prefs of info.
+// captureRunOf returns the table and rule prefs of info, without the
+// prefs of a family that has no rules, such as IPv4 on an IPv6-only
+// network.
 func captureRunOf(info *tunNetworkInfoLinux) captureRun {
 	run := captureRun{
 		table: info.CaptureTableID,
-		prefs: map[netutil.Family][]uint32{
-			netutil.FamilyV4: {info.MainRulePref, info.FromRulePref, info.CaptureRulePref},
-		},
+		prefs: map[netutil.Family][]uint32{},
+	}
+	if info.MainRulePref != 0 {
+		run.prefs[netutil.FamilyV4] = []uint32{
+			info.MainRulePref, info.FromRulePref, info.CaptureRulePref,
+		}
 	}
 	if info.IPv6MainRulePref != 0 {
 		run.prefs[netutil.FamilyV6] = append(

@@ -629,3 +629,32 @@ func TestManualRouteDelete_LinkLocalGateway(t *testing.T) {
 		"route -n delete -inet6 default fe80::1%1048576 -fib 3",
 		manualRouteDelete(3, r))
 }
+
+// TestCleanLeftovers_IPv6OnlyRun checks that what a run on an IPv6-only
+// network leaves, with no IPv4 route in either FIB, goes: the main FIB's
+// IPv6 routes into the closed tun, the NAT64 one included, the configured
+// FIB's IPv6 default route, and the tun.
+func TestCleanLeftovers_IPv6OnlyRun(t *testing.T) {
+	routes := map[int][]route.TableRoute{
+		0: {
+			tunRouteOf("2000::/3", tagFlags),
+			tunRouteOf("64:ff9b::/96", tagFlags),
+		},
+		3: {loopbackRoute(), default6ViaLinkLocal(testPhysIndex, tagFlags)},
+	}
+	s := &fakeSystem{tun: tunClosed, fibs: 4, routes: routes}
+
+	leftovers := clean(t, s, 3)
+
+	assert.Equal(t, []string{
+		"fib 0 2000::/3",
+		"fib 0 64:ff9b::/96",
+		"fib 3 ::/0",
+	}, s.deleted)
+	assert.True(t, s.destroyed)
+	assert.Empty(t, s.routes[0])
+	assert.Equal(t, []route.TableRoute{loopbackRoute()}, s.routes[3])
+	for _, l := range leftovers {
+		assert.NotNil(t, l.Remove, "nothing is only warned about: %s", l.Description)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -893,4 +894,287 @@ func TestIPv6Disabled(t *testing.T) {
 	assert.True(t, ipv6Disabled(write("disabled", "1\n")))
 	assert.False(t, ipv6Disabled(write("enabled", "0\n")))
 	assert.False(t, ipv6Disabled(filepath.Join(dir, "missing")))
+}
+
+// linuxTestInfoIPv6Only returns the network info of a run on an IPv6-only
+// host with defaultRules whose IPv6 egress interface has the prefixes
+// from: no IPv4 egress, so no IPv4 addresses or prefs.
+func linuxTestInfoIPv6Only(t *testing.T, from []netip.Prefix) *tunNetworkInfoLinux {
+	t.Helper()
+	info := linuxTestInfo(t, from)
+	ipv6Prefs, _, err := freeRulePrefs(defaultRules, 2+len(from))
+	require.NoError(t, err)
+	prefs := assignRulePrefs(nil, ipv6Prefs)
+	info.PhysIfaceIP, info.TunLocalIP, info.TunRemoteIP = netip.Addr{}, netip.Addr{}, netip.Addr{}
+	info.MainRulePref, info.FromRulePref, info.CaptureRulePref = prefs.main, prefs.from, prefs.capture
+	info.IPv6Only = true
+	return info
+}
+
+func TestBuildJobs_Linux_IPv6Only(t *testing.T) {
+	info := linuxTestInfoIPv6Only(
+		t,
+		[]netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")},
+	)
+	info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
+
+	var sw ipv6Switch
+	jobs := buildJobs(info, &sw, zerolog.Nop())
+
+	assert.Equal(t, []jobRow{
+		{
+			"turn off IPv6 address generation on the TUN interface",
+			"ip link set dev tun-spoofdpi addrgenmode none",
+			"",
+			true, "",
+		},
+		{
+			"bring TUN interface up",
+			"ip link set dev tun-spoofdpi up",
+			"ip link set dev tun-spoofdpi down",
+			false, "",
+		},
+		{
+			"add IPv6 capture rule for unmarked traffic",
+			"ip -6 rule add pref 32765 fwmark 0/0xffffffff lookup 1397769216 protocol 213",
+			"ip -6 rule del pref 32765 fwmark 0/0xffffffff lookup 1397769216 protocol 213",
+			false, ipv6CaptureGroup,
+		},
+		{
+			"add IPv6 rule for the main table without its default route",
+			"ip -6 rule add pref 32764 lookup main suppress_prefixlength 0 protocol 213",
+			"ip -6 rule del pref 32764 lookup main suppress_prefixlength 0 protocol 213",
+			false, ipv6CaptureGroup,
+		},
+		{
+			"check that the IPv6 capture rules were added",
+			"require the IPv6 capture rules",
+			"",
+			false, ipv6EgressGroup,
+		},
+		{
+			"add the TUN interface's IPv6 unique local address",
+			"ip -6 addr add fd53:7064::1/128 dev tun-spoofdpi",
+			"ip -6 addr del fd53:7064::1/128 dev tun-spoofdpi",
+			false, ipv6EgressGroup,
+		},
+		{
+			"add IPv6 rule for traffic from 2001:db8:1::/64",
+			"ip -6 rule add pref 32763 from 2001:db8:1::/64 lookup main protocol 213",
+			"ip -6 rule del pref 32763 from 2001:db8:1::/64 lookup main protocol 213",
+			false, ipv6EgressGroup,
+		},
+		{
+			"forward IPv6 in the TUN netstack",
+			"forward IPv6 in the TUN netstack",
+			"refuse IPv6 in the TUN netstack",
+			false, ipv6EgressGroup,
+		},
+		{
+			"add IPv6 route 2000::/3 to capture table",
+			"ip -6 route add 2000::/3 dev tun-spoofdpi table 1397769216 proto 213",
+			"ip -6 route del 2000::/3 dev tun-spoofdpi table 1397769216 proto 213",
+			false, ipv6CaptureGroup,
+		},
+		{
+			"add IPv6 route 64:ff9b::/96 to capture table",
+			"ip -6 route add 64:ff9b::/96 dev tun-spoofdpi table 1397769216 proto 213",
+			"ip -6 route del 64:ff9b::/96 dev tun-spoofdpi table 1397769216 proto 213",
+			false, "requires " + ipv6CaptureGroup,
+		},
+	}, rowsOf(jobs))
+	assertJobsTagged(t, jobs)
+	assertResetUndoesApply(t, jobs)
+	for _, j := range jobs {
+		switch a := unwrapCaptureStart(j.Apply).(type) {
+		case ruleAction:
+			assert.Equal(t, netutil.FamilyV6, a.rule.Family, "no IPv4 rule: %s", a)
+		case routeAction:
+			assert.True(t, a.entry.Dst.Addr().Is6(), "no IPv4 route: %s", a)
+			assert.NotEqual(t, mainTable, a.entry.Table, "route in main: %s", a)
+		case addressAction:
+			assert.True(t, a.addr.Local.Is6(), "no IPv4 address: %s", a)
+		}
+	}
+}
+
+// Every IPv6 job but addrgenmode is required on an IPv6-only network: a
+// failed one fails the run and rolls back the jobs before it, while a
+// failed addrgenmode is skipped.
+func TestBuildJobs_Linux_IPv6OnlyApplyPolicy(t *testing.T) {
+	info := linuxTestInfoIPv6Only(
+		t,
+		[]netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")},
+	)
+	info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
+	var sw ipv6Switch
+	built := buildJobs(info, &sw, zerolog.Nop())
+	resettable := map[string]bool{}
+	for _, j := range built {
+		resettable[j.Description] = j.Reset != nil
+	}
+
+	for _, j := range built {
+		if _, ok := j.Apply.(ipv6ForwardAction); ok {
+			continue
+		}
+		if _, ok := j.Apply.(requireAction); ok {
+			continue
+		}
+		if _, ok := j.Apply.(addrGenModeNoneAction); ok {
+			t.Run(j.Description+" is optional", func(t *testing.T) {
+				var ran []string
+				jobs := fakeNetlinkJobs(
+					buildJobs(info, &sw, zerolog.Nop()),
+					j.Description,
+					&ran,
+				)
+
+				applied, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+				require.NoError(t, err)
+				assert.Len(t, applied, len(jobs)-1)
+				assert.True(t, sw.on.Load(), "IPv6 is forwarded")
+				server.ResetJobs(zerolog.Nop(), applied)
+			})
+			continue
+		}
+		t.Run(j.Description, func(t *testing.T) {
+			var ran []string
+			jobs := fakeNetlinkJobs(buildJobs(info, &sw, zerolog.Nop()), j.Description, &ran)
+
+			applied, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+			require.Error(t, err)
+			assert.ErrorContains(t, err, "injected failure")
+			assert.Nil(t, applied)
+			assert.False(t, sw.on.Load(), "the rollback refuses IPv6 again")
+			for _, r := range ran {
+				if !strings.HasPrefix(r, "undo ") && resettable[r] {
+					assert.Contains(t, ran, "undo "+r, "the rollback undoes %s", r)
+				}
+			}
+		})
+	}
+}
+
+func TestCaptureRunOf_IPv6Only(t *testing.T) {
+	info := linuxTestInfoIPv6Only(
+		t,
+		[]netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")},
+	)
+	assert.Equal(t, captureRun{
+		table: 0x53504400,
+		prefs: map[netutil.Family][]uint32{netutil.FamilyV6: {32763, 32764, 32765}},
+	}, captureRunOf(info))
+}
+
+// TestBuildJobs_Linux_IPv6OnlyCrashLeftovers checks that the leftover
+// search removes what an IPv6-only run leaves after a crash after each of
+// its jobs: its rules, and its routes when something restored them without
+// the TUN.
+func TestBuildJobs_Linux_IPv6OnlyCrashLeftovers(t *testing.T) {
+	info := linuxTestInfoIPv6Only(t, []netip.Prefix{
+		netip.MustParsePrefix("2001:db8:1::/64"),
+		netip.MustParsePrefix("2001:db8:2::/64"),
+	})
+	info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
+	var sw ipv6Switch
+	jobs := buildJobs(info, &sw, zerolog.Nop())
+
+	for n := 1; n <= len(jobs); n++ {
+		for _, keepRoutes := range []bool{false, true} {
+			name := fmt.Sprintf("after %d jobs, routes kept %v", n, keepRoutes)
+			t.Run(name, func(t *testing.T) {
+				var rules []route.Rule
+				var routes []route.RouteEntry
+				for _, j := range jobs[:n] {
+					switch a := unwrapCaptureStart(j.Apply).(type) {
+					case ruleAction:
+						rules = append(rules, dumpedRule(a.rule))
+					case routeAction:
+						if keepRoutes {
+							e := a.entry
+							e.Oif, e.Metric = 0, 1024
+							routes = append(routes, e)
+						}
+					}
+				}
+				f := newFakeNetlink(append(defaultHostRules(), rules...), routes)
+
+				lines := runCleanup(t, f)
+
+				assert.Equal(t, defaultHostRules(), f.allRules())
+				assert.Empty(t, f.allRoutes())
+				assert.Equal(t, len(rules)+len(routes), removed(lines))
+				assert.Empty(t, warnings(lines))
+			})
+		}
+	}
+}
+
+func TestCheckIPv6OnlyRoutable_Linux(t *testing.T) {
+	assert.NoError(t, checkIPv6OnlyRoutable(true, true, false))
+	assert.EqualError(t, checkIPv6OnlyRoutable(false, true, false),
+		"IPv6-only network: TUN mode needs an IPv6 egress")
+	assert.EqualError(t, checkIPv6OnlyRoutable(true, false, false),
+		"IPv6-only network: no IPv6 route to the internet was found")
+	assert.EqualError(t, checkIPv6OnlyRoutable(true, true, true),
+		"IPv6-only network: IPv6 is disabled on tun-spoofdpi (disable_ipv6 is 1)")
+}
+
+func TestCheckIPv6OnlyFromPrefixes(t *testing.T) {
+	assert.NoError(t, checkIPv6OnlyFromPrefixes(
+		[]netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")}, "eth0"))
+	assert.EqualError(t, checkIPv6OnlyFromPrefixes(nil, "eth0"),
+		"IPv6-only network: the TUN cannot forward IPv6 from eth0, "+
+			"as the warning above tells")
+}
+
+func TestIPv6RulePrefs(t *testing.T) {
+	v6Rules := func(rules ...route.Rule) func(netutil.Family) ([]route.Rule, error) {
+		return func(fam netutil.Family) ([]route.Rule, error) {
+			require.Equal(t, netutil.FamilyV6, fam)
+			return rules, nil
+		}
+	}
+	dumpFails := func(netutil.Family) ([]route.Rule, error) {
+		return nil, syscall.EAFNOSUPPORT
+	}
+
+	t.Run("prefs below the main rule", func(t *testing.T) {
+		for _, required := range []bool{false, true} {
+			prefs, err := ipv6RulePrefs(zerolog.Nop(), v6Rules(defaultRules...), 3, required)
+			require.NoError(t, err)
+			assert.Equal(t, []uint32{32763, 32764, 32765}, prefs)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		rules func(netutil.Family) ([]route.Rule, error)
+		what  string
+	}{
+		{"the dump fails", dumpFails, "failed to list IPv6 rules"},
+		{"no main rule", v6Rules(lookupRule(0, 255)), "failed to choose IPv6 rule prefs"},
+	} {
+		t.Run(tc.name+" is fatal when required", func(t *testing.T) {
+			var logs bytes.Buffer
+			prefs, err := ipv6RulePrefs(zerolog.New(&logs), tc.rules, 3, true)
+
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tc.what+": ")
+			assert.Nil(t, prefs)
+			assert.Empty(t, logs.String())
+		})
+		t.Run(tc.name+" is a warning otherwise", func(t *testing.T) {
+			var logs bytes.Buffer
+			prefs, err := ipv6RulePrefs(zerolog.New(&logs), tc.rules, 3, false)
+
+			require.NoError(t, err)
+			assert.Nil(t, prefs)
+			assert.Contains(t, logs.String(), `"level":"warn"`)
+			assert.Contains(t, logs.String(), tc.what+"; IPv6 is not routed into the TUN")
+		})
+	}
 }

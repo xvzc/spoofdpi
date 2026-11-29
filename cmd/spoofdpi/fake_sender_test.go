@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -291,6 +292,12 @@ func TestEgressIfaces(t *testing.T) {
 			[]desync.EgressIface{{Iface: en0, Fams: v4}, {Iface: gif0, Fams: v6}},
 		},
 		{
+			"ipv6-only network",
+			startupNet{Kind: netIPv6Only, V6: egressOn(gif0)},
+			desync.Senders{V6: &injecttest.Sender{}},
+			[]desync.EgressIface{{Iface: gif0, Fams: v6}},
+		},
+		{
 			"ipv6 without its sender",
 			startupNet{V4: egressOn(en0), V6: egressOn(gif0)},
 			v4Only,
@@ -414,6 +421,21 @@ func TestOpenFakeSenders(t *testing.T) {
 			wantPinned:  true,
 		},
 		{
+			name:     "ipv6-only network in a proxy mode",
+			cfg:      withMode(config.AppModeSOCKS5),
+			startup:  startupNet{Kind: netIPv6Only, V6: egress6},
+			wantOpen: []netutil.Family{netutil.FamilyV6},
+			wantV6:   true,
+		},
+		{
+			name:       "ipv6-only network in TUN mode",
+			cfg:        withMode(config.AppModeTUN),
+			startup:    startupNet{Kind: netIPv6Only, V6: egress6},
+			wantOpen:   []netutil.Family{netutil.FamilyV6},
+			wantV6:     true,
+			wantPinned: true,
+		},
+		{
 			name:        "ipv6 sender failure is not fatal",
 			cfg:         withMode(config.AppModeHTTP),
 			startup:     startupNet{V4: egress, V6: egress6},
@@ -441,13 +463,16 @@ func TestOpenFakeSenders(t *testing.T) {
 			for fam, pinned := range opener.pinned {
 				assert.Equal(t, tc.wantPinned, pinned, "control of the %v sender", fam)
 			}
-			wantIfaces := map[netutil.Family]string{netutil.FamilyV4: "en0"}
+			wantIfaces := map[netutil.Family]string{}
+			if tc.startup.V4 != nil {
+				wantIfaces[netutil.FamilyV4] = "en0"
+			}
 			if tc.startup.V6 != nil {
 				wantIfaces[netutil.FamilyV6] = "gif0"
 			}
 			assert.Equal(t, wantIfaces, opener.ifaces,
 				"each sender's options are built from the egress of its family")
-			assert.NotNil(t, senders.V4)
+			assert.Equal(t, tc.startup.V4 != nil, senders.V4 != nil)
 			assert.Equal(t, tc.wantV6, senders.V6 != nil)
 			if tc.wantOffKind == "" {
 				assert.NoError(t, fakesV6)
@@ -483,16 +508,137 @@ func TestOpenFakeSenders(t *testing.T) {
 		assert.Equal(t, "fake packet sender: protocol not available", err.Error())
 		assert.Empty(t, opener.opened, "no ipv6 sender is opened")
 	})
+
+	for _, mode := range []config.AppModeType{config.AppModeHTTP, config.AppModeTUN} {
+		t.Run("ipv6 sender failure is fatal on an ipv6-only network in "+
+			mode.String(), func(t *testing.T) {
+			var logs bytes.Buffer
+			opener := &senderOpener{
+				fail: map[netutil.Family]error{netutil.FamilyV6: failed},
+			}
+
+			senders, _, err := openFakeSenders(
+				zerolog.New(&logs),
+				withMode(mode),
+				startupNet{Kind: netIPv6Only, V6: egress6},
+				opener.open,
+				opener.options,
+			)
+
+			require.ErrorIs(t, err, failed)
+			assert.Equal(t, "fake packet sender: protocol not available", err.Error())
+			assert.Equal(t, desync.Senders{}, senders)
+			assert.Empty(t, logs.String(), "the failure is an error, not a warning")
+		})
+	}
+}
+
+func TestFakesOffV4(t *testing.T) {
+	egress := &route.Egress{
+		Route: route.Route{Iface: net.Interface{Index: 1, Name: "en0"}},
+	}
+	assert.NoError(t, fakesOffV4(startupNet{V4: egress}), "dual-stack")
+	assert.NoError(t, fakesOffV4(startupNet{}), "no egress needed")
+
+	err := fakesOffV4(startupNet{Kind: netIPv6Only, V6: egress})
+	var off *desync.FakesOffError
+	require.ErrorAs(t, err, &off)
+	assert.Equal(t, netutil.FamilyV4, off.Family)
+	assert.Equal(t, desync.FakesOffIPv4Unavailable, off.Kind)
+	assert.Equal(t, "off: no IPv4 route (IPv6-only network)", fakesState(err))
+
+	gate := desync.NewStaticGate(err, nil)
+	assert.ErrorIs(t, gate.CanFake(net.ParseIP("192.0.2.1")), err)
+	assert.NoError(t, gate.CanFake(net.ParseIP("2001:db8::1")))
+}
+
+func TestLogFakePackets(t *testing.T) {
+	en0 := &route.Route{Iface: net.Interface{Index: 4, Name: "en0"}}
+	gif0 := &route.Route{
+		Family: netutil.FamilyV6,
+		Iface:  net.Interface{Index: 7, Name: "gif0"},
+	}
+	tunCfg := config.DefaultConfig()
+	tunCfg.App.Mode = config.AppModeTUN
+	ipv4Off := fakesOffV4(startupNet{Kind: netIPv6Only})
+
+	tcs := []struct {
+		name    string
+		cfg     *config.Config
+		rt, rt6 *route.Route
+		fakesV4 error
+		want    map[string]string
+	}{
+		{
+			name: "dual-stack, ipv6 on another interface",
+			cfg:  tunCfg,
+			rt:   en0,
+			rt6:  gif0,
+			want: map[string]string{
+				"v4": "on", "v6": "on", "pinned": "en0", "pinned-v6": "gif0",
+			},
+		},
+		{
+			name: "dual-stack proxy",
+			cfg:  config.DefaultConfig(),
+			rt:   en0,
+			rt6:  gif0,
+			want: map[string]string{"v4": "on", "v6": "on", "pinned": "none"},
+		},
+		{
+			name:    "ipv6-only tun pins to the ipv6 egress",
+			cfg:     tunCfg,
+			rt6:     gif0,
+			fakesV4: ipv4Off,
+			want: map[string]string{
+				"v4":     "off: no IPv4 route (IPv6-only network)",
+				"v6":     "on",
+				"pinned": "gif0",
+			},
+		},
+		{
+			name:    "ipv6-only proxy",
+			cfg:     config.DefaultConfig(),
+			rt6:     gif0,
+			fakesV4: ipv4Off,
+			want: map[string]string{
+				"v4":     "off: no IPv4 route (IPv6-only network)",
+				"v6":     "on",
+				"pinned": "none",
+			},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+
+			logFakePackets(zerolog.New(&buf), "linux", tc.cfg, tc.rt, tc.rt6, tc.fakesV4, nil)
+
+			var entry map[string]string
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &entry))
+			assert.Equal(t, "fake packets", entry["message"])
+			delete(entry, "message")
+			delete(entry, "level")
+			assert.Equal(t, tc.want, entry)
+		})
+	}
 }
 
 // fakeStackOpeners returns openers whose senders are recorded in senders,
 // and whose stacks are opened with the interfaces recorded in ifaces, or
-// fail with tcpErr or udpErr.
+// fail with tcpErr or udpErr. The family each stack must capture is
+// recorded in required, when it is not nil.
 func fakeStackOpeners(
 	senders *[]*injecttest.Sender,
 	ifaces *[]desync.EgressIface,
+	required *[]netutil.Family,
 	tcpErr, udpErr error,
 ) stackOpeners {
+	record := func(fam netutil.Family) {
+		if required != nil {
+			*required = append(*required, fam)
+		}
+	}
 	return stackOpeners{
 		sender: func(netutil.Family, inject.Options) (inject.Sender, error) {
 			s := &injecttest.Sender{}
@@ -503,10 +649,12 @@ func fakeStackOpeners(
 			_ string,
 			_ zerolog.Logger,
 			got []desync.EgressIface,
+			fam netutil.Family,
 			_ desync.Senders,
 			_ *desync.HopStore,
 		) (*desync.TCPStack, error) {
 			*ifaces = got
+			record(fam)
 			if tcpErr != nil {
 				return nil, tcpErr
 			}
@@ -516,10 +664,12 @@ func fakeStackOpeners(
 			_ string,
 			_ zerolog.Logger,
 			got []desync.EgressIface,
+			fam netutil.Family,
 			_ desync.Senders,
 			_ *desync.HopStore,
 		) (*desync.UDPStack, error) {
 			*ifaces = got
+			record(fam)
 			if udpErr != nil {
 				return nil, udpErr
 			}
@@ -552,7 +702,7 @@ func TestSetupNetworkStack(t *testing.T) {
 			zerolog.New(&logs),
 			startup,
 			withStacks(),
-			fakeStackOpeners(&senders, &ifaces, nil, nil),
+			fakeStackOpeners(&senders, &ifaces, nil, nil, nil),
 		)
 
 		require.NoError(t, err)
@@ -582,7 +732,7 @@ func TestSetupNetworkStack(t *testing.T) {
 				zerolog.Nop(),
 				startup,
 				cfg,
-				fakeStackOpeners(&senders, &ifaces, nil, nil),
+				fakeStackOpeners(&senders, &ifaces, nil, nil, nil),
 			)
 
 			require.NoError(t, err)
@@ -594,6 +744,68 @@ func TestSetupNetworkStack(t *testing.T) {
 			}}, ifaces)
 		},
 	)
+
+	t.Run("dual-stack stacks must capture ipv4", func(t *testing.T) {
+		var senders []*injecttest.Sender
+		var ifaces []desync.EgressIface
+		var required []netutil.Family
+
+		_, _, _, _, err := setupNetworkStack(
+			context.Background(),
+			zerolog.Nop(),
+			startup,
+			withStacks(),
+			fakeStackOpeners(&senders, &ifaces, &required, nil, nil),
+		)
+
+		require.NoError(t, err)
+		assert.Equal(t, []netutil.Family{netutil.FamilyV4, netutil.FamilyV4}, required)
+	})
+
+	t.Run("ipv6-only stacks must capture ipv6", func(t *testing.T) {
+		var senders []*injecttest.Sender
+		var ifaces []desync.EgressIface
+		var required []netutil.Family
+		v6Only := startupNet{Kind: netIPv6Only, V6: startup.V6}
+		cfg := withStacks()
+		cfg.App.Mode = config.AppModeTUN
+
+		tcp, udp, _, fakesV6, err := setupNetworkStack(
+			context.Background(),
+			zerolog.Nop(),
+			v6Only,
+			cfg,
+			fakeStackOpeners(&senders, &ifaces, &required, nil, nil),
+		)
+
+		require.NoError(t, err)
+		assert.NotNil(t, tcp)
+		assert.NotNil(t, udp)
+		assert.NoError(t, fakesV6)
+		assert.Len(t, senders, 1, "only the ipv6 sender opens")
+		assert.Equal(t, []desync.EgressIface{{
+			Iface: en0,
+			Fams:  netutil.NewFamilySet(netutil.FamilyV6),
+		}}, ifaces)
+		assert.Equal(t, []netutil.Family{netutil.FamilyV6, netutil.FamilyV6}, required)
+	})
+
+	t.Run("ipv6-only stack error closes the ipv6 sender", func(t *testing.T) {
+		var senders []*injecttest.Sender
+		var ifaces []desync.EgressIface
+
+		_, _, _, _, err := setupNetworkStack(
+			context.Background(),
+			zerolog.Nop(),
+			startupNet{Kind: netIPv6Only, V6: startup.V6},
+			withStacks(),
+			fakeStackOpeners(&senders, &ifaces, nil, failed, nil),
+		)
+
+		require.ErrorIs(t, err, failed)
+		require.Len(t, senders, 1)
+		assert.True(t, senders[0].Closed())
+	})
 
 	for _, tc := range []struct {
 		name           string
@@ -612,7 +824,7 @@ func TestSetupNetworkStack(t *testing.T) {
 				zerolog.Nop(),
 				startup,
 				withStacks(),
-				fakeStackOpeners(&senders, &ifaces, tc.tcpErr, tc.udpErr),
+				fakeStackOpeners(&senders, &ifaces, nil, tc.tcpErr, tc.udpErr),
 			)
 
 			require.ErrorIs(t, err, failed)

@@ -42,7 +42,7 @@ With `ipv6` on:
 - When the system has no IPv6 route to the internet, spoofdpi adds no IPv6 route. On Linux it also adds none when IPv6 is disabled on the TUN interface.
 - If another interface already uses `fd53:7064::/48`, or a prefix of the egress interface overlaps it, or an IPv6 forwarding prerequisite fails (see below), spoofdpi refuses IPv6 and logs a warning at startup: IPv6 traffic then keeps the system's routes and bypasses spoofdpi.
 - If the system refuses the IPv6 route or, on Linux, one of the IPv6 policy rules, or spoofdpi cannot list the IPv6 policy rules or find room for its own, spoofdpi logs a warning and keeps running with IPv4 only; IPv6 traffic then keeps the system's routes and bypasses spoofdpi.
-- IPv4 never depends on IPv6.
+- IPv4 never depends on IPv6. On an IPv6-only network, the IPv6 jobs are required instead (see [IPv6-only Networks](#ipv6-only-networks)).
 - Fake packets are sent to IPv6 servers too, through the interface of the IPv6 route (see [`fake-preflight`](tls.md#fake-preflight)).
 
 Per operating system:
@@ -81,9 +81,20 @@ A link-local IPv6 address (`fe80::/10`) is reachable only through the interface 
 
 ### Egress Interface
 
-When fake packets or TUN mode is enabled, spoofdpi looks up at startup the interface that the system routes the internet through, and logs it in an `egress` line with its address and gateway. spoofdpi always uses the system's route; to send its traffic out of another interface, change the system's routes. The route needs no gateway: a default route through a point-to-point interface, such as PPP, works. If the system has no IPv4 route to the internet, for example on an IPv6-only network, spoofdpi fails to start with an error that says so and whether the system has an IPv6 route. IPv6-only networks are not supported yet.
+When fake packets or TUN mode is enabled, spoofdpi looks up at startup the interface that the system routes the internet through, and logs it in an `egress` line with its address and gateway. spoofdpi always uses the system's route; to send its traffic out of another interface, change the system's routes. The route needs no gateway: a default route through a point-to-point interface, such as PPP, works. If the system has no IPv4 route to the internet but has an IPv6 one, spoofdpi runs on it as an IPv6-only network (see [IPv6-only Networks](#ipv6-only-networks)). If it has neither, fake packets and TUN mode fail to start with the error `no IPv4 or IPv6 route to the internet`, which tells to disable fake packets and use HTTP or SOCKS5 mode to run without them.
 
 spoofdpi does not detect VPNs: it uses the route it finds, whatever the interface is. See [Conflicts with a VPN](#conflicts-with-a-vpn).
+
+### IPv6-only Networks
+
+A network without an IPv4 default route but with an IPv6 one, typically with DNS64 and NAT64, is IPv6-only. spoofdpi detects it at startup, in every mode, and logs a `network` line with `kind=ipv6-only` and the IPv6 egress interface in `egress6`.
+
+- Fake packets and TUN mode work. Fake packets go to IPv6 servers, NAT64 addresses included, and are off for IPv4: the `fake packets` line shows `v4` as `off: no IPv4 route (IPv6-only network)`, and the pinning of the IPv6 egress in `pinned`.
+- The IPv6 fake packet sender and the IPv6 packet capture must work: when either fails, spoofdpi fails to start, as it does for IPv4 on a network with IPv4.
+- In TUN mode, spoofdpi adds no IPv4 address, route or rule. The TUN interface is only brought up. The IPv6 setup of [IPv6 in TUN Mode](#ipv6-in-tun-mode) is required, except that on Linux the TUN may keep its link-local address: when a step fails, or IPv6 would be refused, spoofdpi fails to start instead of running with IPv4 only.
+- Applications that only speak IPv4, or connect to IPv4 literals, fail as they do without spoofdpi unless the operating system translates their traffic itself, with a CLAT (464XLAT). In TUN mode, spoofdpi adds no IPv4 address, route or rule, so such connections fail at the system for want of an IPv4 route, as they do without spoofdpi.
+- In `http` and `socks5` mode, spoofdpi's own DNS does not synthesize NAT64 addresses yet: set [`dns-mode`](dns.md#mode) to `system`, so that names resolve through the network's DNS64.
+- spoofdpi needs IPv6 here. With `ipv6 = false` or `--ipv6=false`, fake packets and TUN mode fail to start with the error `IPv6-only network detected (no IPv4 default route); spoofdpi needs IPv6 here: remove ipv6 = false / --ipv6=false`. The `http` and `socks5` modes without fake packets only log a warning and run as before.
 
 ### Usage
 
@@ -306,7 +317,7 @@ Specifies the FIB (Forwarding Information Base) that spoofdpi's own traffic uses
 
 This option is only applicable on **FreeBSD** systems when using TUN mode, and it is **required** there: spoofdpi does not start without it. Valid range is 1 to `net.fibs` minus 1, and at most 15.
 
-Use a FIB that only spoofdpi uses, not one that jails or services started with `setfib` use. spoofdpi fails to start when the FIB has an IPv4 default route, or a static route to the subnet of the physical interface. With [`ipv6`](#ipv6) on, spoofdpi also adds an IPv6 default route to this FIB (see [IPv6 in TUN Mode](#ipv6-in-tun-mode)), and refuses IPv6 when the FIB already has one.
+Use a FIB that only spoofdpi uses, not one that jails or services started with `setfib` use. spoofdpi fails to start when the FIB has an IPv4 default route, or a static route to the subnet of the physical interface; on an IPv6-only network it adds no IPv4 route and checks neither. With [`ipv6`](#ipv6) on, spoofdpi also adds an IPv6 default route to this FIB (see [IPv6 in TUN Mode](#ipv6-in-tun-mode)), and refuses IPv6 when the FIB already has one.
 
 It has no effect in other modes or on other operating systems; there it is only checked to be in the range 1 to 15. A config that omitted it on FreeBSD now fails at startup with `'freebsd-fib' is required in tun mode on FreeBSD`: add the option.
 

@@ -960,3 +960,52 @@ func TestRouteText(t *testing.T) {
 		"a missing interface stays an index",
 	)
 }
+
+// TestCleanCaptureLeftovers_IPv6OnlyRun checks that the block of a run on
+// an IPv6-only network, which has no IPv4 rule or route, is removed with
+// the IPv6 routes of its table, NAT64 route included, and that what is
+// left of it after reset is reported by its IPv6 prefs alone.
+func TestCleanCaptureLeftovers_IPv6OnlyRun(t *testing.T) {
+	capture6 := captureRoute(netutil.FamilyV6, tableA, 0)
+	nat64 := nat64CaptureRoute(tableA, 0, netip.MustParsePrefix("64:ff9b::/96"))
+	capture6.Metric, nat64.Metric = 1024, 1024
+	block := crashedIPv6Block(tableA, 32762, 2)
+	f := newFakeNetlink(
+		append(defaultHostRules(), block...),
+		[]route.RouteEntry{capture6, nat64},
+	)
+
+	var order []string
+	f.beforeDelete = func(f *fakeNetlink) {
+		order = append(order, strings.Join(describe(f), ","))
+	}
+	lines := runCleanup(t, f)
+
+	assert.Equal(t, defaultHostRules(), f.allRules())
+	assert.Empty(t, f.allRoutes())
+	assert.Equal(t, 6, removed(lines))
+	assert.Empty(t, warnings(lines))
+	assert.Equal(t, []string{
+		"route6,route6,32762,32763,32764,32765",
+		"route6,32762,32763,32764,32765",
+		"32762,32763,32764,32765",
+		"32763,32764,32765",
+		"32764,32765",
+		"32765",
+	}, order, "the routes go first, the anchor last")
+
+	run := captureRun{
+		table: tableA,
+		prefs: map[netutil.Family][]uint32{netutil.FamilyV6: {32762, 32763, 32764, 32765}},
+	}
+	left := newFakeNetlink(append(defaultHostRules(), block[3]), nil)
+	snap, err := takeCaptureSnapshot(left)
+	require.NoError(t, err)
+	var cmds []string
+	for _, l := range leftoversAfterReset(snap, run) {
+		cmds = append(cmds, l.ManualCommand)
+	}
+	assert.Equal(t, []string{
+		"ip -6 rule del pref 32765 fwmark 0/0xffffffff lookup 1397769216 protocol 213",
+	}, cmds)
+}

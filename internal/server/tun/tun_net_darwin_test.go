@@ -4,6 +4,7 @@ package tun
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"testing"
@@ -385,4 +386,91 @@ func TestAddedRoutes(t *testing.T) {
 		tunRoute(info, netip.MustParsePrefix("128.0.0.0/1")),
 		scopedDefaultRoute(info),
 	}, routes)
+}
+
+// testInfoDarwinIPv6Only returns the network info of a utun9 (index 30) on
+// an IPv6-only network with the switch sw: no IPv4 egress, and a NAT64
+// prefix.
+func testInfoDarwinIPv6Only(sw *ipv6Switch) *tunNetworkInfoDarwin {
+	return &tunNetworkInfoDarwin{
+		TUNName:        "utun9",
+		TUNIndex:       30,
+		IPv6Enabled:    true,
+		HasIPv6Egress:  true,
+		IPv6Forwarding: sw,
+		NAT64Prefixes:  []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")},
+		IPv6Only:       true,
+	}
+}
+
+// TestBuildJobs_Darwin_IPv6Only checks that an IPv6-only network gets no
+// IPv4 job, the utun brought up without an IPv4 address, and that its IPv6
+// jobs, the NAT64 route included, are required.
+func TestBuildJobs_Darwin_IPv6Only(t *testing.T) {
+	sw := &ipv6Switch{}
+	info := testInfoDarwinIPv6Only(sw)
+
+	jobs := buildJobs(zerolog.Nop(), info)
+
+	want := append([]server.NetworkJob{{
+		Description: "bring TUN interface up",
+		Apply:       linkUpAction{name: "utun9"},
+		Reset:       linkDownAction{name: "utun9"},
+	}}, ipv6Jobs(zerolog.Nop(), info, netip.MustParsePrefix("2000::/3"))...)
+	assert.Equal(t, want, jobs)
+	require.Len(t, jobs, 5)
+	for _, job := range jobs {
+		assert.False(t, job.Optional, job.Description)
+	}
+	assert.Equal(t, []route.TableRoute{
+		tunRoute(info, netip.MustParsePrefix("2000::/3")),
+		tunRoute(info, netip.MustParsePrefix("64:ff9b::/96")),
+	}, addedRoutes(jobs), "only the IPv6 routes are added")
+}
+
+// TestApplyJobs_Darwin_IPv6OnlyFailureIsFatal checks that a failed IPv6 job
+// fails an IPv6-only run and rolls back the jobs before it.
+func TestApplyJobs_Darwin_IPv6OnlyFailureIsFatal(t *testing.T) {
+	for _, fail := range []int{0, 1, 3, 4} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			sw := &ipv6Switch{}
+			jobs := buildJobs(zerolog.Nop(), testInfoDarwinIPv6Only(sw))
+			runs := make([]int, len(jobs))
+			resets := make([]int, len(jobs))
+			for i := range jobs {
+				if i == 2 {
+					continue // the switch
+				}
+				var err error
+				if i == fail {
+					err = errors.New("failed")
+				}
+				jobs[i].Apply = recordAction{runs: &runs[i], err: err}
+				jobs[i].Reset = recordAction{runs: &resets[i]}
+			}
+
+			applied, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+			require.Error(t, err)
+			assert.Nil(t, applied)
+			for i := range fail {
+				if i != 2 {
+					assert.Equal(t, 1, resets[i], "job %d is rolled back", i)
+				}
+			}
+			assert.False(t, sw.on.Load())
+		})
+	}
+}
+
+func TestIPv6OnlyRoutableDarwin(t *testing.T) {
+	assert.NoError(t, ipv6OnlyRoutableDarwin(true, "", nil))
+	assert.EqualError(t, ipv6OnlyRoutableDarwin(false, "", nil),
+		"IPv6-only network: no IPv6 route to the internet was found")
+	assert.EqualError(t, ipv6OnlyRoutableDarwin(true, "en5", nil),
+		"IPv6-only network: interface en5 has an address in fd53:7064::/48, "+
+			"which the TUN takes its IPv6 address from")
+	assert.ErrorContains(t,
+		ipv6OnlyRoutableDarwin(true, "", errors.New("interfaces unavailable")),
+		"interfaces unavailable")
 }

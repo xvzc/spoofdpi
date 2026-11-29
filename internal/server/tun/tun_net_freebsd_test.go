@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"slices"
@@ -773,4 +774,98 @@ func TestIPv6FIBDefault(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// testInfoIPv6Only returns the network info of a run on an IPv6-only
+// network: no IPv4 egress, an IPv6 egress through em0 with a link-local
+// gateway, and a NAT64 prefix.
+func testInfoIPv6Only() *tunNetworkInfoFreeBSD {
+	info := testInfo()
+	info.Gateway, info.PhysIfaceName, info.PhysIfaceIndex = netip.Addr{}, "", 0
+	info.PhysIfaceSubnet = netip.Prefix{}
+	info.RouteTargets = nil
+	info.TunAddr = netip.Prefix{}
+	info.IPv6Enabled, info.HasIPv6Egress = true, true
+	info.IPv6FIBDefault = testLinkLocalDefault6()
+	info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
+	info.IPv6Only = true
+	return info
+}
+
+// TestBuildJobs_FreeBSD_IPv6Only checks that an IPv6-only network gets no
+// IPv4 job, the tun brought up without an IPv4 address, and that its IPv6
+// jobs, the NAT64 route included, are required.
+func TestBuildJobs_FreeBSD_IPv6Only(t *testing.T) {
+	sw := &ipv6Switch{}
+	logger := zerolog.Nop()
+
+	want := slices.Concat(
+		[]server.NetworkJob{{
+			Description: "bring TUN interface up",
+			Apply:       linkUpAction{Name: "tun-spoofdpi"},
+			Reset:       linkDownAction{Name: "tun-spoofdpi"},
+		}},
+		testIPv6EgressJobs(sw, testLinkLocalDefault6()),
+		[]server.NetworkJob{
+			testIPv6CaptureJob(sw, logger),
+			testNAT64Job("64:ff9b::/96"),
+		},
+	)
+	for i := range want {
+		want[i].Optional = false
+	}
+	jobs := buildJobs(testInfoIPv6Only(), sw, logger)
+
+	assert.Equal(t, want, jobs)
+	for _, j := range jobs {
+		switch a := j.Apply.(type) {
+		case routeAddAction:
+			assert.True(t, a.Route.Dst.Addr().Is6(), "no IPv4 route: %s", a)
+		case tunAddressAddAction:
+			t.Errorf("no IPv4 address: %s", a)
+		}
+	}
+}
+
+// TestApplyJobs_FreeBSD_IPv6OnlyFailureIsFatal checks that a failed IPv6
+// job fails an IPv6-only run.
+func TestApplyJobs_FreeBSD_IPv6OnlyFailureIsFatal(t *testing.T) {
+	for _, fail := range []string{
+		"configure TUN interface IPv6 address",
+		"add FIB IPv6 default route",
+		"add IPv6 route 2000::/3 via TUN",
+		"add IPv6 route 64:ff9b::/96 via TUN",
+	} {
+		t.Run(fail, func(t *testing.T) {
+			sw := &ipv6Switch{}
+			jobs := buildJobs(testInfoIPv6Only(), sw, zerolog.Nop())
+			var ran []string
+			for i, job := range jobs {
+				job.Apply = recordAction{desc: job.Description, ran: &ran, inner: job.Apply}
+				if job.Description == fail {
+					job.Apply = failingAction{}
+				}
+				job.Reset = recordAction{desc: "undo " + job.Description, ran: &ran}
+				jobs[i] = job
+			}
+
+			applied, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+			require.ErrorIs(t, err, unix.EINVAL)
+			assert.Nil(t, applied)
+			assert.Contains(t, ran, "undo bring TUN interface up",
+				"the jobs before it are rolled back")
+		})
+	}
+}
+
+func TestCheckIPv6OnlyRoutable_FreeBSD(t *testing.T) {
+	assert.NoError(t, checkIPv6OnlyRoutable(true, nil))
+	assert.EqualError(t, checkIPv6OnlyRoutable(false, nil),
+		"IPv6-only network: no IPv6 route to the internet was found")
+	fibErr := errors.New("FIB 3 already has an IPv6 default route ::/0")
+	err := checkIPv6OnlyRoutable(true, fibErr)
+	require.ErrorIs(t, err, fibErr)
+	assert.EqualError(t, err,
+		"IPv6-only network: the TUN cannot forward IPv6: "+fibErr.Error())
 }

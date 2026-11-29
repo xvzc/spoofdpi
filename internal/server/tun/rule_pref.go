@@ -88,13 +88,17 @@ type tunRulePrefs struct {
 }
 
 // assignRulePrefs maps the prefs chosen by freeRulePrefs to TUN mode's
-// rules: ipv4 holds three prefs, and ipv6 none, which leaves the IPv6 prefs
-// 0, or 2+k for k from rules, the main lookup rule and the capture rule, in
+// rules: ipv4 holds three prefs, or none on an IPv6-only network, which
+// leaves the IPv4 prefs 0, and ipv6 none, which leaves the IPv6 prefs 0,
+// or 2+k for k from rules, the main lookup rule and the capture rule, in
 // that order. The main lookup rule sits right below the capture rule, as
 // in a block without from rules, so that the rules a run has added always
 // sit right below the capture rule without a hole (see linkedRules).
 func assignRulePrefs(ipv4, ipv6 []uint32) tunRulePrefs {
-	p := tunRulePrefs{main: ipv4[0], from: ipv4[1], capture: ipv4[2]}
+	var p tunRulePrefs
+	if len(ipv4) == 3 {
+		p.main, p.from, p.capture = ipv4[0], ipv4[1], ipv4[2]
+	}
 	if n := len(ipv6); n >= 2 {
 		p.ipv6Main, p.ipv6Capture = ipv6[n-2], ipv6[n-1]
 		if n > 2 {

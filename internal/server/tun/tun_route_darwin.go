@@ -116,6 +116,19 @@ func (a tunDelAddr6Action) String() string {
 	return fmt.Sprintf("delete address %s from %s", a.addr, a.name)
 }
 
+// linkUpAction brings the interface name up, as `ifconfig name up` does.
+type linkUpAction struct {
+	name string
+}
+
+func (a linkUpAction) Run() error {
+	return netif.SetUp(a.name)
+}
+
+func (a linkUpAction) String() string {
+	return "bring " + a.name + " up"
+}
+
 // linkDownAction brings the interface name down, as `ifconfig name down`
 // does.
 type linkDownAction struct {

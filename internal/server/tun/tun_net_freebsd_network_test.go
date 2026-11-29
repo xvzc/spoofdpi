@@ -17,6 +17,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -206,4 +207,92 @@ func interfaceAddrsOf(t *testing.T, index int) []netip.Addr {
 		out = append(out, a.WithZone(""))
 	}
 	return out
+}
+
+// TestIPv6OnlyJobs_RequireRoot applies the jobs of an IPv6-only network on
+// a new tun, with the last FIB as freebsd-fib, the system's IPv6 egress as
+// the egress of its IPv6 default route, and testIPv6Capture and a
+// documentation NAT64 prefix in place of 2000::/3 and the network's NAT64
+// prefix. It checks that every job is required and applies, that the tun
+// is up without an IPv4 address, that no IPv4 route is added to either FIB,
+// and that the reset leaves nothing.
+func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
+	testutil.RequireRoot(t)
+	fib := leftoverTestFIB(t)
+	egress6, err := route.DiscoverEgress(netutil.FamilyV6)
+	if err != nil {
+		t.Skipf("no IPv6 egress: %v", err)
+	}
+
+	dev, err := tun.CreateTUN(testIPv6JobsTun, 1500)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = dev.Close() })
+	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
+	require.NoError(t, err)
+
+	sysNet := &tunSystemNetworkFreeBSD{egress6: &egress6.Route, fibID: fib}
+	fibDefault6, err := collectIPv6FIBDefault(sysNet, tunIface.Index)
+	if err != nil {
+		t.Skipf("IPv6 would be refused: %v", err)
+	}
+	routes4 := func(fib int) []route.TableRoute {
+		routes, err := route.DumpRoutes(netutil.FamilyV4, fib)
+		require.NoError(t, err)
+		return slices.DeleteFunc(routes, func(r route.TableRoute) bool {
+			return !isTaggedRoute(r)
+		})
+	}
+	before0, beforeFIB := routes4(mainFIB), routes4(fib)
+
+	info := &tunNetworkInfoFreeBSD{
+		FIBID:    fib,
+		TUNName:  testIPv6JobsTun,
+		TUNIndex: tunIface.Index,
+		// The IPv6 jobs come from ipv6Jobs below, with testIPv6Capture.
+		IPv6Enabled:    false,
+		HasIPv6Egress:  true,
+		IPv6FIBDefault: fibDefault6,
+		NAT64Prefixes:  []netip.Prefix{netip.MustParsePrefix("2001:db8:64::/96")},
+		IPv6Only:       true,
+	}
+	sw := &ipv6Switch{}
+	logger := zerolog.New(io.Discard)
+	jobs := slices.Concat(
+		buildJobs(info, sw, logger),
+		ipv6Jobs(info, sw, logger, testIPv6Capture),
+	)
+	for _, j := range jobs {
+		assert.False(t, j.Optional, "%s is required", j.Description)
+	}
+	applied, err := server.ApplyJobs(logger, jobs)
+	require.NoError(t, err)
+	reset := sync.OnceFunc(func() { server.ResetJobs(logger, applied) })
+	t.Cleanup(reset)
+	require.Len(t, applied, len(jobs))
+
+	assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
+	flags, err := netif.Flags(testIPv6JobsTun)
+	require.NoError(t, err)
+	assert.NotZero(t, flags&unix.IFF_UP, "%s is up", testIPv6JobsTun)
+	for _, a := range interfaceAddrsOf(t, tunIface.Index) {
+		assert.False(t, a.Is4(), "no IPv4 address on the tun: %s", a)
+	}
+	assert.Equal(t, before0, routes4(mainFIB), "no IPv4 route is added to the main FIB")
+	assert.Equal(t, beforeFIB, routes4(fib), "no IPv4 route is added to FIB %d", fib)
+	_, ok := dumpedIPv6Route(t, fib, fibDefault6)
+	assert.True(t, ok, "%s is in FIB %d", fibDefault6, fib)
+	for _, p := range []netip.Prefix{testIPv6Capture, info.NAT64Prefixes[0]} {
+		_, ok = dumpedIPv6Route(t, mainFIB, tunRoute(p, info))
+		assert.True(t, ok, "%s is in the main FIB", p)
+	}
+
+	reset()
+	env := systemLeftoverEnv()
+	env.tunName = testIPv6JobsTun
+	run := runInfo{FIB: fib, TUNName: testIPv6JobsTun, TUNIndex: tunIface.Index}
+	assert.Empty(
+		t,
+		env.afterReset(zerolog.Nop(), run),
+		"no route is left after the reset",
+	)
 }
