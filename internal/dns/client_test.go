@@ -80,7 +80,7 @@ func TestResolve_UDPWaitsUpToTimeout(t *testing.T) {
 	// The answer arrives after both the 2s default of dns.Client and 3s,
 	// but within the configured timeout.
 	opts := udpOptions(startUDPServer(t, 3200*time.Millisecond), 5*time.Second)
-	c := NewClient(zerolog.Nop(), opts)
+	c := NewClient(zerolog.Nop(), opts, nil)
 
 	addrs, err := c.Resolve(context.Background(), opts, "example.com")
 	require.NoError(t, err)
@@ -91,7 +91,7 @@ func TestResolve_UDPStopsAtTimeout(t *testing.T) {
 	t.Parallel()
 
 	opts := udpOptions(startUDPServer(t, -1), 200*time.Millisecond)
-	c := NewClient(zerolog.Nop(), opts)
+	c := NewClient(zerolog.Nop(), opts, nil)
 
 	start := time.Now()
 	_, err := c.Resolve(context.Background(), opts, "example.com")
@@ -103,7 +103,7 @@ func TestResolve_IPLiteral(t *testing.T) {
 	t.Parallel()
 
 	opts := udpOptions(net.TCPAddr{}, time.Second)
-	c := NewClient(zerolog.Nop(), opts)
+	c := NewClient(zerolog.Nop(), opts, nil)
 
 	addrs, err := c.Resolve(context.Background(), opts, "2001:db8::1")
 	require.NoError(t, err)

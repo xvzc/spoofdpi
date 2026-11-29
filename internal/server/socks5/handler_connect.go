@@ -12,6 +12,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
@@ -19,11 +20,14 @@ import (
 )
 
 type ConnectHandler struct {
-	logger     zerolog.Logger
-	desyncer   *desync.TLSDesyncer
-	alerts     *server.TLSAlertWatcher
-	resolver   dns.Resolver
-	ruleSet    *rule.RuleSet
+	logger   zerolog.Logger
+	desyncer *desync.TLSDesyncer
+	alerts   *server.TLSAlertWatcher
+	resolver dns.Resolver
+	ruleSet  *rule.RuleSet
+	// translator is the NAT64 translator of an IPv6-only network, else
+	// nil.
+	translator *nat64.Translator
 	listenAddr net.TCPAddr
 	cfg        *config.RuntimeConfig
 }
@@ -34,6 +38,7 @@ func NewConnectHandler(
 	alerts *server.TLSAlertWatcher,
 	resolver dns.Resolver,
 	ruleSet *rule.RuleSet,
+	translator *nat64.Translator,
 	listenAddr net.TCPAddr,
 	cfg *config.RuntimeConfig,
 ) *ConnectHandler {
@@ -43,6 +48,7 @@ func NewConnectHandler(
 		alerts:     alerts,
 		resolver:   resolver,
 		ruleSet:    ruleSet,
+		translator: translator,
 		listenAddr: listenAddr,
 		cfg:        cfg,
 	}
@@ -129,7 +135,7 @@ func (c *connectConn) checkDestination() error {
 		return netutil.ErrBlocked
 	}
 
-	addrs, err := server.AllowedAddrs(c.matched, c.dst.Addrs)
+	addrs, err := server.AllowedAddrs(c.matched, c.dst.Addrs, c.h.translator)
 	if err != nil {
 		c.logger.Info().
 			Str("dst", c.dst.String()).
@@ -250,9 +256,12 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 
 // resolveDestination resolves the request's destination and selects its
 // rule with server.SelectRule. A domain name is resolved with the DNS
-// options of the domain rule it matches, else with the base ones. An IP
+// options of the domain rule it matches, else with the base ones; the rule
+// is selected with the whole answer, which is then dialed as
+// server.NAT64Answer gives it. An IP
 // literal sent as a name is not looked up, and its zone, if any, is the
-// zone of the destination. It sets
+// zone of the destination. An IPv4 address, sent as such or as a name, is
+// dialed at the address h.translator gives it (server.DialLiteral). It sets
 // the destination, the selected rule (nil when none matches) and the config
 // to apply. It leaves the destination nil, without an error, when the
 // request names no address to connect to.
@@ -262,13 +271,14 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 	var addrs []net.IP
 	var zone string
 	var nameRule *config.Rule
+	isName := false
 
 	if req.IP != nil {
-		addrs = []net.IP{req.IP}
+		addrs = []net.IP{server.DialLiteral(logger, h.translator, req.IP)}
 	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN && len(req.FQDN) > 1 {
 		name := req.FQDN
 		if ip, err := netip.ParseAddr(name); err == nil {
-			addrs = []net.IP{ip.AsSlice()}
+			addrs = []net.IP{server.DialLiteral(logger, h.translator, ip.AsSlice())}
 			zone = ip.Zone()
 		} else {
 			// Matching the name alone gives the DNS options to resolve it with.
@@ -281,6 +291,7 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 				return err
 			}
 			addrs = netutil.IPsFromAddrs(resolved)
+			isName = true
 		}
 	} else {
 		logger.Trace().Msg("no addrs specified for this request. skipping")
@@ -297,6 +308,18 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 
 	if c.matched != nil && logger.GetLevel() == zerolog.TraceLevel {
 		logger.Trace().RawJSON("summary", c.matched.JSON()).Msg("match")
+	}
+
+	// A blocked name is refused as such by checkDestination, whatever its
+	// answer.
+	if isName && (c.matched == nil || !c.matched.Block) {
+		dialed, err := server.NAT64Answer(c.matched, addrs, h.translator)
+		if err != nil {
+			logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
+			_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
+			return err
+		}
+		addrs = dialed
 	}
 
 	c.dst = &netutil.Destination{

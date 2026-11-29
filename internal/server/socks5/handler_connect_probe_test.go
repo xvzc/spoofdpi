@@ -27,6 +27,7 @@ func TestConnectHandler_Handle_LookupErrorReplies(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		&stubResolver{errs: map[string]error{"fail.test": errLookup}},
 		rule.NewRuleSet(),
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		&config.RuntimeConfig{},
 	)

@@ -91,6 +91,76 @@ func (p Prefix) Extract(a netip.Addr) (netip.Addr, bool) {
 	return netip.AddrFrom4(v4), true
 }
 
+// Synthesize returns the IPv6 address that embeds the IPv4 address v4 at
+// the position of p, with bits 64 to 71 and the suffix zero (RFC 6052,
+// section 2.2), the inverse of Extract. It returns false when v4 is not an
+// IPv4 address, or an IPv4-mapped one, or p is the zero Prefix.
+func (p Prefix) Synthesize(v4 netip.Addr) (netip.Addr, bool) {
+	v4 = v4.Unmap()
+	if !p.p.IsValid() || !v4.Is4() {
+		return netip.Addr{}, false
+	}
+	b := p.p.Addr().As16()
+	i := p.p.Bits() / 8
+	for _, octet := range v4.As4() {
+		if i == uOctet {
+			i++
+		}
+		b[i] = octet
+		i++
+	}
+	return netip.AddrFrom16(b), true
+}
+
+// wellKnownPrefix is the well-known prefix of RFC 6052, section 2.1.
+var wellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+
+// nonGlobalIPv4 are the IPv4 ranges that are not global, as the IANA
+// IPv4 Special-Purpose Address Registry marks them, which RFC 6052,
+// section 3.1, forbids embedding in the well-known prefix.
+var nonGlobalIPv4 = [...]netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// ipv4Broadcast is the limited broadcast address.
+var ipv4Broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+// Translatable reports whether NAT64 may reach the IPv4 address v4 through
+// p (RFC 6052, section 3.1): with the well-known prefix, only a global
+// address; with a network-specific prefix, any address but the
+// unspecified, loopback, link-local, multicast and broadcast ones. An
+// IPv4-mapped address counts as its IPv4 address; any other IPv6 address
+// is not translatable.
+func (p Prefix) Translatable(v4 netip.Addr) bool {
+	v4 = v4.Unmap()
+	if !p.p.IsValid() || !v4.Is4() {
+		return false
+	}
+	if p.p == wellKnownPrefix {
+		for _, r := range nonGlobalIPv4 {
+			if r.Contains(v4) {
+				return false
+			}
+		}
+		return true
+	}
+	return !v4.IsUnspecified() && !v4.IsLoopback() && !v4.IsLinkLocalUnicast() &&
+		!v4.IsMulticast() && v4 != ipv4Broadcast
+}
+
 // unusableRanges are the IPv6 ranges that a NAT64 prefix to route must not
 // overlap: the reserved ::/8, which holds the unspecified and loopback
 // addresses, link-local and multicast.

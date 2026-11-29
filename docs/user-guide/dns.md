@@ -45,7 +45,7 @@ mode = "https"
 
 Upstream DNS server address for standard UDP queries. `(default: 8.8.8.8:53)`
 
-This is used when `dns-mode` is set to `udp`.
+This is used when `dns-mode` is set to `udp`. On an [IPv6-only network](app.md#ipv6-only-networks) with NAT64, an IPv4 server, such as the default, is reached at its NAT64 address, such as `[64:ff9b::808:808]:53`; the logs show the address as configured, and a debug `dns server via nat64` line shows the one used.
 
 ### Usage
 
@@ -100,6 +100,18 @@ The `qtype` option (`--dns-qtype`, and `qtype` in `[dns]` and in rules) is depre
 
 - `qtype = "ipv4"`: set `ipv6 = false` in `[app]` (`--ipv6=false`), or in the rule. Names then resolve to IPv4 addresses only.
 - `qtype = "all"` or `qtype = "ipv6"`: remove it; A and AAAA records are the default. AAAA records alone can no longer be asked for.
+
+---
+
+## DNS on IPv6-only Networks
+
+On an [IPv6-only network](app.md#ipv6-only-networks) with NAT64, spoofdpi connects to the addresses that a DNS64 server would give for the answers of every mode, `udp`, `https` and `system` alike:
+
+- When an answer has IPv6 addresses, only they are connected to, and its IPv4 addresses are not.
+- When it has only IPv4 addresses, as with `ipv6 = false`, which asks for A records only, each is replaced by its NAT64 address, such as `64:ff9b::102:304` for `1.2.3.4`. An address that the NAT64 prefix does not translate, such as a private one with the well-known prefix, is dropped, and a name left without addresses fails to resolve.
+- Under a rule with `ipv6 = false`, the NAT64 addresses of the A records are connected to, even when the answer has AAAA records too.
+
+[Rules](rules.md#rule-selection) are matched with the whole answer, its A records included. The cache keeps the answers as the servers gave them. The record types asked for do not change. In the `https` mode, a DoH server given by an IPv4 literal, such as `https://1.1.1.1/dns-query`, or whose name has only IPv4 addresses, is reached at its NAT64 address too. On a network with IPv4, answers are used as they are.
 
 ---
 

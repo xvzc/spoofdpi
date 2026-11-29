@@ -167,7 +167,7 @@ func discoverWithoutIPv4(
 		if cfg.NeedsRoute() {
 			return startupNet{}, errIPv6OnlyNeedsIPv6
 		}
-		logger.Warn().Msg(ipv6OnlyIPv6OffWarning)
+		// newNAT64Translator warns about it once the NAT64 prefix is known.
 		return startupNet{Kind: netIPv6Only}, nil
 	}
 	logEgress(logger, netutil.FamilyV6, egress6)
@@ -186,10 +186,18 @@ var errIPv6OnlyNeedsIPv6 = errors.New(
 )
 
 // ipv6OnlyIPv6OffWarning is logged when the proxy modes without fake
-// packets run with IPv6 off on an IPv6-only network.
-const ipv6OnlyIPv6OffWarning = "IPv6-only network detected (no IPv4 default " +
-	"route), but IPv6 is off, so only IPv4 destinations are dialed; " +
-	"remove ipv6 = false / --ipv6=false"
+// packets run with IPv6 off on an IPv6-only network. nat64Found tells
+// whether a NAT64 prefix was found, through which IPv4 destinations are
+// reached.
+func ipv6OnlyIPv6OffWarning(nat64Found bool) string {
+	ipv4 := "IPv4 destinations are reached through NAT64"
+	if !nat64Found {
+		ipv4 = "IPv4 destinations are unreachable (no NAT64 prefix found)"
+	}
+	return "IPv6-only network detected (no IPv4 default route), but IPv6 " +
+		"is off, so names resolve to IPv4 addresses only and " + ipv4 + "; " +
+		"remove ipv6 = false / --ipv6=false"
+}
 
 // noRouteError explains err4 and err6, the failed discoveries of the IPv4
 // and IPv6 egresses, which fake packets and TUN mode need one of, and what

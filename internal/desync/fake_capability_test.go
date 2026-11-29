@@ -293,6 +293,8 @@ func TestStaticGate_CanFake(t *testing.T) {
 		{"link-local ipv6 off", nil, off6, net.ParseIP("fe80::1"), off6},
 		{"ipv4 off", off4, nil, net.ParseIP("203.0.113.1"), off4},
 		{"ipv6 allowed", off4, nil, net.ParseIP("2001:db8::1"), nil},
+		{"nat64 address is ipv6", off4, nil, net.ParseIP("64:ff9b::102:304"), nil},
+		{"nat64 address with ipv6 off", nil, off6, net.ParseIP("64:ff9b::102:304"), off6},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {

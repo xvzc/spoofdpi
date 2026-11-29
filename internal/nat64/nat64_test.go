@@ -101,6 +101,105 @@ func TestPrefix_ExtractRefuses(t *testing.T) {
 	}
 }
 
+// The examples of RFC 6052, section 2.4: synthesizing 192.0.2.33 gives
+// the address of each, which Extract turns back into 192.0.2.33.
+func TestPrefix_Synthesize(t *testing.T) {
+	tcs := []struct {
+		prefix string
+		addr   string
+	}{
+		{"2001:db8::/32", "2001:db8:c000:221::"},
+		{"2001:db8:100::/40", "2001:db8:1c0:2:21::"},
+		{"2001:db8:122::/48", "2001:db8:122:c000:2:2100::"},
+		{"2001:db8:122:300::/56", "2001:db8:122:3c0:0:221::"},
+		{"2001:db8:122:344::/64", "2001:db8:122:344:c0:2:2100:0"},
+		{"2001:db8:122:344::/96", "2001:db8:122:344::192.0.2.33"},
+		{"64:ff9b::/96", "64:ff9b::192.0.2.33"},
+	}
+	v4 := netip.MustParseAddr("192.0.2.33")
+	for _, tc := range tcs {
+		t.Run(tc.prefix, func(t *testing.T) {
+			p := mustParsePrefix(t, tc.prefix)
+			got, ok := p.Synthesize(v4)
+			require.True(t, ok)
+			assert.Equal(t, netip.MustParseAddr(tc.addr), got)
+
+			back, ok := p.Extract(got)
+			require.True(t, ok)
+			assert.Equal(t, v4, back)
+		})
+	}
+
+	t.Run("IPv4-mapped address", func(t *testing.T) {
+		got, ok := mustParsePrefix(t, "64:ff9b::/96").
+			Synthesize(netip.MustParseAddr("::ffff:192.0.2.33"))
+		require.True(t, ok)
+		assert.Equal(t, netip.MustParseAddr("64:ff9b::c000:221"), got)
+	})
+	t.Run("IPv6 address", func(t *testing.T) {
+		_, ok := mustParsePrefix(
+			t,
+			"64:ff9b::/96",
+		).Synthesize(netip.MustParseAddr("2001:db8::1"))
+		assert.False(t, ok)
+	})
+	t.Run("zero prefix", func(t *testing.T) {
+		_, ok := Prefix{}.Synthesize(v4)
+		assert.False(t, ok)
+	})
+}
+
+func TestPrefix_Translatable(t *testing.T) {
+	tcs := []struct {
+		addr      string
+		wellKnown bool
+		specific  bool
+	}{
+		{"8.8.8.8", true, true},
+		{"1.2.3.4", true, true},
+		{"192.0.2.33", false, true},
+		{"198.18.0.1", false, true},
+		{"198.19.255.255", false, true},
+		{"198.20.0.1", true, true},
+		{"198.51.100.1", false, true},
+		{"203.0.113.1", false, true},
+		{"::ffff:8.8.8.8", true, true},
+		{"10.1.2.3", false, true},
+		{"172.16.0.1", false, true},
+		{"172.31.255.255", false, true},
+		{"172.32.0.1", true, true},
+		{"192.168.1.1", false, true},
+		{"100.64.0.1", false, true},
+		{"192.0.0.170", false, true},
+		{"0.1.2.3", false, true},
+		{"240.0.0.1", false, true},
+		{"127.0.0.1", false, false},
+		{"169.254.1.1", false, false},
+		{"224.0.0.1", false, false},
+		{"239.255.255.250", false, false},
+		{"255.255.255.255", false, false},
+		{"0.0.0.0", false, false},
+		{"2001:db8::1", false, false},
+	}
+	wkp := mustParsePrefix(t, "64:ff9b::/96")
+	nsp := mustParsePrefix(t, "2001:db8:64::/96")
+	for _, tc := range tcs {
+		t.Run(tc.addr, func(t *testing.T) {
+			a := netip.MustParseAddr(tc.addr)
+			assert.Equal(t, tc.wellKnown, wkp.Translatable(a), "well-known prefix")
+			assert.Equal(t, tc.specific, nsp.Translatable(a), "network-specific prefix")
+		})
+	}
+
+	t.Run("local-use prefix is network-specific", func(t *testing.T) {
+		p := mustParsePrefix(t, "64:ff9b:1::/48")
+		assert.True(t, p.Translatable(netip.MustParseAddr("10.1.2.3")))
+	})
+	t.Run("zero prefix", func(t *testing.T) {
+		assert.False(t, Prefix{}.Translatable(netip.MustParseAddr("8.8.8.8")))
+	})
+}
+
 // lookupOf returns a LookupFunc that answers with addrs and err, and
 // records the hosts it is asked for in asked.
 func lookupOf(asked *[]string, err error, addrs ...string) LookupFunc {

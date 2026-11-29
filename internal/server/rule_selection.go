@@ -3,8 +3,13 @@ package server
 import (
 	"errors"
 	"net"
+	"net/netip"
+	"slices"
 
+	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
@@ -62,16 +67,22 @@ var ErrIPv4Only = errors.New(
 // AllowedAddrs returns the addresses of addrs that a connection under the
 // selected rule matched (nil when none matches) may use: only the IPv4
 // ones when the rule sets ipv6 = false itself, else all of them, in the
-// same order. An IPv4-mapped IPv6 address counts as IPv4. It returns
-// ErrIPv4Only when the rule leaves no address.
-func AllowedAddrs(matched *config.Rule, addrs []net.IP) ([]net.IP, error) {
+// same order. An IPv4-mapped IPv6 address counts as IPv4, and so does a
+// NAT64 address of translator (nat64.Translator.CountsAsIPv4), which is
+// nil on a network with IPv4. It returns ErrIPv4Only when the rule leaves
+// no address.
+func AllowedAddrs(
+	matched *config.Rule,
+	addrs []net.IP,
+	translator *nat64.Translator,
+) ([]net.IP, error) {
 	if !matched.IPv4Only() {
 		return addrs, nil
 	}
 
 	allowed := make([]net.IP, 0, len(addrs))
 	for _, ip := range addrs {
-		if ip.To4() != nil {
+		if translator.CountsAsIPv4(ip) {
 			allowed = append(allowed, ip)
 		}
 	}
@@ -79,4 +90,65 @@ func AllowedAddrs(matched *config.Rule, addrs []net.IP) ([]net.IP, error) {
 		return nil, ErrIPv4Only
 	}
 	return allowed, nil
+}
+
+// DialLiteral returns the address to dial for ip, a destination that a
+// client gave as an IP literal: its NAT64 address when translator
+// translates it (nat64.Translator.DialAddr), else ip. It logs the
+// translation at debug level.
+func DialLiteral(
+	logger zerolog.Logger,
+	translator *nat64.Translator,
+	ip net.IP,
+) net.IP {
+	dialed := translator.DialAddr(ip)
+	if !dialed.Equal(ip) {
+		logger.Debug().Stringer("dst", ip).Stringer("via", dialed).Msg("dial via nat64")
+	}
+	return dialed
+}
+
+// ErrNoNAT64Address is the error of a DNS answer that, on an IPv6-only
+// network, has no IPv6 address and no IPv4 address that NAT64 reaches,
+// such as one with private IPv4 addresses only.
+var ErrNoNAT64Address = errors.New(
+	"record not found: no IPv6 address, and no IPv4 address that NAT64 reaches",
+)
+
+// NAT64Answer returns the addresses to dial for addrs, the DNS answer of a
+// name, under the selected rule matched (nil when none matches): on an
+// IPv6-only network, the answer as translator synthesizes it, as DNS64
+// would (nat64.Translator.SynthesizeAnswers), from the addresses that
+// count as IPv4 alone when the rule sets ipv6 = false and the answer has
+// any; else addrs itself. Rules are matched with the whole answer instead
+// (rule.RuleSet.SetTranslator). It fails with ErrNoNAT64Address when
+// nothing is left to dial.
+func NAT64Answer(
+	matched *config.Rule,
+	addrs []net.IP,
+	translator *nat64.Translator,
+) ([]net.IP, error) {
+	if !translator.Active() {
+		return addrs, nil
+	}
+	if matched.IPv4Only() {
+		// AllowedAddrs refuses the answer later when it has no IPv4
+		// address.
+		if v4 := slices.DeleteFunc(slices.Clone(addrs), func(ip net.IP) bool {
+			return !translator.CountsAsIPv4(ip)
+		}); len(v4) > 0 {
+			addrs = v4
+		}
+	}
+	answer := make([]netip.Addr, 0, len(addrs))
+	for _, ip := range addrs {
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			answer = append(answer, a.Unmap())
+		}
+	}
+	dial := translator.SynthesizeAnswers(answer)
+	if len(dial) == 0 {
+		return nil, ErrNoNAT64Address
+	}
+	return netutil.IPsFromAddrs(dial), nil
 }

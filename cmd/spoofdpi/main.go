@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -701,30 +702,133 @@ func logTUNNotes(
 	}
 }
 
-// tunNAT64Prefixes returns the NAT64 prefixes of the network, found
-// through lookup as nat64.Discover does and chosen by
-// tun.SelectNAT64Prefixes, which TUN mode routes into the TUN with IPv6, so
-// that IPv4-only sites reached through NAT64 go through spoofdpi too. It returns none without looking them up unless ipv6Capture
-// tells that TUN mode routes IPv6 into the TUN, and none when the network
-// has no DNS64, which is common.
-func tunNAT64Prefixes(
+// discoverNAT64 returns the usable NAT64 prefixes of the network, found
+// through lookup as nat64.Discover does and checked with
+// nat64.CheckUsable. It returns none when the network has no DNS64, which
+// is common. The prefixes are logged once used (nat64Discovery.logUsed).
+func discoverNAT64(
 	ctx context.Context,
 	logger zerolog.Logger,
-	ipv6Capture bool,
 	lookup nat64.LookupFunc,
-) []netip.Prefix {
-	if !ipv6Capture {
-		return nil
-	}
+) []nat64.Prefix {
 	found, err := nat64.Discover(ctx, lookup)
 	if err != nil {
 		logger.Debug().Err(err).Msg("no nat64 prefix found")
 		return nil
 	}
-	return tun.SelectNAT64Prefixes(logger, found)
+	var usable []nat64.Prefix
+	for _, p := range found {
+		if err := nat64.CheckUsable(p); err != nil {
+			logger.Debug().Err(err).Msg("nat64 prefix ignored")
+			continue
+		}
+		usable = append(usable, p)
+	}
+	return usable
 }
 
-// nat64Lookup returns the lookup that TUN mode gives tunNAT64Prefixes. It
+// nat64Discovery gives the NAT64 prefixes of the network to the NAT64
+// translator and TUN mode, which createServer sets up one after the
+// other. It looks them up once, at the first call of prefixes, and logs
+// each prefix that a consumer uses once.
+type nat64Discovery struct {
+	logger   zerolog.Logger
+	prefixes func() []nat64.Prefix
+	logged   []netip.Prefix
+}
+
+// newNAT64Discovery returns a nat64Discovery whose prefixes are those that
+// discover returns, called at most once.
+func newNAT64Discovery(
+	logger zerolog.Logger,
+	discover func() []nat64.Prefix,
+) *nat64Discovery {
+	return &nat64Discovery{logger: logger, prefixes: sync.OnceValue(discover)}
+}
+
+// logUsed logs, in a nat64 line each, the prefixes of used that a consumer
+// uses and that are not logged yet.
+func (d *nat64Discovery) logUsed(used []netip.Prefix) {
+	for _, p := range used {
+		if slices.Contains(d.logged, p) {
+			continue
+		}
+		d.logged = append(d.logged, p)
+		d.logger.Info().
+			Stringer("prefix", p).
+			Str("source", nat64.DiscoveryHost).
+			Msg("nat64")
+	}
+}
+
+// newNAT64Translator returns the NAT64 translator of the run, with the
+// prefixes that discovery finds, which it logs, on an IPv6-only network, as kind tells,
+// and nil without discovering anything on any other network. When no
+// prefix is found, it warns that IPv4-only destinations are unreachable,
+// as noNAT64Warning says for cfg, and returns nil. With IPv6 off in cfg,
+// which only the proxy modes without fake packets allow there, it also
+// warns as ipv6OnlyIPv6OffWarning says.
+func newNAT64Translator(
+	logger zerolog.Logger,
+	kind netKind,
+	cfg *config.Config,
+	discovery *nat64Discovery,
+) *nat64.Translator {
+	if kind != netIPv6Only {
+		return nil
+	}
+	prefixes := discovery.prefixes()
+	if !cfg.IPv6Enabled() {
+		logger.Warn().Msg(ipv6OnlyIPv6OffWarning(len(prefixes) > 0))
+	}
+	if len(prefixes) == 0 {
+		logger.Warn().Msg(noNAT64Warning(cfg))
+		return nil
+	}
+	used := make([]netip.Prefix, len(prefixes))
+	for i, p := range prefixes {
+		used[i] = p.Prefix()
+	}
+	discovery.logUsed(used)
+	return nat64.NewTranslator(prefixes)
+}
+
+// noNAT64Warning is the warning of an IPv6-only network without a NAT64
+// prefix. In the proxy modes, which resolve names themselves, it adds a
+// hint when the DNS server of cfg's udp mode is an IPv4 address, which is
+// unreachable too.
+func noNAT64Warning(cfg *config.Config) string {
+	msg := "no NAT64 prefix found (" + nat64.DiscoveryHost + "); " +
+		"IPv4-only destinations are unreachable"
+	dnsOpts := &cfg.DNS
+	if cfg.App.Mode != config.AppModeTUN &&
+		dnsOpts.Mode == config.DNSModeUDP && dnsOpts.Addr.IP.To4() != nil {
+		msg += "; the DNS server " + dnsOpts.Addr.String() + " is IPv4: " +
+			"set --dns-addr [2001:4860:4860::8888]:53 or --dns-mode system"
+	}
+	return msg
+}
+
+// tunNAT64Prefixes returns the NAT64 prefixes of the network that TUN mode
+// routes into the TUN with IPv6, so that IPv4-only sites reached through
+// NAT64 go through spoofdpi too: those that discovery finds, as chosen by
+// tun.SelectNAT64Prefixes, which it logs. It returns none without
+// discovering them unless ipv6Capture tells that TUN mode routes IPv6 into
+// the TUN.
+func tunNAT64Prefixes(
+	logger zerolog.Logger,
+	ipv6Capture bool,
+	discovery *nat64Discovery,
+) []netip.Prefix {
+	if !ipv6Capture {
+		return nil
+	}
+	selected := tun.SelectNAT64Prefixes(logger, discovery.prefixes())
+	discovery.logUsed(selected)
+	return selected
+}
+
+// nat64Lookup returns the lookup that discoverNAT64 is given. It
 // asks the DNS servers of resolv.conf directly, as dig does, before the
 // system resolver, which can miss the AAAA records that DNS64 synthesizes,
 // such as on macOS with CLAT. It logs at debug level which one answered and
@@ -796,8 +900,16 @@ func createServer(
 		egress6 = &startup.V6.Route
 	}
 
+	// The NAT64 prefixes are looked up at most once, on an IPv6-only
+	// network for the translator, and in TUN mode with IPv6 capture.
+	discoverPrefixes := newNAT64Discovery(logger, func() []nat64.Prefix {
+		return discoverNAT64(appctx, logger, nat64Lookup(logger))
+	})
+	translator := newNAT64Translator(logger, startup.Kind, cfg, discoverPrefixes)
+
 	// --- Rule set ---
 	ruleSet := rule.NewRuleSet()
+	ruleSet.SetTranslator(translator)
 	for _, r := range cfg.Rules {
 		if err := ruleSet.Add(&r); err != nil {
 			return nil, err
@@ -808,6 +920,7 @@ func createServer(
 	resolver := dns.NewClient(
 		logger,
 		&cfg.DNS,
+		translator,
 	)
 
 	var (
@@ -876,6 +989,7 @@ func createServer(
 				logger,
 				resolver,
 				ruleSet,
+				translator,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
@@ -885,6 +999,7 @@ func createServer(
 				tlsAlerts,
 				resolver,
 				ruleSet,
+				translator,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
@@ -901,6 +1016,7 @@ func createServer(
 				tlsAlerts,
 				resolver,
 				ruleSet,
+				translator,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
@@ -910,6 +1026,7 @@ func createServer(
 				udpDesyncer,
 				resolver,
 				ruleSet,
+				translator,
 				&cfg.RuntimeConfig,
 			),
 			cfg.App.ListenAddr,
@@ -921,10 +1038,9 @@ func createServer(
 		// startup.V6 is there only when IPv6 is enabled and has an egress.
 		// The IPv6 capture is set up only with the network jobs.
 		nat64Prefixes := tunNAT64Prefixes(
-			appctx,
 			logger,
 			egress6 != nil && cfg.App.AutoConfigureNetwork,
-			nat64Lookup(logger),
+			discoverPrefixes,
 		)
 		sysNet, err := tun.NewTUNSystemNetwork(
 			logger,

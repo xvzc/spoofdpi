@@ -181,8 +181,7 @@ func TestSelectNAT64Prefixes(t *testing.T) {
 		6,
 		bytes.Count(logs.Bytes(), []byte(`"message":"nat64 prefix ignored"`)),
 	)
-	assert.Contains(t, logs.String(), `"level":"info","prefix":"64:ff9b::/96",`+
-		`"source":"ipv4only.arpa","message":"nat64"`)
+	assert.NotContains(t, logs.String(), `"level":"info"`, "the caller logs the prefixes")
 	assert.Contains(t, logs.String(), "overlaps fd53:7064::/48, which the TUN uses")
 	assert.Nil(t, SelectNAT64Prefixes(zerolog.Nop(), nil))
 }
