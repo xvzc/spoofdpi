@@ -11,9 +11,72 @@ import (
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
+
+// proxyDeps is what the HTTP and HTTPS handlers share to serve a request.
+type proxyDeps struct {
+	logger   zerolog.Logger
+	resolver dns.Resolver
+	ruleSet  *rule.RuleSet
+	// translator is the NAT64 translator of an IPv6-only network, else
+	// nil.
+	translator *nat64.Translator
+	listenAddr net.TCPAddr
+	cfg        *config.RuntimeConfig
+}
+
+// selectDestination resolves the request's destination and selects its
+// rule. It writes the failure reply to conn and reports false when the
+// request names no usable destination.
+func (d *proxyDeps) selectDestination(
+	ctx context.Context,
+	logger zerolog.Logger,
+	conn net.Conn,
+	req *proto.HTTPRequest,
+) (*netutil.Destination, *config.Rule, *config.RuntimeConfig, bool) {
+	host := req.ExtractHost()
+	port, err := req.ExtractPort()
+	if err != nil {
+		logger.Warn().Str("host", req.Host).Msg("failed to extract port")
+		_ = proto.HTTPBadRequestResponse().Write(conn)
+		return nil, nil, nil, false
+	}
+
+	dst, matched, cfg, err := resolveDestination(
+		ctx, logger, d.resolver, d.ruleSet, d.translator, d.cfg, host, port,
+	)
+	if err != nil {
+		_ = proto.HTTPBadGatewayResponse().Write(conn)
+		logger.Error().Err(err).Msgf("dns lookup failed for %s", host)
+		return nil, nil, nil, false
+	}
+
+	return dst, matched, cfg, true
+}
+
+// checkDestination writes a 403 to conn for a destination that is the proxy
+// itself, and a 502 for one that the rule's ipv6 = false leaves no address
+// of. It reports false when the request must not go on.
+func (d *proxyDeps) checkDestination(
+	logger zerolog.Logger,
+	conn net.Conn,
+	dst *netutil.Destination,
+	matched *config.Rule,
+) bool {
+	switch verifyDestination(logger, dst, matched, &d.listenAddr, d.translator) {
+	case destinationSelf:
+		_ = proto.HTTPForbiddenResponse().Write(conn)
+		return false
+	case destinationIPv4Only:
+		_ = proto.HTTPBadGatewayResponse().Write(conn)
+		return false
+	default:
+		return true
+	}
+}
 
 // resolveDestination resolves host and selects the rule for it with
 // server.SelectRule. An IP literal is not looked up, and its zone, if any,
