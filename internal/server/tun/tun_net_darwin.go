@@ -232,6 +232,7 @@ type tunSystemNetworkDarwin struct {
 	egress4   *route.Route
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Route
+	ipv6    ipv6Switch
 }
 
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on Darwin
@@ -258,6 +259,10 @@ func NewTUNSystemNetwork(
 
 func (n *tunSystemNetworkDarwin) TunDevice() tun.Device {
 	return n.tunDevice
+}
+
+func (n *tunSystemNetworkDarwin) IPv6Forwarding() bool {
+	return n.ipv6.on.Load()
 }
 
 func (n *tunSystemNetworkDarwin) FIBID() int {

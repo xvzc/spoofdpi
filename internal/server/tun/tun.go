@@ -40,6 +40,9 @@ type TUNSystemNetwork interface {
 	FIBID() int
 	BindDialer(dialer *net.Dialer, network string, targetIP net.IP) error
 	BuildJobs() ([]server.NetworkJob, error)
+	// IPv6Forwarding tells whether the TUN netstack forwards IPv6 instead
+	// of refusing it.
+	IPv6Forwarding() bool
 }
 
 // ipv6CaptureCIDR is the IPv6 range routed into the TUN when IPv6 is enabled

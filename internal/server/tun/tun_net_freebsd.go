@@ -391,6 +391,7 @@ type tunSystemNetworkFreeBSD struct {
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Route
 	fibID   int
+	ipv6    ipv6Switch
 }
 
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on
@@ -442,6 +443,10 @@ func checkFIBNumber(fib, fibs int) error {
 
 func (n *tunSystemNetworkFreeBSD) TunDevice() tun.Device {
 	return n.tunDevice
+}
+
+func (n *tunSystemNetworkFreeBSD) IPv6Forwarding() bool {
+	return n.ipv6.on.Load()
 }
 
 func (n *tunSystemNetworkFreeBSD) FIBID() int {

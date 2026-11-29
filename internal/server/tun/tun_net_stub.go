@@ -23,6 +23,7 @@ func createTunDevice() (tun.Device, error) {
 // tunSystemNetworkStub implements TUNSystemNetwork for unsupported platforms
 type tunSystemNetworkStub struct {
 	logger zerolog.Logger
+	ipv6   ipv6Switch
 }
 
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on unsupported platforms
@@ -36,6 +37,10 @@ func NewTUNSystemNetwork(
 
 func (n *tunSystemNetworkStub) TunDevice() tun.Device {
 	return nil
+}
+
+func (n *tunSystemNetworkStub) IPv6Forwarding() bool {
+	return n.ipv6.on.Load()
 }
 
 func (n *tunSystemNetworkStub) FIBID() int {

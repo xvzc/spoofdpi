@@ -19,9 +19,6 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 )
 
-// ipv6CaptureGroup is the server.NetworkJob group of the IPv6 jobs.
-const ipv6CaptureGroup = "ipv6-capture"
-
 type tunNetworkInfoLinux struct {
 	// CaptureTableID is the table whose routes lead into the TUN.
 	CaptureTableID uint32
@@ -381,6 +378,7 @@ type tunSystemNetworkLinux struct {
 	egress4   *route.Route
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Route
+	ipv6    ipv6Switch
 }
 
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on Linux
@@ -407,6 +405,10 @@ func NewTUNSystemNetwork(
 
 func (n *tunSystemNetworkLinux) TunDevice() tun.Device {
 	return n.tunDevice
+}
+
+func (n *tunSystemNetworkLinux) IPv6Forwarding() bool {
+	return n.ipv6.on.Load()
 }
 
 func (n *tunSystemNetworkLinux) FIBID() int {
