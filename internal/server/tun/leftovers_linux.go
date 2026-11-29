@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -19,6 +20,14 @@ var thisRun struct {
 
 // recordThisRun keeps the table and rule prefs of info as this run's.
 func recordThisRun(info *tunNetworkInfoLinux) {
+	run := captureRunOf(info)
+	thisRun.Lock()
+	defer thisRun.Unlock()
+	thisRun.run = &run
+}
+
+// captureRunOf returns the table and rule prefs of info.
+func captureRunOf(info *tunNetworkInfoLinux) captureRun {
 	run := captureRun{
 		table: info.CaptureTableID,
 		prefs: map[netutil.Family][]uint32{
@@ -26,14 +35,13 @@ func recordThisRun(info *tunNetworkInfoLinux) {
 		},
 	}
 	if info.IPv6MainRulePref != 0 {
-		run.prefs[netutil.FamilyV6] = []uint32{
+		run.prefs[netutil.FamilyV6] = append(
+			slices.Clone(info.IPv6FromRulePrefs),
 			info.IPv6MainRulePref,
 			info.IPv6CaptureRulePref,
-		}
+		)
 	}
-	thisRun.Lock()
-	defer thisRun.Unlock()
-	thisRun.run = &run
+	return run
 }
 
 // CleanLeftovers removes the rules and routes that earlier TUN mode runs

@@ -32,13 +32,19 @@ type tunNetworkInfoLinux struct {
 	MainRulePref    uint32
 	FromRulePref    uint32
 	CaptureRulePref uint32
-	// IPv6MainRulePref and IPv6CaptureRulePref are the consecutive prefs of
-	// the IPv6 rules. They are 0 when IPv6 is not routed into the TUN.
+	// IPv6FromRulePrefs, IPv6MainRulePref and IPv6CaptureRulePref are the
+	// prefs of the IPv6 rules, in ascending order and consecutive. They are
+	// empty and 0 when IPv6 is not routed into the TUN.
+	IPv6FromRulePrefs   []uint32
 	IPv6MainRulePref    uint32
 	IPv6CaptureRulePref uint32
-	IPv6Enabled         bool
-	HasIPv6Egress       bool
-	TunIPv6Disabled     bool
+	// IPv6FromPrefixes are the prefixes of the IPv6 egress interface that
+	// the IPv6 from rules cover, one per pref of IPv6FromRulePrefs. Without
+	// them the TUN netstack refuses IPv6.
+	IPv6FromPrefixes []netip.Prefix
+	IPv6Enabled      bool
+	HasIPv6Egress    bool
+	TunIPv6Disabled  bool
 }
 
 // allocateCaptureTableID allocates the capture table ID once per process.
@@ -104,8 +110,17 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 	)
 
 	var ipv6Prefs []uint32
+	var ipv6FromPrefixes []netip.Prefix
 	if sysNet.egress6 != nil && hasIPv6Egress && !tunIPv6Disabled {
-		ipv6Prefs = ipv6RulePrefs(sysNet.logger)
+		ipv6FromPrefixes = ipv6EgressPrefixes(
+			sysNet.logger,
+			sysNet.egress6.Iface,
+			tunIface.Index,
+		)
+		ipv6Prefs = ipv6RulePrefs(sysNet.logger, 2+len(ipv6FromPrefixes))
+		if ipv6Prefs == nil {
+			ipv6FromPrefixes = nil
+		}
 	}
 	prefs := assignRulePrefs(ipv4Prefs, ipv6Prefs)
 
@@ -120,7 +135,9 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 		FromRulePref:        prefs.from,
 		CaptureRulePref:     prefs.capture,
 		IPv6MainRulePref:    prefs.ipv6Main,
+		IPv6FromRulePrefs:   prefs.ipv6From,
 		IPv6CaptureRulePref: prefs.ipv6Capture,
+		IPv6FromPrefixes:    ipv6FromPrefixes,
 		IPv6Enabled:         sysNet.egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
 		TunIPv6Disabled:     tunIPv6Disabled,
@@ -140,10 +157,10 @@ func addrInCIDR(cidr string, n int) (netip.Addr, error) {
 	return addr, nil
 }
 
-// ipv6RulePrefs returns the two prefs of the IPv6 rules, or nil, with a
+// ipv6RulePrefs returns the n prefs of the IPv6 rules, or nil, with a
 // warning, when they cannot be chosen. IPv6 is optional in TUN mode, so
 // this does not fail it.
-func ipv6RulePrefs(logger zerolog.Logger) []uint32 {
+func ipv6RulePrefs(logger zerolog.Logger, n int) []uint32 {
 	rules, err := route.Rules(netutil.FamilyV6)
 	if err != nil {
 		logger.Warn().
@@ -151,7 +168,7 @@ func ipv6RulePrefs(logger zerolog.Logger) []uint32 {
 			Msg("failed to list IPv6 rules; IPv6 is not routed into the TUN")
 		return nil
 	}
-	prefs, ahead, err := freeRulePrefs(rules, 2)
+	prefs, ahead, err := freeRulePrefs(rules, n)
 	if err != nil {
 		logger.Warn().
 			Err(err).
@@ -160,6 +177,94 @@ func ipv6RulePrefs(logger zerolog.Logger) []uint32 {
 	}
 	warnRulesAhead(logger, "IPv6", ahead)
 	return prefs
+}
+
+// ipv6EgressPrefixes returns the prefixes of the addresses of egress, the
+// IPv6 egress interface, that the IPv6 from rules cover (see
+// ipv6FromPrefixes). It returns none, with a warning, when an address dump
+// fails: the TUN netstack then refuses IPv6.
+func ipv6EgressPrefixes(
+	logger zerolog.Logger,
+	egress net.Interface,
+	tunIndex int,
+) []netip.Prefix {
+	addrs, err := systemNetlink{}.InterfaceAddrs()
+	if err != nil {
+		logger.Warn().Err(err).Msg("failed to list interface addresses; IPv6 is refused")
+		return nil
+	}
+	egressAddrs, err := egress.Addrs()
+	if err != nil {
+		logger.Warn().
+			Err(err).
+			Msgf("failed to list the addresses of %s; IPv6 is refused", egress.Name)
+		return nil
+	}
+	var egressPrefixes []netip.Prefix
+	for _, a := range egressAddrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(ipnet.IP)
+		if !ok {
+			continue
+		}
+		bits, _ := ipnet.Mask.Size()
+		egressPrefixes = append(egressPrefixes, netip.PrefixFrom(ip.Unmap(), bits))
+	}
+	return ipv6FromPrefixes(
+		logger,
+		egress.Name,
+		egressPrefixes,
+		addrs,
+		tunIndex,
+		interfaceName,
+	)
+}
+
+// ipv6FromPrefixes returns the prefixes of egressAddrs, the addresses of the
+// IPv6 egress interface named egressName, that the IPv6 from rules cover
+// (see ipv6SourcePrefixes). It returns none, with a warning, when an
+// interface of addrs other than the TUN with tunIndex has an address in
+// tunULASite or one of the prefixes overlaps it, which makes the TUN's
+// address ambiguous, or when egressAddrs hold no such address: the TUN
+// netstack then refuses IPv6. nameOf names an
+// interface by its index for the warning.
+func ipv6FromPrefixes(
+	logger zerolog.Logger,
+	egressName string,
+	egressAddrs []netip.Prefix,
+	addrs map[int][]netip.Addr,
+	tunIndex int,
+	nameOf func(index int) string,
+) []netip.Prefix {
+	if index, found := ulaConflict(addrs, tunIndex); found {
+		logger.Warn().Msgf("interface %s has an address in %s, which the TUN "+
+			"interface uses; IPv6 is refused", nameOf(index), tunULASite)
+		return nil
+	}
+	prefixes := ipv6SourcePrefixes(egressAddrs)
+	if len(prefixes) == 0 {
+		logger.Warn().Msgf("no IPv6 address on %s; IPv6 is refused", egressName)
+	}
+	for _, p := range prefixes {
+		if p.Overlaps(tunULASite) {
+			logger.Warn().Msgf("the IPv6 prefix %s of %s overlaps %s, which the TUN "+
+				"interface uses; IPv6 is refused", p, egressName, tunULASite)
+			return nil
+		}
+	}
+	return prefixes
+}
+
+// interfaceName returns the name of the interface with index, or the index
+// when it cannot be looked up.
+func interfaceName(index int) string {
+	if iface, err := net.InterfaceByIndex(index); err == nil {
+		return iface.Name
+	}
+	return fmt.Sprint(index)
 }
 
 // warnRulesAhead warns that TUN mode's rules come before the rules ahead,
@@ -192,7 +297,7 @@ func (n *tunSystemNetworkLinux) BuildJobs() ([]server.NetworkJob, error) {
 		return nil, err
 	}
 	recordThisRun(info)
-	return buildJobs(info), nil
+	return buildJobs(info, &n.ipv6, n.logger), nil
 }
 
 // checkRuleProtocol returns an error when the kernel cannot hold TUN
@@ -250,7 +355,9 @@ func kernelRelease() string {
 
 // buildJobs returns the jobs that route traffic into the TUN described by
 // info. Every rule and route they add carries captureProtocol, so a later
-// run can find them after a crash (see CleanLeftovers).
+// run can find them after a crash (see CleanLeftovers). sw is the switch
+// that lets the TUN netstack forward IPv6, and logger logs what it does
+// with IPv6 once capture starts.
 //
 // The main table is left untouched. Unmarked traffic is captured by a rule
 // that looks up the capture table, whose default route leads into the TUN.
@@ -265,9 +372,15 @@ func kernelRelease() string {
 // the capture table is empty, it captures nothing. The rules before it
 // follow, and capture starts with the route in the capture table, last.
 // A run that crashes halfway so leaves the anchor behind with the rest.
-func buildJobs(info *tunNetworkInfoLinux) []server.NetworkJob {
+func buildJobs(
+	info *tunNetworkInfoLinux,
+	sw *ipv6Switch,
+	logger zerolog.Logger,
+) []server.NetworkJob {
 	var jobs []server.NetworkJob
 	table := info.CaptureTableID
+	ipv6 := info.IPv6Enabled && info.HasIPv6Egress && !info.TunIPv6Disabled &&
+		info.IPv6MainRulePref != 0
 
 	addr := route.InterfaceAddr{
 		Index:     info.TUNIndex,
@@ -280,6 +393,18 @@ func buildJobs(info *tunNetworkInfoLinux) []server.NetworkJob {
 		Apply:       addressAction{add: true, addr: addr, dev: info.TUNName},
 		Reset:       addressAction{add: false, addr: addr, dev: info.TUNName},
 	})
+
+	// The kernel would give the TUN a link-local address once it is up,
+	// which the TUN netstack does not need. It only stops doing so when told
+	// before the link goes up. The TUN goes away with this run, so there is
+	// nothing to reset, and IPv6 works without it.
+	if ipv6 {
+		jobs = append(jobs, server.NetworkJob{
+			Description: "turn off IPv6 address generation on the TUN interface",
+			Apply:       addrGenModeNoneAction{index: info.TUNIndex, dev: info.TUNName},
+			Optional:    true,
+		})
+	}
 
 	jobs = append(jobs, server.NetworkJob{
 		Description: "bring TUN interface up",
@@ -316,40 +441,155 @@ func buildJobs(info *tunNetworkInfoLinux) []server.NetworkJob {
 		info.TUNName,
 	))
 
-	// Without --ipv6, IPv6 is left to the system's routes. With it, the TUN
-	// server refuses IPv6, so applications fall back to IPv4. The jobs are
-	// optional: IPv4 keeps working without them. They form a group, so a
-	// failed job skips the later ones: the route that starts capture must
-	// not be added without the rule that keeps main's specific routes ahead
-	// of it. TUN mode never dials IPv6, so IPv6 needs no rule for traffic
-	// from the physical interface.
-	if info.IPv6Enabled && info.HasIPv6Egress && !info.TunIPv6Disabled &&
-		info.IPv6MainRulePref != 0 {
-		ipv6Capture := ruleJob(
-			"add IPv6 capture rule for unmarked traffic",
-			captureRule(netutil.FamilyV6, info.IPv6CaptureRulePref, table),
-		)
-		ipv6Capture.Optional, ipv6Capture.Group = true, ipv6CaptureGroup
-		jobs = append(jobs, ipv6Capture)
+	if ipv6 {
+		jobs = append(jobs, ipv6Jobs(info, sw, logger)...)
+	}
+	return jobs
+}
 
-		ipv6Main := ruleJob(
-			"add IPv6 rule for the main table without its default route",
-			mainLookupRule(netutil.FamilyV6, info.IPv6MainRulePref),
-		)
-		ipv6Main.Optional, ipv6Main.Group = true, ipv6CaptureGroup
-		jobs = append(jobs, ipv6Main)
+// ipv6Jobs returns the jobs that route IPv6 into the TUN described by info
+// and let the TUN netstack forward it.
+//
+// Without --ipv6, IPv6 is left to the system's routes. With it, the jobs
+// are optional: IPv4 keeps working without them. The jobs of
+// ipv6CaptureGroup route IPv6 into the TUN: a failed one skips the later
+// ones, so the route that starts capture is never added without the rule
+// that keeps main's specific routes ahead of it. The jobs of
+// ipv6EgressGroup let the TUN netstack forward IPv6, which turns sw on last;
+// when one fails, sw stays off and the netstack refuses the IPv6 that is
+// captured, so applications fall back to IPv4.
+//
+// The egress jobs give the TUN a unique local address of its own, and add a
+// rule before the capture rule for each prefix of the IPv6 egress interface
+// that looks up main in full, for the same reverse-path lookups as the IPv4
+// from rule. Without such prefixes, or with them unavailable, info holds
+// none, and only the capture jobs are built.
+//
+// The from rules sit below the main lookup rule, so they are evaluated
+// before it, unlike the IPv4 one. Both look up main, so the order changes
+// nothing but leaves no hole below the capture rule: the rules go in
+// descending pref order, so a run that crashes or whose egress fails
+// partway leaves its rules at consecutive prefs, which the leftover search
+// ties to the anchor (see linkedRules).
+func ipv6Jobs(
+	info *tunNetworkInfoLinux,
+	sw *ipv6Switch,
+	logger zerolog.Logger,
+) []server.NetworkJob {
+	var jobs []server.NetworkJob
+	optional := func(job server.NetworkJob, group string) {
+		job.Optional, job.Group = true, group
+		jobs = append(jobs, job)
+	}
+	table := info.CaptureTableID
 
-		ipv6Route := routeJob(
-			fmt.Sprintf("add IPv6 route %s to capture table", ipv6CaptureCIDR),
-			captureRoute(netutil.FamilyV6, table, info.TUNIndex),
-			info.TUNName,
-		)
-		ipv6Route.Optional, ipv6Route.Group = true, ipv6CaptureGroup
-		ipv6Route.Warning = ipv6RejectWarning
-		jobs = append(jobs, ipv6Route)
+	var anchorAdded, mainAdded bool
+	anchor := ruleJob(
+		"add IPv6 capture rule for unmarked traffic",
+		captureRule(netutil.FamilyV6, info.IPv6CaptureRulePref, table),
+	)
+	anchor.Apply = recordAction{add: anchor.Apply, ok: &anchorAdded}
+	optional(anchor, ipv6CaptureGroup)
+	mainLookup := ruleJob(
+		"add IPv6 rule for the main table without its default route",
+		mainLookupRule(netutil.FamilyV6, info.IPv6MainRulePref),
+	)
+	mainLookup.Apply = recordAction{add: mainLookup.Apply, ok: &mainAdded}
+	optional(mainLookup, ipv6CaptureGroup)
+
+	if len(info.IPv6FromPrefixes) > 0 {
+		// The egress jobs go only with both capture rules: without them,
+		// the switch would forward IPv6 that is never routed into the TUN,
+		// and a crash could leave from rules that no anchor ties to.
+		optional(server.NetworkJob{
+			Description: "check that the IPv6 capture rules were added",
+			Apply: requireAction{
+				oks:  []*bool{&anchorAdded, &mainAdded},
+				what: "the IPv6 capture rules",
+			},
+		}, ipv6EgressGroup)
+		ula := route.InterfaceAddr{
+			Index:     info.TUNIndex,
+			Local:     tunULA.Addr(),
+			PrefixLen: tunULA.Bits(),
+		}
+		optional(server.NetworkJob{
+			Description: "add the TUN interface's IPv6 unique local address",
+			Apply:       addressAction{add: true, addr: ula, dev: info.TUNName},
+			Reset:       addressAction{add: false, addr: ula, dev: info.TUNName},
+		}, ipv6EgressGroup)
+		for i := len(info.IPv6FromPrefixes) - 1; i >= 0; i-- {
+			prefix := info.IPv6FromPrefixes[i]
+			optional(ruleJob(
+				fmt.Sprintf("add IPv6 rule for traffic from %s", prefix),
+				fromRule6(info.IPv6FromRulePrefs[i], prefix),
+			), ipv6EgressGroup)
+		}
+		jobs = append(jobs, ipv6ForwardJob(sw))
 	}
 
+	// Capture starts with this route, so it goes last, after the switch.
+	capture := routeJob(
+		fmt.Sprintf("add IPv6 route %s to capture table", ipv6CaptureCIDR),
+		captureRoute(netutil.FamilyV6, table, info.TUNIndex),
+		info.TUNName,
+	)
+	capture.Apply = ipv6CaptureStartAction{add: capture.Apply, sw: sw, logger: logger}
+	optional(capture, ipv6CaptureGroup)
 	return jobs
+}
+
+// recordAction runs add and records in ok whether it succeeded, for a
+// requireAction.
+type recordAction struct {
+	add server.NetworkAction
+	ok  *bool
+}
+
+func (a recordAction) Run() error {
+	err := a.add.Run()
+	*a.ok = err == nil
+	return err
+}
+
+func (a recordAction) String() string {
+	return a.add.String()
+}
+
+// requireAction fails unless every recordAction of oks has succeeded. It
+// changes nothing; as the first job of a group, it skips the group when
+// what it requires, described by what, is missing.
+type requireAction struct {
+	oks  []*bool
+	what string
+}
+
+func (a requireAction) Run() error {
+	for _, ok := range a.oks {
+		if !*ok {
+			return fmt.Errorf("%s were not added", a.what)
+		}
+	}
+	return nil
+}
+
+func (a requireAction) String() string {
+	return "require " + a.what
+}
+
+// addrGenModeNoneAction stops the kernel from making IPv6 addresses on the
+// link with index, named dev.
+type addrGenModeNoneAction struct {
+	index int
+	dev   string
+}
+
+func (a addrGenModeNoneAction) Run() error {
+	return route.SetLinkIPv6AddrGenModeNone(a.index)
+}
+
+func (a addrGenModeNoneAction) String() string {
+	return fmt.Sprintf("ip link set dev %s addrgenmode none", a.dev)
 }
 
 // ruleJob returns the job that adds r and deletes it on reset.

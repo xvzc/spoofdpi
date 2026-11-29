@@ -86,3 +86,101 @@ func TestIsCaptureRouteShape(t *testing.T) {
 	ipv6Default.Dst = netip.MustParsePrefix("::/0")
 	assert.False(t, isCaptureRouteShape(ipv6Default))
 }
+
+func TestFromRule6(t *testing.T) {
+	r := fromRule6(32764, netip.MustParsePrefix("2001:db8:1::/64"))
+	assert.Equal(t,
+		"ip -6 rule add pref 32764 from 2001:db8:1::/64 lookup main protocol 213",
+		ipRuleCommand("add", r),
+	)
+	assert.True(t, isTagged(r))
+	assert.True(t, isFromShape6(r))
+	assert.True(t, isFromShape6(dumpedRule(r)))
+	assert.False(t, isFromShape(r), "the IPv4 shape stays IPv4 only")
+	assert.False(t, isMainRule(r))
+	assert.False(t, isMainLookupShape(r))
+}
+
+func TestIsFromShape6(t *testing.T) {
+	base := fromRule6(32764, netip.MustParsePrefix("2001:db8::/48"))
+	tcs := []struct {
+		name   string
+		change func(*route.Rule)
+		want   bool
+	}{
+		{"from rule", func(*route.Rule) {}, true},
+		{"untagged", func(r *route.Rule) { r.HasProtocol, r.Protocol = false, 0 }, true},
+		{"single address", func(r *route.Rule) {
+			r.Src = netip.MustParsePrefix("2001:db8::1/128")
+		}, true},
+		{"IPv4", func(r *route.Rule) {
+			r.Family, r.Src = netutil.FamilyV4, netip.MustParsePrefix("192.0.2.1/32")
+		}, false},
+		{"no source", func(r *route.Rule) { r.Src = netip.Prefix{} }, false},
+		{"marked", func(r *route.Rule) { r.Fwmark, r.HasFwmark = 1, true }, false},
+		{"masked", func(r *route.Rule) { r.Fwmask, r.HasFwmask = 0xff, true }, false},
+		{"other table", func(r *route.Rule) { r.Table = 100 }, false},
+		{"suppressed", func(r *route.Rule) {
+			r.SuppressPrefixlen, r.HasSuppressPrefixlen = 0, true
+		}, false},
+		{"not", func(r *route.Rule) { r.Invert = true }, false},
+		{"tos", func(r *route.Rule) { r.TOS = 0x10 }, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			r := base
+			tc.change(&r)
+			assert.Equal(t, tc.want, isFromShape6(r))
+		})
+	}
+}
+
+func TestIPv6SourcePrefixes(t *testing.T) {
+	prefixes := func(ss ...string) []netip.Prefix {
+		var ps []netip.Prefix
+		for _, s := range ss {
+			ps = append(ps, netip.MustParsePrefix(s))
+		}
+		return ps
+	}
+	tcs := []struct {
+		name  string
+		addrs []netip.Prefix
+		want  []netip.Prefix
+	}{
+		{name: "none"},
+		{
+			name:  "IPv4, link-local, loopback and multicast are left out",
+			addrs: prefixes("192.0.2.10/24", "fe80::1/64", "::1/128", "ff02::1/128"),
+		},
+		{
+			name: "global, temporary and unique local addresses, masked and sorted",
+			addrs: prefixes(
+				"2001:db8:2::10/64",
+				"fe80::1/64",
+				"2001:db8:1::10/64",
+				"2001:db8:1::abcd/64",
+				"fd00:1::10/64",
+				"2001:db8:1::/56",
+			),
+			want: prefixes(
+				"2001:db8:1::/56",
+				"2001:db8:1::/64",
+				"2001:db8:2::/64",
+				"fd00:1::/64",
+			),
+		},
+		{
+			name: "a zone is dropped",
+			addrs: []netip.Prefix{
+				netip.PrefixFrom(netip.MustParseAddr("2001:db8::1%eth0"), 64),
+			},
+			want: prefixes("2001:db8::/64"),
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ipv6SourcePrefixes(tc.addrs))
+		})
+	}
+}

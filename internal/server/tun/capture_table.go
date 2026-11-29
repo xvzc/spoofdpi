@@ -3,6 +3,7 @@ package tun
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
@@ -98,6 +99,46 @@ func fromRule(pref uint32, src netip.Addr) route.Rule {
 	}
 }
 
+// fromRule6 returns the IPv6 rule at pref that looks up the main table in
+// full for traffic from src, a prefix of the IPv6 egress interface.
+func fromRule6(pref uint32, src netip.Prefix) route.Rule {
+	return route.Rule{
+		Family:      netutil.FamilyV6,
+		Priority:    pref,
+		Src:         src,
+		Table:       mainTable,
+		Action:      route.RuleActionToTable,
+		Protocol:    captureProtocol,
+		HasProtocol: true,
+	}
+}
+
+// ipv6SourcePrefixes returns the prefixes of addrs, the addresses of an
+// interface with their prefix lengths, that fromRule6 covers: every IPv6
+// address that is not link-local, loopback or multicast, masked to its
+// prefix, without duplicates and sorted.
+func ipv6SourcePrefixes(addrs []netip.Prefix) []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, a := range addrs {
+		addr := a.Addr().WithZone("")
+		if !addr.Is6() || addr.Is4In6() || addr.IsLinkLocalUnicast() ||
+			addr.IsLoopback() || addr.IsMulticast() {
+			continue
+		}
+		p := netip.PrefixFrom(addr, a.Bits()).Masked()
+		if !slices.Contains(prefixes, p) {
+			prefixes = append(prefixes, p)
+		}
+	}
+	slices.SortFunc(prefixes, func(a, b netip.Prefix) int {
+		if c := a.Addr().Compare(b.Addr()); c != 0 {
+			return c
+		}
+		return a.Bits() - b.Bits()
+	})
+	return prefixes
+}
+
 // captureRoute returns the route of fam in table that leads into the TUN
 // with index oif: the default route for IPv4, ipv6CaptureCIDR for IPv6.
 func captureRoute(fam netutil.Family, table uint32, oif int) route.RouteEntry {
@@ -162,6 +203,13 @@ func isFromShape(r route.Rule) bool {
 	return r.Family == netutil.FamilyV4 && isPlainLookup(r) && r.Src.IsValid() &&
 		r.Src.IsSingleIP() && selectsNoMark(r) && r.Table == mainTable &&
 		!r.HasSuppressPrefixlen
+}
+
+// isFromShape6 reports whether r has the shape of fromRule6, whatever its
+// tag and source prefix.
+func isFromShape6(r route.Rule) bool {
+	return r.Family == netutil.FamilyV6 && isPlainLookup(r) && r.Src.IsValid() &&
+		selectsNoMark(r) && r.Table == mainTable && !r.HasSuppressPrefixlen
 }
 
 // isMainRule reports whether r is the system's "from all lookup main" rule,

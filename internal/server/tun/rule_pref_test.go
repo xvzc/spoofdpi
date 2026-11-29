@@ -258,4 +258,19 @@ func TestAssignRulePrefs(t *testing.T) {
 		assignRulePrefs([]uint32{32763, 32764, 32765}, nil),
 		"without IPv6 prefs the IPv6 rules get 0",
 	)
+	assert.Equal(t,
+		tunRulePrefs{
+			main:        32763,
+			from:        32764,
+			capture:     32765,
+			ipv6From:    []uint32{32761, 32762, 32763},
+			ipv6Main:    32764,
+			ipv6Capture: 32765,
+		},
+		assignRulePrefs(
+			[]uint32{32763, 32764, 32765},
+			[]uint32{32761, 32762, 32763, 32764, 32765},
+		),
+		"the main lookup rule sits right below the capture rule, the from rules below it",
+	)
 }

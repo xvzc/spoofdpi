@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -88,9 +89,10 @@ func TestEgressControlLive_IPv6_RequireRoot(t *testing.T) {
 
 // TestCaptureJobsLive_RequireRoot applies TUN mode's jobs to a real TUN in
 // a network namespace of its own, so the host's rules and routes are left
-// alone. It checks that the leftover search leaves a live run alone, that
-// the reset leaves nothing behind, and that the leftover search removes
-// everything a run leaves when it ends without a reset, as on kill -9.
+// alone. It checks the IPv6 rules, route and address the jobs add, that the
+// leftover search leaves a live run alone, that the reset leaves nothing
+// behind, and that the leftover search removes everything a run leaves when
+// it ends without a reset, as on kill -9.
 //
 // The namespace belongs to the test's thread, so the test has no subtests,
 // which would run on other threads.
@@ -120,26 +122,24 @@ func TestCaptureJobsLive_RequireRoot(t *testing.T) {
 	require.NotZero(t, tunIndex)
 
 	info := liveNetworkInfo(t, before, tunIndex)
-	run := captureRun{
-		table: info.CaptureTableID,
-		prefs: map[netutil.Family][]uint32{
-			netutil.FamilyV4: {info.MainRulePref, info.FromRulePref, info.CaptureRulePref},
-		},
-	}
-	if info.IPv6MainRulePref != 0 {
-		run.prefs[netutil.FamilyV6] = []uint32{
-			info.IPv6MainRulePref,
-			info.IPv6CaptureRulePref,
-		}
-	}
-	jobs := buildJobs(info)
+	run := captureRunOf(info)
+	recordThisRun(info)
+	var sw ipv6Switch
+	jobs := buildJobs(info, &sw, logger)
 
 	applied, err := server.ApplyJobs(logger, jobs)
 	require.NoError(t, err)
 	applySnap := liveSnapshot(t, nl)
+	ipv6 := info.IPv6MainRulePref != 0 && !info.TunIPv6Disabled
+	if ipv6 {
+		assertLiveIPv6(t, info, applySnap)
+		assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
+	} else {
+		t.Log("no IPv6 in the namespace; only the IPv4 jobs are checked")
+	}
 	var appliedRules []route.Rule
 	for _, j := range applied {
-		if a, ok := j.Apply.(ruleAction); ok {
+		if a, ok := unwrapCaptureStart(j.Apply).(ruleAction); ok {
 			appliedRules = append(appliedRules, dumpedRuleOf(a.rule))
 		}
 	}
@@ -154,6 +154,16 @@ func TestCaptureJobsLive_RequireRoot(t *testing.T) {
 	resetSnap := liveSnapshot(t, nl)
 	assert.Empty(t, leftoversAfterReset(resetSnap, run), "the reset leaves nothing")
 	assert.Equal(t, before.rules, resetSnap.rules)
+	assert.NotContains(
+		t,
+		resetSnap.addrs[tunIndex],
+		tunULA.Addr(),
+		"the reset removes the ULA",
+	)
+	assert.False(t, sw.on.Load(), "the reset refuses IPv6 again")
+	var checkLogs bytes.Buffer
+	CheckLeftoversAfterReset(zerolog.New(&checkLogs))
+	assert.Empty(t, checkLogs.String(), "CheckLeftoversAfterReset finds nothing")
 
 	_, err = server.ApplyJobs(logger, jobs)
 	require.NoError(t, err)
@@ -170,6 +180,55 @@ func TestCaptureJobsLive_RequireRoot(t *testing.T) {
 	assert.Equal(t, before.rules, liveSnapshot(t, nl).rules,
 		"the leftover search removes every rule of the crashed run")
 	assert.Equal(t, before.routes, liveSnapshot(t, nl).routes)
+}
+
+// assertLiveIPv6 checks the IPv6 rules, route and address of snap, a dump
+// after the jobs of info were applied, against what the jobs add.
+func assertLiveIPv6(t *testing.T, info *tunNetworkInfoLinux, snap captureSnapshot) {
+	t.Helper()
+	var want []route.Rule
+	for i, prefix := range info.IPv6FromPrefixes {
+		want = append(want, dumpedRuleOf(fromRule6(info.IPv6FromRulePrefs[i], prefix)))
+	}
+	want = append(want,
+		dumpedRuleOf(mainLookupRule(netutil.FamilyV6, info.IPv6MainRulePref)),
+		dumpedRuleOf(
+			captureRule(netutil.FamilyV6, info.IPv6CaptureRulePref, info.CaptureTableID),
+		),
+	)
+	var got []route.Rule
+	for _, r := range snap.rules[netutil.FamilyV6] {
+		if isTagged(r) {
+			got = append(got, r)
+		}
+	}
+	assert.Equal(t, want, got, "the IPv6 rules, as `ip -6 rule` lists them")
+
+	type routeShape struct {
+		Dst      netip.Prefix
+		Oif      int
+		Gateway  netip.Addr
+		Protocol uint8
+		Type     uint8
+	}
+	var routes []routeShape
+	for _, e := range snap.routes[netutil.FamilyV6] {
+		if e.Table == info.CaptureTableID {
+			routes = append(routes, routeShape{e.Dst, e.Oif, e.Gateway, e.Protocol, e.Type})
+		}
+	}
+	assert.Equal(t, []routeShape{{
+		Dst:      ipv6CapturePrefix,
+		Oif:      info.TUNIndex,
+		Protocol: captureProtocol,
+		Type:     route.RouteTypeUnicast,
+	}}, routes, "the IPv6 routes of the capture table")
+
+	tunAddrs := snap.addrs[info.TUNIndex]
+	assert.Contains(t, tunAddrs, tunULA.Addr(), "the TUN has its ULA")
+	for _, a := range tunAddrs {
+		assert.False(t, a.IsLinkLocalUnicast(), "addrgenmode none: no link-local %s", a)
+	}
 }
 
 // waitTUNGone polls, on the calling goroutine, until linuxTUNName is gone
@@ -216,8 +275,8 @@ func taggedRules(snap captureSnapshot) []route.Rule {
 }
 
 // liveNetworkInfo returns the network info of a run on the TUN with
-// tunIndex, with the table and prefs chosen from snap as collectNetworkInfo
-// chooses them.
+// tunIndex whose IPv6 egress interface has two prefixes, with the table and
+// prefs chosen from snap as collectNetworkInfo chooses them.
 func liveNetworkInfo(
 	t *testing.T,
 	snap captureSnapshot,
@@ -234,9 +293,13 @@ func liveNetworkInfo(
 	require.NoError(t, err)
 	ipv4Prefs, _, err := freeRulePrefs(snap.rules[netutil.FamilyV4], 3)
 	require.NoError(t, err)
-	ipv6Prefs, _, err := freeRulePrefs(snap.rules[netutil.FamilyV6], 2)
+	ipv6From := []netip.Prefix{
+		netip.MustParsePrefix("2001:db8:1::/64"),
+		netip.MustParsePrefix("2001:db8:2::/64"),
+	}
+	ipv6Prefs, _, err := freeRulePrefs(snap.rules[netutil.FamilyV6], 2+len(ipv6From))
 	if err != nil {
-		ipv6Prefs = nil
+		ipv6Prefs, ipv6From = nil, nil
 	}
 	prefs := assignRulePrefs(ipv4Prefs, ipv6Prefs)
 	return &tunNetworkInfoLinux{
@@ -250,7 +313,9 @@ func liveNetworkInfo(
 		FromRulePref:        prefs.from,
 		CaptureRulePref:     prefs.capture,
 		IPv6MainRulePref:    prefs.ipv6Main,
+		IPv6FromRulePrefs:   prefs.ipv6From,
 		IPv6CaptureRulePref: prefs.ipv6Capture,
+		IPv6FromPrefixes:    ipv6From,
 		IPv6Enabled:         true,
 		HasIPv6Egress:       true,
 		TunIPv6Disabled: ipv6Disabled(
