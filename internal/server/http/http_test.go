@@ -28,9 +28,10 @@ import (
 
 func TestHTTPProxy_ServeStopsWithIdleConnection(t *testing.T) {
 	var logs bytes.Buffer
+	logger := zerolog.New(zerolog.SyncWriter(&logs))
+	listenAddr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
 	p := &HTTPProxy{
-		logger:     zerolog.New(zerolog.SyncWriter(&logs)),
-		listenAddr: net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)},
+		TCPServer: server.NewTCPServer(logger, listenAddr),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -40,10 +41,10 @@ func TestHTTPProxy_ServeStopsWithIdleConnection(t *testing.T) {
 	go func() { served <- p.Serve(ctx) }()
 
 	// The client sends nothing, so its handler waits in the request read.
-	client, err := net.Dial("tcp", p.listener.Addr().String())
+	client, err := net.Dial("tcp", p.BoundAddr().String())
 	require.NoError(t, err)
 	defer func() { _ = client.Close() }()
-	require.Eventually(t, func() bool { return p.conns.Active() == 1 },
+	require.Eventually(t, func() bool { return p.ActiveConns() == 1 },
 		time.Second, 5*time.Millisecond)
 
 	start := time.Now()
@@ -74,9 +75,9 @@ func TestHTTPProxy_ListenAddressInUse(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = taken.Close() }()
 
+	listenAddr := *taken.Addr().(*net.TCPAddr)
 	p := &HTTPProxy{
-		logger:     zerolog.Nop(),
-		listenAddr: *taken.Addr().(*net.TCPAddr),
+		TCPServer: server.NewTCPServer(zerolog.Nop(), listenAddr),
 	}
 
 	assert.Error(t, p.Listen(context.Background()))
