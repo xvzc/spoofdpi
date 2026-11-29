@@ -41,7 +41,7 @@ func TestLogTUNNotes(t *testing.T) {
 	}{
 		{
 			name:          "ipv6 disabled for no route, with IPv6 egress",
-			cfg:           tunConfig(nil),
+			cfg:           tunConfig((*config.Config).DisableIPv6),
 			hasIPv6Egress: true,
 			ipv6Off:       ipv6OffNoRoute,
 			want:          []string{noRouteOff},
@@ -49,34 +49,33 @@ func TestLogTUNNotes(t *testing.T) {
 		},
 		{
 			name:    "ipv6 disabled for no route, without IPv6 egress",
-			cfg:     tunConfig(nil),
+			cfg:     tunConfig((*config.Config).DisableIPv6),
 			ipv6Off: ipv6OffNoRoute,
 			notWant: []string{noRouteOff, bypassWarn},
 		},
 		{
 			name:          "ipv6 off with IPv6 egress",
-			cfg:           tunConfig(nil),
+			cfg:           tunConfig((*config.Config).DisableIPv6),
 			hasIPv6Egress: true,
 			want:          []string{bypassWarn, enableHint},
 			notWant:       []string{ignoredInfo, noRouteOff},
 		},
 		{
 			name:          "ipv6 off without IPv6 egress",
-			cfg:           tunConfig(nil),
+			cfg:           tunConfig((*config.Config).DisableIPv6),
 			hasIPv6Egress: false,
 			notWant:       []string{bypassWarn, ignoredInfo},
 		},
 		{
-			name: "ipv6 on with IPv6 egress",
-			cfg: tunConfig(func(cfg *config.Config) {
-				cfg.App.IPv6 = true
-			}),
+			name:          "ipv6 on with IPv6 egress",
+			cfg:           tunConfig(nil),
 			hasIPv6Egress: true,
 			notWant:       []string{bypassWarn, ignoredInfo},
 		},
 		{
 			name: "a rule enabling ipv6 does not count",
 			cfg: tunConfig(func(cfg *config.Config) {
+				cfg.DisableIPv6()
 				r := config.Rule{Config: cfg.RuntimeConfig, IPv6: lo.ToPtr(true)}
 				r.Config.IPv6 = true
 				cfg.Rules = []config.Rule{r}

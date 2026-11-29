@@ -110,8 +110,7 @@ func discoverEgressV6(
 	if err != nil {
 		logger.Warn().
 			Err(err).
-			Msg("IPv6 is enabled but no usable IPv6 route was found; " +
-				"running with IPv6 disabled")
+			Msg("no usable IPv6 route was found; running with IPv4 only")
 		cfg.DisableIPv6()
 		return nil, ipv6OffNoRoute
 	}

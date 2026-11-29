@@ -33,7 +33,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 			Mode:                 AppModeHTTP,
 			ListenAddr:           net.TCPAddr{},
 			FreebsdFIB:           0,
-			IPv6:                 false,
+			IPv6:                 true,
 		},
 		Rules: nil,
 		RuntimeConfig: RuntimeConfig{ //exhaustruct:enforce
@@ -71,7 +71,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				FakePreflight: 0,
 				FakePacket:    make([]byte, 64),
 			},
-			IPv6: false,
+			IPv6: true,
 		},
 	}
 }
@@ -258,7 +258,7 @@ func CreateCommand(
 				OnlyOnce: true,
 				Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 					AddWarnMsg(
-						"'--dns-qtype' is deprecated and ignored; use '--ipv6' to resolve IPv6 addresses",
+						"'--dns-qtype' is deprecated and ignored; use '--ipv6=false' to resolve IPv4 addresses only",
 					)
 					return nil
 				},
@@ -466,9 +466,11 @@ func CreateCommand(
 				&cli.BoolFlag{
 					Name: "ipv6",
 					Usage: fmt.Sprintf(`
-				Enable IPv6 (experimental): DNS lookups ask for IPv6 addresses too,
-				and tun mode routes IPv6 into the TUN. Rules without their own
-				'ipv6' follow this option. (default: %v)`,
+				Use IPv6 when the system has an IPv6 route: DNS lookups ask for
+				IPv6 addresses too, and tun mode routes IPv6 into the TUN. Without
+				an IPv6 route, spoofdpi runs with IPv4 only. Pass '--ipv6=false'
+				to not use IPv6. Rules without their own 'ipv6' follow this
+				option. (default: %v)`,
 						defaultCfg.App.IPv6,
 					),
 					OnlyOnce: true,

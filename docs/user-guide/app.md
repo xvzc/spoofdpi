@@ -23,7 +23,7 @@ Specifies the proxy mode. `(default: "http")`
 
 What happens to IPv6 traffic in TUN mode depends on the global [`ipv6`](#ipv6) option only.
 
-With `ipv6` off (the default), spoofdpi routes no IPv6 traffic into the TUN interface. IPv6 traffic keeps the system's routes and bypasses spoofdpi. When the system has an IPv6 route to the internet, spoofdpi logs a warning at startup: enable `ipv6`, or disable IPv6 on the system, so that no traffic bypasses it.
+With `ipv6` off (`ipv6 = false` or `--ipv6=false`), spoofdpi routes no IPv6 traffic into the TUN interface. IPv6 traffic keeps the system's routes and bypasses spoofdpi. When the system has an IPv6 route to the internet, spoofdpi logs a warning at startup: enable `ipv6`, or disable IPv6 on the system, so that no traffic bypasses it.
 
 With `ipv6` on but IPv6 disabled at startup, because no usable IPv6 route was found (see [`ipv6`](#ipv6)), spoofdpi runs as with `ipv6` off. When the system still has an IPv6 route to the internet, spoofdpi logs a warning that IPv6 was disabled and that IPv6 traffic bypasses spoofdpi.
 
@@ -129,9 +129,11 @@ listen-addr = "0.0.0.0:8080"
 
 ### Description
 
-Enables IPv6. `(default: false)`
+Uses IPv6 when the system has an IPv6 route to the internet. `(default: true)`
 
-With IPv6 enabled, DNS lookups ask for both A and AAAA records; without it, for A records only (see [Record Types](dns.md#record-types)).
+Set `ipv6 = false` to not use IPv6.
+
+With IPv6 on, DNS lookups ask for both A and AAAA records; without it, for A records only (see [Record Types](dns.md#record-types)).
 
 A [rule](rules.md#rule-fields) can set its own `ipv6`; a rule that does not set it follows this option. TUN mode follows this option only (see [IPv6 in TUN Mode](#ipv6-in-tun-mode)).
 
@@ -139,22 +141,21 @@ With this option off, only DNS and the IPv6 handling are off: an IPv6 literal re
 
 When IPv6 is enabled, by this option or, outside TUN mode, by a rule that sets `ipv6 = true`, spoofdpi looks up the IPv6 route to the internet at startup, in every mode, and logs its interface. The route needs no gateway. Fake packets are then sent to IPv6 servers too, in every mode; in TUN mode, to the IPv6 servers it forwards to (see [`fake-preflight`](tls.md#fake-preflight)).
 
-When spoofdpi finds no usable IPv6 route (the system has none, or the routing table cannot be read), it logs a warning and runs with IPv6 disabled, as if this option and every rule's `ipv6` were off: DNS lookups ask for A records only, TUN mode routes no IPv6 into the TUN interface, and `ipv6 = true` in a rule has no effect. A rule with `ipv6 = false` still keeps its site on IPv4.
-
-!!! warning
-    IPv6 support is currently Experimental, and spoofdpi logs a warning at startup when this option is set.
+When spoofdpi finds no usable IPv6 route (the system has none, or the routing table cannot be read), it logs a warning and runs with IPv4 only, as if this option and every rule's `ipv6` were off, even though the option is on by default: DNS lookups ask for A records only, TUN mode routes no IPv6 into the TUN interface, and `ipv6 = true` in a rule has no effect. A rule with `ipv6 = false` still keeps its site on IPv4.
 
 ### Usage
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --ipv6
+$ spoofdpi --ipv6=false
 ```
+
+Write `--ipv6=false` with the `=`: `--ipv6 false` does not turn it off. Plain `--ipv6` sets it to `true`.
 
 **TOML Config**
 ```toml
 [app]
-ipv6 = true
+ipv6 = false
 ```
 
 ---

@@ -91,15 +91,15 @@ https-url = "https://1.1.1.1/dns-query"
 
 The record types that spoofdpi asks for a name follow the `ipv6` of the [rule](rules.md#rule-fields) whose `domains` the name matches, or else the global [`ipv6`](app.md#ipv6). This is the rule whose `dns` settings the name is looked up with, which is not always the rule that the connection selects in the end (see [Rule Selection](rules.md#rule-selection)).
 
-- `ipv6` off (the default): A records only, so names resolve to IPv4 addresses.
-- `ipv6` on: A and AAAA records, so names resolve to IPv4 and IPv6 addresses.
+- `ipv6` off: A records only, so names resolve to IPv4 addresses.
+- `ipv6` on (the default): A and AAAA records, so names resolve to IPv4 and IPv6 addresses.
 
 When a name resolves to several addresses, spoofdpi connects with Happy Eyeballs (RFC 8305). It tries the addresses in the order of RFC 6724, alternating between IPv6 and IPv4 when both are present, and starts each attempt 250 ms after the previous one, or as soon as an attempt fails. It uses the first connection that succeeds.
 
 The `qtype` option (`--dns-qtype`, and `qtype` in `[dns]` and in rules) is deprecated. It is ignored with a warning. To migrate:
 
-- `qtype = "all"` or `qtype = "ipv6"`: set `ipv6 = true` in `[app]` (`--ipv6`), or in the rule. Names then resolve to both IPv4 and IPv6 addresses; AAAA records alone can no longer be asked for.
-- `qtype = "ipv4"`: remove it; this is the default.
+- `qtype = "ipv4"`: set `ipv6 = false` in `[app]` (`--ipv6=false`), or in the rule. Names then resolve to IPv4 addresses only.
+- `qtype = "all"` or `qtype = "ipv6"`: remove it; A and AAAA records are the default. AAAA records alone can no longer be asked for.
 
 ---
 

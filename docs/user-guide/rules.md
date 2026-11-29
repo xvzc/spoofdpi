@@ -126,7 +126,7 @@ Customize how domain names are resolved for matched traffic. The available field
 | `https-url` | String | Custom DoH URL (e.g., `https://dns.google/dns-query`). |
 | `timeout`   | Int    | Milliseconds to wait for each DNS lookup.        |
 
-The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dns.md#record-types)). The `qtype` field is deprecated and ignored with a warning: for `qtype = "all"` or `"ipv6"`, set `ipv6 = true` in the rule instead; `"ipv4"` is the default.
+The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dns.md#record-types)). The `qtype` field is deprecated and ignored with a warning: for `qtype = "ipv4"`, set `ipv6 = false` in the rule instead; A and AAAA records are the default.
 
 ## TLS Override (`tls`)
 

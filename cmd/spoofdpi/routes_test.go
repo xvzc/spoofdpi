@@ -99,7 +99,7 @@ func egress6(e *route.Egress) *route.Egress {
 
 const (
 	egressInfo    = "info: egress"
-	fallback6Warn = "warn: IPv6 is enabled but no usable IPv6 route was found; running with IPv6 disabled"
+	fallback6Warn = "warn: no usable IPv6 route was found; running with IPv4 only"
 	callV4        = "ipv4"
 	callV6        = "ipv6"
 )
@@ -112,8 +112,8 @@ const (
 	tunMode      startupMode = "tun"
 )
 
-// startupConfig returns the default config in mode, with IPv6 enabled
-// when ipv6 is set.
+// startupConfig returns the default config in mode, with IPv6 on when ipv6
+// is set and off otherwise.
 func startupConfig(mode startupMode, ipv6 bool) *config.Config {
 	cfg := config.DefaultConfig()
 	switch mode {
@@ -122,10 +122,10 @@ func startupConfig(mode startupMode, ipv6 bool) *config.Config {
 	case tunMode:
 		cfg.App.Mode = config.AppModeTUN
 	}
-	if ipv6 {
-		cfg.App.IPv6 = true
-		cfg.IPv6 = true
-		cfg.DNS.QType = config.DNSQueryAll
+	cfg.App.IPv6 = ipv6
+	cfg.IPv6 = ipv6
+	if !ipv6 {
+		cfg.DNS.QType = config.DNSQueryIPv4
 	}
 	return cfg
 }
@@ -406,4 +406,49 @@ func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 		assert.Equal(t, config.DNSQueryIPv4, r.Config.DNS.QType, r.Name)
 	}
 	assert.True(t, cfg.Rules[1].IPv4Only(), "a rule with ipv6 = false keeps to IPv4")
+}
+
+// TestDiscoverEgresses_DefaultIPv6 checks that the default config, with
+// ipv6 on, looks for the IPv6 route and runs IPv4-only with a warning when
+// there is none, and that ipv6 = false never looks for it.
+func TestDiscoverEgresses_DefaultIPv6(t *testing.T) {
+	t.Run("no IPv6 route", func(t *testing.T) {
+		var buf bytes.Buffer
+		cfg := config.DefaultConfig()
+		finder := fakeRouteFinder{err6: route.ErrNoIPv6}
+
+		got, err := discoverEgresses(zerolog.New(&buf), cfg, finder.finder())
+
+		require.NoError(t, err)
+		assert.Nil(t, got.V6)
+		assert.Equal(t, ipv6OffNoRoute, got.IPv6Off)
+		assert.Equal(t, []string{callV6}, finder.calls)
+		assert.Equal(t, []string{fallback6Warn}, logLines(t, &buf))
+		assert.False(t, cfg.IPv6Enabled())
+		assert.Equal(t, config.DNSQueryIPv4, cfg.DNS.QType)
+	})
+
+	t.Run("IPv6 route", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		finder := fakeRouteFinder{egress6: egress6(directEgress)}
+
+		got, err := discoverEgresses(zerolog.Nop(), cfg, finder.finder())
+
+		require.NoError(t, err)
+		assert.Same(t, finder.egress6, got.V6)
+		assert.True(t, cfg.IPv6Enabled())
+	})
+
+	t.Run("ipv6 off", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.DisableIPv6()
+		finder := fakeRouteFinder{err6: route.ErrNoIPv6}
+
+		got, err := discoverEgresses(zerolog.Nop(), cfg, finder.finder())
+
+		require.NoError(t, err)
+		assert.Nil(t, got.V6)
+		assert.Equal(t, ipv6StayedOn, got.IPv6Off)
+		assert.Empty(t, finder.calls)
+	})
 }
