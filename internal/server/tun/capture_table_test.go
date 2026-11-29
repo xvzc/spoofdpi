@@ -87,6 +87,20 @@ func TestIsCaptureRouteShape(t *testing.T) {
 	assert.False(t, isCaptureRouteShape(ipv6Default))
 }
 
+func TestIsCaptureRouteShape_NAT64(t *testing.T) {
+	for _, dst := range []string{"64:ff9b::/96", "2001:db8:100::/40", "2001:db8::/32"} {
+		e := nat64CaptureRoute(tableA, 7, netip.MustParsePrefix(dst))
+		assert.True(t, isCaptureRouteShape(e), dst)
+	}
+	for _, dst := range []string{"64:ff9b::/80", "fd00::/8", "::/0", "64:ff9b:0:0:100::/96"} {
+		e := nat64CaptureRoute(tableA, 7, netip.MustParsePrefix(dst))
+		assert.False(t, isCaptureRouteShape(e), "not a NAT64 prefix: %s", dst)
+	}
+	viaGateway := nat64CaptureRoute(tableA, 7, netip.MustParsePrefix("64:ff9b::/96"))
+	viaGateway.Gateway = netip.MustParseAddr("fe80::1")
+	assert.False(t, isCaptureRouteShape(viaGateway), "a route through a gateway")
+}
+
 func TestFromRule6(t *testing.T) {
 	r := fromRule6(32764, netip.MustParsePrefix("2001:db8:1::/64"))
 	assert.Equal(t,

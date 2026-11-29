@@ -8,6 +8,8 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
@@ -148,4 +150,39 @@ func TestTUNULA_InsideSite(t *testing.T) {
 	assert.True(t, tunULA.IsSingleIP())
 	assert.True(t, tunULASite.Contains(tunULA.Addr()))
 	assert.NotEqual(t, ipv6CaptureGroup, ipv6EgressGroup)
+}
+
+func TestSelectNAT64Prefixes(t *testing.T) {
+	var found []nat64.Prefix
+	for _, s := range []string{
+		"64:ff9b::/96",
+		"::/96",
+		"fe80::/64",
+		"ff0e::/96",
+		"fd53:7064::/48",
+		"fd53:7064::/32",
+		"fd53:7064:0:1::/64",
+		"2001:db8:64::/96",
+	} {
+		p, err := nat64.ParsePrefix(s)
+		require.NoError(t, err)
+		found = append(found, p)
+	}
+	var logs bytes.Buffer
+
+	got := SelectNAT64Prefixes(zerolog.New(&logs).Level(zerolog.DebugLevel), found)
+
+	assert.Equal(t, []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("2001:db8:64::/96"),
+	}, got)
+	assert.Equal(
+		t,
+		6,
+		bytes.Count(logs.Bytes(), []byte(`"message":"nat64 prefix ignored"`)),
+	)
+	assert.Contains(t, logs.String(), `"level":"info","prefix":"64:ff9b::/96",`+
+		`"source":"ipv4only.arpa","message":"nat64"`)
+	assert.Contains(t, logs.String(), "overlaps fd53:7064::/48, which the TUN uses")
+	assert.Nil(t, SelectNAT64Prefixes(zerolog.Nop(), nil))
 }

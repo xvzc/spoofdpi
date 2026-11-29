@@ -29,12 +29,14 @@ With `ipv6` on but IPv6 disabled at startup, because no usable IPv6 route was fo
 
 With `ipv6` on, when [`auto-configure-network`](#auto-configure-network) sets up the TUN routes and the system has an IPv6 route to the internet, spoofdpi forwards IPv6 through the TUN interface: it routes global IPv6 addresses (`2000::/3`) into it and connects to the servers on the application's behalf, as it does for IPv4. spoofdpi logs a warning at startup when it starts routing IPv6 into the TUN interface.
 
+On a network with DNS64 and NAT64, such as some mobile networks, applications get a synthesized IPv6 address, such as `64:ff9b::c000:221`, for a site that has only IPv4. At startup, spoofdpi looks up `ipv4only.arpa` through the system's resolver (RFC 7050); when the answer reveals the network's NAT64 prefix, spoofdpi logs it in a `nat64` line and routes that prefix into the TUN interface too, so such sites also go through spoofdpi, which connects to the same address through the network's NAT64. Without DNS64, nothing changes. spoofdpi reads the prefix once, at startup; restart spoofdpi after moving to another network.
+
 The TUN interface gets its own IPv6 address, `fd53:7064::1/128`, on every operating system. Applications choose it as their source address for internet IPv6, while spoofdpi's own connections leave from the address of the physical interface. On Linux, the TUN interface has no link-local address.
 
 With `ipv6` on:
 
 - Applications that support both IP versions, such as browsers and curl, try the addresses of a server with Happy Eyeballs. spoofdpi connects to the server before it completes the application's TCP handshake; when the address is blocked by a [rule](rules.md#rule-selection) or the connection fails, it resets the application's connection, so the application tries its next address.
-- Only global IPv6 addresses are forwarded. Link-local, unique local (`fc00::/7`) and multicast addresses keep their normal routes, and spoofdpi drops any that reach the TUN interface.
+- Only global IPv6 addresses and those of the NAT64 prefix are forwarded. Link-local, unique local (`fc00::/7`) and multicast addresses keep their normal routes, and spoofdpi drops any that reach the TUN interface.
 - Pings to global IPv6 addresses get replies, but spoofdpi sends them itself; a reply does not mean IPv6 works.
 - A VPN or overlay network that uses its own IPv6 range, such as a Tailscale tailnet (`fd7a:115c:a1e0::/48`), keeps using its interface (checked on macOS; an exit node is not).
 - When the system has no IPv6 route to the internet, spoofdpi adds no IPv6 route. On Linux it also adds none when IPv6 is disabled on the TUN interface.
@@ -46,8 +48,8 @@ With `ipv6` on:
 Per operating system:
 
 - **Linux**: spoofdpi adds IPv6 policy rules and a route to its table, described in [TUN Mode Routing on Linux](#tun-mode-routing-on-linux). It reads the IPv6 prefixes of the egress interface once, at startup. If the uplink is renumbered while spoofdpi runs, restart spoofdpi.
-- **FreeBSD**: the FIB set by [`freebsd-fib`](#freebsd-fib) also gets an IPv6 default route, through the physical interface's link-local gateway or, without a gateway, through the interface itself. FIB 0 gets `2000::/3` into the TUN interface. spoofdpi refuses IPv6 when that FIB already has an IPv6 default route, or when the IPv6 gateway is a global address instead of a link-local one. In a VNET jail, `net.fibs` is per jail: raise it inside the jail; the error message says how.
-- **macOS**: spoofdpi gives the utun interface its address and routes `2000::/3` into it. It adds no IPv6 scoped default route (IPv4 still adds one when it is missing).
+- **FreeBSD**: the FIB set by [`freebsd-fib`](#freebsd-fib) also gets an IPv6 default route, through the physical interface's link-local gateway or, without a gateway, through the interface itself. FIB 0 gets `2000::/3` and the NAT64 prefix into the TUN interface. spoofdpi refuses IPv6 when that FIB already has an IPv6 default route, or when the IPv6 gateway is a global address instead of a link-local one. In a VNET jail, `net.fibs` is per jail: raise it inside the jail; the error message says how.
+- **macOS**: spoofdpi gives the utun interface its address and routes `2000::/3` and the NAT64 prefix into it. It adds no IPv6 scoped default route (IPv4 still adds one when it is missing).
 
 TUN mode needs no gateway when the default route goes through a point-to-point interface such as PPP: spoofdpi then routes its own traffic out of that interface directly (see [Egress Interface](#egress-interface)).
 
@@ -67,7 +69,7 @@ On Linux, TUN mode leaves the main routing table untouched. It adds its routes t
 - A VPN started after spoofdpi takes precedence when it adds policy rules, or routes in the main table more specific than the default route, such as `0.0.0.0/1` and `128.0.0.0/1`. A VPN that only replaces the main table's default route does not: its traffic is still routed into the TUN, where it stops, as described above.
 - It needs Linux 4.17 or later and policy routing (`CONFIG_IP_MULTIPLE_TABLES`). It does not need iproute2. On an older kernel, or one without policy routing, spoofdpi fails to start in TUN mode.
 - Its rules carry `protocol 213` and its routes `proto 213`, and its table ID is in the range `0x53504400` to `0x535044ff` (1397769216 to 1397769471), which spoofdpi alone uses. The capture rule is `fwmark 0/0xffffffff lookup <table>`: it matches only unmarked traffic.
-- With `ipv6` on, the IPv6 capture rule `fwmark 0/0xffffffff lookup <table>` has further `protocol 213` rules at the preferences right below it, so they are evaluated before it: `lookup main suppress_prefixlength 0` at the next lower preference, then one `from <prefix> lookup main` for each IPv6 prefix of the egress interface, link-local excluded, below that. The table holds the route `2000::/3 dev tun-spoofdpi proto 213`.
+- With `ipv6` on, the IPv6 capture rule `fwmark 0/0xffffffff lookup <table>` has further `protocol 213` rules at the preferences right below it, so they are evaluated before it: `lookup main suppress_prefixlength 0` at the next lower preference, then one `from <prefix> lookup main` for each IPv6 prefix of the egress interface, link-local excluded, below that. The table holds the route `2000::/3 dev tun-spoofdpi proto 213` and, on a network with NAT64, one for its prefix, such as `64:ff9b::/96 dev tun-spoofdpi proto 213`.
 
 ### IPv6 Link-Local Destinations
 
@@ -345,6 +347,7 @@ spoofdpi's own items are removed with commands of this form:
 $ ip rule del pref <N> fwmark 0/0xffffffff lookup <T> protocol 213
 $ ip route del default table <T> proto 213
 $ ip -6 route del 2000::/3 table <T> proto 213
+$ ip -6 route del 64:ff9b::/96 table <T> proto 213
 $ ip -6 rule del pref <N> fwmark 0/0xffffffff lookup <T> protocol 213
 $ ip -6 rule del pref <N> lookup main suppress_prefixlength 0 protocol 213
 $ ip -6 rule del pref <N> from <prefix> lookup main protocol 213
@@ -369,6 +372,7 @@ $ ip route del <gateway>/32 table main proto 3
 $ route -n delete default <gateway> -fib <N>
 $ route -n delete -inet6 default fe80::1%<interface> -fib <N>
 $ route -n delete -inet6 2000::/3
+$ route -n delete -inet6 64:ff9b::/96
 $ ifconfig tun-spoofdpi destroy
 ```
 

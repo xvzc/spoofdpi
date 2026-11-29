@@ -44,6 +44,9 @@ type TUNSystemNetwork interface {
 	// IPv6Forwarding tells whether the TUN netstack forwards IPv6 instead
 	// of refusing it.
 	IPv6Forwarding() bool
+	// NAT64Prefixes are the NAT64 prefixes of the network that IPv6
+	// capture routes into the TUN besides global unicast, or none.
+	NAT64Prefixes() []netip.Prefix
 }
 
 // ipv6CaptureCIDR is the IPv6 range routed into the TUN when IPv6 is enabled
@@ -352,15 +355,24 @@ var ipv6GlobalUnicast = netip.MustParsePrefix(ipv6CaptureCIDR)
 
 // dropsIPv6 reports whether the IPv6 packet read from the TUN is dropped
 // before it reaches the stack: one too short for an IPv6 header, or one
-// whose destination is not global unicast. Such packets are the host's own
-// link traffic, such as MLD reports, router solicitations or link-local and
+// whose destination is neither global unicast nor inside one of nat64, the
+// NAT64 prefixes the TUN captures. Such packets are the host's own link
+// traffic, such as MLD reports, router solicitations or link-local and
 // unique local traffic, and the stack must not answer them.
-func dropsIPv6(packet []byte) bool {
+func dropsIPv6(packet []byte, nat64 []netip.Prefix) bool {
 	if len(packet) < header.IPv6MinimumSize {
 		return true
 	}
-	dst := header.IPv6(packet).DestinationAddress().As16()
-	return !ipv6GlobalUnicast.Contains(netip.AddrFrom16(dst))
+	dst := netip.AddrFrom16(header.IPv6(packet).DestinationAddress().As16())
+	if ipv6GlobalUnicast.Contains(dst) {
+		return false
+	}
+	for _, p := range nat64 {
+		if p.Contains(dst) {
+			return false
+		}
+	}
+	return true
 }
 
 // networkProtocol returns the network protocol of the IP packet from its
@@ -447,6 +459,7 @@ func (s *TunServer) tunToStack(
 	for i := range bufs {
 		bufs[i] = backing[i*bufSize : (i+1)*bufSize]
 	}
+	nat64 := s.sysNet.NAT64Prefixes()
 
 	for {
 		// Reset sizes before each Read; wireguard-go overwrites them with actual
@@ -484,7 +497,7 @@ func (s *TunServer) tunToStack(
 				logger.Trace().Int("version", int(packet[0]>>4)).Msg("skipping non-ip packet")
 				continue
 			}
-			if proto == ipv6.ProtocolNumber && dropsIPv6(packet) {
+			if proto == ipv6.ProtocolNumber && dropsIPv6(packet, nat64) {
 				logger.Trace().Int("len", len(packet)).Msg("dropping non-global ipv6 packet")
 				continue
 			}

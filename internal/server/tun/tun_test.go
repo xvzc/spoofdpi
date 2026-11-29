@@ -74,6 +74,15 @@ func (s *deviceSysNet) IPv6Forwarding() bool {
 	return s.TUNSystemNetwork != nil && s.TUNSystemNetwork.IPv6Forwarding()
 }
 
+// NAT64Prefixes are those of the embedded system network, and none without
+// one.
+func (s *deviceSysNet) NAT64Prefixes() []netip.Prefix {
+	if s.TUNSystemNetwork == nil {
+		return nil
+	}
+	return s.TUNSystemNetwork.NAT64Prefixes()
+}
+
 func TestTunServer_ServeStopsAndReleasesStack(t *testing.T) {
 	device := newBlockingDevice()
 	s := NewTUNServer(
@@ -373,16 +382,20 @@ func TestNetworkProtocol(t *testing.T) {
 	}
 }
 
-// ipv6ForwardingSysNet forwards IPv6 and records the network and address
+// ipv6ForwardingSysNet forwards IPv6, captures the NAT64 prefixes nat64,
+// and records the network and address
 // of each dial, which it then fails, so a flow that gets as far as dialing
 // ends without touching the network.
 type ipv6ForwardingSysNet struct {
 	TUNSystemNetwork
+	nat64  []netip.Prefix
 	mu     sync.Mutex
 	dialed []string
 }
 
 func (s *ipv6ForwardingSysNet) IPv6Forwarding() bool { return true }
+
+func (s *ipv6ForwardingSysNet) NAT64Prefixes() []netip.Prefix { return s.nat64 }
 
 func (s *ipv6ForwardingSysNet) BindDialer(d *net.Dialer, _ string, _ net.IP) error {
 	d.Control = func(network, address string, _ syscall.RawConn) error {
@@ -433,6 +446,51 @@ func TestTunServer_IPv6ForwardingUDPReachesHandler(t *testing.T) {
 		readPacket(t, s, 100*time.Millisecond),
 		"the datagram must not be refused",
 	)
+}
+
+// A datagram to an address of the captured NAT64 prefix is forwarded to
+// that address as it is, and dropped when the prefix is not captured.
+func TestTunServer_NAT64UDPReachesHandler(t *testing.T) {
+	nat64Dst := net.ParseIP("64:ff9b::c000:221")
+	tcs := []struct {
+		name  string
+		nat64 []netip.Prefix
+		want  []string
+	}{
+		{
+			name:  "captured prefix",
+			nat64: []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")},
+			want:  []string{"udp6 [64:ff9b::c000:221]:443"},
+		},
+		{name: "no prefix", nat64: nil, want: nil},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			udpHandler := NewUDPHandler(
+				zerolog.Nop(),
+				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+				rule.NewRuleSet(),
+				&config.RuntimeConfig{},
+			)
+			sysNet := &ipv6ForwardingSysNet{nat64: tc.nat64}
+			s := listenTunServer(t, nil, udpHandler, sysNet)
+
+			udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
+			injectPackets(t, s, serializeIP(
+				t, ipv6HeaderTo(layers.IPProtocolUDP, nat64Dst), udpLayer, []byte("quic"),
+			))
+
+			// The read path drops a packet before it returns, while a
+			// forwarded one reaches the handler later.
+			if tc.want != nil {
+				assert.Eventually(t, func() bool { return len(sysNet.dials()) > 0 },
+					2*time.Second, 10*time.Millisecond,
+					"the udp handler must dial the destination")
+			}
+			assert.Nil(t, readPacket(t, s, 100*time.Millisecond), "the stack must not answer")
+			assert.Equal(t, tc.want, sysNet.dials())
+		})
+	}
 }
 
 // icmpv6Packet builds an ICMPv6 packet of type typ from src to dst with
@@ -587,24 +645,41 @@ func TestDropsIPv6(t *testing.T) {
 		return p
 	}
 
+	nat64 := []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("fd00:64::/64"),
+	}
 	tcs := []struct {
 		name   string
 		packet []byte
+		nat64  []netip.Prefix
 		want   bool
 	}{
-		{"global unicast", packetTo("2001:db8::1"), false},
-		{"top of global unicast", packetTo("3fff:ffff::1"), false},
-		{"below global unicast", packetTo("1fff:ffff::1"), true},
-		{"above global unicast", packetTo("4000::1"), true},
-		{"link-local", packetTo("fe80::1"), true},
-		{"unique local", packetTo("fd53:7064::1"), true},
-		{"multicast", packetTo("ff02::16"), true},
-		{"unspecified", packetTo("::"), true},
-		{"shorter than a header", packetTo("2001:db8::1")[:header.IPv6MinimumSize-1], true},
+		{"global unicast", packetTo("2001:db8::1"), nil, false},
+		{"global unicast with nat64", packetTo("2001:db8::1"), nat64, false},
+		{"well-known nat64 without nat64", packetTo("64:ff9b::c000:221"), nil, true},
+		{"well-known nat64", packetTo("64:ff9b::c000:221"), nat64, false},
+		{"network-specific nat64", packetTo("fd00:64::c0:2:2100:0"), nat64, false},
+		{"next to the nat64 prefix", packetTo("64:ff9b:1::c000:221"), nat64, true},
+		{"link-local with nat64", packetTo("fe80::1"), nat64, true},
+		{"unique local with nat64", packetTo("fd53:7064::1"), nat64, true},
+		{"top of global unicast", packetTo("3fff:ffff::1"), nil, false},
+		{"below global unicast", packetTo("1fff:ffff::1"), nil, true},
+		{"above global unicast", packetTo("4000::1"), nil, true},
+		{"link-local", packetTo("fe80::1"), nil, true},
+		{"unique local", packetTo("fd53:7064::1"), nil, true},
+		{"multicast", packetTo("ff02::16"), nil, true},
+		{"unspecified", packetTo("::"), nil, true},
+		{
+			"shorter than a header",
+			packetTo("2001:db8::1")[:header.IPv6MinimumSize-1],
+			nil,
+			true,
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, dropsIPv6(tc.packet))
+			assert.Equal(t, tc.want, dropsIPv6(tc.packet, tc.nat64))
 		})
 	}
 }

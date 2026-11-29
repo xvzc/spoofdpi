@@ -55,6 +55,9 @@ type tunNetworkInfoFreeBSD struct {
 	// TUN netstack forward IPv6, as ipv6FIBDefault returns it, or the zero
 	// TableRoute when IPv6 is refused.
 	IPv6FIBDefault route.TableRoute
+	// NAT64Prefixes are the NAT64 prefixes that the IPv6 jobs route into
+	// the TUN besides ipv6CaptureCIDR.
+	NAT64Prefixes []netip.Prefix
 }
 
 func createTunDevice() (tun.Device, error) {
@@ -153,6 +156,7 @@ func collectNetworkInfo(
 		IPv6Enabled:       sysNet.egress6 != nil,
 		HasIPv6Egress:     hasIPv6Egress,
 		IPv6FIBDefault:    fibDefault6,
+		NAT64Prefixes:     sysNet.nat64,
 	}, nil
 }
 
@@ -414,7 +418,8 @@ func buildJobs(
 
 // ipv6Jobs returns the IPv6 jobs of buildJobs, whose capture route sends
 // capture of the main FIB into the TUN: the egress jobs when
-// info.IPv6FIBDefault is set, then the capture route.
+// info.IPv6FIBDefault is set, then the capture route and the routes of
+// info.NAT64Prefixes.
 func ipv6Jobs(
 	info *tunNetworkInfoFreeBSD,
 	sw *ipv6Switch,
@@ -437,7 +442,22 @@ func ipv6Jobs(
 	}
 	captureJob.Optional = true
 	captureJob.Group = ipv6CaptureGroup
-	return append(jobs, captureJob)
+	jobs = append(jobs, captureJob)
+
+	// The NAT64 routes come after the capture route and require its group
+	// without joining it: a failed capture route skips them all, while a
+	// failed NAT64 route skips nothing.
+	for _, prefix := range info.NAT64Prefixes {
+		job := routeJob(
+			fmt.Sprintf("add IPv6 route %s via TUN", prefix),
+			mainFIB,
+			tunRoute(prefix, info),
+		)
+		job.Optional = true
+		job.RequiresGroup = ipv6CaptureGroup
+		jobs = append(jobs, job)
+	}
+	return jobs
 }
 
 // ipv6EgressJobs returns the jobs of ipv6EgressGroup, which let the TUN
@@ -603,18 +623,22 @@ type tunSystemNetworkFreeBSD struct {
 	egress4   *route.Route
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Route
-	fibID   int
-	ipv6    ipv6Switch
+	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
+	nat64 []netip.Prefix
+	fibID int
+	ipv6  ipv6Switch
 }
 
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on
 // FreeBSD with the IPv4 and IPv6 egresses, which routes spoofdpi's own
 // traffic through FIB fibID. It fails when the kernel has no such FIB.
 // egress6 is nil when IPv6 is off; IPv6 is routed into the TUN only when
-// it is not.
+// it is not. nat64Prefixes are the NAT64 prefixes of the network that the
+// IPv6 capture routes into the TUN besides 2000::/3.
 func NewTUNSystemNetwork(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Route,
+	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (TUNSystemNetwork, error) {
 	fibs, err := unix.SysctlUint32("net.fibs")
@@ -638,6 +662,7 @@ func NewTUNSystemNetwork(
 		tunDevice: dev,
 		egress4:   egress4,
 		egress6:   egress6,
+		nat64:     nat64Prefixes,
 		fibID:     fibID,
 	}, nil
 }
@@ -674,6 +699,10 @@ func (n *tunSystemNetworkFreeBSD) TunDevice() tun.Device {
 
 func (n *tunSystemNetworkFreeBSD) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
+}
+
+func (n *tunSystemNetworkFreeBSD) NAT64Prefixes() []netip.Prefix {
+	return n.nat64
 }
 
 func (n *tunSystemNetworkFreeBSD) FIBID() int {

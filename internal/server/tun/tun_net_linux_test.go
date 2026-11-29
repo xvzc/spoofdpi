@@ -21,7 +21,8 @@ import (
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
-// jobRow is what a test checks of a server.NetworkJob.
+// jobRow is what a test checks of a server.NetworkJob. The group of a job
+// that requires a group is "requires <group>".
 type jobRow struct {
 	description string
 	apply       string
@@ -39,6 +40,9 @@ func rowsOf(jobs []server.NetworkJob) []jobRow {
 			apply:       j.Apply.String(),
 			optional:    j.Optional,
 			group:       j.Group,
+		}
+		if j.RequiresGroup != "" {
+			row.group = "requires " + j.RequiresGroup
 		}
 		if j.Reset != nil {
 			row.reset = j.Reset.String()
@@ -202,9 +206,19 @@ func TestBuildJobs_Linux(t *testing.T) {
 	)
 	require.Empty(t, conflict, "a conflicting ULA leaves no from prefixes")
 
+	nat64 := func(prefix string) jobRow {
+		return jobRow{
+			"add IPv6 route " + prefix + " to capture table",
+			"ip -6 route add " + prefix + " dev tun-spoofdpi table 1397769216 proto 213",
+			"ip -6 route del " + prefix + " dev tun-spoofdpi table 1397769216 proto 213",
+			true, "requires " + ipv6CaptureGroup,
+		}
+	}
+
 	tcs := []struct {
 		name   string
 		from   []netip.Prefix
+		nat64  []netip.Prefix
 		change func(*tunNetworkInfoLinux)
 		want   []jobRow
 	}{
@@ -213,6 +227,28 @@ func TestBuildJobs_Linux(t *testing.T) {
 			from:   prefixes("2001:db8:1::/64"),
 			change: func(i *tunNetworkInfoLinux) { i.IPv6Enabled = false },
 			want:   ipv4Only,
+		},
+		{
+			name:   "ipv6 off with a NAT64 prefix",
+			from:   prefixes("2001:db8:1::/64"),
+			nat64:  prefixes("64:ff9b::/96"),
+			change: func(i *tunNetworkInfoLinux) { i.IPv6Enabled = false },
+			want:   ipv4Only,
+		},
+		{
+			name:  "NAT64 prefixes go after the capture route",
+			from:  prefixes("2001:db8:1::/64"),
+			nat64: prefixes("64:ff9b::/96", "2001:db8:64::/96"),
+			want: append(
+				withIPv6(guard, ula, from(32763, "2001:db8:1::/64"), forward),
+				nat64("64:ff9b::/96"),
+				nat64("2001:db8:64::/96"),
+			),
+		},
+		{
+			name:  "NAT64 prefix with IPv6 refused",
+			nat64: prefixes("64:ff9b::/96"),
+			want:  append(withIPv6(), nat64("64:ff9b::/96")),
 		},
 		{
 			name:   "no IPv6 egress",
@@ -263,6 +299,7 @@ func TestBuildJobs_Linux(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			info := linuxTestInfo(t, tc.from)
+			info.NAT64Prefixes = tc.nat64
 			if tc.change != nil {
 				tc.change(info)
 			}
@@ -401,6 +438,76 @@ func fakeNetlinkJobs(
 		}
 	}
 	return faked
+}
+
+// A failed NAT64 route skips no other NAT64 route, and a failed capture
+// job skips them all.
+func TestBuildJobs_Linux_NAT64ApplyPolicy(t *testing.T) {
+	info := linuxTestInfo(t, []netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")})
+	info.NAT64Prefixes = []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("2001:db8:64::/96"),
+	}
+	const (
+		anchor       = "add IPv6 capture rule for unmarked traffic"
+		captureRoute = "add IPv6 route 2000::/3 to capture table"
+		first        = "add IPv6 route 64:ff9b::/96 to capture table"
+		second       = "add IPv6 route 2001:db8:64::/96 to capture table"
+	)
+
+	tcs := []struct {
+		name    string
+		fail    string
+		ran     []string
+		notRan  []string
+		forward bool
+	}{
+		{
+			name:    "every route applies",
+			ran:     []string{captureRoute, first, second},
+			forward: true,
+		},
+		{
+			name:    "the first NAT64 route fails: the second is still added",
+			fail:    first,
+			ran:     []string{captureRoute, second},
+			notRan:  []string{first},
+			forward: true,
+		},
+		{
+			name:    "the capture route fails: no NAT64 route is added",
+			fail:    captureRoute,
+			notRan:  []string{captureRoute, first, second},
+			forward: true,
+		},
+		{
+			name:   "the anchor fails: no NAT64 route is added",
+			fail:   anchor,
+			notRan: []string{anchor, captureRoute, first, second},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var sw ipv6Switch
+			var ran []string
+			jobs := fakeNetlinkJobs(buildJobs(info, &sw, zerolog.Nop()), tc.fail, &ran)
+
+			_, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.forward, sw.on.Load())
+			routes := slices.DeleteFunc(slices.Clone(ran), func(j string) bool {
+				return !slices.Contains([]string{captureRoute, first, second}, j)
+			})
+			if len(routes) == 0 {
+				routes = nil
+			}
+			assert.Equal(t, tc.ran, routes)
+			for _, j := range tc.notRan {
+				assert.NotContains(t, ran, j)
+			}
+		})
+	}
 }
 
 func TestBuildJobs_Linux_ApplyPolicy(t *testing.T) {

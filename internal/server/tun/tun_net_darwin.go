@@ -40,6 +40,9 @@ type tunNetworkInfoDarwin struct {
 	// IPv6Forwarding is the switch of the IPv6 forward job. It is nil
 	// when no IPv6 jobs are built.
 	IPv6Forwarding *ipv6Switch
+	// NAT64Prefixes are the NAT64 prefixes that the IPv6 jobs route into
+	// the TUN besides ipv6CaptureCIDR.
+	NAT64Prefixes []netip.Prefix
 	// SystemScopedDefault is the scoped default route of the physical
 	// interface that is there without TUN mode, or nil when there is none.
 	SystemScopedDefault *route.TableRoute
@@ -106,6 +109,7 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 		ULAConflictIface:    ulaConflictIface,
 		ULACheckErr:         ulaCheckErr,
 		IPv6Forwarding:      &sysNet.ipv6,
+		NAT64Prefixes:       sysNet.nat64,
 		SystemScopedDefault: systemScopedDefault(routes, physIface.Index),
 	}, nil
 }
@@ -248,16 +252,19 @@ func buildJobs(
 
 // ipv6Jobs returns the jobs that route the IPv6 prefix capture into the
 // TUN: the TUN's ULA, which the route needs, the switch that makes the TUN
-// netstack forward IPv6, and the route. The route job comes last and shares
-// the group of the ULA job, so that a failed ULA skips it; the switch alone
-// moves no traffic.
+// netstack forward IPv6, the route, and the routes of info.NAT64Prefixes.
+// The capture route comes after the switch and shares the group of the ULA
+// job, so that a failed ULA skips it; the switch alone moves no traffic.
+// The NAT64 routes come last and require that group without joining it: a
+// failed ULA or capture route skips them all, while a failed NAT64 route
+// skips nothing.
 func ipv6Jobs(
 	logger zerolog.Logger,
 	info *tunNetworkInfoDarwin,
 	capture netip.Prefix,
 ) []server.NetworkJob {
 	r := tunRoute(info, capture)
-	return []server.NetworkJob{
+	jobs := []server.NetworkJob{
 		{
 			Description: fmt.Sprintf("add address %s to TUN", tunULA),
 			Apply:       tunAddr6Action{name: info.TUNName, addr: tunULA},
@@ -278,6 +285,17 @@ func ipv6Jobs(
 			Group:    ipv6CaptureGroup,
 		},
 	}
+	for _, prefix := range info.NAT64Prefixes {
+		r := tunRoute(info, prefix)
+		jobs = append(jobs, server.NetworkJob{
+			Description:   fmt.Sprintf("add IPv6 route %s via TUN", prefix),
+			Apply:         addRouteAction{route: r},
+			Reset:         deleteRouteAction{route: r},
+			Optional:      true,
+			RequiresGroup: ipv6CaptureGroup,
+		})
+	}
+	return jobs
 }
 
 // tunRoute returns the tagged route to dst through the TUN, as
@@ -331,16 +349,20 @@ type tunSystemNetworkDarwin struct {
 	egress4   *route.Route
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Route
-	ipv6    ipv6Switch
+	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
+	nat64 []netip.Prefix
+	ipv6  ipv6Switch
 }
 
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on Darwin
 // with the IPv4 and IPv6 egresses. fibID is ignored on Darwin
 // (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is routed into
-// the TUN only when it is not.
+// the TUN only when it is not. nat64Prefixes are the NAT64 prefixes of the
+// network that the IPv6 capture routes into the TUN besides 2000::/3.
 func NewTUNSystemNetwork(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Route,
+	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (TUNSystemNetwork, error) {
 	dev, err := createTunDevice()
@@ -353,6 +375,7 @@ func NewTUNSystemNetwork(
 		tunDevice: dev,
 		egress4:   egress4,
 		egress6:   egress6,
+		nat64:     nat64Prefixes,
 	}, nil
 }
 
@@ -362,6 +385,10 @@ func (n *tunSystemNetworkDarwin) TunDevice() tun.Device {
 
 func (n *tunSystemNetworkDarwin) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
+}
+
+func (n *tunSystemNetworkDarwin) NAT64Prefixes() []netip.Prefix {
+	return n.nat64
 }
 
 func (n *tunSystemNetworkDarwin) FIBID() int {

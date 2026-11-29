@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 )
@@ -157,6 +158,15 @@ func captureRoute(fam netutil.Family, table uint32, oif int) route.RouteEntry {
 	return e
 }
 
+// nat64CaptureRoute returns the IPv6 route of table that sends the NAT64
+// prefix into the TUN, the link with index oif, as `ip -6 route add prefix
+// dev tun table table proto 213` adds it.
+func nat64CaptureRoute(table uint32, oif int, prefix netip.Prefix) route.RouteEntry {
+	e := captureRoute(netutil.FamilyV6, table, oif)
+	e.Dst = prefix
+	return e
+}
+
 // isTagged reports whether r carries TUN mode's tag.
 func isTagged(r route.Rule) bool {
 	return r.HasProtocol && r.Protocol == captureProtocol
@@ -219,8 +229,10 @@ func isMainRule(r route.Rule) bool {
 		r.Table == mainTable && !r.HasSuppressPrefixlen
 }
 
-// isCaptureRouteShape reports whether e has the shape of captureRoute,
-// whatever its tag, table and output link.
+// isCaptureRouteShape reports whether e has the shape of captureRoute or
+// nat64CaptureRoute, whatever its tag, table and output link. Any valid
+// NAT64 prefix counts, as the network's prefix may have changed since the
+// run that added the route.
 func isCaptureRouteShape(e route.RouteEntry) bool {
 	if e.Gateway.IsValid() || e.Type != route.RouteTypeUnicast || e.TOS != 0 {
 		return false
@@ -228,7 +240,11 @@ func isCaptureRouteShape(e route.RouteEntry) bool {
 	if e.Dst.Addr().Is4() {
 		return e.Dst.Bits() == 0 && e.Scope == route.RouteScopeLink
 	}
-	return e.Dst == ipv6CapturePrefix
+	if e.Dst == ipv6CapturePrefix {
+		return true
+	}
+	_, err := nat64.PrefixFrom(e.Dst)
+	return err == nil
 }
 
 // inCaptureTableRange reports whether table is a capture table ID.

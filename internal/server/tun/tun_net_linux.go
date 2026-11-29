@@ -42,9 +42,12 @@ type tunNetworkInfoLinux struct {
 	// the IPv6 from rules cover, one per pref of IPv6FromRulePrefs. Without
 	// them the TUN netstack refuses IPv6.
 	IPv6FromPrefixes []netip.Prefix
-	IPv6Enabled      bool
-	HasIPv6Egress    bool
-	TunIPv6Disabled  bool
+	// NAT64Prefixes are the NAT64 prefixes that the IPv6 capture routes
+	// into the TUN besides ipv6CaptureCIDR.
+	NAT64Prefixes   []netip.Prefix
+	IPv6Enabled     bool
+	HasIPv6Egress   bool
+	TunIPv6Disabled bool
 }
 
 // allocateCaptureTableID allocates the capture table ID once per process.
@@ -138,6 +141,7 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 		IPv6FromRulePrefs:   prefs.ipv6From,
 		IPv6CaptureRulePref: prefs.ipv6Capture,
 		IPv6FromPrefixes:    ipv6FromPrefixes,
+		NAT64Prefixes:       sysNet.nat64,
 		IPv6Enabled:         sysNet.egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
 		TunIPv6Disabled:     tunIPv6Disabled,
@@ -536,6 +540,19 @@ func ipv6Jobs(
 	)
 	capture.Apply = ipv6CaptureStartAction{add: capture.Apply, sw: sw, logger: logger}
 	optional(capture, ipv6CaptureGroup)
+
+	// The NAT64 routes come after the capture route and require its group
+	// without joining it: a failed capture job skips them all, while a
+	// failed NAT64 route skips nothing.
+	for _, prefix := range info.NAT64Prefixes {
+		job := routeJob(
+			fmt.Sprintf("add IPv6 route %s to capture table", prefix),
+			nat64CaptureRoute(table, info.TUNIndex, prefix),
+			info.TUNName,
+		)
+		job.Optional, job.RequiresGroup = true, ipv6CaptureGroup
+		jobs = append(jobs, job)
+	}
 	return jobs
 }
 
@@ -618,16 +635,20 @@ type tunSystemNetworkLinux struct {
 	egress4   *route.Route
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Route
-	ipv6    ipv6Switch
+	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
+	nat64 []netip.Prefix
+	ipv6  ipv6Switch
 }
 
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on Linux
 // with the IPv4 and IPv6 egresses. fibID is ignored on Linux
 // (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is routed into
-// the TUN only when it is not.
+// the TUN only when it is not. nat64Prefixes are the NAT64 prefixes of the
+// network that the IPv6 capture routes into the TUN besides 2000::/3.
 func NewTUNSystemNetwork(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Route,
+	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (TUNSystemNetwork, error) {
 	dev, err := createTunDevice()
@@ -640,6 +661,7 @@ func NewTUNSystemNetwork(
 		tunDevice: dev,
 		egress4:   egress4,
 		egress6:   egress6,
+		nat64:     nat64Prefixes,
 	}, nil
 }
 
@@ -649,6 +671,10 @@ func (n *tunSystemNetworkLinux) TunDevice() tun.Device {
 
 func (n *tunSystemNetworkLinux) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
+}
+
+func (n *tunSystemNetworkLinux) NAT64Prefixes() []netip.Prefix {
+	return n.nat64
 }
 
 func (n *tunSystemNetworkLinux) FIBID() int {

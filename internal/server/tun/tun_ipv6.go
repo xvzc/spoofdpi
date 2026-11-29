@@ -1,10 +1,12 @@
 package tun
 
 import (
+	"fmt"
 	"net/netip"
 	"sync/atomic"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
@@ -107,4 +109,30 @@ func ulaConflict(addrs map[int][]netip.Addr, tunIndex int) (iface int, found boo
 		}
 	}
 	return iface, found
+}
+
+// SelectNAT64Prefixes returns the prefixes of found, the NAT64 prefixes
+// found through nat64.DiscoveryHost, that the IPv6 capture may route into
+// the TUN, and logs each one. It leaves out, with a debug log, a prefix
+// that nat64.CheckUsable refuses or that overlaps tunULASite, whose
+// addresses would then lead into the TUN from both sides.
+func SelectNAT64Prefixes(logger zerolog.Logger, found []nat64.Prefix) []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, p := range found {
+		err := nat64.CheckUsable(p)
+		if err == nil && p.Prefix().Overlaps(tunULASite) {
+			err = fmt.Errorf("NAT64 prefix %s overlaps %s, which the TUN uses",
+				p.Prefix(), tunULASite)
+		}
+		if err != nil {
+			logger.Debug().Err(err).Msg("nat64 prefix ignored")
+			continue
+		}
+		logger.Info().
+			Stringer("prefix", p.Prefix()).
+			Str("source", nat64.DiscoveryHost).
+			Msg("nat64")
+		prefixes = append(prefixes, p.Prefix())
+	}
+	return prefixes
 }

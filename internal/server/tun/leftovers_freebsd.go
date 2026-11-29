@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
@@ -418,11 +420,20 @@ func isFIBRouteShape6(r route.TableRoute) bool {
 
 // isMainFIBRouteShape reports whether r has the shape of a route that
 // spoofdpi adds to the main FIB, the tag aside: a route of
-// mainFIBTargetsV4 or mainFIBTargetV6 through the interface tunIndex.
+// mainFIBTargetsV4, mainFIBTargetV6 or a NAT64 prefix through the
+// interface tunIndex. Any valid NAT64 prefix counts, as the network's
+// prefix may have changed since the run that added the route.
 func isMainFIBRouteShape(r route.TableRoute, tunIndex int) bool {
-	isTarget := r.Dst == mainFIBTargetV6 || slices.Contains(mainFIBTargetsV4, r.Dst)
+	isTarget := r.Dst == mainFIBTargetV6 || slices.Contains(mainFIBTargetsV4, r.Dst) ||
+		isNAT64Prefix(r.Dst)
 	return isTarget && isStaticRoute(r) &&
 		r.Flags&unix.RTF_GATEWAY == 0 && r.GatewayLink == tunIndex
+}
+
+// isNAT64Prefix reports whether p is a valid NAT64 prefix.
+func isNAT64Prefix(p netip.Prefix) bool {
+	_, err := nat64.PrefixFrom(p)
+	return err == nil
 }
 
 // manualRouteDelete returns the route(8) command that deletes r from fib. A

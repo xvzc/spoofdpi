@@ -4,6 +4,7 @@ package tun
 
 import (
 	"net"
+	"net/netip"
 	"syscall"
 
 	"github.com/rs/zerolog"
@@ -30,6 +31,7 @@ type tunSystemNetworkStub struct {
 func NewTUNSystemNetwork(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Route,
+	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (TUNSystemNetwork, error) {
 	return &tunSystemNetworkStub{logger: logger}, nil
@@ -41,6 +43,10 @@ func (n *tunSystemNetworkStub) TunDevice() tun.Device {
 
 func (n *tunSystemNetworkStub) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
+}
+
+func (n *tunSystemNetworkStub) NAT64Prefixes() []netip.Prefix {
+	return nil
 }
 
 func (n *tunSystemNetworkStub) FIBID() int {

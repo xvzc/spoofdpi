@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,6 +33,8 @@ func (s *dialCountingSysNet) BindDialer(*net.Dialer, string, net.IP) error {
 	s.dials.Add(1)
 	return errors.New("dial disabled in test")
 }
+
+func (s *dialCountingSysNet) NAT64Prefixes() []netip.Prefix { return nil }
 
 func TestUDPHandler_Handle_Block(t *testing.T) {
 	tcs := []struct {

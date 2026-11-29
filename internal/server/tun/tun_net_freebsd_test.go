@@ -268,6 +268,7 @@ func TestBuildJobs_FreeBSD_RoutesAreLeftovers(t *testing.T) {
 		info := testInfo()
 		info.IPv6Enabled, info.HasIPv6Egress = true, true
 		info.IPv6FIBDefault = testLinkLocalDefault6()
+		info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
 		if p2p {
 			info.Gateway, info.PhysIfaceP2P = netip.Addr{}, true
 			info.IPv6FIBDefault = route.TableRoute{
@@ -511,6 +512,125 @@ func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
 
 		assert.Equal(t, ipv4Jobs, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
 	})
+}
+
+// testNAT64Job returns the job that routes the NAT64 prefix dst into the
+// TUN.
+func testNAT64Job(dst string) server.NetworkJob {
+	job := testRouteJob("add IPv6 route "+dst+" via TUN", 0, route.TableRoute{
+		Dst:         netip.MustParsePrefix(dst),
+		GatewayLink: testTUNIndex,
+		IfName:      "tun-spoofdpi",
+		Flags:       unix.RTF_PROTO2,
+	})
+	job.Optional = true
+	job.RequiresGroup = ipv6CaptureGroup
+	return job
+}
+
+// TestBuildJobs_FreeBSD_NAT64 checks that the NAT64 prefixes get a route
+// each into the TUN in FIB 0, after the capture route and in its group,
+// and only with the other IPv6 jobs.
+func TestBuildJobs_FreeBSD_NAT64(t *testing.T) {
+	ipv4Jobs := append(
+		[]server.NetworkJob{
+			testTunAddressJob(),
+			testSubnetJob("192.168.1.0/24", "em0"),
+			testDefaultViaGatewayJob("192.168.1.1"),
+		},
+		testTunRouteJobs()...)
+	nat64 := []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("2001:db8:64::/96"),
+	}
+	sw := &ipv6Switch{}
+	logger := zerolog.Nop()
+
+	t.Run("with IPv6 egress", func(t *testing.T) {
+		info := testInfo()
+		info.IPv6Enabled, info.HasIPv6Egress = true, true
+		info.IPv6FIBDefault = testLinkLocalDefault6()
+		info.NAT64Prefixes = nat64
+
+		want := slices.Concat(
+			ipv4Jobs,
+			testIPv6EgressJobs(sw, testLinkLocalDefault6()),
+			[]server.NetworkJob{
+				testIPv6CaptureJob(sw, logger),
+				testNAT64Job("64:ff9b::/96"),
+				testNAT64Job("2001:db8:64::/96"),
+			},
+		)
+		assert.Equal(t, want, buildJobs(info, sw, logger))
+	})
+	t.Run("IPv6 refused", func(t *testing.T) {
+		info := testInfo()
+		info.IPv6Enabled, info.HasIPv6Egress = true, true
+		info.NAT64Prefixes = nat64[:1]
+
+		want := append(slices.Clone(ipv4Jobs),
+			testIPv6CaptureJob(sw, logger), testNAT64Job("64:ff9b::/96"))
+		assert.Equal(t, want, buildJobs(info, sw, logger))
+	})
+	t.Run("ipv6 off", func(t *testing.T) {
+		info := testInfo()
+		info.HasIPv6Egress = true
+		info.NAT64Prefixes = nat64
+
+		assert.Equal(t, ipv4Jobs, buildJobs(info, sw, logger))
+	})
+}
+
+// TestApplyJobs_FreeBSD_NAT64Routes checks that a failed NAT64 route skips
+// no other route, and that a failed capture route skips every NAT64 route.
+func TestApplyJobs_FreeBSD_NAT64Routes(t *testing.T) {
+	const (
+		captureRoute = "add IPv6 route 2000::/3 via TUN"
+		first        = "add IPv6 route 64:ff9b::/96 via TUN"
+		second       = "add IPv6 route 2001:db8:64::/96 via TUN"
+	)
+	tcs := []struct {
+		name string
+		fail string
+		want []string
+	}{
+		{"every route applies", "", []string{captureRoute, first, second}},
+		{"the first NAT64 route fails", first, []string{captureRoute, second}},
+		{"the capture route fails", captureRoute, nil},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := &ipv6Switch{}
+			info := testInfo()
+			info.IPv6Enabled, info.HasIPv6Egress = true, true
+			info.IPv6FIBDefault = testLinkLocalDefault6()
+			info.NAT64Prefixes = []netip.Prefix{
+				netip.MustParsePrefix("64:ff9b::/96"),
+				netip.MustParsePrefix("2001:db8:64::/96"),
+			}
+			jobs := buildJobs(info, sw, zerolog.Nop())
+
+			var ran []string
+			for i, job := range jobs {
+				job.Apply = recordAction{desc: job.Description, ran: &ran, inner: job.Apply}
+				if job.Description == tc.fail {
+					job.Apply = failingAction{}
+				}
+				jobs[i] = job
+			}
+			_, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+			require.NoError(t, err)
+			assert.True(t, sw.on.Load(), "IPv6 is forwarded")
+			var routes []string
+			for _, j := range ran {
+				if slices.Contains([]string{captureRoute, first, second}, j) {
+					routes = append(routes, j)
+				}
+			}
+			assert.Equal(t, tc.want, routes)
+		})
+	}
 }
 
 // TestBuildJobs_FreeBSD_IPv6EgressFailureRefuses applies the jobs with a

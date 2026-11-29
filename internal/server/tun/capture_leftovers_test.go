@@ -428,6 +428,26 @@ func TestCleanCaptureLeftovers_IPv6Only(t *testing.T) {
 	assert.Empty(t, warnings(lines))
 }
 
+// The NAT64 route of a crashed run goes with the other routes of its
+// table, whatever prefix the network has now; one in another table is only
+// reported.
+func TestCleanCaptureLeftovers_NAT64Route(t *testing.T) {
+	nat64 := nat64CaptureRoute(tableA, 0, netip.MustParsePrefix("64:ff9b::/96"))
+	nat64.Metric = 1024
+	stray := nat64CaptureRoute(tableB, 0, netip.MustParsePrefix("64:ff9b::/96"))
+	rules := append(defaultHostRules(), crashedIPv6(tableA, 32764)...)
+	f := newFakeNetlink(rules, append(capturedRoutes(tableA), nat64, stray))
+
+	lines := runCleanup(t, f)
+
+	assert.Equal(t, defaultHostRules(), f.allRules())
+	assert.Equal(t, []route.RouteEntry{stray}, f.allRoutes())
+	assert.Equal(t, 5, removed(lines))
+	assert.Equal(t, []string{
+		"ip -6 route del 64:ff9b::/96 table 1397769217 proto 213",
+	}, warnings(lines))
+}
+
 func TestCleanCaptureLeftovers_IPv6Block(t *testing.T) {
 	assert.Equal(t, crashedIPv6(tableA, 32764), crashedIPv6Block(tableA, 32764, 0),
 		"without from rules the block is the one of earlier builds")
@@ -899,6 +919,20 @@ func TestLeftoversAfterReset(t *testing.T) {
 		"ip rule del pref 32765 fwmark 0/0xffffffff lookup 1397769216 protocol 213",
 		"ip route del default table 1397769216 proto 213",
 	}, cmds)
+
+	withNAT64 := newFakeNetlink(defaultHostRules(), []route.RouteEntry{
+		mainRoute(),
+		nat64CaptureRoute(tableA, 7, netip.MustParsePrefix("64:ff9b::/96")),
+	})
+	snap, err = takeCaptureSnapshot(withNAT64)
+	require.NoError(t, err)
+	cmds = nil
+	for _, l := range leftoversAfterReset(snap, run) {
+		cmds = append(cmds, l.ManualCommand)
+	}
+	assert.Equal(t, []string{
+		"ip -6 route del 64:ff9b::/96 table 1397769216 proto 213",
+	}, cmds, "the NAT64 route of the run is reported")
 
 	clean := newFakeNetlink(defaultHostRules(), []route.RouteEntry{mainRoute()})
 	snap, err = takeCaptureSnapshot(clean)

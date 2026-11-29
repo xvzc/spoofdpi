@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"golang.org/x/sys/unix"
@@ -168,6 +169,39 @@ func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
 	}, addedRoutes(jobs), "the wrapped capture route is recorded")
 }
 
+// The NAT64 prefixes get a route each through the utun after the capture
+// route, in its group, and only with the other IPv6 jobs.
+func TestBuildJobs_Darwin_NAT64(t *testing.T) {
+	sw := &ipv6Switch{}
+	info := testInfoDarwinIPv6(sw)
+	info.NAT64Prefixes = []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("2001:db8:64::/96"),
+	}
+	nat64Job := func(dst string) server.NetworkJob {
+		job := utunJob("add IPv6 route "+dst+" via TUN", dst)
+		job.Optional, job.RequiresGroup = true, ipv6CaptureGroup
+		return job
+	}
+	withoutNAT64 := testInfoDarwinIPv6(sw)
+
+	jobs := buildJobs(zerolog.Nop(), info)
+
+	assert.Equal(t, append(
+		buildJobs(zerolog.Nop(), withoutNAT64),
+		nat64Job("64:ff9b::/96"),
+		nat64Job("2001:db8:64::/96"),
+	), jobs)
+	assert.Equal(t, []route.TableRoute{
+		tunRoute(info, netip.MustParsePrefix("2000::/3")),
+		tunRoute(info, netip.MustParsePrefix("64:ff9b::/96")),
+		tunRoute(info, netip.MustParsePrefix("2001:db8:64::/96")),
+	}, addedRoutes(jobs[5:]), "the NAT64 routes are recorded")
+
+	info.IPv6Enabled = false
+	assert.Len(t, buildJobs(zerolog.Nop(), info), 5, "only the IPv4 jobs")
+}
+
 // recordAction is a NetworkAction that counts its runs and returns err.
 type recordAction struct {
 	runs *int
@@ -198,6 +232,64 @@ func TestApplyJobs_Darwin_FailedAddressSkipsRoute(t *testing.T) {
 	assert.Equal(t, 1, addrRuns)
 	assert.Zero(t, routeRuns, "the route is skipped")
 	assert.Equal(t, []server.NetworkJob{jobs[1]}, applied)
+}
+
+// A failed NAT64 route skips no other route, and a failed ULA or capture
+// route skips every NAT64 route.
+func TestApplyJobs_Darwin_NAT64Routes(t *testing.T) {
+	tcs := []struct {
+		name                  string
+		fail                  int
+		wantRuns, wantApplied []int
+	}{
+		{"every job applies", -1, []int{0, 2, 3, 4}, []int{0, 1, 2, 3, 4}},
+		{"the first NAT64 route fails", 3, []int{0, 2, 3, 4}, []int{0, 1, 2, 4}},
+		{"the capture route fails", 2, []int{0, 2}, []int{0, 1}},
+		{"the ULA fails", 0, []int{0}, []int{1}},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := &ipv6Switch{}
+			info := testInfoDarwinIPv6(sw)
+			info.NAT64Prefixes = []netip.Prefix{
+				netip.MustParsePrefix("64:ff9b::/96"),
+				netip.MustParsePrefix("2001:db8:64::/96"),
+			}
+			jobs := ipv6Jobs(zerolog.Nop(), info, netip.MustParsePrefix("2000::/3"))
+			require.Len(t, jobs, 5)
+			runs := make([]int, len(jobs))
+			for i := range jobs {
+				if i == 1 {
+					continue // the switch
+				}
+				var err error
+				if i == tc.fail {
+					err = errors.New("failed")
+				}
+				var action server.NetworkAction = recordAction{runs: &runs[i], err: err}
+				if i == 2 {
+					action = ipv6CaptureStartAction{add: action, sw: sw}
+				}
+				jobs[i].Apply = action
+			}
+
+			applied, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+			require.NoError(t, err)
+			var ran []int
+			for i, n := range runs {
+				if n > 0 {
+					ran = append(ran, i)
+				}
+			}
+			assert.Equal(t, tc.wantRuns, ran)
+			var want []server.NetworkJob
+			for _, i := range tc.wantApplied {
+				want = append(want, jobs[i])
+			}
+			assert.Equal(t, want, applied)
+		})
+	}
 }
 
 func TestBuildJobs_Darwin_NoGateway(t *testing.T) {

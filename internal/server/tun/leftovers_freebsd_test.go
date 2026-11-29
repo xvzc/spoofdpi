@@ -395,6 +395,52 @@ func TestCleanLeftovers_ForeignRoutesStay(t *testing.T) {
 		"FIB 2 is not spoofdpi's alone")
 }
 
+// TestCleanLeftovers_NAT64Route checks that a tagged route of a NAT64
+// prefix into the closed tun goes with the other routes of FIB 0, whatever
+// prefix the network has now, while an untagged one, one into another
+// interface and one to an IPv6 destination that is no NAT64 prefix stay.
+func TestCleanLeftovers_NAT64Route(t *testing.T) {
+	routes := crashedRun(2)
+	routes[0] = append(routes[0],
+		tunRouteOf("64:ff9b::/96", tagFlags),
+		tunRouteOf("2001:db8:100::/40", tagFlags),
+	)
+	foreign := []route.TableRoute{
+		tunRouteOf("64:ff9b:1::/96", staticFlags),
+		{
+			Dst:         netip.MustParsePrefix("64:ff9b:2::/96"),
+			GatewayLink: 9,
+			Flags:       tagFlags,
+		},
+		tunRouteOf("fd00::/8", tagFlags),
+		tunRouteOf("64:ff9b::/80", tagFlags),
+	}
+	routes[0] = append(routes[0], foreign...)
+	s := &fakeSystem{tun: tunClosed, fibs: 4, routes: routes}
+
+	leftovers := clean(t, s, 2)
+
+	assert.Equal(t, []string{
+		"fib 0 0.0.0.0/1",
+		"fib 0 128.0.0.0/1",
+		"fib 0 2000::/3",
+		"fib 0 64:ff9b::/96",
+		"fib 0 2001:db8:100::/40",
+		"fib 2 0.0.0.0/0",
+		"fib 2 192.168.1.0/24",
+	}, s.deleted)
+	assert.Equal(t, foreign, s.routes[0])
+	var warned []string
+	for _, l := range leftovers {
+		if l.Remove == nil {
+			warned = append(warned, l.ManualCommand)
+		}
+	}
+	assert.Equal(t, []string{
+		"route -n delete -inet6 -net 64:ff9b:1::/96 -interface tun-spoofdpi -fib 0",
+	}, warned, "only the untagged lookalike is warned about")
+}
+
 func TestCleanLeftovers_RechecksBeforeRemoving(t *testing.T) {
 	t.Run("route changed since it was found", func(t *testing.T) {
 		s := &fakeSystem{tun: tunMissing, fibs: 4, routes: crashedRun(3)}

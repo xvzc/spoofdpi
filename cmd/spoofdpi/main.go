@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
@@ -19,6 +20,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/route"
@@ -658,6 +660,29 @@ func logTUNNotes(
 	}
 }
 
+// tunNAT64Prefixes returns the NAT64 prefixes of the network, found
+// through lookup as nat64.Discover does and chosen by
+// tun.SelectNAT64Prefixes, which TUN mode routes into the TUN with IPv6, so
+// that IPv4-only sites reached through NAT64 go through spoofdpi too. It returns none without looking them up unless ipv6Capture
+// tells that TUN mode routes IPv6 into the TUN, and none when the network
+// has no DNS64, which is common.
+func tunNAT64Prefixes(
+	ctx context.Context,
+	logger zerolog.Logger,
+	ipv6Capture bool,
+	lookup nat64.LookupFunc,
+) []netip.Prefix {
+	if !ipv6Capture {
+		return nil
+	}
+	found, err := nat64.Discover(ctx, lookup)
+	if err != nil {
+		logger.Debug().Err(err).Msg("no nat64 prefix found")
+		return nil
+	}
+	return tun.SelectNAT64Prefixes(logger, found)
+}
+
 // tunIgnoresSettings reports whether cfg has settings that the proxy modes
 // apply and TUN mode ignores, as the OS and the applications resolve names
 // and choose the address family there: a rule that sets its own ipv6, or
@@ -838,10 +863,18 @@ func createServer(
 	case config.AppModeTUN:
 		logTUNNotes(logger, cfg, osRouteFinder.hasIPv6Egress(), startup.IPv6Off)
 		// startup.V6 is there only when IPv6 is enabled and has an egress.
+		// The IPv6 capture is set up only with the network jobs.
+		nat64Prefixes := tunNAT64Prefixes(
+			appctx,
+			logger,
+			egress6 != nil && cfg.App.AutoConfigureNetwork,
+			nat64.SystemLookup,
+		)
 		sysNet, err := tun.NewTUNSystemNetwork(
 			logger,
 			defaultRoute,
 			egress6,
+			nat64Prefixes,
 			cfg.App.FreebsdFIB,
 		)
 		if err != nil {
