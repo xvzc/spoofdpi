@@ -313,31 +313,68 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	assert.Equal(t, int32(0), baseDNS.queries.Load())
 }
 
-func TestConnectHandler_Handle_NoAddress(t *testing.T) {
-	baseDNS := startFakeDNSServer(t, net.IPv4(127, 0, 0, 1))
-	base := &config.RuntimeConfig{DNS: dnsOptionsFor(baseDNS)}
+func TestConnectHandler_Handle_EmptyName(t *testing.T) {
+	resolver := &stubResolver{}
+	h := NewConnectHandler(
+		zerolog.Nop(),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		server.NewTLSAlertWatcher(),
+		resolver,
+		rule.NewRuleSet(),
+		nil,
+		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+		&config.RuntimeConfig{},
+	)
+
+	// An empty name is malformed: it is not looked up, and the failure
+	// reply is sent.
+	client, done := runConnect(t, h, &proto.SOCKS5Request{
+		Cmd:  proto.SOCKS5CmdConnect,
+		ATYP: proto.SOCKS5AddrTypeFQDN,
+		FQDN: "",
+		Port: 443,
+	})
+
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	reply := make([]byte, 10)
+	_, err := io.ReadFull(client, reply)
+	require.NoError(t, err)
+	// VER 5, REP general failure, RSV, ATYP IPv4, BND.ADDR 0.0.0.0, BND.PORT 0.
+	assert.Equal(t, []byte{5, proto.SOCKS5RCodeGenFailure, 0, 1, 0, 0, 0, 0, 0, 0}, reply)
+	assert.NoError(t, <-done)
+	assert.Equal(t, int32(0), resolver.lookups.Load())
+}
+
+func TestConnectHandler_Handle_SingleCharName(t *testing.T) {
+	const name = "x"
+	echo, _ := startTCPEcho(t)
+	resolver := &stubResolver{names: map[string]net.IP{name: echo.IP}}
+	base := &config.RuntimeConfig{}
+	base.Conn.TCPTimeout = 2 * time.Second
 
 	h := NewConnectHandler(
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+		resolver,
 		rule.NewRuleSet(),
 		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)
 
-	// A one-character name is not looked up, and no reply is sent.
-	_, done := runConnect(t, h, &proto.SOCKS5Request{
+	client, done := runConnect(t, h, &proto.SOCKS5Request{
 		Cmd:  proto.SOCKS5CmdConnect,
 		ATYP: proto.SOCKS5AddrTypeFQDN,
-		FQDN: "x",
-		Port: 443,
+		FQDN: name,
+		Port: echo.Port,
 	})
 
-	assert.NoError(t, <-done)
-	assert.Equal(t, int32(0), baseDNS.queries.Load())
+	require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
+	_ = client.Close()
+	<-done
+
+	assert.Equal(t, int32(1), resolver.lookups.Load())
 }
 
 func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {

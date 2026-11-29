@@ -258,7 +258,8 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 // dialed at the address h.translator gives it (server.DialLiteral). It sets
 // the destination, the selected rule (nil when none matches) and the config
 // to apply. It leaves the destination nil, without an error, when the
-// request names no address to connect to.
+// request names no address to connect to. An empty domain name is
+// malformed: it gets the failure reply, and the destination stays nil.
 func (c *connectConn) resolveDestination(ctx context.Context) error {
 	h, req, logger := c.h, c.req, c.logger
 
@@ -269,7 +270,11 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 
 	if req.IP != nil {
 		addrs = []net.IP{server.DialLiteral(logger, h.translator, req.IP)}
-	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN && len(req.FQDN) > 1 {
+	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN && req.FQDN == "" {
+		logger.Warn().Msg("empty domain name in request")
+		_ = proto.SOCKS5FailureResponse().Write(c.conn)
+		return nil
+	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN {
 		name := req.FQDN
 		if ip, err := netip.ParseAddr(name); err == nil {
 			addrs = []net.IP{server.DialLiteral(logger, h.translator, ip.AsSlice())}
