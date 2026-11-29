@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"sync"
@@ -14,12 +15,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -474,6 +478,115 @@ func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
 	clientHello := []byte(config.FakeClientHello)
 	assert.True(t, handleFirstData(t, h, rConn, dialer.upstream(t, 0), clientHello))
 	assert.Equal(t, 1, hops.registrations(), "the sni does not register dst again")
+}
+
+// addrConn reports the addresses of an upstream connection, which the
+// pipe it wraps does not have.
+type addrConn struct {
+	net.Conn
+	local, remote net.Addr
+}
+
+func (c addrConn) LocalAddr() net.Addr  { return c.local }
+func (c addrConn) RemoteAddr() net.Addr { return c.remote }
+
+// seqStub learns the sequence numbers of the servers of every family: Wait
+// returns seq at once, and records the key it is asked for.
+type seqStub struct {
+	seq  desync.SeqAck
+	mu   sync.Mutex
+	keys []netutil.NATKey
+}
+
+func (s *seqStub) LearnsSeq(net.IP) bool { return true }
+
+func (s *seqStub) Wait(
+	_ context.Context,
+	key netutil.NATKey,
+	_ time.Duration,
+) (desync.SeqAck, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys = append(s.keys, key)
+	return s.seq, true
+}
+
+// A TLS connection to a server of either family gets its fake packets
+// through the sender of that family, from the local address of the
+// upstream connection, the uplink address the kernel chose, with the hop
+// count learned for the server Dial registered and the sequence numbers
+// learned for the connection.
+func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
+	for name, addrs := range map[string][2]string{
+		"ipv4": {"192.0.2.10", "203.0.113.7"},
+		"ipv6": {"2001:db8::10", "2001:db8:1::7"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			local := &net.TCPAddr{IP: net.ParseIP(addrs[0]), Port: 50000}
+			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
+			v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
+			hops := desync.NewHopStore()
+			seqs := &seqStub{seq: desync.SeqAck{Seq: 1001, Ack: 7001}}
+			cfg := config.DefaultConfig().RuntimeConfig
+			cfg.HTTPS.FakePreflight = 1
+			h := NewTCPHandler(
+				zerolog.Nop(),
+				desync.NewTLSDesyncer(
+					zerolog.Nop(),
+					desync.NewTCPWriter(zerolog.Nop(), desync.Senders{V4: v4, V6: v6}),
+					hops,
+					seqs,
+					desync.NewStaticGate(nil, nil),
+				),
+				server.NewTLSAlertWatcher(),
+				rule.NewRuleSet(),
+				&cfg,
+			)
+			dialer := newFakeDialer(t)
+			h.dial = func(
+				ctx context.Context,
+				dst *netutil.Destination,
+				network string,
+				o netutil.DialOptions,
+			) (net.Conn, error) {
+				conn, err := dialer.dial(ctx, dst, network, o)
+				if err != nil {
+					return nil, err
+				}
+				return addrConn{Conn: conn, local: local, remote: remote}, nil
+			}
+			dst := &netutil.Destination{Addrs: []net.IP{remote.IP}, Port: remote.Port}
+
+			rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
+			require.NoError(t, err)
+			_, registered := hops.Learn(desync.ProtoTCP, remote.IP, 12)
+			require.True(t, registered, "Dial registers the server for hop learning")
+
+			clientHello := []byte(config.FakeClientHello)
+			assert.True(t, handleFirstData(t, h, rConn, dialer.upstream(t, 0), clientHello))
+
+			used, unused := v4, v6
+			if remote.IP.To4() == nil {
+				used, unused = v6, v4
+			}
+			assert.Empty(t, unused.Packets())
+			sent := used.Packets()
+			require.NotEmpty(t, sent, "fake packets are sent")
+			for _, p := range sent {
+				assert.Equal(t, netip.MustParseAddr(addrs[0]), p.Src,
+					"the source is the upstream connection's local address")
+				assert.Equal(t, netip.MustParseAddr(addrs[1]), p.Dst)
+				assert.Equal(t, uint8(11), p.HopLimit,
+					"12 hops learned, plus hop-count-offset -1")
+			}
+			pkt := gopacket.NewPacket(sent[0].L4, layers.LayerTypeTCP, gopacket.Default)
+			tcp, ok := pkt.Layer(layers.LayerTypeTCP).(*layers.TCP)
+			require.True(t, ok)
+			assert.Equal(t, layers.TCPPort(local.Port), tcp.SrcPort)
+			assert.Equal(t, uint32(1001), tcp.Seq, "the learned sequence number")
+			assert.Equal(t, []netutil.NATKey{desync.SeqKey(local, remote)}, seqs.keys)
+		})
+	}
 }
 
 // A dial that fails is reported to the caller.

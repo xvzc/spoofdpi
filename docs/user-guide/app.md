@@ -41,7 +41,7 @@ With `ipv6` on:
 - If another interface already uses `fd53:7064::/48`, or a prefix of the egress interface overlaps it, or an IPv6 forwarding prerequisite fails (see below), spoofdpi refuses IPv6 and logs a warning at startup: IPv6 traffic then keeps the system's routes and bypasses spoofdpi.
 - If the system refuses the IPv6 route or, on Linux, one of the IPv6 policy rules, or spoofdpi cannot list the IPv6 policy rules or find room for its own, spoofdpi logs a warning and keeps running with IPv4 only; IPv6 traffic then keeps the system's routes and bypasses spoofdpi.
 - IPv4 never depends on IPv6.
-- Fake packets are sent to IPv4 servers only in TUN mode (see [`fake-preflight`](tls.md#fake-preflight)).
+- Fake packets are sent to IPv6 servers too, through the interface of the IPv6 route (see [`fake-preflight`](tls.md#fake-preflight)).
 
 Per operating system:
 
@@ -137,7 +137,7 @@ A [rule](rules.md#rule-fields) can set its own `ipv6`; a rule that does not set 
 
 With this option off, only DNS and the IPv6 handling are off: an IPv6 literal requested through the HTTP or SOCKS5 proxy, such as `[2001:db8::1]`, is still connected to. To keep a site on IPv4, set `ipv6 = false` in its rule (see [IPv6](rules.md#ipv6)).
 
-When IPv6 is enabled, by this option or, outside TUN mode, by a rule that sets `ipv6 = true`, spoofdpi looks up the IPv6 route to the internet at startup, in every mode, and logs its interface. The route needs no gateway. In the HTTP and SOCKS5 modes, fake packets are then sent to IPv6 servers too (see [`fake-preflight`](tls.md#fake-preflight)).
+When IPv6 is enabled, by this option or, outside TUN mode, by a rule that sets `ipv6 = true`, spoofdpi looks up the IPv6 route to the internet at startup, in every mode, and logs its interface. The route needs no gateway. Fake packets are then sent to IPv6 servers too, in every mode; in TUN mode, to the IPv6 servers it forwards to (see [`fake-preflight`](tls.md#fake-preflight)).
 
 When spoofdpi finds no usable IPv6 route (the system has none, or the routing table cannot be read), it logs a warning and runs with IPv6 disabled, as if this option and every rule's `ipv6` were off: DNS lookups ask for A records only, TUN mode routes no IPv6 into the TUN interface, and `ipv6 = true` in a rule has no effect. A rule with `ipv6 = false` still keeps its site on IPv4.
 
