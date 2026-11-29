@@ -70,7 +70,7 @@ Running `sudo -v` first caches your credentials, so the test binaries don't each
 
 ## End-to-End Tests
 
-The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--tls-fake-preflight 1`. They capture the low-TTL fake packets with libpcap on the physical interface and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
+The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--tls-fake-preflight 1`. They capture the low-TTL fake packets (IPv4 TTL or IPv6 hop limit) with libpcap on the physical interface and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
 
 Run them with `make test-e2e`, which builds spoofdpi first and then runs the commands below. The tests never build spoofdpi themselves, because the Go toolchain is usually not on root's `PATH` under `sudo`. When you run the commands by hand, build it first, and again after every source change:
 
@@ -102,20 +102,21 @@ Options, passed after `-args`:
 | --- | --- | --- |
 | `-bin` | `out/e2e/spoofdpi` | The spoofdpi binary to run. |
 | `-url` | `https://www.youtube.com/`, `https://example.com/` | Sites to fetch; repeatable or comma-separated. |
-| `-port` | `18089` | The proxy port in HTTP proxy mode and in the proxy mode test. |
+| `-port` | `18089` | The proxy port in HTTP proxy mode. |
+| `-proxy-modes-port` | `18090` | The proxy port of the [proxy mode test](#proxy-mode-test). It differs from `-port`: after a run as root, macOS refuses the port to another user while the root run's connections are in `TIME_WAIT`, for about 30 seconds. |
 | `-start-timeout` | `20s` | How long to wait for spoofdpi to start. |
 | `-out` | `out/e2e/fake-egress-<time>` | Where the artifacts of all tests go. |
 
-Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, and logs its evidence (counts, interfaces, TTLs). spoofdpi runs with `--log-level trace`. Each mode keeps `spoofdpi.log`, `before.txt`, `after.txt`, and on a failed reset `reset.diff` in its artifacts directory.
+Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, and logs its evidence (counts, interfaces, TTLs or hop limits). spoofdpi runs with `--log-level trace`. Each mode keeps `spoofdpi.log`, `before.txt`, `after.txt`, and on a failed reset `reset.diff` in its artifacts directory.
 
 | Check | Passes when |
 | --- | --- |
 | `no-state-file`, `no-state-file-after-exit` | spoofdpi wrote no `/tmp/spoofdpi*.state` file since the snapshot, while running and after exit. |
 | `fetch/<host>` | The site answers 2xx or 3xx through spoofdpi. |
-| `fakes-on-physical` | Low-TTL fakes leave through the physical interface. |
-| `fakes-ttl-above-1` | No captured fake has a TTL of 1 or less, which expires at the first hop. |
+| `fakes-on-physical` | Low-TTL or low-hop-limit fakes, over IPv4 or IPv6, leave through the physical interface. |
+| `fakes-ttl-above-1` | No captured fake has a TTL or hop limit of 1 or less, which expires at the first hop. |
 | `fake-log` | The log shows `sent fake packets`. |
-| `bad-checksums` | No captured fake has a wrong TCP checksum. |
+| `bad-checksums` | No captured fake, IPv4 or IPv6, has a wrong TCP checksum. |
 | `fakes-on-tun` | TUN mode only: no fake loops into the TUN. |
 | `graceful-exit` | TUN mode only: spoofdpi exits 0 within 15 s of SIGINT. |
 | `reset-diff` | TUN mode only: routes, rules, and interfaces match the snapshot. |
@@ -183,7 +184,7 @@ When the startup log tells no kind, the run fails. Some cases skip with a reason
 - On an IPv6-only network without a NAT64 prefix, the cases that need IPv4: the IPv4 destinations, every name with the `udp` DNS mode (its server, `8.8.8.8`, is IPv4), and every name that is not blocked with `--ipv6=false`.
 - On an IPv6-only macOS host with the `system` DNS mode, `blocked-cidr-name`: the system resolver may give no A records there, which its rule needs. `blocked-domain` still checks blocking.
 
-Options, passed after `-args`, besides `-bin`, `-port`, `-start-timeout`, and `-out` above. The sites must differ from each other and from the other hosts of the cases, as the log checks find a case by its host; the test fails otherwise.
+Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-timeout`, and `-out` above. The sites must differ from each other and from the other hosts of the cases, as the log checks find a case by its host; the test fails otherwise.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

@@ -129,7 +129,7 @@ func (r proxyRun) args(configPath string) []string {
 	// replaces the search of the default locations.
 	args := []string{
 		"run", "--no-tui", "--config", configPath,
-		"--app-mode", r.mode, "--listen-addr", listenAddr(),
+		"--app-mode", r.mode, "--listen-addr", proxyModesAddr(),
 		"--dns-mode", r.dnsMode, "--log-level", "debug",
 		"--tls-fake-preflight", "0", "--udp-fake-preflight", "0",
 	}
@@ -337,10 +337,10 @@ func checkFetch(t *testing.T, r proxyRun, c proxyCase) {
 func proxyFetch(mode, rawURL string) (int, error) {
 	transport := &http.Transport{DisableKeepAlives: true}
 	if mode == "http" {
-		transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: listenAddr()})
+		transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: proxyModesAddr()})
 	} else {
 		transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return socks5Connect(ctx, listenAddr(), addr)
+			return socks5Connect(ctx, proxyModesAddr(), addr)
 		}
 	}
 	client := &http.Client{
@@ -361,7 +361,7 @@ func proxyFetch(mode, rawURL string) (int, error) {
 // checkUDPDNS sends a DNS query for example.com A to <host>:53 through
 // SOCKS5 UDP ASSOCIATE and checks the reply and the address it comes from.
 func checkUDPDNS(t *testing.T, r proxyRun, info startupInfo, c proxyCase) caseResult {
-	reply, err := socks5UDPQuery(listenAddr(), c.host, 53, *fetchTimeoutFlag)
+	reply, err := socks5UDPQuery(proxyModesAddr(), c.host, 53, *fetchTimeoutFlag)
 	res := caseResult{udpRelay: reply.relay.String()}
 	if err != nil {
 		t.Errorf("query to %s:53: %v", c.host, err)
@@ -408,3 +408,6 @@ func checkUDPDNS(t *testing.T, r proxyRun, info startupInfo, c proxyCase) caseRe
 	}
 	return res
 }
+
+// proxyModesAddr is the listen address of the proxy mode test.
+func proxyModesAddr() string { return fmt.Sprintf("127.0.0.1:%d", *proxyModesPortFlag) }
