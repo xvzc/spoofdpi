@@ -47,7 +47,7 @@ func TestRuleSet_Add(t *testing.T) {
 		rs := NewRuleSet()
 		assert.NoError(t, rs.Add(mkRule("low", 10, []string{"dup.com"}, nil)))
 		assert.NoError(t, rs.Add(mkRule("high", 20, []string{"dup.com"}, nil)))
-		r := rs.Search([]Query{{MatchTypeDomain, "dup.com"}})
+		r := rs.search([]query{{matchTypeDomain, "dup.com"}})
 		assert.NotNil(t, r)
 		assert.Equal(t, "high", r.Name)
 	})
@@ -81,7 +81,7 @@ func TestRuleSet_Add(t *testing.T) {
 						}
 						assert.NoError(t, rs.Add(first))
 						assert.NoError(t, rs.Add(second))
-						r := rs.Search([]Query{{MatchTypeAddr, "10.1.2.3"}})
+						r := rs.search([]query{{matchTypeAddr, "10.1.2.3"}})
 						if assert.NotNil(t, r) {
 							assert.Equal(t, "high", r.Name)
 						}
@@ -95,7 +95,7 @@ func TestRuleSet_Add(t *testing.T) {
 		rs := NewRuleSet()
 		assert.NoError(t, rs.Add(mkRule("high", 20, []string{"dup.com"}, nil)))
 		assert.NoError(t, rs.Add(mkRule("low", 10, []string{"dup.com"}, nil)))
-		r := rs.Search([]Query{{MatchTypeDomain, "dup.com"}})
+		r := rs.search([]query{{matchTypeDomain, "dup.com"}})
 		assert.NotNil(t, r)
 		assert.Equal(t, "high", r.Name)
 	})
@@ -123,7 +123,7 @@ func TestRuleSet_Search_Domain(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			r := rs.Search([]Query{{MatchTypeDomain, tc.domain}})
+			r := rs.search([]query{{matchTypeDomain, tc.domain}})
 			if tc.want == "" {
 				assert.Nil(t, r)
 			} else {
@@ -140,13 +140,13 @@ func TestRuleSet_Search_CIDR(t *testing.T) {
 	assert.NoError(t, rs.Add(mkRule("narrow", 4, nil, []string{"172.16.1.0/24"})))
 
 	t.Run("longer prefix wins over higher priority", func(t *testing.T) {
-		r := rs.Search([]Query{{MatchTypeAddr, "172.16.1.5"}})
+		r := rs.search([]query{{matchTypeAddr, "172.16.1.5"}})
 		assert.NotNil(t, r)
 		assert.Equal(t, "narrow", r.Name)
 	})
 
 	t.Run("falls back to wider prefix", func(t *testing.T) {
-		r := rs.Search([]Query{{MatchTypeAddr, "172.16.2.5"}})
+		r := rs.search([]query{{matchTypeAddr, "172.16.2.5"}})
 		assert.NotNil(t, r)
 		assert.Equal(t, "wide", r.Name)
 	})
@@ -157,12 +157,12 @@ func TestRuleSet_Search_DomainVsCIDR(t *testing.T) {
 	assert.NoError(t, rs.Add(mkRule("by-domain", 10, []string{"example.com"}, nil)))
 	assert.NoError(t, rs.Add(mkRule("by-cidr", 20, nil, []string{"1.2.3.0/24"})))
 
-	queries := []Query{
-		{MatchTypeDomain, "example.com"},
-		{MatchTypeAddr, "1.2.3.4"},
+	queries := []query{
+		{matchTypeDomain, "example.com"},
+		{matchTypeAddr, "1.2.3.4"},
 	}
 
-	r := rs.Search(queries)
+	r := rs.search(queries)
 	assert.NotNil(t, r)
 	assert.Equal(t, "by-cidr", r.Name)
 }
@@ -171,8 +171,8 @@ func TestRuleSet_Search_ReturnsClone(t *testing.T) {
 	rs := NewRuleSet()
 	assert.NoError(t, rs.Add(mkRule("r", 10, []string{"example.com"}, nil)))
 
-	r1 := rs.Search([]Query{{MatchTypeDomain, "example.com"}})
-	r2 := rs.Search([]Query{{MatchTypeDomain, "example.com"}})
+	r1 := rs.search([]query{{matchTypeDomain, "example.com"}})
+	r2 := rs.search([]query{{matchTypeDomain, "example.com"}})
 	assert.NotNil(t, r1)
 	assert.NotSame(t, r1, r2)
 }

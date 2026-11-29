@@ -580,7 +580,7 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 		base,
 	)
 
-	_, done := runConnect(t, h, &proto.SOCKS5Request{
+	client, done := runConnect(t, h, &proto.SOCKS5Request{
 		Cmd:  proto.SOCKS5CmdConnect,
 		ATYP: proto.SOCKS5AddrTypeFQDN,
 		FQDN: "fail.test",
@@ -590,6 +590,18 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 	assert.ErrorIs(t, <-done, errLookup)
 	assert.Equal(t, int32(1), resolver.lookups.Load())
 	assert.Same(t, &base.DNS, resolver.lookupOpts("fail.test"))
+
+	// The client gets a host-unreachable reply instead of the connection
+	// being closed without one.
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(2*time.Second)))
+	reply := make([]byte, 10)
+	_, err := io.ReadFull(client, reply)
+	require.NoError(t, err, "the client gets a reply for the failed lookup")
+	assert.Equal(t, byte(proto.SOCKSVersion), reply[0])
+	assert.Equal(t, byte(proto.SOCKS5RCodeHostUnreachable), reply[1])
+	assert.Equal(t, byte(0), reply[2], "RSV")
+	assert.Equal(t, byte(proto.SOCKS5AddrTypeIPv4), reply[3], "ATYP")
+	assert.Equal(t, make([]byte, 6), reply[4:10], "BND.ADDR and BND.PORT")
 }
 
 // listenLinkLocalLoopback returns a TCP listener on the IPv6 link-local
