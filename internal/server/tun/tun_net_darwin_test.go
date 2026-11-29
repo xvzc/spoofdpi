@@ -3,7 +3,9 @@
 package tun
 
 import (
+	"errors"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -77,35 +79,125 @@ func TestBuildJobs_Darwin(t *testing.T) {
 			},
 		},
 	}
-	ipv6Job := utunJob("add IPv6 route 2000::/3 via TUN", "2000::/3")
-	ipv6Job.Optional = true
-	ipv6Job.Warning = ipv6RejectWarning
+	sw := &ipv6Switch{}
+	wantIPv6 := ipv6Jobs(zerolog.Nop(), testInfoDarwinIPv6(sw),
+		netip.MustParsePrefix("2000::/3"))
 
 	tcs := []struct {
 		name          string
 		ipv6Enabled   bool
 		hasIPv6Egress bool
+		ulaConflict   string
 		want          []server.NetworkJob
 	}{
-		{"ipv6 off without IPv6 egress", false, false, ipv4Jobs},
-		{"ipv6 off with IPv6 egress adds no IPv6 route", false, true, ipv4Jobs},
-		{"ipv6 on without IPv6 egress", true, false, ipv4Jobs},
+		{"ipv6 off without IPv6 egress", false, false, "", ipv4Jobs},
+		{"ipv6 off with IPv6 egress adds no IPv6 jobs", false, true, "", ipv4Jobs},
+		{"ipv6 on without IPv6 egress", true, false, "", ipv4Jobs},
 		{
-			"ipv6 on with IPv6 egress the IPv6 route goes last",
+			"ipv6 on with IPv6 egress the IPv6 jobs go last",
 			true,
 			true,
-			append(ipv4Jobs, ipv6Job),
+			"",
+			append(slices.Clone(ipv4Jobs), wantIPv6...),
 		},
+		{"ipv6 on with a ULA conflict adds no IPv6 jobs", true, true, "en5", ipv4Jobs},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			info := testInfoDarwin()
+			info := testInfoDarwinIPv6(sw)
 			info.IPv6Enabled = tc.ipv6Enabled
 			info.HasIPv6Egress = tc.hasIPv6Egress
+			info.ULAConflictIface = tc.ulaConflict
 
-			assert.Equal(t, tc.want, buildJobs(zerolog.Nop(), info))
+			jobs := buildJobs(zerolog.Nop(), info)
+
+			assert.Equal(t, tc.want, jobs)
+			for _, job := range jobs {
+				if r, ok := job.Apply.(addRouteAction); ok {
+					assert.False(
+						t,
+						r.route.Dst.Addr().Is6() && r.route.Flags&unix.RTF_IFSCOPE != 0,
+						"no IPv6 scoped default route: %s",
+						job.Description,
+					)
+				}
+			}
 		})
 	}
+}
+
+// testInfoDarwinIPv6 returns testInfoDarwin with IPv6 on and the switch sw.
+func testInfoDarwinIPv6(sw *ipv6Switch) *tunNetworkInfoDarwin {
+	info := testInfoDarwin()
+	info.IPv6Enabled = true
+	info.HasIPv6Egress = true
+	info.IPv6Forwarding = sw
+	return info
+}
+
+func TestBuildJobs_Darwin_ULACheckFailed(t *testing.T) {
+	info := testInfoDarwinIPv6(&ipv6Switch{})
+	info.ULACheckErr = errors.New("interfaces unavailable")
+
+	jobs := buildJobs(zerolog.Nop(), info)
+
+	assert.Len(t, jobs, 5, "only the IPv4 jobs")
+}
+
+func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
+	sw := &ipv6Switch{}
+	info := testInfoDarwinIPv6(sw)
+
+	jobs := buildJobs(zerolog.Nop(), info)[5:]
+
+	if !assert.Len(t, jobs, 3) {
+		return
+	}
+	assert.Equal(t, ipv6CaptureGroup, jobs[0].Group)
+	assert.Equal(t, ipv6EgressGroup, jobs[1].Group)
+	assert.Equal(t, ipv6CaptureGroup, jobs[2].Group)
+	assert.Equal(t, tunAddr6Action{name: "utun9", addr: tunULA}, jobs[0].Apply)
+	assert.Equal(t,
+		tunDelAddr6Action{name: "utun9", addr: tunULA.Addr()}, jobs[0].Reset)
+	assert.Equal(t, ipv6ForwardJob(sw), jobs[1])
+	for _, job := range jobs {
+		assert.True(t, job.Optional, job.Description)
+	}
+	assert.Equal(t, []route.TableRoute{
+		tunRoute(info, netip.MustParsePrefix("2000::/3")),
+	}, addedRoutes(jobs), "the wrapped capture route is recorded")
+}
+
+// recordAction is a NetworkAction that counts its runs and returns err.
+type recordAction struct {
+	runs *int
+	err  error
+}
+
+func (a recordAction) Run() error {
+	*a.runs++
+	return a.err
+}
+
+func (recordAction) String() string { return "record" }
+
+func TestApplyJobs_Darwin_FailedAddressSkipsRoute(t *testing.T) {
+	sw := &ipv6Switch{}
+	jobs := ipv6Jobs(zerolog.Nop(), testInfoDarwinIPv6(sw),
+		netip.MustParsePrefix("2000::/3"))
+	var routeRuns, addrRuns int
+	jobs[0].Apply = recordAction{runs: &addrRuns, err: errors.New("address failed")}
+	jobs[2].Apply = ipv6CaptureStartAction{
+		add: recordAction{runs: &routeRuns},
+		sw:  sw,
+	}
+
+	applied, err := server.ApplyJobs(zerolog.Nop(), jobs)
+
+	assert.NoError(t, err)
+	assert.Equal(t, 1, addrRuns)
+	assert.Zero(t, routeRuns, "the route is skipped")
+	assert.Equal(t, []server.NetworkJob{jobs[1]}, applied)
 }
 
 func TestBuildJobs_Darwin_NoGateway(t *testing.T) {

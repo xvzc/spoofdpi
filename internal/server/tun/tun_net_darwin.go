@@ -30,6 +30,16 @@ type tunNetworkInfoDarwin struct {
 	RouteTargetCIDRs []netip.Prefix
 	IPv6Enabled      bool
 	HasIPv6Egress    bool
+	// ULAConflictIface names an interface other than the TUN that has an
+	// address inside tunULASite, or is empty when there is none. Then the
+	// TUN gets no IPv6 jobs.
+	ULAConflictIface string
+	// ULACheckErr is the error of the check for ULAConflictIface. Then the
+	// TUN gets no IPv6 jobs either, so that IPv4 does not depend on IPv6.
+	ULACheckErr error
+	// IPv6Forwarding is the switch of the IPv6 forward job. It is nil
+	// when no IPv6 jobs are built.
+	IPv6Forwarding *ipv6Switch
 	// SystemScopedDefault is the scoped default route of the physical
 	// interface that is there without TUN mode, or nil when there is none.
 	SystemScopedDefault *route.TableRoute
@@ -70,6 +80,12 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 	// Runs before the TUN routes exist, so it sees the system's own route.
 	_, hasIPv6Egress := route.IPv6Egress()
 
+	var ulaConflictIface string
+	var ulaCheckErr error
+	if sysNet.egress6 != nil && hasIPv6Egress {
+		ulaConflictIface, ulaCheckErr = findULAConflict(tunIface.Index)
+	}
+
 	routes, err := route.DumpRoutes(netutil.FamilyV4, 0)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read routes: %w", err)
@@ -87,8 +103,41 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 		RouteTargetCIDRs:    routeTargetCIDRs,
 		IPv6Enabled:         sysNet.egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
+		ULAConflictIface:    ulaConflictIface,
+		ULACheckErr:         ulaCheckErr,
+		IPv6Forwarding:      &sysNet.ipv6,
 		SystemScopedDefault: systemScopedDefault(routes, physIface.Index),
 	}, nil
+}
+
+// findULAConflict returns the name of an interface other than the one with
+// index tunIndex that has an address inside tunULASite, or "" when there is
+// none.
+func findULAConflict(tunIndex int) (string, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "", fmt.Errorf("failed to list interfaces: %w", err)
+	}
+	addrs := make(map[int][]netip.Addr, len(ifaces))
+	names := make(map[int]string, len(ifaces))
+	for _, iface := range ifaces {
+		list, err := iface.Addrs()
+		if err != nil {
+			return "", fmt.Errorf("failed to read addresses of %s: %w", iface.Name, err)
+		}
+		names[iface.Index] = iface.Name
+		for _, a := range list {
+			if ipNet, ok := a.(*net.IPNet); ok {
+				if addr, ok := netip.AddrFromSlice(ipNet.IP); ok {
+					addrs[iface.Index] = append(addrs[iface.Index], addr)
+				}
+			}
+		}
+	}
+	if index, found := ulaConflict(addrs, tunIndex); found {
+		return names[index], nil
+	}
+	return "", nil
 }
 
 // gateway4 returns the IPv4 gateway of rt, or the zero Addr when rt has
@@ -120,6 +169,17 @@ func (n *tunSystemNetworkDarwin) BuildJobs() ([]server.NetworkJob, error) {
 		n.logger.Debug().
 			Stringer("route", info.SystemScopedDefault).
 			Msg("the physical interface has a scoped default route; not adding one")
+	}
+	if info.ULAConflictIface != "" {
+		n.logger.Warn().
+			Str("interface", info.ULAConflictIface).
+			Stringer("site", tunULASite).
+			Msg("an interface has an address in the TUN's IPv6 range; " +
+				"IPv6 keeps the system's routes")
+	}
+	if info.ULACheckErr != nil {
+		n.logger.Warn().Err(info.ULACheckErr).
+			Msg("failed to check the TUN's IPv6 range; IPv6 keeps the system's routes")
 	}
 	jobs := buildJobs(n.logger, info)
 	thisRun.setRoutes(addedRoutes(jobs))
@@ -169,21 +229,55 @@ func buildJobs(
 		})
 	}
 
-	// Without --ipv6, IPv6 is left to the system's routes. With it, the TUN
-	// server refuses IPv6, so applications fall back to IPv4. The route is
-	// optional: IPv4 keeps working without it.
-	if info.IPv6Enabled && info.HasIPv6Egress {
-		r := tunRoute(info, netip.MustParsePrefix(ipv6CaptureCIDR))
-		jobs = append(jobs, server.NetworkJob{
-			Description: fmt.Sprintf("add IPv6 route %s via TUN", ipv6CaptureCIDR),
-			Apply:       addRouteAction{route: r},
-			Reset:       deleteRouteAction{route: r},
-			Optional:    true,
-			Warning:     ipv6RejectWarning,
-		})
+	// Without --ipv6, IPv6 is left to the system's routes, and so it is
+	// when another interface has an address in the TUN's ULA range or the
+	// check for one fails. With it, the TUN netstack forwards IPv6 or, when
+	// that fails, refuses it so that applications fall back to IPv4. The
+	// IPv6 jobs are optional: IPv4 keeps working without them. If the
+	// address job fails, the forward switch stays on with no IPv6 route,
+	// which is harmless.
+	if info.IPv6Enabled && info.HasIPv6Egress &&
+		info.ULAConflictIface == "" && info.ULACheckErr == nil {
+		jobs = append(
+			jobs,
+			ipv6Jobs(logger, info, netip.MustParsePrefix(ipv6CaptureCIDR))...)
 	}
 
 	return jobs
+}
+
+// ipv6Jobs returns the jobs that route the IPv6 prefix capture into the
+// TUN: the TUN's ULA, which the route needs, the switch that makes the TUN
+// netstack forward IPv6, and the route. The route job comes last and shares
+// the group of the ULA job, so that a failed ULA skips it; the switch alone
+// moves no traffic.
+func ipv6Jobs(
+	logger zerolog.Logger,
+	info *tunNetworkInfoDarwin,
+	capture netip.Prefix,
+) []server.NetworkJob {
+	r := tunRoute(info, capture)
+	return []server.NetworkJob{
+		{
+			Description: fmt.Sprintf("add address %s to TUN", tunULA),
+			Apply:       tunAddr6Action{name: info.TUNName, addr: tunULA},
+			Reset:       tunDelAddr6Action{name: info.TUNName, addr: tunULA.Addr()},
+			Optional:    true,
+			Group:       ipv6CaptureGroup,
+		},
+		ipv6ForwardJob(info.IPv6Forwarding),
+		{
+			Description: fmt.Sprintf("add IPv6 route %s via TUN", capture),
+			Apply: ipv6CaptureStartAction{
+				add:    addRouteAction{route: r},
+				sw:     info.IPv6Forwarding,
+				logger: logger,
+			},
+			Reset:    deleteRouteAction{route: r},
+			Optional: true,
+			Group:    ipv6CaptureGroup,
+		},
+	}
 }
 
 // tunRoute returns the tagged route to dst through the TUN, as
@@ -218,8 +312,13 @@ func scopedDefaultRoute(info *tunNetworkInfoDarwin) route.TableRoute {
 func addedRoutes(jobs []server.NetworkJob) []route.TableRoute {
 	var routes []route.TableRoute
 	for _, job := range jobs {
-		if a, ok := job.Apply.(addRouteAction); ok {
+		switch a := job.Apply.(type) {
+		case addRouteAction:
 			routes = append(routes, a.route)
+		case ipv6CaptureStartAction:
+			if add, ok := a.add.(addRouteAction); ok {
+				routes = append(routes, add.route)
+			}
 		}
 	}
 	return routes

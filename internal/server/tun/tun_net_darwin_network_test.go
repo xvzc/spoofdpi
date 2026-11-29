@@ -336,3 +336,48 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 		}), "%s of others stays", r)
 	}
 }
+
+// TestIPv6Jobs_RequireRoot applies the IPv6 jobs on a new utun, with a
+// documentation prefix in place of 2000::/3 so that the host's IPv6 traffic
+// stays where it is. It checks that the TUN has the ULA and the route is in
+// the table, then resets the jobs and checks that both are gone.
+func TestIPv6Jobs_RequireRoot(t *testing.T) {
+	testutil.RequireRoot(t)
+	info, _ := testNetworkInfo(t)
+	sw := &ipv6Switch{}
+	info.IPv6Forwarding = sw
+	require.NoError(t, netif.SetUp(info.TUNName))
+	capture := netip.MustParsePrefix("2001:db8:7064::/48")
+	jobs := ipv6Jobs(zerolog.Nop(), info, capture)
+	applied, err := server.ApplyJobs(zerolog.New(io.Discard), jobs)
+	require.NoError(t, err)
+	reset := sync.OnceFunc(func() { server.ResetJobs(zerolog.New(io.Discard), applied) })
+	t.Cleanup(reset)
+	require.Len(t, applied, len(jobs))
+
+	hasULA := func() bool {
+		iface, err := net.InterfaceByName(info.TUNName)
+		require.NoError(t, err)
+		addrs, err := iface.Addrs()
+		require.NoError(t, err)
+		return slices.ContainsFunc(addrs, func(a net.Addr) bool {
+			ipNet, ok := a.(*net.IPNet)
+			return ok && ipNet.IP.Equal(tunULA.Addr().AsSlice())
+		})
+	}
+	hasRoute := func() bool {
+		routes, err := route.DumpRoutes(netutil.FamilyV6, 0)
+		require.NoError(t, err)
+		return slices.ContainsFunc(routes, func(r route.TableRoute) bool {
+			return r.Dst == capture && r.GatewayLink == info.TUNIndex
+		})
+	}
+	assert.True(t, hasULA(), "%s has %s", info.TUNName, tunULA)
+	assert.True(t, hasRoute(), "the route to %s is in the table", capture)
+	assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
+
+	reset()
+	assert.False(t, hasRoute(), "the reset deletes the route")
+	assert.False(t, hasULA(), "the reset deletes the ULA")
+	assert.False(t, sw.on.Load(), "the TUN netstack refuses IPv6 again")
+}

@@ -87,6 +87,35 @@ func (a tunAddrAction) String() string {
 		a.local, a.remote, a.name)
 }
 
+// tunAddr6Action gives the TUN interface name the IPv6 address addr, which
+// a route through the TUN needs as its source.
+type tunAddr6Action struct {
+	name string
+	addr netip.Prefix
+}
+
+func (a tunAddr6Action) Run() error {
+	return netif.AddAddr6(a.name, a.addr)
+}
+
+func (a tunAddr6Action) String() string {
+	return fmt.Sprintf("add address %s to %s", a.addr, a.name)
+}
+
+// tunDelAddr6Action deletes the IPv6 address addr from the interface name.
+type tunDelAddr6Action struct {
+	name string
+	addr netip.Addr
+}
+
+func (a tunDelAddr6Action) Run() error {
+	return netif.DelAddr6(a.name, a.addr)
+}
+
+func (a tunDelAddr6Action) String() string {
+	return fmt.Sprintf("delete address %s from %s", a.addr, a.name)
+}
+
 // linkDownAction brings the interface name down, as `ifconfig name down`
 // does.
 type linkDownAction struct {
