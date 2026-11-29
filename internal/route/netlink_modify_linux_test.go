@@ -28,6 +28,9 @@ func TestNetlinkModifyConstants_MatchOS(t *testing.T) {
 	assert.Equal(t, unix.IFA_ADDRESS, ifaAddress)
 	assert.Equal(t, unix.IFA_LOCAL, ifaLocal)
 	assert.Equal(t, unix.IFF_UP, iffUp)
+	assert.Equal(t, unix.NLA_F_NESTED, nlaFNested)
+	assert.Equal(t, unix.IFLA_AF_SPEC, iflaAfSpec)
+	assert.Equal(t, unix.IFLA_INET6_ADDR_GEN_MODE, iflaInet6AddrGenMode)
 
 	assert.Equal(t, unix.RTA_PRIORITY, rtaPriority)
 	assert.Equal(t, unix.RT_SCOPE_NOWHERE, rtScopeNowhere)

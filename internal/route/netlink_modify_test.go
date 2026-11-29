@@ -124,6 +124,30 @@ func TestEncodeLinkSetUp(t *testing.T) {
 	}
 }
 
+func TestEncodeLinkAddrGenModeNone(t *testing.T) {
+	m := parseOneRequest(t, encodeLinkAddrGenModeNone(5, 12))
+	assert.Equal(t, uint16(rtmNewLink), m.typ)
+	assert.Equal(t, uint16(delFlags), m.flags, "no create for an existing link")
+	assert.Equal(t, uint32(5), m.seq)
+
+	wantHdr := make([]byte, ifinfomsgLen) // no flags, no change
+	binary.NativeEndian.PutUint32(wantHdr[4:8], 12)
+	require.Greater(t, len(m.data), ifinfomsgLen)
+	assert.Equal(t, wantHdr, m.data[:ifinfomsgLen])
+
+	// IFLA_AF_SPEC (nested) { AF_INET6 (nested) { ADDR_GEN_MODE u8 = 1 } },
+	// each attribute padded to 4 bytes.
+	var want []byte
+	want = binary.NativeEndian.AppendUint16(want, 4+4+4+4) // IFLA_AF_SPEC
+	want = binary.NativeEndian.AppendUint16(want, 26|0x8000)
+	want = binary.NativeEndian.AppendUint16(want, 4+4+4) // AF_INET6
+	want = binary.NativeEndian.AppendUint16(want, 10|0x8000)
+	want = binary.NativeEndian.AppendUint16(want, 4+1) // IFLA_INET6_ADDR_GEN_MODE
+	want = binary.NativeEndian.AppendUint16(want, 8)
+	want = append(want, 1, 0, 0, 0)
+	assert.Equal(t, want, m.data[ifinfomsgLen:])
+}
+
 func TestInterfaceAddrString(t *testing.T) {
 	assert.Equal(t, "10.200.0.1 peer 10.200.0.2/32 dev 7", InterfaceAddr{
 		Index:     7,

@@ -63,6 +63,19 @@ func SetLinkDown(index int) error {
 	return nil
 }
 
+// SetLinkIPv6AddrGenModeNone stops the kernel from making IPv6 addresses
+// on the link with index, like `ip link set dev <dev> addrgenmode none`. It
+// must be called before the link is set up: an address that the kernel
+// already made stays.
+func SetLinkIPv6AddrGenModeNone(index int) error {
+	if err := netlinkModify(func(seq uint32) []byte {
+		return encodeLinkAddrGenModeNone(seq, index)
+	}); err != nil {
+		return fmt.Errorf("set link %d addrgenmode none: %w", index, err)
+	}
+	return nil
+}
+
 // AddRoute adds r to its table, like `ip route add`.
 func AddRoute(r RouteEntry) error {
 	if err := checkRoute(r); err != nil {
