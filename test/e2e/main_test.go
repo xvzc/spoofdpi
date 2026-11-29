@@ -1,7 +1,8 @@
 //go:build e2e
 
-// Package e2e runs the real spoofdpi binary and checks where its fake packets
-// leave, and that TUN mode resets the network on exit.
+// Package e2e runs the real spoofdpi binary. It checks where its fake packets
+// leave, that TUN mode resets the network on exit, and that the HTTP and
+// SOCKS5 modes work on the network the host is on.
 package e2e
 
 import (
@@ -49,7 +50,7 @@ var (
 	outFlag      = flag.String(
 		"out",
 		"",
-		"artifacts dir (default out/e2e/fake-egress-<time>)",
+		"artifacts dir of all tests (default out/e2e/fake-egress-<time>)",
 	)
 	urlsFlag urlList
 
@@ -167,6 +168,7 @@ func startSpoofdpi(t *testing.T, logPath string, args ...string) *spoofdpiProc {
 	cmd := exec.Command(requireBin(t), args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	setParentDeathSignal(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start spoofdpi: %v", err)
 	}

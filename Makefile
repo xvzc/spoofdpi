@@ -1,8 +1,13 @@
-.PHONY: build test test-unit test-network test-root test-e2e test-all lint fmt fmt-check pre-commit
+.PHONY: build test test-unit test-network test-root test-e2e test-e2e-proxy test-all lint fmt fmt-check pre-commit
 
 # The e2e binary, relative to the repository root. The recipes make it
 # absolute with the shell, so the Makefile works with GNU and BSD make.
 E2E_BIN = out/e2e/spoofdpi
+
+# The -timeout of the runs that include the proxy mode test. With its
+# default timeouts, when every request of its 12 runs times out, it takes
+# about 22 minutes, more than go test's default of 10.
+E2E_PROXY_TIMEOUT = 30m
 
 # The command that runs root steps. Without a terminal, use
 # SUDO="sudo -A" with SUDO_ASKPASS set.
@@ -30,14 +35,21 @@ test-root:
 	go test $(ARGS) -exec "$(SUDO)" -tags network -count=1 -p 1 -v -run RequireRoot ./internal/...
 
 # End-to-end tests: build spoofdpi, check that it refuses to send fakes
-# without root, then run proxy and TUN mode as root. Pass test flags such as
-# -url with E2E_ARGS.
+# without root, run the HTTP and SOCKS5 modes without fakes, then run proxy
+# and TUN mode as root. Pass test flags such as -url with E2E_ARGS.
 test-e2e:
 	mkdir -p out/e2e
 	go build -o $(E2E_BIN) ./cmd/spoofdpi
-	go test -tags e2e -count=1 -v -run NonRoot ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" $(E2E_ARGS)
+	go test -tags e2e -count=1 -timeout $(E2E_PROXY_TIMEOUT) -v -run NonRoot ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" $(E2E_ARGS)
 	$(SUDO) -v
 	go test -exec "$(SUDO)" -tags e2e -count=1 -v -run RequireRoot ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" $(E2E_ARGS)
+
+# The HTTP and SOCKS5 modes alone, without fakes and without root, on the
+# network the host is on.
+test-e2e-proxy:
+	mkdir -p out/e2e
+	go build -o $(E2E_BIN) ./cmd/spoofdpi
+	go test -tags e2e -count=1 -timeout $(E2E_PROXY_TIMEOUT) -v -run '^TestProxyModes_NonRoot$$' ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" $(E2E_ARGS)
 
 # Everything a change to fake packets, capture, routes, or TUN setup needs.
 test-all: test test-root test-e2e
