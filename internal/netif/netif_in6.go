@@ -44,7 +44,7 @@ const (
 	nd6InfiniteLifetime = 0xffffffff
 )
 
-// AddAddr6 adds the IPv6 address of local, with the prefix length of
+// addAddress6 adds the IPv6 address of local, with the prefix length of
 // local, to the interface name, as `ifconfig name inet6 local alias`
 // does, with infinite valid and preferred lifetimes.
 //
@@ -57,7 +57,7 @@ const (
 // detection only on an interface with ND6_IFF_NO_DAD, which the tun that
 // tun.CreateTUN of wireguard-go creates has; elsewhere the address stays
 // tentative until detection ends.
-func AddAddr6(name string, local netip.Prefix) error {
+func addAddress6(name string, local netip.Prefix) error {
 	if !local.IsValid() || !isIPv6(local.Addr()) {
 		return fmt.Errorf("add address to %s: %s is not an IPv6 prefix", name, local)
 	}
@@ -82,10 +82,9 @@ func AddAddr6(name string, local netip.Prefix) error {
 	return nil
 }
 
-// DelAddr6 deletes the IPv6 address addr from the interface name, as
-// `ifconfig name inet6 addr delete` does. It fails with EADDRNOTAVAIL
-// when the interface does not have addr.
-func DelAddr6(name string, addr netip.Addr) error {
+// deleteAddress6 deletes the IPv6 address addr from the interface name,
+// as `ifconfig name inet6 addr delete` does.
+func deleteAddress6(name string, addr netip.Addr) error {
 	if !isIPv6(addr) {
 		return fmt.Errorf("delete address from %s: %s is not an IPv6 address", name, addr)
 	}

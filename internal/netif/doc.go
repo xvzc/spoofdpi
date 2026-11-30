@@ -12,6 +12,6 @@
 // values of golang.org/x/sys/unix, such as unix.ENXIO for a missing
 // interface on darwin and FreeBSD and unix.ENODEV for a missing link on
 // Linux. IPv6 addresses need a 64-bit FreeBSD; on 32-bit FreeBSD
-// AddAddr6 and DelAddr6 fail with errors.ErrUnsupported. On other systems
-// the package is empty.
+// AddAddress and DeleteAddress fail for them with errors.ErrUnsupported.
+// On other systems the package is empty.
 package netif

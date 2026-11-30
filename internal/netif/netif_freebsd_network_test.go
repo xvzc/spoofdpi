@@ -4,7 +4,6 @@ package netif
 
 import (
 	"net"
-	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,14 +31,15 @@ func TestTun_RequireRoot(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, opened)
 
-	require.NoError(t, AddAddr4(testTunName, testLocal, netip.Addr{}))
+	addr := Address{Name: testTunName, Local: testLocal}
+	require.NoError(t, AddAddress(addr))
 	require.NoError(t, SetUp(testTunName))
 	assert.Contains(t, interfacePrefixes(t, testTunName), testLocal)
 	assert.True(t, interfaceUp(t, testTunName))
 
-	require.NoError(t, DelAddr4(testTunName, testLocal.Addr()))
+	require.NoError(t, DeleteAddress(addr))
 	assert.NotContains(t, interfacePrefixes(t, testTunName), testLocal)
-	assert.ErrorIs(t, DelAddr4(testTunName, testLocal.Addr()), unix.EADDRNOTAVAIL)
+	assert.ErrorIs(t, DeleteAddress(addr), unix.EADDRNOTAVAIL)
 
 	require.NoError(t, SetDown(testTunName))
 	assert.False(t, interfaceUp(t, testTunName))
@@ -67,13 +67,14 @@ func TestTun_Addr6_RequireRoot(t *testing.T) {
 	// Close destroys the interface with its addresses.
 	t.Cleanup(func() { _ = dev.Close() })
 
-	require.NoError(t, AddAddr6(testTunName, testLocal6))
+	addr := Address{Name: testTunName, Local: testLocal6}
+	require.NoError(t, AddAddress(addr))
 	line := ifconfigInet6(t, testTunName, testLocal6.Addr())
 	require.NotEmpty(t, line)
 	assert.Contains(t, line, "prefixlen 128")
 	assert.NotContains(t, line, "tentative")
 
-	require.NoError(t, DelAddr6(testTunName, testLocal6.Addr()))
+	require.NoError(t, DeleteAddress(addr))
 	assert.Empty(t, ifconfigInet6(t, testTunName, testLocal6.Addr()))
-	assert.ErrorIs(t, DelAddr6(testTunName, testLocal6.Addr()), unix.EADDRNOTAVAIL)
+	assert.ErrorIs(t, DeleteAddress(addr), unix.EADDRNOTAVAIL)
 }

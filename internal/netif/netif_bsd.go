@@ -19,15 +19,76 @@ type ifreqAddr struct {
 	Addr unix.RawSockaddrInet4
 }
 
-// AddAddr4 adds the IPv4 address of local, with the netmask of local, to
-// the interface name, as `ifconfig name inet local dst` does. If the
+// Address is an address of an interface, as `ifconfig Name inet Local
+// Peer` or `ifconfig Name inet6 Local alias` sets it.
+type Address struct {
+	// Name is the name of the interface.
+	Name string
+	// Local is the address of the interface with the length of its
+	// netmask.
+	Local netip.Prefix
+	// Peer is the other end of a point-to-point interface, for an IPv4
+	// Local only. The zero Addr means none.
+	Peer netip.Addr
+}
+
+// AddAddress adds a to its interface: an IPv4 address as addAddress4
+// does, an IPv6 one as addAddress6 does.
+func AddAddress(a Address) error {
+	if err := checkLocal(a.Local); err != nil {
+		return fmt.Errorf("add address to %s: %w", a.Name, err)
+	}
+	if a.Local.Addr().Is4() {
+		return addAddress4(a.Name, a.Local, a.Peer)
+	}
+	if a.Peer.IsValid() {
+		return fmt.Errorf(
+			"add address %s to %s: peer %s of an IPv6 address is not supported",
+			a.Local,
+			a.Name,
+			a.Peer,
+		)
+	}
+	return addAddress6(a.Name, a.Local)
+}
+
+// DeleteAddress deletes the address of a.Local from its interface, as
+// `ifconfig Name inet|inet6 addr delete` does; the netmask of a.Local and
+// a.Peer play no part. It fails with EADDRNOTAVAIL when the interface does
+// not have the address.
+func DeleteAddress(a Address) error {
+	if err := checkLocal(a.Local); err != nil {
+		return fmt.Errorf("delete address from %s: %w", a.Name, err)
+	}
+	if a.Local.Addr().Is4() {
+		return deleteAddress4(a.Name, a.Local.Addr())
+	}
+	return deleteAddress6(a.Name, a.Local.Addr())
+}
+
+// checkLocal rejects a Local of an Address that neither family takes: an
+// invalid prefix, which would otherwise reach the IPv6 functions, and an
+// IPv4-mapped IPv6 address. It runs before the choice of a family, so that
+// 32-bit FreeBSD reports these input errors too.
+func checkLocal(local netip.Prefix) error {
+	if !local.IsValid() {
+		return fmt.Errorf("invalid prefix %s", local)
+	}
+	if local.Addr().Is4In6() {
+		return fmt.Errorf("%s is an IPv4-mapped address", local)
+	}
+	return nil
+}
+
+// addAddress4 adds the IPv4 address of local, with the netmask of local,
+// to the interface name, as `ifconfig name inet local dst` does. If the
 // interface already has the address, the kernel replaces it.
 //
 // dst is the other end of a point-to-point interface; the zero Addr leaves
 // it out. The kernel keeps dst in the same field as the broadcast address,
 // so on a broadcast interface it reads dst as the broadcast address, and
 // without dst it derives one from the netmask.
-func AddAddr4(name string, local netip.Prefix, dst netip.Addr) error {
+func addAddress4(name string, local netip.Prefix, dst netip.Addr) error {
 	if !local.IsValid() || !local.Addr().Is4() {
 		return fmt.Errorf("add address to %s: %s is not an IPv4 prefix", name, local)
 	}
@@ -53,10 +114,9 @@ func AddAddr4(name string, local netip.Prefix, dst netip.Addr) error {
 	return nil
 }
 
-// DelAddr4 deletes the IPv4 address addr from the interface name, as
-// `ifconfig name inet addr delete` does. It fails with EADDRNOTAVAIL when
-// the interface does not have addr.
-func DelAddr4(name string, addr netip.Addr) error {
+// deleteAddress4 deletes the IPv4 address addr from the interface name,
+// as `ifconfig name inet addr delete` does.
+func deleteAddress4(name string, addr netip.Addr) error {
 	if !addr.Is4() {
 		return fmt.Errorf("delete address from %s: %s is not an IPv4 address", name, addr)
 	}

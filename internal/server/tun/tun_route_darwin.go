@@ -76,7 +76,8 @@ type tunAddrAction struct {
 }
 
 func (a tunAddrAction) Run() error {
-	if err := netif.AddAddr4(a.name, a.local, a.remote); err != nil {
+	addr := netif.Address{Name: a.name, Local: a.local, Peer: a.remote}
+	if err := netif.AddAddress(addr); err != nil {
 		return err
 	}
 	return netif.SetUp(a.name)
@@ -95,7 +96,7 @@ type tunAddr6Action struct {
 }
 
 func (a tunAddr6Action) Run() error {
-	return netif.AddAddr6(a.name, a.addr)
+	return netif.AddAddress(netif.Address{Name: a.name, Local: a.addr})
 }
 
 func (a tunAddr6Action) String() string {
@@ -109,7 +110,10 @@ type tunDelAddr6Action struct {
 }
 
 func (a tunDelAddr6Action) Run() error {
-	return netif.DelAddr6(a.name, a.addr)
+	return netif.DeleteAddress(netif.Address{
+		Name:  a.name,
+		Local: netip.PrefixFrom(a.addr, a.addr.BitLen()),
+	})
 }
 
 func (a tunDelAddr6Action) String() string {

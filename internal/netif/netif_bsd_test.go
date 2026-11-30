@@ -89,10 +89,10 @@ func TestSockaddrInet4(t *testing.T) {
 	}, sa)
 }
 
-// TestAddrs_RejectInvalidInput checks the input checks that run before
+// TestAddresses_RejectInvalidInput checks the input checks that run before
 // any ioctl, so they need neither root nor the interface. The error must
 // not wrap an errno: one would mean the input reached the kernel.
-func TestAddrs_RejectInvalidInput(t *testing.T) {
+func TestAddresses_RejectInvalidInput(t *testing.T) {
 	v4 := netip.MustParsePrefix("198.51.100.1/30")
 	v6 := netip.MustParsePrefix("fd53:7064::1/128")
 
@@ -101,72 +101,108 @@ func TestAddrs_RejectInvalidInput(t *testing.T) {
 		call func() error
 	}{
 		{
-			name: "add IPv6 prefix",
-			call: func() error {
-				return AddAddr4("lo0", netip.MustParsePrefix("2001:db8::1/64"), netip.Addr{})
-			},
-		},
-		{
 			name: "add zero prefix",
-			call: func() error { return AddAddr4("lo0", netip.Prefix{}, netip.Addr{}) },
+			call: func() error { return AddAddress(Address{Name: "lo0"}) },
 		},
 		{
-			name: "add IPv6 destination",
+			name: "add IPv6 peer of IPv4 address",
 			call: func() error {
-				return AddAddr4("lo0", v4, netip.MustParseAddr("2001:db8::2"))
+				return AddAddress(Address{
+					Name: "lo0", Local: v4, Peer: netip.MustParseAddr("2001:db8::2"),
+				})
 			},
 		},
 		{
-			name: "add bad name",
-			call: func() error { return AddAddr4("", v4, netip.Addr{}) },
+			name: "add peer of IPv6 address",
+			call: func() error {
+				return AddAddress(Address{
+					Name: "lo0", Local: v6, Peer: netip.MustParseAddr("fd53:7064::2"),
+				})
+			},
 		},
 		{
-			name: "delete IPv6 address",
-			call: func() error { return DelAddr4("lo0", netip.MustParseAddr("2001:db8::1")) },
+			name: "add IPv4 bad name",
+			call: func() error { return AddAddress(Address{Local: v4}) },
 		},
 		{
-			name: "delete bad name",
-			call: func() error { return DelAddr4("", v4.Addr()) },
+			name: "add IPv6 bad name",
+			call: func() error { return AddAddress(Address{Local: v6}) },
 		},
 		{
-			name: "add6 IPv4 prefix",
-			call: func() error { return AddAddr6("lo0", v4) },
+			name: "add IPv4-mapped prefix",
+			call: func() error {
+				return AddAddress(Address{
+					Name: "lo0", Local: netip.MustParsePrefix("::ffff:198.51.100.1/128"),
+				})
+			},
 		},
 		{
-			name: "add6 IPv4-mapped prefix",
-			call: func() error { return AddAddr6("lo0", netip.MustParsePrefix("::ffff:198.51.100.1/128")) },
+			name: "add link-local address",
+			call: func() error {
+				return AddAddress(
+					Address{Name: "lo0", Local: netip.MustParsePrefix("fe80::1/128")},
+				)
+			},
 		},
 		{
-			name: "add6 zero prefix",
-			call: func() error { return AddAddr6("lo0", netip.Prefix{}) },
+			name: "add multicast address",
+			call: func() error {
+				return AddAddress(
+					Address{Name: "lo0", Local: netip.MustParsePrefix("ff02::1/128")},
+				)
+			},
 		},
 		{
-			name: "add6 bad name",
-			call: func() error { return AddAddr6("", v6) },
+			name: "delete zero prefix",
+			call: func() error { return DeleteAddress(Address{Name: "lo0"}) },
 		},
 		{
-			name: "delete6 IPv4 address",
-			call: func() error { return DelAddr6("lo0", v4.Addr()) },
+			name: "delete IPv4-mapped prefix",
+			call: func() error {
+				return DeleteAddress(Address{
+					Name: "lo0", Local: netip.MustParsePrefix("::ffff:198.51.100.1/128"),
+				})
+			},
 		},
 		{
-			name: "delete6 zoned address",
-			call: func() error { return DelAddr6("lo0", netip.MustParseAddr("fe80::1%lo0")) },
+			name: "delete IPv4 bad name",
+			call: func() error { return DeleteAddress(Address{Local: v4}) },
 		},
 		{
-			name: "add6 link-local address",
-			call: func() error { return AddAddr6("lo0", netip.MustParsePrefix("fe80::1/128")) },
+			name: "delete IPv6 bad name",
+			call: func() error { return DeleteAddress(Address{Local: v6}) },
 		},
 		{
-			name: "add6 multicast address",
-			call: func() error { return AddAddr6("lo0", netip.MustParsePrefix("ff02::1/128")) },
+			name: "deleteAddress6 zoned address",
+			call: func() error {
+				return deleteAddress6("lo0", netip.MustParseAddr("fd53:7064::1%lo0"))
+			},
 		},
 		{
-			name: "delete6 link-local address",
-			call: func() error { return DelAddr6("lo0", netip.MustParseAddr("fe80::1")) },
+			name: "delete link-local address",
+			call: func() error {
+				return DeleteAddress(
+					Address{Name: "lo0", Local: netip.MustParsePrefix("fe80::1/128")},
+				)
+			},
 		},
 		{
-			name: "delete6 bad name",
-			call: func() error { return DelAddr6("", v6.Addr()) },
+			name: "addAddress4 IPv6 prefix",
+			call: func() error {
+				return addAddress4("lo0", netip.MustParsePrefix("2001:db8::1/64"), netip.Addr{})
+			},
+		},
+		{
+			name: "deleteAddress4 IPv6 address",
+			call: func() error { return deleteAddress4("lo0", netip.MustParseAddr("2001:db8::1")) },
+		},
+		{
+			name: "addAddress6 IPv4 prefix",
+			call: func() error { return addAddress6("lo0", v4) },
+		},
+		{
+			name: "deleteAddress6 IPv4 address",
+			call: func() error { return deleteAddress6("lo0", v4.Addr()) },
 		},
 	}
 

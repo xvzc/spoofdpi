@@ -27,7 +27,7 @@ func TestUTUN_RequireRoot(t *testing.T) {
 	name, err := dev.Name()
 	require.NoError(t, err)
 
-	require.NoError(t, AddAddr4(name, testLocal, testDst))
+	require.NoError(t, AddAddress(Address{Name: name, Local: testLocal, Peer: testDst}))
 	require.NoError(t, SetUp(name))
 	assert.Contains(t, interfacePrefixes(t, name), testLocal)
 	assert.True(t, interfaceUp(t, name))
@@ -35,9 +35,10 @@ func TestUTUN_RequireRoot(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotZero(t, flags&unix.IFF_POINTOPOINT)
 
-	require.NoError(t, DelAddr4(name, testLocal.Addr()))
+	addr := Address{Name: name, Local: testLocal}
+	require.NoError(t, DeleteAddress(addr))
 	assert.NotContains(t, interfacePrefixes(t, name), testLocal)
-	assert.ErrorIs(t, DelAddr4(name, testLocal.Addr()), unix.EADDRNOTAVAIL)
+	assert.ErrorIs(t, DeleteAddress(addr), unix.EADDRNOTAVAIL)
 
 	require.NoError(t, SetDown(name))
 	assert.False(t, interfaceUp(t, name))
@@ -54,13 +55,14 @@ func TestUTUN_Addr6_RequireRoot(t *testing.T) {
 	name, err := dev.Name()
 	require.NoError(t, err)
 
-	require.NoError(t, AddAddr6(name, testLocal6))
+	addr := Address{Name: name, Local: testLocal6}
+	require.NoError(t, AddAddress(addr))
 	line := ifconfigInet6(t, name, testLocal6.Addr())
 	require.NotEmpty(t, line)
 	assert.Contains(t, line, "prefixlen 128")
 	assert.NotContains(t, line, "tentative")
 
-	require.NoError(t, DelAddr6(name, testLocal6.Addr()))
+	require.NoError(t, DeleteAddress(addr))
 	assert.Empty(t, ifconfigInet6(t, name, testLocal6.Addr()))
-	assert.ErrorIs(t, DelAddr6(name, testLocal6.Addr()), unix.EADDRNOTAVAIL)
+	assert.ErrorIs(t, DeleteAddress(addr), unix.EADDRNOTAVAIL)
 }
