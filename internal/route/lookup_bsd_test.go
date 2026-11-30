@@ -3,13 +3,11 @@
 package route
 
 import (
-	"errors"
 	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
@@ -201,83 +199,6 @@ func TestKernelRouteFromReply_Errors(t *testing.T) {
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no output interface")
-}
-
-func TestChoosePrimaryLink(t *testing.T) {
-	en0 := LinkInfo{Index: 4, Name: "en0", Kind: LinkPhysical}
-	en1 := LinkInfo{Index: 5, Name: "en1", Kind: LinkPhysical}
-	utun := LinkInfo{Index: 20, Name: "utun4", Kind: LinkOther}
-	ppp := LinkInfo{Index: 9, Name: "ppp0", Kind: LinkOther}
-	unknown := LinkInfo{Index: 30, Name: "x0", Kind: LinkOther}
-
-	tcs := []struct {
-		name         string
-		primary      LinkInfo
-		defaults     []LinkInfo
-		want         LinkInfo
-		wantFellBack bool
-	}{
-		{
-			name:     "physical primary",
-			primary:  en0,
-			defaults: []LinkInfo{utun, en1},
-			want:     en0,
-		},
-		{
-			name:         "vpn primary falls back to the scoped physical default",
-			primary:      utun,
-			defaults:     []LinkInfo{utun, en0, en1},
-			want:         en0,
-			wantFellBack: true,
-		},
-		{
-			name:         "ppp primary next to a physical default",
-			primary:      ppp,
-			defaults:     []LinkInfo{ppp, en1},
-			want:         en1,
-			wantFellBack: true,
-		},
-		{
-			name:         "unknown primary next to a physical default",
-			primary:      unknown,
-			defaults:     []LinkInfo{en0},
-			want:         en0,
-			wantFellBack: true,
-		},
-		{
-			name:     "vpn primary without a physical default",
-			primary:  utun,
-			defaults: []LinkInfo{utun},
-			want:     utun,
-		},
-		{name: "ppp uplink alone", primary: ppp, defaults: []LinkInfo{ppp}, want: ppp},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			listed := false
-			defaults := func(fam netutil.Family) ([]LinkInfo, error) {
-				assert.Equal(t, netutil.FamilyV4, fam)
-				listed = true
-				return tc.defaults, nil
-			}
-			got, fellBack, err := choosePrimaryLink(tc.primary, defaults)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-			assert.Equal(t, tc.wantFellBack, fellBack)
-			assert.Equal(t, tc.primary.Kind != LinkPhysical, listed,
-				"the defaults are listed only for a primary that is not physical")
-		})
-	}
-
-	t.Run("defaults fail", func(t *testing.T) {
-		boom := errors.New("IPv4 default routes: boom")
-		failing := func(netutil.Family) ([]LinkInfo, error) { return nil, boom }
-		got, fellBack, err := choosePrimaryLink(utun, failing)
-		assert.Equal(t, utun, got)
-		assert.False(t, fellBack)
-		assert.Same(t, boom, err)
-	})
 }
 
 // TestConnectSource checks the source the kernel picks for a connected UDP

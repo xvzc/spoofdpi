@@ -4,10 +4,7 @@ package route
 
 import (
 	"fmt"
-	"slices"
 
-	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -63,53 +60,4 @@ func bsdLinkTypeName(ifType int) string {
 		return "IFT_?"
 	}
 	return fmt.Sprintf("IFT_%#x", ifType)
-}
-
-// defaultLinks returns the links of the default routes of fam, in table
-// order and without duplicates. Scoped defaults (RTF_IFSCOPE) are
-// included: a darwin VPN demotes the physical default to one. A default
-// whose link cannot be read is left out.
-func defaultLinks(fam netutil.Family) ([]LinkInfo, error) {
-	rib, err := xroute.FetchRIB(rtsock.AddressFamily(fam), xroute.RIBTypeRoute, 0)
-	if err != nil {
-		return nil, fmt.Errorf("%s default routes: %w", fam, err)
-	}
-	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, rib)
-	if err != nil {
-		return nil, fmt.Errorf("%s default routes: parse: %w", fam, err)
-	}
-
-	return resolveLinks(defaultRouteIndexes(msgs, fam), linkInfo), nil
-}
-
-// defaultRouteIndexes returns the interface indexes of the default routes
-// of fam among msgs, a routing table dump, in dump order and without
-// duplicates. A default route has an unspecified destination of fam, no
-// netmask or a zero one, is up, has an interface, and is not a host,
-// reject or blackhole route.
-func defaultRouteIndexes(msgs []xroute.Message, fam netutil.Family) []int {
-	var indexes []int
-	for _, msg := range msgs {
-		m, ok := msg.(*xroute.RouteMessage)
-		if !ok || !isDefaultRouteMessage(m, fam) || slices.Contains(indexes, m.Index) {
-			continue
-		}
-		indexes = append(indexes, m.Index)
-	}
-	return indexes
-}
-
-func isDefaultRouteMessage(m *xroute.RouteMessage, fam netutil.Family) bool {
-	dst := rtsock.IP(rtsock.AddressAt(m.Addrs, unix.RTAX_DST))
-	if !dst.IsValid() || netutil.FamilyOf(dst) != fam || !dst.IsUnspecified() {
-		return false
-	}
-	if mask := rtsock.AddressAt(m.Addrs, unix.RTAX_NETMASK); mask != nil {
-		if ip := rtsock.IP(mask); !ip.IsValid() || !ip.IsUnspecified() {
-			return false
-		}
-	}
-	return m.Flags&unix.RTF_UP != 0 &&
-		m.Flags&(unix.RTF_HOST|unix.RTF_REJECT|unix.RTF_BLACKHOLE) == 0 &&
-		m.Index > 0
 }
