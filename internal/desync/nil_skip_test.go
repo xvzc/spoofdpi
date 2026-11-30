@@ -3,6 +3,7 @@ package desync
 import (
 	"context"
 	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -51,7 +52,7 @@ func TestUDPDesyncer_Skip(t *testing.T) {
 
 func TestUDPDesyncer_NilReceiver(t *testing.T) {
 	var d *UDPDesyncer
-	addrs := []net.IP{net.ParseIP("203.0.113.7")}
+	addrs := []netip.Addr{netip.MustParseAddr("203.0.113.7")}
 	opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
 
 	assert.NotPanics(t, func() { d.PrepareHopTrack(addrs, opts) })
@@ -62,7 +63,7 @@ func TestUDPDesyncer_NilReceiver(t *testing.T) {
 
 func TestTLSDesyncer_NilReceiver(t *testing.T) {
 	var d *TLSDesyncer
-	addrs := []net.IP{net.ParseIP("203.0.113.7")}
+	addrs := []netip.Addr{netip.MustParseAddr("203.0.113.7")}
 	raw := []byte("client hello")
 	conn := &writeRecorder{}
 

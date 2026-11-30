@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 )
 
@@ -58,7 +59,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			)
 			opts := tlsOpts(1, 100)
 
-			d.PrepareHopTrack([]net.IP{remote.IP}, opts)
+			d.PrepareHopTrack(netutil.AddrsFromIPs([]net.IP{remote.IP}), opts)
 			sniffer.processPacket(
 				context.Background(),
 				synAck(t, remote, local, 52, 7000, 1001),
@@ -114,7 +115,7 @@ func TestUDPDesync_FakesPerFamily(t *testing.T) {
 			)
 			opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
 
-			d.PrepareHopTrack([]net.IP{remote.IP}, opts)
+			d.PrepareHopTrack(netutil.AddrsFromIPs([]net.IP{remote.IP}), opts)
 			sniffer.processPacket(
 				context.Background(),
 				udpPacket(t, remote.IP, local.IP, 52),

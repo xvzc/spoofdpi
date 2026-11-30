@@ -75,7 +75,7 @@ func (c *httpsConn) serve(ctx context.Context) error {
 		return nil
 	}
 
-	c.h.desyncer.PrepareHopTrack(c.dst.Addrs, &c.cfg.HTTPS)
+	c.h.desyncer.PrepareHopTrack(netutil.AddrsFromIPs(c.dst.Addrs), &c.cfg.HTTPS)
 
 	proceed, err := c.reply()
 	if err != nil || !proceed {

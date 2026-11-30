@@ -316,10 +316,10 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 type hopRegistrar struct {
 	desync.HopReader
 	mu         sync.Mutex
-	registered [][]net.IP
+	registered [][]netip.Addr
 }
 
-func (r *hopRegistrar) Register(_ desync.Proto, addrs []net.IP) {
+func (r *hopRegistrar) Register(_ desync.Proto, addrs []netip.Addr) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.registered = append(r.registered, addrs)
@@ -484,7 +484,7 @@ func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
 	rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, registeredAtDial, "dst is registered before the dial")
-	assert.Equal(t, [][]net.IP{dst.Addrs}, hops.registered)
+	assert.Equal(t, [][]netip.Addr{netutil.AddrsFromIPs(dst.Addrs)}, hops.registered)
 
 	clientHello := []byte(config.FakeClientHello)
 	assert.True(t, handleFirstData(t, h, rConn, dialer.upstream(t, 0), clientHello))

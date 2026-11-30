@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -55,7 +56,7 @@ func NewTLSDesyncer(
 // PrepareHopTrack registers addrs for TCP hop-count learning, guarded by
 // the config so the LRU isn't touched when fakes won't be sent. It does
 // nothing when d or its hop store is nil.
-func (d *TLSDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.HTTPSOptions) {
+func (d *TLSDesyncer) PrepareHopTrack(addrs []netip.Addr, cfg *config.HTTPSOptions) {
 	if d == nil || d.hops == nil || cfg.Skip || !cfg.UsesFakes() {
 		return
 	}
@@ -65,7 +66,7 @@ func (d *TLSDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.HTTPSOptions) 
 // RegisterHopTrack registers addrs for TCP hop-count and sequence-number
 // learning whatever the config, for a caller that dials before it knows
 // the config that applies. It does nothing when d or its hop store is nil.
-func (d *TLSDesyncer) RegisterHopTrack(addrs []net.IP) {
+func (d *TLSDesyncer) RegisterHopTrack(addrs []netip.Addr) {
 	if d == nil || d.hops == nil {
 		return
 	}

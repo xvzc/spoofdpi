@@ -101,11 +101,7 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 		_ = sender.Close()
 		return nil, fmt.Errorf("%w: %w", errFakeCapture, err)
 	}
-	ips := make([]net.IP, len(servers))
-	for i, s := range servers {
-		ips[i] = s.AsSlice()
-	}
-	hops.Register(desync.ProtoTCP, ips)
+	hops.Register(desync.ProtoTCP, servers)
 	return desyncFakes{stack: stack, hops: hops}, nil
 }
 

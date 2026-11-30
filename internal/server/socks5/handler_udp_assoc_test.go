@@ -682,7 +682,7 @@ func (w *countingFakeWriter) WriteCraftedPacket(
 // unlearnedHops knows no hop counts, so fakes use the default TTL.
 type unlearnedHops struct{}
 
-func (unlearnedHops) Register(desync.Proto, []net.IP) {}
+func (unlearnedHops) Register(desync.Proto, []netip.Addr) {}
 
 func (unlearnedHops) Lookup(desync.Proto, net.IP) desync.HopEstimate {
 	return desync.HopEstimate{Source: desync.HopSourceDefault}

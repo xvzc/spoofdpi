@@ -51,7 +51,7 @@ func (h *UDPHandler) Handle(
 	}
 
 	// Register destination for TTL learning when fakes will be sent.
-	h.desyncer.PrepareHopTrack(dst.Addrs, &cfg.UDP)
+	h.desyncer.PrepareHopTrack(netutil.AddrsFromIPs(dst.Addrs), &cfg.UDP)
 
 	// Dial remote connection
 	rawConn, err := netutil.DialFastest(

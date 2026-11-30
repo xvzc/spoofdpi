@@ -140,7 +140,7 @@ func (c *connectConn) checkDestination() error {
 // dial connects to the destination, and writes the failure reply when it
 // can't.
 func (c *connectConn) dial(ctx context.Context) error {
-	c.h.desyncer.PrepareHopTrack(c.dst.Addrs, &c.cfg.HTTPS)
+	c.h.desyncer.PrepareHopTrack(netutil.AddrsFromIPs(c.dst.Addrs), &c.cfg.HTTPS)
 
 	rConn, err := netutil.DialFastest(
 		ctx, c.dst, "tcp", netutil.DialOptions{

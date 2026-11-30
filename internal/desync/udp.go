@@ -3,6 +3,7 @@ package desync
 import (
 	"context"
 	"net"
+	"net/netip"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -30,7 +31,7 @@ func NewUDPDesyncer(
 // PrepareHopTrack registers addrs for UDP hop-count learning, guarded by
 // the config so the LRU isn't touched when fakes won't be sent. It does
 // nothing when d or its hop store is nil.
-func (d *UDPDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.UDPOptions) {
+func (d *UDPDesyncer) PrepareHopTrack(addrs []netip.Addr, cfg *config.UDPOptions) {
 	if d == nil || d.hops == nil || cfg.FakePreflight == 0 {
 		return
 	}
