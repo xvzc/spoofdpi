@@ -192,7 +192,7 @@ func (d *closingDevice) Close() error {
 
 // dumpedRoute returns the route of the dump that a, a route of the jobs,
 // added, and whether there is one.
-func dumpedRoute(t *testing.T, a tables.TableRoute) (tables.TableRoute, bool) {
+func dumpedRoute(t *testing.T, a tables.Route) (tables.Route, bool) {
 	t.Helper()
 	routes, err := tables.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
@@ -201,12 +201,12 @@ func dumpedRoute(t *testing.T, a tables.TableRoute) (tables.TableRoute, bool) {
 			return r, true
 		}
 	}
-	return tables.TableRoute{}, false
+	return tables.Route{}, false
 }
 
 // applyTestJobs applies the jobs of info and resets them when the test
 // ends, unless the test reset them.
-func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []tables.TableRoute {
+func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []tables.Route {
 	t.Helper()
 	jobs := buildJobs(zerolog.Nop(), info)
 	applied, err := server.ApplyJobs(zerolog.New(io.Discard), jobs)
@@ -232,7 +232,7 @@ func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []tables.TableRoute
 func testRouteTable(t *testing.T, index int) routeTable {
 	t.Helper()
 	table := systemRouteTable
-	table.dump = func(fam netutil.Family) ([]tables.TableRoute, error) {
+	table.dump = func(fam netutil.Family) ([]tables.Route, error) {
 		routes, err := systemRouteTable.dump(fam)
 		if err != nil {
 			return nil, err
@@ -241,7 +241,7 @@ func testRouteTable(t *testing.T, index int) routeTable {
 		if err != nil {
 			return nil, err
 		}
-		return slices.DeleteFunc(routes, func(r tables.TableRoute) bool {
+		return slices.DeleteFunc(routes, func(r tables.Route) bool {
 			onIndex := r.Index == index || r.GatewayLink == index
 			throughUTUN := isUTUN(names[r.Index]) || isUTUN(names[r.GatewayLink]) ||
 				isUTUN(r.IfName)
@@ -332,7 +332,7 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 			r.GatewayLink == info.TUNIndex || isAddedRoute(r, scopedDefaultRoute(info)) {
 			continue
 		}
-		assert.True(t, slices.ContainsFunc(after, func(o tables.TableRoute) bool {
+		assert.True(t, slices.ContainsFunc(after, func(o tables.Route) bool {
 			return sameRoute(o, r)
 		}), "%s of others stays", r)
 	}
@@ -369,7 +369,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	hasRoute := func() bool {
 		routes, err := tables.Routes(netutil.FamilyV6, 0)
 		require.NoError(t, err)
-		return slices.ContainsFunc(routes, func(r tables.TableRoute) bool {
+		return slices.ContainsFunc(routes, func(r tables.Route) bool {
 			return r.Dst == capture && r.GatewayLink == info.TUNIndex
 		})
 	}
@@ -425,10 +425,10 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 		assert.False(t, ok && ipNet.IP.To4() != nil, "no IPv4 address on the utun: %s", a)
 	}
 	assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
-	routes6 := func() []tables.TableRoute {
+	routes6 := func() []tables.Route {
 		routes, err := tables.Routes(netutil.FamilyV6, 0)
 		require.NoError(t, err)
-		return slices.DeleteFunc(routes, func(r tables.TableRoute) bool {
+		return slices.DeleteFunc(routes, func(r tables.Route) bool {
 			return r.GatewayLink != info.TUNIndex || r.Flags&routeTag == 0
 		})
 	}

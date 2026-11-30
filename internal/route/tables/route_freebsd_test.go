@@ -15,7 +15,7 @@ import (
 // gateway, which narrows it to the route through that gateway, and that a
 // link gateway is its index alone.
 func TestRouteMessage_FreeBSDDeleteWithGateway(t *testing.T) {
-	m := parsedRouteMessage(t, unix.RTM_DELETE, TableRoute{
+	m := parsedRouteMessage(t, unix.RTM_DELETE, Route{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Flags:   unix.RTF_PROTO2,
@@ -23,7 +23,7 @@ func TestRouteMessage_FreeBSDDeleteWithGateway(t *testing.T) {
 	assert.Equal(t, rtsocktest.Inet4("192.168.1.1"), m.Addrs[unix.RTAX_GATEWAY])
 	assert.NotZero(t, m.Flags&unix.RTF_GATEWAY)
 
-	m = parsedRouteMessage(t, unix.RTM_DELETE, TableRoute{
+	m = parsedRouteMessage(t, unix.RTM_DELETE, Route{
 		Dst:         netip.MustParsePrefix("192.168.1.0/24"),
 		GatewayLink: 1,
 		Flags:       unix.RTF_PROTO2,
@@ -37,7 +37,7 @@ func TestRouteMessage_FreeBSDDeleteWithGateway(t *testing.T) {
 // RTAX_IFP, the sockaddr_dl of that interface, and that one without scope
 // is refused.
 func TestRouteMessage_FreeBSDLinkLocalGateway(t *testing.T) {
-	r := TableRoute{
+	r := Route{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 3,
@@ -68,7 +68,7 @@ func TestRouteMessage_FreeBSDLinkLocalGateway(t *testing.T) {
 func TestRouteMessage_FreeBSDEmbeddedScopeGateway(t *testing.T) {
 	for _, gw := range []string{"fe80:3::1", "fe80:0300::1"} {
 		for _, typ := range []int{unix.RTM_ADD, unix.RTM_DELETE} {
-			_, err := routeMessage(typ, TableRoute{
+			_, err := routeMessage(typ, Route{
 				Dst:          netip.MustParsePrefix("::/0"),
 				Gateway:      netip.MustParseAddr(gw),
 				GatewayScope: 3,

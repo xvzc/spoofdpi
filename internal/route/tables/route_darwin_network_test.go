@@ -25,7 +25,7 @@ func TestAddDeleteRoute_Scoped_RequireRoot(t *testing.T) {
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
 
-	r := TableRoute{
+	r := Route{
 		Dst:     netip.MustParsePrefix("192.0.2.0/24"),
 		Gateway: netip.MustParseAddr("127.0.0.1"),
 		Index:   lo.Index,

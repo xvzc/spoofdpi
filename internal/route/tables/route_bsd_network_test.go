@@ -23,20 +23,20 @@ func findTableRoute(
 	fam netutil.Family,
 	fib int,
 	dst netip.Prefix,
-) (TableRoute, bool) {
+) (Route, bool) {
 	t.Helper()
 	routes, err := Routes(fam, fib)
 	require.NoError(t, err)
-	i := slices.IndexFunc(routes, func(r TableRoute) bool { return r.Dst == dst })
+	i := slices.IndexFunc(routes, func(r Route) bool { return r.Dst == dst })
 	if i < 0 {
-		return TableRoute{}, false
+		return Route{}, false
 	}
 	return routes[i], true
 }
 
 // addTestRoute adds r to its FIB and deletes it when the test ends, even
 // when it fails.
-func addTestRoute(t *testing.T, r TableRoute) {
+func addTestRoute(t *testing.T, r Route) {
 	t.Helper()
 	require.NoError(t, AddRoute(r))
 	t.Cleanup(func() {
@@ -48,7 +48,7 @@ func addTestRoute(t *testing.T, r TableRoute) {
 
 // testAddDeleteRoute adds r, a tagged route of fam, to its FIB, finds it in
 // the dump, deletes it, and checks that it is gone.
-func testAddDeleteRoute(t *testing.T, fam netutil.Family, r TableRoute) {
+func testAddDeleteRoute(t *testing.T, fam netutil.Family, r Route) {
 	t.Helper()
 	_, exists := findTableRoute(t, fam, r.FIB, r.Dst)
 	require.False(t, exists, "%s is in the table before the test", r.Dst)
@@ -83,12 +83,12 @@ func TestAddDeleteRoute_RequireRoot(t *testing.T) {
 	tcs := []struct {
 		name string
 		fam  netutil.Family
-		r    TableRoute
+		r    Route
 	}{
 		{
 			name: "ipv4 host route via interface",
 			fam:  netutil.FamilyV4,
-			r: TableRoute{
+			r: Route{
 				FIB:         fib,
 				Dst:         netip.MustParsePrefix("192.0.2.123/32"),
 				GatewayLink: lo.Index,
@@ -98,7 +98,7 @@ func TestAddDeleteRoute_RequireRoot(t *testing.T) {
 		{
 			name: "ipv4 network route via interface",
 			fam:  netutil.FamilyV4,
-			r: TableRoute{
+			r: Route{
 				FIB:         fib,
 				Dst:         netip.MustParsePrefix("198.51.100.0/24"),
 				GatewayLink: lo.Index,
@@ -108,7 +108,7 @@ func TestAddDeleteRoute_RequireRoot(t *testing.T) {
 		{
 			name: "ipv6 network route via interface",
 			fam:  netutil.FamilyV6,
-			r: TableRoute{
+			r: Route{
 				FIB:         fib,
 				Dst:         netip.MustParsePrefix("2001:db8:5d::/64"),
 				GatewayLink: lo.Index,

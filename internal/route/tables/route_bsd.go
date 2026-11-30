@@ -15,9 +15,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TableRoute is a route of a kernel routing table as the routing socket
+// Route is a route of a kernel routing table as the routing socket
 // writes it with AddRoute and DeleteRoute and as Routes reads it.
-type TableRoute struct {
+type Route struct {
 	// FIB is the routing table of the route: the FIB on FreeBSD, and 0 on
 	// darwin, which has no FIBs. The zero FIB is FreeBSD's main table, so a
 	// write to another table sets it. Routes fills it in.
@@ -58,7 +58,7 @@ type TableRoute struct {
 // String describes r for logs and errors, such as
 // "192.0.2.0/24 gateway 192.0.2.1 index 4 flags 0x40803" or
 // "::/0 gateway fe80::1%3 flags 0x40803", where 3 is GatewayScope.
-func (r TableRoute) String() string {
+func (r Route) String() string {
 	s := r.Dst.String()
 	if r.Gateway.IsValid() {
 		s += " gateway " + r.Gateway.String()
@@ -85,7 +85,7 @@ func (r TableRoute) String() string {
 // and accepts FIB 0 only. An IPv6 link-local gateway needs its
 // GatewayScope, and only FreeBSD takes one. A failure of the kernel wraps
 // its errno, such as unix.EEXIST for a route that exists.
-func AddRoute(r TableRoute) error {
+func AddRoute(r Route) error {
 	if !r.Gateway.IsValid() && r.GatewayLink <= 0 {
 		return fmt.Errorf("add route %s: no gateway", r)
 	}
@@ -112,7 +112,7 @@ func AddRoute(r TableRoute) error {
 // read just before, by its tag, RTF_STATIC, no RTF_WASCLONED and its exact
 // shape. A failure of the kernel wraps its errno, such as unix.ESRCH for
 // a route that does not exist.
-func DeleteRoute(r TableRoute) error {
+func DeleteRoute(r Route) error {
 	if err := writeRouteMessage(unix.RTM_DELETE, r); err != nil {
 		return fmt.Errorf("delete route %s: %w", r, err)
 	}
@@ -124,7 +124,7 @@ func DeleteRoute(r TableRoute) error {
 // order. darwin has no FIBs and accepts fib 0 only. A route whose
 // destination is not an address of fam or whose netmask is not a prefix of
 // it is left out.
-func Routes(fam netutil.Family, fib int) ([]TableRoute, error) {
+func Routes(fam netutil.Family, fib int) ([]Route, error) {
 	rib, err := fetchRouteDump(rtsock.AddressFamily(fam), fib)
 	if err != nil {
 		return nil, fmt.Errorf("dump %s routes of fib %d: %w", fam, fib, err)
@@ -149,7 +149,7 @@ func Routes(fam netutil.Family, fib int) ([]TableRoute, error) {
 // writeRouteMessage sends one routing message of type typ for r over a
 // routing socket of r.FIB. The kernel reports a failed request as the error
 // of the write, so the reply is not read.
-func writeRouteMessage(typ int, r TableRoute) error {
+func writeRouteMessage(typ int, r Route) error {
 	if err := checkFIB(r.FIB); err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func writeRouteMessage(typ int, r TableRoute) error {
 // delete on darwin, which does not check the gateway, carries none.
 func routeMessage(
 	typ int,
-	r TableRoute,
+	r Route,
 	link func(index int) (*xroute.LinkAddr, error),
 ) (*xroute.RouteMessage, error) {
 	if !r.Dst.IsValid() {
@@ -258,8 +258,8 @@ func tableRoutes(
 	msgs []xroute.Message,
 	fam netutil.Family,
 	names map[int]string,
-) []TableRoute {
-	var routes []TableRoute
+) []Route {
+	var routes []Route
 	for _, msg := range msgs {
 		m, ok := msg.(*xroute.RouteMessage)
 		if !ok {
@@ -281,25 +281,25 @@ func tableRouteFromMessage(
 	m *xroute.RouteMessage,
 	fam netutil.Family,
 	names map[int]string,
-) (TableRoute, bool) {
+) (Route, bool) {
 	dst := rtsock.IP(rtsock.AddressAt(m.Addrs, unix.RTAX_DST))
 	if !dst.IsValid() || netutil.FamilyOf(dst) != fam {
-		return TableRoute{}, false
+		return Route{}, false
 	}
 	bits := dst.BitLen()
 	if mask := rtsock.AddressAt(m.Addrs, unix.RTAX_NETMASK); mask != nil {
 		ip := rtsock.IP(mask)
 		if !ip.IsValid() {
-			return TableRoute{}, false
+			return Route{}, false
 		}
 		ones, maskBits := net.IPMask(ip.AsSlice()).Size()
 		if maskBits != dst.BitLen() {
-			return TableRoute{}, false
+			return Route{}, false
 		}
 		bits = ones
 	}
 
-	r := TableRoute{
+	r := Route{
 		Dst:   netip.PrefixFrom(dst, bits),
 		Index: m.Index,
 		Flags: m.Flags,

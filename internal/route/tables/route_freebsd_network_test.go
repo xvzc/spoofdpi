@@ -39,7 +39,7 @@ func TestAddRoute_OtherFIB_RequireRoot(t *testing.T) {
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
 
-	r := TableRoute{
+	r := Route{
 		FIB:         fib,
 		Dst:         netip.MustParsePrefix("192.0.2.124/32"),
 		GatewayLink: lo.Index,
@@ -85,7 +85,7 @@ func TestAddDeleteRoute_LinkLocalGateway_RequireRoot(t *testing.T) {
 		fib = tableTestFIB(t)
 	}
 
-	r := TableRoute{
+	r := Route{
 		FIB:          fib,
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      gw,

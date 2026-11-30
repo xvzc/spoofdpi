@@ -74,16 +74,16 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		RouteTargets:      mainFIBTargetsV4,
 		IPv6Enabled:       false,
 		HasIPv6Egress:     false,
-		IPv6FIBDefault:    tables.TableRoute{},
+		IPv6FIBDefault:    tables.Route{},
 	}
 	// Each route added is deleted at the end whatever happens; one that the
 	// cleanup removed fails to delete harmlessly. A route that failed to add
 	// is not deleted, as it may be someone else's.
-	addTestRoute := func(r tables.TableRoute) {
+	addTestRoute := func(r tables.Route) {
 		require.NoError(t, tables.AddRoute(r), "add %s", r)
 		t.Cleanup(func() { _ = tables.DeleteRoute(r) })
 	}
-	var added []tables.TableRoute
+	var added []tables.Route
 	for _, job := range buildJobs(info, &ipv6Switch{}, zerolog.Nop()) {
 		add, ok := job.Apply.(routeAddAction)
 		if !ok || add.Route.FIB != fib {
@@ -93,7 +93,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		added = append(added, add.Route)
 	}
 	require.Len(t, added, 2, "the FIB subnet and default routes")
-	foreign := tables.TableRoute{
+	foreign := tables.Route{
 		FIB:         fib,
 		Dst:         netip.MustParsePrefix("198.51.100.0/24"),
 		GatewayLink: lo.Index,
@@ -138,7 +138,7 @@ func TestCleanLeftovers_ClosedTun_RequireRoot(t *testing.T) {
 	assert.ErrorIs(t, err, unix.ENXIO)
 }
 
-func routeDsts(routes []tables.TableRoute) []netip.Prefix {
+func routeDsts(routes []tables.Route) []netip.Prefix {
 	dsts := make([]netip.Prefix, 0, len(routes))
 	for _, r := range routes {
 		dsts = append(dsts, r.Dst)

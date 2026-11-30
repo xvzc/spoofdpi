@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// callerRouteFlags are the flags of TableRoute.Flags that a write keeps.
+// callerRouteFlags are the flags of Route.Flags that a write keeps.
 // The others are the kernel's, such as RTF_LLINFO, which would make it
 // read a link gateway as a link-layer address.
 const callerRouteFlags = unix.RTF_PROTO1 | unix.RTF_PROTO2 | unix.RTF_PROTO3 |

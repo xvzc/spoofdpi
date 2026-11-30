@@ -19,7 +19,7 @@ import (
 // `route add -ifscope en0 default 172.20.0.1`, tagged: RTF_IFSCOPE with
 // the scope in rtm_index.
 func TestRouteMessage_Scoped(t *testing.T) {
-	m := parsedRouteMessage(t, unix.RTM_ADD, TableRoute{
+	m := parsedRouteMessage(t, unix.RTM_ADD, Route{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("172.20.0.1"),
 		Index:   11,
@@ -72,7 +72,7 @@ func TestTableRoutes_DarwinKernelForm(t *testing.T) {
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(scoped, cloned...))
 	require.NoError(t, err)
-	assert.Equal(t, []TableRoute{
+	assert.Equal(t, []Route{
 		{
 			Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 			Gateway: netip.MustParseAddr("172.20.0.1"),
@@ -95,7 +95,7 @@ func TestRoutes_DarwinHasNoFIBs(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no FIBs")
 
-	err = DeleteRoute(TableRoute{FIB: 1, Dst: netip.MustParsePrefix("192.0.2.123/32")})
+	err = DeleteRoute(Route{FIB: 1, Dst: netip.MustParsePrefix("192.0.2.123/32")})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no FIBs")
 }
@@ -131,7 +131,7 @@ func TestRouteMessage_DarwinLinkGateway(t *testing.T) {
 				assert.Equal(t, tc.iface.Index, index)
 				return linkGatewayOf(tc.iface), nil
 			}
-			m, err := routeMessage(unix.RTM_ADD, TableRoute{
+			m, err := routeMessage(unix.RTM_ADD, Route{
 				Dst:         netip.MustParsePrefix("192.0.2.123/32"),
 				GatewayLink: tc.iface.Index,
 			}, link)
@@ -173,11 +173,11 @@ func TestLinkGateway_Loopback(t *testing.T) {
 func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 	tcs := []struct {
 		name string
-		r    TableRoute
+		r    Route
 	}{
 		{
 			name: "scoped default via gateway",
-			r: TableRoute{
+			r: Route{
 				Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 				Gateway: netip.MustParseAddr("172.20.0.1"),
 				Index:   11,
@@ -186,7 +186,7 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 		},
 		{
 			name: "link-local gateway",
-			r: TableRoute{
+			r: Route{
 				Dst:     netip.MustParsePrefix("::/0"),
 				Gateway: netip.MustParseAddr("fe80::1%en0"),
 				Index:   11,
@@ -195,7 +195,7 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 		},
 		{
 			name: "dumped link-local gateway with its scope",
-			r: TableRoute{
+			r: Route{
 				Dst:          netip.MustParsePrefix("::/0"),
 				Gateway:      netip.MustParseAddr("fe80::1"),
 				GatewayScope: 11,
@@ -205,7 +205,7 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 		},
 		{
 			name: "link gateway",
-			r: TableRoute{
+			r: Route{
 				Dst:         netip.MustParsePrefix("2000::/3"),
 				GatewayLink: 21,
 				Flags:       unix.RTF_PROTO2,
@@ -232,7 +232,7 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 // its scope.
 func TestRouteMessage_DarwinRefusesLinkLocalGateway(t *testing.T) {
 	for _, scope := range []int{0, 4} {
-		_, err := routeMessage(unix.RTM_ADD, TableRoute{
+		_, err := routeMessage(unix.RTM_ADD, Route{
 			Dst:          netip.MustParsePrefix("::/0"),
 			Gateway:      netip.MustParseAddr("fe80::1"),
 			GatewayScope: scope,
@@ -271,7 +271,7 @@ func TestTableRoutes_DarwinLinkLocalGateway(t *testing.T) {
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(scopeID, kame...))
 	require.NoError(t, err)
-	want := TableRoute{
+	want := Route{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 11,
@@ -279,6 +279,6 @@ func TestTableRoutes_DarwinLinkLocalGateway(t *testing.T) {
 		IfName:       "en0",
 		Flags:        flags,
 	}
-	assert.Equal(t, []TableRoute{want, want},
+	assert.Equal(t, []Route{want, want},
 		tableRoutes(msgs, netutil.FamilyV6, map[int]string{11: "en0"}))
 }

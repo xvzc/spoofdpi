@@ -50,7 +50,7 @@ func TestTableRoutes_FreeBSDKernelForm(t *testing.T) {
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(def, subnet...))
 	require.NoError(t, err)
-	assert.Equal(t, []TableRoute{
+	assert.Equal(t, []Route{
 		{
 			Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 			Gateway: netip.MustParseAddr("192.168.1.1"),
@@ -89,7 +89,7 @@ func TestMarshalRouteMessage_FreeBSDLinkLocalGateway(t *testing.T) {
 		// RTAX_IFP: sockaddr_dl of index 3
 		0x08, 0x12, 3, 0, 0, 0, 0, 0,
 	}
-	r := TableRoute{
+	r := Route{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 3,
@@ -150,7 +150,7 @@ func TestTableRoutes_FreeBSDLinkLocalGateway(t *testing.T) {
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(scopeID, kame...))
 	require.NoError(t, err)
-	want := TableRoute{
+	want := Route{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 7,
@@ -158,5 +158,5 @@ func TestTableRoutes_FreeBSDLinkLocalGateway(t *testing.T) {
 		IfName:       "vtnet0",
 		Flags:        flags,
 	}
-	assert.Equal(t, []TableRoute{want, want}, tableRoutes(msgs, netutil.FamilyV6, nil))
+	assert.Equal(t, []Route{want, want}, tableRoutes(msgs, netutil.FamilyV6, nil))
 }

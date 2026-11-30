@@ -183,8 +183,8 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 func dumpedIPv6Route(
 	t *testing.T,
 	fib int,
-	a tables.TableRoute,
-) (tables.TableRoute, bool) {
+	a tables.Route,
+) (tables.Route, bool) {
 	t.Helper()
 	routes, err := tables.Routes(netutil.FamilyV6, fib)
 	require.NoError(t, err)
@@ -194,7 +194,7 @@ func dumpedIPv6Route(
 			return r, true
 		}
 	}
-	return tables.TableRoute{}, false
+	return tables.Route{}, false
 }
 
 // interfaceAddrsOf returns the addresses of the interface index, without
@@ -236,10 +236,10 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
 	}
-	routes4 := func(fib int) []tables.TableRoute {
+	routes4 := func(fib int) []tables.Route {
 		routes, err := tables.Routes(netutil.FamilyV4, fib)
 		require.NoError(t, err)
-		return slices.DeleteFunc(routes, func(r tables.TableRoute) bool {
+		return slices.DeleteFunc(routes, func(r tables.Route) bool {
 			return !isTaggedRoute(r)
 		})
 	}
