@@ -24,8 +24,8 @@ func TestDiscoverEgress_MatchesLookup(t *testing.T) {
 				require.ErrorIs(t, err, noRouteError(fam))
 				t.Skipf("route is not an egress: %v", err)
 			}
-			assert.Equal(t, path.Iface.Index, egress.Route.Iface.Index)
-			t.Logf("%s egress: iface=%s", fam, egress.Route.Iface.Name)
+			assert.Equal(t, path.Iface.Index, egress.Iface.Index)
+			t.Logf("%s egress: iface=%s", fam, egress.Iface.Name)
 		})
 	}
 }

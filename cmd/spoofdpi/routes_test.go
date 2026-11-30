@@ -62,37 +62,31 @@ func logLines(t *testing.T, buf *bytes.Buffer) []string {
 // interface without one, and the tunnel interface of a VPN.
 var (
 	directEgress = &route.Egress{
-		Route: route.Route{
-			Family:  netutil.FamilyV4,
-			Iface:   net.Interface{Index: 4, Name: "en0"},
-			LocalIP: net.IPv4(192, 168, 1, 11).To4(),
-			Gateway: net.IPv4(192, 168, 1, 1).To4(),
-		},
+		Family:  netutil.FamilyV4,
+		Iface:   net.Interface{Index: 4, Name: "en0"},
+		LocalIP: net.IPv4(192, 168, 1, 11).To4(),
+		Gateway: net.IPv4(192, 168, 1, 1).To4(),
 	}
 	pppEgress = &route.Egress{
-		Route: route.Route{
-			Family:  netutil.FamilyV4,
-			Iface:   net.Interface{Index: 9, Name: "ppp0"},
-			LocalIP: net.IPv4(100, 64, 0, 2).To4(),
-		},
+		Family:  netutil.FamilyV4,
+		Iface:   net.Interface{Index: 9, Name: "ppp0"},
+		LocalIP: net.IPv4(100, 64, 0, 2).To4(),
 	}
 	tunnelEgress = &route.Egress{
-		Route: route.Route{
-			Family:  netutil.FamilyV4,
-			Iface:   net.Interface{Index: 12, Name: "utun4"},
-			LocalIP: net.IPv4(10, 8, 0, 2).To4(),
-		},
+		Family:  netutil.FamilyV4,
+		Iface:   net.Interface{Index: 12, Name: "utun4"},
+		LocalIP: net.IPv4(10, 8, 0, 2).To4(),
 	}
 )
 
 // egress6 returns a copy of e as an IPv6 egress.
 func egress6(e *route.Egress) *route.Egress {
 	c := *e
-	c.Route.Family = netutil.FamilyV6
-	c.Route.LocalIP = net.ParseIP("2001:db8:1::11")
-	if c.Route.Gateway != nil {
-		c.Route.Gateway = net.ParseIP("fe80::1")
-		c.Route.Zone = c.Route.Iface.Name
+	c.Family = netutil.FamilyV6
+	c.LocalIP = net.ParseIP("2001:db8:1::11")
+	if c.Gateway != nil {
+		c.Gateway = net.ParseIP("fe80::1")
+		c.Zone = c.Iface.Name
 	}
 	return &c
 }
@@ -144,7 +138,7 @@ func TestDiscoverEgresses_IPv4Matrix(t *testing.T) {
 	// Without fake packets or TUN mode, the IPv4 egress is logged but not
 	// used. With them, the egress is used whatever its interface is.
 	for _, e := range []*route.Egress{directEgress, pppEgress, tunnelEgress} {
-		name := e.Route.Iface.Name
+		name := e.Iface.Name
 		tcs = append(tcs,
 			tc{
 				name:      name + "/" + string(proxyNoFakes),

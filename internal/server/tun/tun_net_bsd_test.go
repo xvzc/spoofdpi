@@ -11,8 +11,8 @@ import (
 )
 
 func TestGatewayIP(t *testing.T) {
-	assert.Equal(t, "192.168.1.1", gatewayIP(&route.Route{
+	assert.Equal(t, "192.168.1.1", gatewayIP(&route.Egress{
 		Gateway: net.ParseIP("192.168.1.1"),
 	}))
-	assert.Equal(t, "", gatewayIP(&route.Route{}))
+	assert.Equal(t, "", gatewayIP(&route.Egress{}))
 }

@@ -281,7 +281,7 @@ func collectIPv6FIBDefault(
 // scope; without a gateway, the route leaves through that interface itself.
 func ipv6FIBDefault(
 	fib int,
-	egress6 *route.Route,
+	egress6 *route.Egress,
 	fibRoutes6 []tables.Route,
 	ulaConflictIface string,
 ) (tables.Route, error) {
@@ -758,9 +758,9 @@ func needsFIBSubnetRoute(physIfaceP2P bool, gateway netip.Addr) bool {
 type tunSystemNetworkFreeBSD struct {
 	logger    zerolog.Logger
 	tunDevice tun.Device
-	egress4   *route.Route
+	egress4   *route.Egress
 	// egress6 is nil when IPv6 is off.
-	egress6 *route.Route
+	egress6 *route.Egress
 	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
 	nat64 []netip.Prefix
 	fibID int
@@ -775,7 +775,7 @@ type tunSystemNetworkFreeBSD struct {
 // IPv6 capture routes into the TUN besides 2000::/3.
 func NewTUNSystemNetwork(
 	logger zerolog.Logger,
-	egress4, egress6 *route.Route,
+	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (TUNSystemNetwork, error) {
@@ -856,7 +856,7 @@ func (n *tunSystemNetworkFreeBSD) FIBID() int {
 // pins the raw sockets of fake packets with it too, so the two cannot
 // diverge.
 func EgressControl(
-	rt *route.Route,
+	rt *route.Egress,
 	fibID int,
 ) func(network, address string, c syscall.RawConn) error {
 	if fibID <= 0 {

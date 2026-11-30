@@ -88,15 +88,15 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
 	require.NoError(t, err)
 
-	sysNet := &tunSystemNetworkFreeBSD{egress6: &egress6.Route, fibID: fib}
+	sysNet := &tunSystemNetworkFreeBSD{egress6: egress6, fibID: fib}
 	fibDefault6, err := collectIPv6FIBDefault(sysNet, tunIface.Index)
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
 	}
 	t.Logf(
 		"IPv6 egress %s via %s",
-		egress6.Route.Iface.Name,
-		egress6.Route.GatewayString(),
+		egress6.Iface.Name,
+		egress6.GatewayString(),
 	)
 
 	lo, err := net.InterfaceByName("lo0")
@@ -231,7 +231,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
 	require.NoError(t, err)
 
-	sysNet := &tunSystemNetworkFreeBSD{egress6: &egress6.Route, fibID: fib}
+	sysNet := &tunSystemNetworkFreeBSD{egress6: egress6, fibID: fib}
 	fibDefault6, err := collectIPv6FIBDefault(sysNet, tunIface.Index)
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)

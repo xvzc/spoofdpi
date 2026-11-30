@@ -32,7 +32,7 @@ func TestEgressControlLive_Mark_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	lo, err := net.InterfaceByName("lo")
 	require.NoError(t, err)
-	control := EgressControl(&route.Route{Iface: *lo}, 0)
+	control := EgressControl(&route.Egress{Iface: *lo}, 0)
 	require.NotNil(t, control)
 
 	lc := net.ListenConfig{Control: control}
@@ -60,7 +60,7 @@ func TestEgressControlLive_IPv6_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	lo, err := net.InterfaceByName("lo")
 	require.NoError(t, err)
-	control := EgressControl(&route.Route{Family: netutil.FamilyV6, Iface: *lo}, 0)
+	control := EgressControl(&route.Egress{Family: netutil.FamilyV6, Iface: *lo}, 0)
 	require.NotNil(t, control)
 
 	lc := net.ListenConfig{Control: control}

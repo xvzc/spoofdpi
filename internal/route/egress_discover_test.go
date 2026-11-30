@@ -109,9 +109,9 @@ func TestEgressOf(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.link.Index, egress.Route.Iface.Index)
-			assert.Equal(t, "192.168.1.1", egress.Route.Gateway.String())
-			assert.Equal(t, "192.168.1.11", egress.Route.LocalIP.String())
+			assert.Equal(t, tc.link.Index, egress.Iface.Index)
+			assert.Equal(t, "192.168.1.1", egress.Gateway.String())
+			assert.Equal(t, "192.168.1.11", egress.LocalIP.String())
 		})
 	}
 }
@@ -133,8 +133,8 @@ func TestDiscoverEgress_KernelRoute(t *testing.T) {
 
 	egress, err := DiscoverEgress(netutil.FamilyV4)
 	require.NoError(t, err)
-	assert.Equal(t, "en0", egress.Route.Iface.Name)
-	assert.Equal(t, "192.168.1.1", egress.Route.Gateway.String())
+	assert.Equal(t, "en0", egress.Iface.Name)
+	assert.Equal(t, "192.168.1.1", egress.Gateway.String())
 }
 
 func TestDiscoverEgress_NoKernelRoute(t *testing.T) {

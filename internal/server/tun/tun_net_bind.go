@@ -14,7 +14,7 @@ import (
 
 // egressFor returns the egress of target's family, egress4 or egress6, or
 // an error when that family has none.
-func egressFor(egress4, egress6 *route.Route, target net.IP) (*route.Route, error) {
+func egressFor(egress4, egress6 *route.Egress, target net.IP) (*route.Egress, error) {
 	rt, fam := egress4, netutil.FamilyV4
 	if target.To4() == nil {
 		rt, fam = egress6, netutil.FamilyV6
@@ -33,7 +33,7 @@ func bindEgress(
 	dialer *net.Dialer,
 	network string,
 	target net.IP,
-	rt *route.Route,
+	rt *route.Egress,
 	control func(network, address string, c syscall.RawConn) error,
 ) error {
 	if target.To4() == nil {

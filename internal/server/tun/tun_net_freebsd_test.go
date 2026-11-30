@@ -689,14 +689,14 @@ func (failingAction) String() string { return "fail" }
 
 func TestIPv6FIBDefault(t *testing.T) {
 	em0 := net.Interface{Index: testPhysIndex, Name: "em0"}
-	linkLocal := &route.Route{
+	linkLocal := &route.Egress{
 		Family:  netutil.FamilyV6,
 		Iface:   em0,
 		Gateway: net.ParseIP("fe80::1"),
 		Zone:    "em0",
 	}
-	noGateway := &route.Route{Family: netutil.FamilyV6, Iface: em0}
-	global := &route.Route{
+	noGateway := &route.Egress{Family: netutil.FamilyV6, Iface: em0}
+	global := &route.Egress{
 		Family:  netutil.FamilyV6,
 		Iface:   em0,
 		Gateway: net.ParseIP("2001:db8::1"),
@@ -719,7 +719,7 @@ func TestIPv6FIBDefault(t *testing.T) {
 
 	tcs := []struct {
 		name        string
-		egress6     *route.Route
+		egress6     *route.Egress
 		routes      []tables.Route
 		ulaConflict string
 		want        tables.Route

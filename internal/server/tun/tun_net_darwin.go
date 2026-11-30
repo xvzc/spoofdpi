@@ -220,7 +220,7 @@ func findULAConflict(tunIndex int) (string, error) {
 
 // gateway4 returns the IPv4 gateway of rt, or the zero Addr when rt has
 // none, as on a point-to-point uplink such as PPP.
-func gateway4(rt *route.Route) netip.Addr {
+func gateway4(rt *route.Egress) netip.Addr {
 	gw, _ := netip.AddrFromSlice(rt.Gateway.To4())
 	return gw
 }
@@ -443,9 +443,9 @@ func addedRoutes(jobs []server.NetworkJob) []tables.Route {
 type tunSystemNetworkDarwin struct {
 	logger    zerolog.Logger
 	tunDevice tun.Device
-	egress4   *route.Route
+	egress4   *route.Egress
 	// egress6 is nil when IPv6 is off.
-	egress6 *route.Route
+	egress6 *route.Egress
 	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
 	nat64 []netip.Prefix
 	ipv6  ipv6Switch
@@ -458,7 +458,7 @@ type tunSystemNetworkDarwin struct {
 // network that the IPv6 capture routes into the TUN besides 2000::/3.
 func NewTUNSystemNetwork(
 	logger zerolog.Logger,
-	egress4, egress6 *route.Route,
+	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (TUNSystemNetwork, error) {
@@ -502,7 +502,7 @@ func (n *tunSystemNetworkDarwin) FIBID() int {
 // the dialed connections with it, and TUN mode pins the raw sockets of
 // fake packets with it too, so the two cannot diverge.
 func EgressControl(
-	rt *route.Route,
+	rt *route.Egress,
 	fibID int,
 ) func(network, address string, c syscall.RawConn) error {
 	if rt == nil || rt.Iface.Name == "" {

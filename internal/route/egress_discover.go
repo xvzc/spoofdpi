@@ -10,13 +10,6 @@ import (
 // linkInfoOf reads the OS's link kinds. Tests replace it.
 var linkInfoOf = netif.Link
 
-// Egress is the egress of one family.
-type Egress struct {
-	// Route has the egress interface, the gateway (nil for an interface
-	// route), the zone, and the source address as LocalIP.
-	Route Route
-}
-
 // egressOf returns the egress of the kernel's route p. A route through a
 // loopback link is an error that wraps ErrNoIPv4 or ErrNoIPv6: it never
 // leaves the host. A link that cannot be read counts as not loopback.
@@ -28,7 +21,7 @@ func egressOf(p *Path) (*Egress, error) {
 			p.Dst, describeLink(link), noRouteError(p.Family),
 		)
 	}
-	return &Egress{Route: *p.Route()}, nil
+	return p.Egress(), nil
 }
 
 // DiscoverEgress discovers the egress of fam: the kernel's route to the

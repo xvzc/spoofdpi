@@ -30,7 +30,7 @@ type tunSystemNetworkStub struct {
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on unsupported platforms
 func NewTUNSystemNetwork(
 	logger zerolog.Logger,
-	egress4, egress6 *route.Route,
+	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (TUNSystemNetwork, error) {
@@ -63,7 +63,7 @@ func (n *tunSystemNetworkStub) BindDialer(
 
 // EgressControl returns nil: TUN mode is not supported here.
 func EgressControl(
-	*route.Route,
+	*route.Egress,
 	int,
 ) func(network, address string, c syscall.RawConn) error {
 	return nil

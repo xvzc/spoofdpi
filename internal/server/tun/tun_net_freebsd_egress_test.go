@@ -13,7 +13,7 @@ import (
 )
 
 func TestEgressControl_FreeBSD(t *testing.T) {
-	rt := &route.Route{Iface: net.Interface{Index: 1, Name: "em0"}}
+	rt := &route.Egress{Iface: net.Interface{Index: 1, Name: "em0"}}
 	assert.Nil(t, EgressControl(rt, 0), "no FIB, nothing to pin to")
 	assert.Nil(t, EgressControl(rt, -1))
 	assert.NotNil(t, EgressControl(rt, 2))
@@ -21,11 +21,11 @@ func TestEgressControl_FreeBSD(t *testing.T) {
 }
 
 func TestBindDialer_FreeBSD(t *testing.T) {
-	egress4 := &route.Route{
+	egress4 := &route.Egress{
 		Family: netutil.FamilyV4,
 		Iface:  net.Interface{Index: 999, Name: "em999"},
 	}
-	egress6 := &route.Route{
+	egress6 := &route.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 998, Name: "em998"},
 	}

@@ -178,7 +178,7 @@ func discoverWithoutIPv4(
 func logIPv6OnlyNetwork(logger zerolog.Logger, egress6 *route.Egress) {
 	logger.Info().
 		Str("kind", netIPv6Only.String()).
-		Str("egress6", egress6.Route.Iface.Name).
+		Str("egress6", egress6.Iface.Name).
 		Msg("network")
 }
 
@@ -241,7 +241,7 @@ func discoverEgressV6(
 
 // logEgress logs the egress of fam.
 func logEgress(logger zerolog.Logger, fam netutil.Family, egress *route.Egress) {
-	rt := &egress.Route
+	rt := egress
 	gateway := "-"
 	if rt.Gateway != nil {
 		gateway = rt.GatewayString()

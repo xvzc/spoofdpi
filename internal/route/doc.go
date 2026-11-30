@@ -11,7 +11,7 @@
 //     darwin and FreeBSD (PrimaryInterface).
 //   - egress*: the egress of each family (DiscoverEgress, IPv6Egress).
 //   - cidr.go: the choice of a free TUN subnet (FindSafeCIDR, AddrInCIDR).
-//   - route.go: the Route type and InternetInterface.
+//   - route.go: the Egress type and InternetInterface.
 //
 // The netlink package speaks Linux rtnetlink, and the internal rtsock
 // package holds the routing socket plumbing that lookups and table writes

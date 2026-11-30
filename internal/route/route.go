@@ -18,9 +18,9 @@ var addrsOf = func(iface *net.Interface) ([]net.Addr, error) {
 	return iface.Addrs()
 }
 
-// Route is a route of one address family: the interface traffic leaves
+// Egress is the egress of one address family: the interface traffic leaves
 // through and its gateway, which is nil for an interface route.
-type Route struct {
+type Egress struct {
 	Family netutil.Family
 	Iface  net.Interface
 	// LocalIP is the address of Iface on the route, or nil when it is not
@@ -35,7 +35,7 @@ type Route struct {
 
 // GatewayString returns the gateway address with its zone, if any, such
 // as "192.168.1.1" or "fe80::1%en0".
-func (r *Route) GatewayString() string {
+func (r *Egress) GatewayString() string {
 	if r.Zone == "" {
 		return r.Gateway.String()
 	}

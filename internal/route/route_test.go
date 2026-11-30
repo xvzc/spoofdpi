@@ -76,22 +76,22 @@ func TestInternetInterface(t *testing.T) {
 func TestRoute_GatewayString(t *testing.T) {
 	tcs := []struct {
 		name  string
-		route Route
+		route Egress
 		want  string
 	}{
 		{
 			name:  "ipv4",
-			route: Route{Family: netutil.FamilyV4, Gateway: net.ParseIP("192.168.1.1")},
+			route: Egress{Family: netutil.FamilyV4, Gateway: net.ParseIP("192.168.1.1")},
 			want:  "192.168.1.1",
 		},
 		{
 			name:  "ipv6 global",
-			route: Route{Family: netutil.FamilyV6, Gateway: net.ParseIP("2001:db8::1")},
+			route: Egress{Family: netutil.FamilyV6, Gateway: net.ParseIP("2001:db8::1")},
 			want:  "2001:db8::1",
 		},
 		{
 			name: "ipv6 link-local with zone",
-			route: Route{
+			route: Egress{
 				Family:  netutil.FamilyV6,
 				Gateway: net.ParseIP("fe80::1"),
 				Zone:    "en0",

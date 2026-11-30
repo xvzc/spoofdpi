@@ -18,21 +18,21 @@ import (
 // internetRoute returns the IPv4 route of the interface the kernel routes
 // the internet through, as TUN mode pins its sockets to, or skips the test
 // when there is none.
-func internetRoute(t *testing.T) *route.Route {
+func internetRoute(t *testing.T) *route.Egress {
 	t.Helper()
 	iface, localIP, err := route.InternetInterface()
 	if err != nil {
 		t.Skipf("no IPv4 default route: %v", err)
 	}
-	return &route.Route{Family: netutil.FamilyV4, Iface: *iface, LocalIP: localIP}
+	return &route.Egress{Family: netutil.FamilyV4, Iface: *iface, LocalIP: localIP}
 }
 
 // loopbackRoute returns a route of fam through the loopback interface.
-func loopbackRoute(t *testing.T, fam netutil.Family) *route.Route {
+func loopbackRoute(t *testing.T, fam netutil.Family) *route.Egress {
 	t.Helper()
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
-	return &route.Route{Family: fam, Iface: *lo}
+	return &route.Egress{Family: fam, Iface: *lo}
 }
 
 // boundIf returns the IP_BOUND_IF of c's socket.
@@ -92,7 +92,7 @@ func listenUDP6Loopback(
 
 func TestEgressControl_Darwin(t *testing.T) {
 	assert.Nil(t, EgressControl(nil, 0))
-	assert.Nil(t, EgressControl(&route.Route{}, 0))
+	assert.Nil(t, EgressControl(&route.Egress{}, 0))
 
 	t.Run("ipv4", func(t *testing.T) {
 		rt := loopbackRoute(t, netutil.FamilyV4)
@@ -169,7 +169,7 @@ func TestBindDialer_UsesEgressControl(t *testing.T) {
 // The control is checked on a socket of its own: this host may have no
 // IPv6 route to dial through.
 func TestBindDialer_IPv6(t *testing.T) {
-	egress4 := &route.Route{
+	egress4 := &route.Egress{
 		Family: netutil.FamilyV4,
 		Iface:  net.Interface{Index: 999, Name: "en999"},
 	}

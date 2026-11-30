@@ -53,10 +53,10 @@ type Path struct {
 	Table int
 }
 
-// Route returns the path as a Route. Its Gateway is nil for an interface
+// Egress returns the path as an Egress. Its Gateway is nil for an interface
 // route, and its LocalIP is nil when Src is unknown.
-func (p *Path) Route() *Route {
-	r := &Route{Family: p.Family, Iface: p.Iface, Zone: p.Zone}
+func (p *Path) Egress() *Egress {
+	r := &Egress{Family: p.Family, Iface: p.Iface, Zone: p.Zone}
 	if p.Gateway.IsValid() {
 		r.Gateway = net.IP(p.Gateway.AsSlice())
 	}

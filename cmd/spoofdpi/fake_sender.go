@@ -145,13 +145,13 @@ func egressIfaces(startup startupNet, senders desync.Senders) []desync.EgressIfa
 			return
 		}
 		for i := range ifaces {
-			if ifaces[i].Iface.Index == egress.Route.Iface.Index {
+			if ifaces[i].Iface.Index == egress.Iface.Index {
 				ifaces[i].Fams |= netutil.NewFamilySet(fam)
 				return
 			}
 		}
 		ifaces = append(ifaces, desync.EgressIface{
-			Iface: egress.Route.Iface,
+			Iface: egress.Iface,
 			Fams:  netutil.NewFamilySet(fam),
 		})
 	}
@@ -182,7 +182,7 @@ type openSenderFunc func(fam netutil.Family, opts inject.Options) (inject.Sender
 type senderOptionsFunc func(
 	logger zerolog.Logger,
 	cfg *config.Config,
-	rt *route.Route,
+	rt *route.Egress,
 ) inject.Options
 
 // openFakeSenders opens, with open, the senders of the fake packets of
@@ -200,7 +200,7 @@ func openFakeSenders(
 	options senderOptionsFunc,
 ) (senders desync.Senders, fakesV6 error, err error) {
 	if startup.V4 != nil {
-		v4, openErr := open(netutil.FamilyV4, options(logger, cfg, &startup.V4.Route))
+		v4, openErr := open(netutil.FamilyV4, options(logger, cfg, startup.V4))
 		if openErr != nil {
 			return desync.Senders{}, nil, fakeSenderError(openErr)
 		}
@@ -210,7 +210,7 @@ func openFakeSenders(
 		return senders, fakesOffV6(startup, nil), nil
 	}
 
-	v6, err := open(netutil.FamilyV6, options(logger, cfg, &startup.V6.Route))
+	v6, err := open(netutil.FamilyV6, options(logger, cfg, startup.V6))
 	if err != nil {
 		if startup.requiredFamily() == netutil.FamilyV6 {
 			return desync.Senders{}, nil, fakeSenderError(err)
@@ -275,7 +275,7 @@ func fakesOffV6(startup startupNet, senderErr error) error {
 func fakeSenderOptions(
 	logger zerolog.Logger,
 	cfg *config.Config,
-	rt *route.Route,
+	rt *route.Egress,
 ) inject.Options {
 	if cfg.App.Mode != config.AppModeTUN {
 		return inject.Options{Logger: logger}
@@ -289,7 +289,7 @@ func fakeSenderOptions(
 // fakesPinning describes where fakeSenderOptions pins fake packets on goos,
 // for the startup log: an interface name, "fib N" on FreeBSD, or "none"
 // when the kernel routes them.
-func fakesPinning(goos string, cfg *config.Config, rt *route.Route) string {
+func fakesPinning(goos string, cfg *config.Config, rt *route.Egress) string {
 	if cfg.App.Mode != config.AppModeTUN || rt == nil {
 		return "none"
 	}
@@ -307,7 +307,7 @@ func fakesPinning(goos string, cfg *config.Config, rt *route.Route) string {
 func fakesPinningV6(
 	goos string,
 	cfg *config.Config,
-	rt, rt6 *route.Route,
+	rt, rt6 *route.Egress,
 	fakesOffV6 error,
 ) (pinned string, ok bool) {
 	if fakesOffV6 != nil || rt6 == nil {
@@ -326,7 +326,7 @@ func logFakePackets(
 	logger zerolog.Logger,
 	goos string,
 	cfg *config.Config,
-	rt, rt6 *route.Route,
+	rt, rt6 *route.Egress,
 	fakesV4, fakesV6 error,
 ) {
 	if rt == nil {

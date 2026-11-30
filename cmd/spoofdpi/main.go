@@ -238,12 +238,12 @@ func createServer(
 	if err != nil {
 		return nil, err
 	}
-	var defaultRoute, egress6 *route.Route
+	var defaultRoute, egress6 *route.Egress
 	if startup.V4 != nil {
-		defaultRoute = &startup.V4.Route
+		defaultRoute = startup.V4
 	}
 	if startup.V6 != nil {
-		egress6 = &startup.V6.Route
+		egress6 = startup.V6
 	}
 
 	// The NAT64 prefixes are looked up at most once, on an IPv6-only

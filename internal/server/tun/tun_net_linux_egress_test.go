@@ -14,17 +14,17 @@ import (
 
 func TestEgressControl_Linux(t *testing.T) {
 	assert.Nil(t, EgressControl(nil, 0))
-	assert.Nil(t, EgressControl(&route.Route{}, 0))
-	rt := &route.Route{Iface: net.Interface{Index: 2, Name: "eth0"}}
+	assert.Nil(t, EgressControl(&route.Egress{}, 0))
+	rt := &route.Egress{Iface: net.Interface{Index: 2, Name: "eth0"}}
 	assert.NotNil(t, EgressControl(rt, 0))
 }
 
 func TestBindDialer_Linux(t *testing.T) {
-	egress4 := &route.Route{
+	egress4 := &route.Egress{
 		Family: netutil.FamilyV4,
 		Iface:  net.Interface{Index: 999, Name: "eth999"},
 	}
-	egress6 := &route.Route{
+	egress6 := &route.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 998, Name: "eth998"},
 	}

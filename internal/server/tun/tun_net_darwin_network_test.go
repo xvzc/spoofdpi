@@ -84,7 +84,7 @@ func TestEgressControlLive_RawSocket_RequireRoot(t *testing.T) {
 // openPinned opens the IPv4 sender of fake packets pinned to rt's
 // interface, and checks that the raw socket's IP_BOUND_IF is that
 // interface.
-func openPinned(t *testing.T, rt *route.Route) inject.Sender {
+func openPinned(t *testing.T, rt *route.Egress) inject.Sender {
 	t.Helper()
 	control := EgressControl(rt, 0)
 	require.NotNil(t, control)

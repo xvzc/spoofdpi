@@ -277,7 +277,7 @@ func TestPath_Route(t *testing.T) {
 			Zone:    "en0",
 			Src:     netip.MustParseAddr("2001:db8:1::2"),
 		}
-		r := p.Route()
+		r := p.Egress()
 		assert.Equal(t, netutil.FamilyV6, r.Family)
 		assert.Equal(t, en0, r.Iface)
 		assert.Equal(t, net.ParseIP("fe80::1"), r.Gateway)
@@ -287,7 +287,7 @@ func TestPath_Route(t *testing.T) {
 
 	t.Run("interface route", func(t *testing.T) {
 		p := Path{Family: netutil.FamilyV4, Iface: en0}
-		r := p.Route()
+		r := p.Egress()
 		assert.Nil(t, r.Gateway)
 		assert.Nil(t, r.LocalIP)
 		assert.Empty(t, r.Zone)
@@ -300,7 +300,7 @@ func TestPath_Route(t *testing.T) {
 			Gateway: netip.MustParseAddr("192.168.1.1"),
 			Src:     netip.MustParseAddr("192.168.1.11"),
 		}
-		r := p.Route()
+		r := p.Egress()
 		assert.Equal(t, net.IP{192, 168, 1, 1}, r.Gateway)
 		assert.Equal(t, net.IP{192, 168, 1, 11}, r.LocalIP)
 	})
