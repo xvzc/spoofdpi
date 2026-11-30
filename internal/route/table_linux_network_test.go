@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/netlink"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
@@ -67,7 +68,7 @@ func addRoutePair(t *testing.T, first, second RouteEntry) (order string, ok bool
 func TestRouteDeleteFilter_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	link := addDummyLink(t)
-	require.NoError(t, SetLinkUp(link.Index))
+	require.NoError(t, netlink.SetLinkState(link.Index, true))
 
 	base4 := RouteEntry{
 		Table:    testTable,
@@ -179,5 +180,5 @@ func TestRouteDeleteFilter_RequireRoot(t *testing.T) {
 		})
 	}
 
-	require.NoError(t, SetLinkDown(link.Index))
+	require.NoError(t, netlink.SetLinkState(link.Index, false))
 }

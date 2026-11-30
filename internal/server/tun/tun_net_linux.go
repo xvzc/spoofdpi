@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/ipv6"
+	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -489,11 +490,11 @@ func buildJobs(
 		info.IPv6MainRulePref != 0
 
 	if !info.IPv6Only {
-		addr := route.InterfaceAddr{
-			Index:     info.TUNIndex,
-			Local:     info.TunLocalIP,
-			Peer:      info.TunRemoteIP,
-			PrefixLen: info.TunRemoteIP.BitLen(),
+		addr := netif.Address{
+			Index:        info.TUNIndex,
+			Local:        info.TunLocalIP,
+			Peer:         info.TunRemoteIP,
+			PrefixLength: info.TunRemoteIP.BitLen(),
 		}
 		jobs = append(jobs, server.NetworkJob{
 			Description: "configure TUN interface address",
@@ -632,10 +633,10 @@ func ipv6Jobs(
 				what: "the IPv6 capture rules",
 			},
 		}, ipv6EgressGroup)
-		ula := route.InterfaceAddr{
-			Index:     info.TUNIndex,
-			Local:     tunULA.Addr(),
-			PrefixLen: tunULA.Bits(),
+		ula := netif.Address{
+			Index:        info.TUNIndex,
+			Local:        tunULA.Addr(),
+			PrefixLength: tunULA.Bits(),
 		}
 		optional(server.NetworkJob{
 			Description: "add the TUN interface's IPv6 unique local address",
@@ -725,7 +726,7 @@ type addrGenModeNoneAction struct {
 }
 
 func (a addrGenModeNoneAction) Run() error {
-	return route.SetLinkIPv6AddrGenModeNone(a.index)
+	return netif.SetIPv6AddressGenerationNone(a.index)
 }
 
 func (a addrGenModeNoneAction) String() string {

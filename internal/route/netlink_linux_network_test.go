@@ -12,11 +12,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/netlink"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
@@ -370,51 +370,11 @@ func addDummyLink(t *testing.T) *net.Interface {
 	return link
 }
 
-// linkFlags returns the flags of the link with index.
-func linkFlags(t *testing.T, index int) net.Flags {
-	t.Helper()
-	link, err := net.InterfaceByIndex(index)
-	require.NoError(t, err)
-	return link.Flags
-}
-
-// linkHasAddr reports whether the link with index has addr.
-func linkHasAddr(t *testing.T, index int, addr netip.Addr) bool {
-	t.Helper()
-	link, err := net.InterfaceByIndex(index)
-	require.NoError(t, err)
-	addrs, err := link.Addrs()
-	require.NoError(t, err)
-	return slices.ContainsFunc(addrs, func(a net.Addr) bool {
-		ipnet, ok := a.(*net.IPNet)
-		return ok && ipnet.IP.Equal(addr.AsSlice())
-	})
-}
-
-func TestLinkAddrRouteModify_RequireRoot(t *testing.T) {
+func TestRouteModify_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	link := addDummyLink(t)
-
-	require.NoError(t, SetLinkUp(link.Index))
-	assert.NotZero(t, linkFlags(t, link.Index)&net.FlagUp, "up")
-	assert.True(t, IsNotExist(SetLinkUp(1<<30)), "a missing link")
-
-	t.Run("address with peer", func(t *testing.T) {
-		a := InterfaceAddr{
-			Index:     link.Index,
-			Local:     netip.MustParseAddr("192.0.2.1"),
-			Peer:      netip.MustParseAddr("192.0.2.2"),
-			PrefixLen: 32,
-		}
-		require.NoError(t, AddAddress(a))
-		t.Cleanup(func() { _ = DeleteAddress(a) })
-		require.ErrorIs(t, AddAddress(a), syscall.EEXIST)
-		assert.True(t, linkHasAddr(t, link.Index, a.Local))
-
-		require.NoError(t, DeleteAddress(a))
-		assert.False(t, linkHasAddr(t, link.Index, a.Local), "left behind")
-		assert.True(t, IsNotExist(DeleteAddress(a)), "a missing address")
-	})
+	// The kernel refuses a route through a link that is down.
+	require.NoError(t, netlink.SetLinkState(link.Index, true))
 
 	routes := []RouteEntry{
 		{
@@ -467,59 +427,4 @@ func TestLinkAddrRouteModify_RequireRoot(t *testing.T) {
 			assert.Empty(t, routesIn(t, fam, testTable), "left behind")
 		})
 	}
-
-	require.NoError(t, SetLinkDown(link.Index))
-	assert.Zero(t, linkFlags(t, link.Index)&net.FlagUp, "down")
-}
-
-// hasLinkLocalAddr reports whether the link with index has an IPv6
-// link-local address.
-func hasLinkLocalAddr(t *testing.T, index int) bool {
-	t.Helper()
-	link, err := net.InterfaceByIndex(index)
-	require.NoError(t, err)
-	addrs, err := link.Addrs()
-	require.NoError(t, err)
-	return slices.ContainsFunc(addrs, func(a net.Addr) bool {
-		ipnet, ok := a.(*net.IPNet)
-		return ok && ipnet.IP.To4() == nil && ipnet.IP.IsLinkLocalUnicast()
-	})
-}
-
-// addrGenMode returns the IPv6 address generation mode of the link named
-// testLinkName, as the kernel's per-link sysctl shows it.
-func addrGenMode(t *testing.T) string {
-	t.Helper()
-	b, err := os.ReadFile("/proc/sys/net/ipv6/conf/" + testLinkName + "/addr_gen_mode")
-	require.NoError(t, err)
-	return strings.TrimSpace(string(b))
-}
-
-// The dummy link gets carrier when it is set up, so the kernel makes its
-// link-local address then unless the mode is none.
-func TestSetLinkIPv6AddrGenModeNone_RequireRoot(t *testing.T) {
-	testutil.RequireRoot(t)
-	skipWithoutIPv6(t)
-
-	t.Run("control without the call", func(t *testing.T) {
-		link := addDummyLink(t)
-		require.NoError(t, SetLinkUp(link.Index))
-		assert.Eventually(t, func() bool { return hasLinkLocalAddr(t, link.Index) },
-			3*time.Second, 50*time.Millisecond, "the kernel makes a link-local address")
-	})
-
-	t.Run("with the call", func(t *testing.T) {
-		link := addDummyLink(t)
-		assert.NotEqual(t, "1", addrGenMode(t), "mode before the call")
-
-		require.NoError(t, SetLinkIPv6AddrGenModeNone(link.Index))
-		assert.Equal(t, "1", addrGenMode(t), "mode none after the call")
-
-		require.NoError(t, SetLinkUp(link.Index))
-		assert.NotZero(t, linkFlags(t, link.Index)&net.FlagUp, "up")
-		assert.Never(t, func() bool { return hasLinkLocalAddr(t, link.Index) },
-			time.Second, 50*time.Millisecond, "no link-local address")
-
-		assert.True(t, IsNotExist(SetLinkIPv6AddrGenModeNone(1<<30)), "a missing link")
-	})
 }

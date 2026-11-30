@@ -17,6 +17,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -326,11 +327,11 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 
 	assert.Equal(t, addressAction{
 		add: true,
-		addr: route.InterfaceAddr{
-			Index:     7,
-			Local:     netip.MustParseAddr("10.200.0.1"),
-			Peer:      netip.MustParseAddr("10.200.0.2"),
-			PrefixLen: 32,
+		addr: netif.Address{
+			Index:        7,
+			Local:        netip.MustParseAddr("10.200.0.1"),
+			Peer:         netip.MustParseAddr("10.200.0.2"),
+			PrefixLength: 32,
 		},
 		dev: "tun-spoofdpi",
 	}, jobs[0].Apply)
@@ -357,10 +358,10 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 	}, dev: "tun-spoofdpi"}, jobs[6].Apply)
 	assert.Equal(t, addressAction{
 		add: true,
-		addr: route.InterfaceAddr{
-			Index:     7,
-			Local:     netip.MustParseAddr("fd53:7064::1"),
-			PrefixLen: 128,
+		addr: netif.Address{
+			Index:        7,
+			Local:        netip.MustParseAddr("fd53:7064::1"),
+			PrefixLength: 128,
 		},
 		dev: "tun-spoofdpi",
 	}, jobs[10].Apply)

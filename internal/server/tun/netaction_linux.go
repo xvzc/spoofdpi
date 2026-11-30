@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"golang.org/x/sys/unix"
@@ -23,15 +24,15 @@ import (
 // addressAction adds addr to the link named dev, or deletes it.
 type addressAction struct {
 	add  bool
-	addr route.InterfaceAddr
+	addr netif.Address
 	dev  string
 }
 
 func (a addressAction) Run() error {
 	if a.add {
-		return route.AddAddress(a.addr)
+		return netif.AddAddress(a.addr)
 	}
-	return route.DeleteAddress(a.addr)
+	return netif.DeleteAddress(a.addr)
 }
 
 func (a addressAction) String() string {
@@ -40,7 +41,7 @@ func (a addressAction) String() string {
 		verb = "add"
 	}
 	if a.addr.Local.Is6() {
-		s := fmt.Sprintf("ip -6 addr %s %s/%d", verb, a.addr.Local, a.addr.PrefixLen)
+		s := fmt.Sprintf("ip -6 addr %s %s/%d", verb, a.addr.Local, a.addr.PrefixLength)
 		if a.addr.Peer.IsValid() {
 			s += fmt.Sprintf(" peer %s", a.addr.Peer)
 		}
@@ -50,8 +51,8 @@ func (a addressAction) String() string {
 	if a.addr.Peer.IsValid() {
 		s += fmt.Sprintf(" peer %s", a.addr.Peer)
 	}
-	if a.addr.PrefixLen != a.addr.Local.BitLen() {
-		s += fmt.Sprintf("/%d", a.addr.PrefixLen)
+	if a.addr.PrefixLength != a.addr.Local.BitLen() {
+		s += fmt.Sprintf("/%d", a.addr.PrefixLength)
 	}
 	return s + " dev " + a.dev
 }
@@ -65,9 +66,9 @@ type linkAction struct {
 
 func (a linkAction) Run() error {
 	if a.up {
-		return route.SetLinkUp(a.index)
+		return netif.SetUp(a.index)
 	}
-	return route.SetLinkDown(a.index)
+	return netif.SetDown(a.index)
 }
 
 func (a linkAction) String() string {

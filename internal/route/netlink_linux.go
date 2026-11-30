@@ -10,61 +10,17 @@ import (
 	"github.com/xvzc/spoofdpi/internal/route/netlink"
 )
 
-// The functions below change the kernel's addresses, links and rules over
-// netlink, which needs CAP_NET_ADMIN. A failure the kernel
-// reports wraps its syscall.Errno, so that callers can test it with
-// errors.Is: syscall.EEXIST for an add of an existing object, and for a
-// missing one the errno that IsNotExist lists.
+// The functions below change the kernel's rules over netlink, which needs
+// CAP_NET_ADMIN. A failure the kernel reports wraps its syscall.Errno, so
+// that callers can test it with errors.Is: syscall.EEXIST for an add of an
+// existing rule, and for a missing one the errno that IsNotExist lists.
 
 // IsNotExist reports whether err is the kernel's answer to a change of an
-// object that does not exist: EADDRNOTAVAIL for an address, ENODEV for a
-// link, ENOENT for a rule and ESRCH for a route.
+// object that does not exist: ENOENT for a rule and ESRCH for a route, and
+// EADDRNOTAVAIL for an address and ENODEV for a link, which netif changes.
 func IsNotExist(err error) bool {
 	return errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.ENODEV) ||
 		errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ESRCH)
-}
-
-// AddAddress adds a to its link, like `ip addr add`.
-func AddAddress(a InterfaceAddr) error {
-	if err := netlink.AddAddress(netlinkAddressMessage(a)); err != nil {
-		return fmt.Errorf("add address %s: %w", a, err)
-	}
-	return nil
-}
-
-// DeleteAddress deletes a from its link, like `ip addr del`.
-func DeleteAddress(a InterfaceAddr) error {
-	if err := netlink.DeleteAddress(netlinkAddressMessage(a)); err != nil {
-		return fmt.Errorf("delete address %s: %w", a, err)
-	}
-	return nil
-}
-
-// SetLinkUp sets the link with index up, like `ip link set up`.
-func SetLinkUp(index int) error {
-	if err := netlink.SetLinkState(index, true); err != nil {
-		return fmt.Errorf("set link %d up: %w", index, err)
-	}
-	return nil
-}
-
-// SetLinkDown sets the link with index down, like `ip link set down`.
-func SetLinkDown(index int) error {
-	if err := netlink.SetLinkState(index, false); err != nil {
-		return fmt.Errorf("set link %d down: %w", index, err)
-	}
-	return nil
-}
-
-// SetLinkIPv6AddrGenModeNone stops the kernel from making IPv6 addresses
-// on the link with index, like `ip link set dev <dev> addrgenmode none`. It
-// must be called before the link is set up: an address that the kernel
-// already made stays.
-func SetLinkIPv6AddrGenModeNone(index int) error {
-	if err := netlink.SetLinkIPv6AddressGenerationNone(index); err != nil {
-		return fmt.Errorf("set link %d addrgenmode none: %w", index, err)
-	}
-	return nil
 }
 
 // AddRule adds r, like `ip rule add`. It refuses a rule without a
