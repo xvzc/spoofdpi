@@ -2,11 +2,13 @@ package dns64
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,12 +23,7 @@ const testAAAA = "64:ff9b::c000:aa"
 // returns the port.
 func startDNSServer(t *testing.T, ip string, handler dns.HandlerFunc) string {
 	t.Helper()
-	pc, err := net.ListenPacket("udp", net.JoinHostPort(ip, "0"))
-	require.NoError(t, err)
-	_, port, err := net.SplitHostPort(pc.LocalAddr().String())
-	require.NoError(t, err)
-	ln, err := net.Listen("tcp", net.JoinHostPort(ip, port))
-	require.NoError(t, err)
+	pc, ln, port := listenUDPAndTCP(t, ip)
 	for _, s := range []*dns.Server{
 		{PacketConn: pc, Handler: handler},
 		{Listener: ln, Handler: handler},
@@ -38,6 +35,32 @@ func startDNSServer(t *testing.T, ip string, handler dns.HandlerFunc) string {
 		t.Cleanup(func() { _ = s.Shutdown() })
 	}
 	return port
+}
+
+// listenUDPAndTCP listens on UDP and TCP on the same free port of ip. The
+// UDP port comes from the kernel, and the TCP port of that number may
+// already be taken by another socket, so it tries again with a new port.
+func listenUDPAndTCP(t *testing.T, ip string) (net.PacketConn, net.Listener, string) {
+	t.Helper()
+	const attempts = 20
+	var lastErr error
+	for range attempts {
+		pc, err := net.ListenPacket("udp", net.JoinHostPort(ip, "0"))
+		require.NoError(t, err)
+		_, port, err := net.SplitHostPort(pc.LocalAddr().String())
+		require.NoError(t, err)
+		ln, err := net.Listen("tcp", net.JoinHostPort(ip, port))
+		if err == nil {
+			return pc, ln, port
+		}
+		_ = pc.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			require.NoError(t, err)
+		}
+		lastErr = err
+	}
+	t.Fatalf("no port free for both UDP and TCP after %d attempts: %v", attempts, lastErr)
+	return nil, nil, ""
 }
 
 func writeResolvConf(t *testing.T, servers ...string) string {
