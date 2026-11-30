@@ -1,6 +1,6 @@
 //go:build darwin || freebsd
 
-package route
+package netif
 
 import (
 	"syscall"

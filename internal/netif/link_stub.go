@@ -1,11 +1,11 @@
 //go:build !darwin && !freebsd && !linux
 
-package route
+package netif
 
 import "runtime"
 
-// linkInfo reports every link as other where the OS cannot be asked.
-func linkInfo(index int) (LinkInfo, error) {
+// Link reports every link as other where the OS cannot be asked.
+func Link(index int) (LinkInfo, error) {
 	return LinkInfo{
 		Index:  index,
 		Kind:   LinkOther,

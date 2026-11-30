@@ -1,6 +1,6 @@
 //go:build darwin || freebsd
 
-package route
+package netif
 
 import (
 	"fmt"
@@ -9,9 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// linkInfo returns the link of the interface with index, read from the
+// Link returns the link of the interface with index, read from the
 // interface list of the routing sysctl.
-func linkInfo(index int) (LinkInfo, error) {
+func Link(index int) (LinkInfo, error) {
 	rib, err := xroute.FetchRIB(unix.AF_UNSPEC, xroute.RIBTypeInterface, index)
 	if err != nil {
 		return LinkInfo{}, fmt.Errorf("link %d: %w", index, err)

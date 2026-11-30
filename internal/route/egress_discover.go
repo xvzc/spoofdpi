@@ -3,11 +3,12 @@ package route
 import (
 	"fmt"
 
+	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // linkInfoOf reads the OS's link kinds. Tests replace it.
-var linkInfoOf = linkInfo
+var linkInfoOf = netif.Link
 
 // Egress is the egress of one family.
 type Egress struct {
@@ -21,7 +22,7 @@ type Egress struct {
 // leaves the host. A link that cannot be read counts as not loopback.
 func egressOf(p *Path) (*Egress, error) {
 	link, err := linkInfoOf(p.Iface.Index)
-	if err == nil && link.Kind == LinkLoopback {
+	if err == nil && link.Kind == netif.LinkLoopback {
 		return nil, fmt.Errorf(
 			"route to %s goes through loopback %s: %w",
 			p.Dst, describeLink(link), noRouteError(p.Family),
@@ -50,7 +51,7 @@ func noRouteError(fam netutil.Family) error {
 
 // describeLink returns the name of link with its detail, such as
 // "wg0 (kind=wireguard)".
-func describeLink(link LinkInfo) string {
+func describeLink(link netif.LinkInfo) string {
 	name := link.Name
 	if name == "" {
 		name = fmt.Sprintf("#%d", link.Index)

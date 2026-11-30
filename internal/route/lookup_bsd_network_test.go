@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -106,7 +107,7 @@ func TestLookup_MatchesRouteCommand(t *testing.T) {
 			// default route, whose link defaultLinks must list.
 			links, err := defaultLinks(tc.fam)
 			require.NoError(t, err)
-			assert.True(t, slices.ContainsFunc(links, func(l LinkInfo) bool {
+			assert.True(t, slices.ContainsFunc(links, func(l netif.LinkInfo) bool {
 				return l.Index == got.Iface.Index
 			}), "defaults %v lack %s", links, got.Iface.Name)
 		})

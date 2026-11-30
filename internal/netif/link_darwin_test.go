@@ -1,4 +1,4 @@
-package route
+package netif
 
 import (
 	"net"
@@ -51,12 +51,12 @@ func TestLinkInfo_Loopback(t *testing.T) {
 		t.Skip("no loopback interface")
 	}
 
-	link, err := linkInfo(lo.Index)
+	link, err := Link(lo.Index)
 	require.NoError(t, err)
 	assert.Equal(t, LinkInfo{
 		Index: lo.Index, Name: lo.Name, Kind: LinkLoopback, Detail: "IFT_LOOP",
 	}, link)
 
-	_, err = linkInfo(1 << 15)
+	_, err = Link(1 << 15)
 	assert.Error(t, err)
 }

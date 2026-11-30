@@ -8,30 +8,56 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // fakeLinks makes the link lookup return the given answers.
-func fakeLinks(t *testing.T, infos map[int]LinkInfo, infoErr error) {
+func fakeLinks(t *testing.T, infos map[int]netif.LinkInfo, infoErr error) {
 	t.Helper()
 	orig := linkInfoOf
 	t.Cleanup(func() { linkInfoOf = orig })
-	linkInfoOf = func(index int) (LinkInfo, error) {
+	linkInfoOf = func(index int) (netif.LinkInfo, error) {
 		if infoErr != nil {
-			return LinkInfo{}, infoErr
+			return netif.LinkInfo{}, infoErr
 		}
 		return infos[index], nil
 	}
 }
 
 func TestEgressOf(t *testing.T) {
-	en0 := LinkInfo{Index: 4, Name: "en0", Kind: LinkPhysical, Detail: "IFT_ETHER"}
-	utun := LinkInfo{Index: 20, Name: "utun4", Kind: LinkOther, Detail: "IFT_OTHER p2p"}
-	ppp := LinkInfo{Index: 8, Name: "ppp0", Kind: LinkOther, Detail: "ARPHRD_PPP"}
-	unk := LinkInfo{Index: 10, Name: "x0", Kind: LinkOther, Detail: "kind=dummy"}
-	lo := LinkInfo{Index: 1, Name: "lo0", Kind: LinkLoopback, Detail: "IFT_LOOP"}
+	en0 := netif.LinkInfo{
+		Index:  4,
+		Name:   "en0",
+		Kind:   netif.LinkPhysical,
+		Detail: "IFT_ETHER",
+	}
+	utun := netif.LinkInfo{
+		Index:  20,
+		Name:   "utun4",
+		Kind:   netif.LinkOther,
+		Detail: "IFT_OTHER p2p",
+	}
+	ppp := netif.LinkInfo{
+		Index:  8,
+		Name:   "ppp0",
+		Kind:   netif.LinkOther,
+		Detail: "ARPHRD_PPP",
+	}
+	unk := netif.LinkInfo{
+		Index:  10,
+		Name:   "x0",
+		Kind:   netif.LinkOther,
+		Detail: "kind=dummy",
+	}
+	lo := netif.LinkInfo{
+		Index:  1,
+		Name:   "lo0",
+		Kind:   netif.LinkLoopback,
+		Detail: "IFT_LOOP",
+	}
 
-	pathOn := func(fam netutil.Family, link LinkInfo) *Path {
+	pathOn := func(fam netutil.Family, link netif.LinkInfo) *Path {
 		return &Path{
 			Family:  fam,
 			Dst:     probeDst(fam),
@@ -44,7 +70,7 @@ func TestEgressOf(t *testing.T) {
 	tcs := []struct {
 		name    string
 		fam     netutil.Family
-		link    LinkInfo
+		link    netif.LinkInfo
 		infoErr error
 		wantErr error
 	}{
@@ -74,7 +100,7 @@ func TestEgressOf(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			fakeLinks(t, map[int]LinkInfo{tc.link.Index: tc.link}, tc.infoErr)
+			fakeLinks(t, map[int]netif.LinkInfo{tc.link.Index: tc.link}, tc.infoErr)
 
 			egress, err := egressOf(pathOn(tc.fam, tc.link))
 			if tc.wantErr != nil {
@@ -92,13 +118,18 @@ func TestEgressOf(t *testing.T) {
 
 func TestDiscoverEgress_KernelRoute(t *testing.T) {
 	en0 := net.Interface{Index: 4, Name: "en0", Flags: net.FlagUp}
-	link := LinkInfo{Index: 4, Name: "en0", Kind: LinkPhysical, Detail: "IFT_ETHER"}
+	link := netif.LinkInfo{
+		Index:  4,
+		Name:   "en0",
+		Kind:   netif.LinkPhysical,
+		Detail: "IFT_ETHER",
+	}
 	fakeDiscovery(t, kernelRoute{
 		ifIndex: 4,
 		gateway: netip.MustParseAddr("192.168.1.1"),
 		src:     netip.MustParseAddr("192.168.1.11"),
 	}, nil, en0, nil)
-	fakeLinks(t, map[int]LinkInfo{4: link}, nil)
+	fakeLinks(t, map[int]netif.LinkInfo{4: link}, nil)
 
 	egress, err := DiscoverEgress(netutil.FamilyV4)
 	require.NoError(t, err)
@@ -129,8 +160,8 @@ func TestDiscoverEgress_Errors(t *testing.T) {
 	t.Run("loopback kernel route is an error", func(t *testing.T) {
 		lo := net.Interface{Index: 1, Name: "lo0", Flags: net.FlagUp | net.FlagLoopback}
 		fakeDiscovery(t, kernelRoute{ifIndex: 1}, nil, lo, nil)
-		fakeLinks(t, map[int]LinkInfo{
-			1: {Index: 1, Name: "lo0", Kind: LinkLoopback},
+		fakeLinks(t, map[int]netif.LinkInfo{
+			1: {Index: 1, Name: "lo0", Kind: netif.LinkLoopback},
 		}, nil)
 
 		_, err := DiscoverEgress(netutil.FamilyV6)

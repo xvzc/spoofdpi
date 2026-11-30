@@ -1,4 +1,4 @@
-package route
+package netif
 
 // LinkKind is what kind of link an interface is. Callers decide only on
 // physical and loopback links; LinkInfo.Detail tells the others apart for

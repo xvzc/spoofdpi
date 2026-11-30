@@ -1,4 +1,4 @@
-package route
+package netif
 
 import (
 	"net"
@@ -16,12 +16,12 @@ func TestLinkInfo_Loopback(t *testing.T) {
 		t.Skip("no lo interface")
 	}
 
-	link, err := linkInfo(lo.Index)
+	link, err := Link(lo.Index)
 	require.NoError(t, err)
 	assert.Equal(t, LinkInfo{
 		Index: lo.Index, Name: "lo", Kind: LinkLoopback, Detail: "ARPHRD_LOOPBACK",
 	}, link)
 
-	_, err = linkInfo(1 << 30)
+	_, err = Link(1 << 30)
 	assert.Error(t, err)
 }
