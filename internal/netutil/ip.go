@@ -24,3 +24,47 @@ func NeedsZone(ip net.IP) bool {
 	a, ok := netip.AddrFromSlice(ip)
 	return ok && ipv6.NeedsZone(a)
 }
+
+// NormalizeAddr returns a in the canonical form used at entry points: an
+// IPv4-mapped IPv6 address becomes IPv4, and the zone is kept only on IPv6
+// link-local unicast addresses, where it is meaningful. The zero Addr stays
+// zero.
+func NormalizeAddr(a netip.Addr) netip.Addr {
+	a = a.Unmap()
+	if !ipv6.NeedsZone(a) {
+		a = a.WithZone("")
+	}
+
+	return a
+}
+
+// AddrsFromIPs returns ips as unmapped netip.Addr values, in the same order.
+// Entries that are not valid IP addresses are skipped.
+//
+// Transitional: it exists only while callers still hold net.IP values and is
+// deleted once they use netip.Addr.
+func AddrsFromIPs(ips []net.IP) []netip.Addr {
+	addrs := make([]netip.Addr, 0, len(ips))
+	for _, ip := range ips {
+		if a, ok := netip.AddrFromSlice(ip); ok {
+			addrs = append(addrs, a.Unmap())
+		}
+	}
+
+	return addrs
+}
+
+// ZoneOf returns the zone of the first zoned address in addrs, or "" if none
+// has one.
+//
+// Transitional: it exists only while callers carry the zone apart from the
+// addresses and is deleted once they use zoned netip.Addr values.
+func ZoneOf(addrs []netip.Addr) string {
+	for _, a := range addrs {
+		if z := a.Zone(); z != "" {
+			return z
+		}
+	}
+
+	return ""
+}
