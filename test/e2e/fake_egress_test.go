@@ -232,9 +232,9 @@ func runFakeEgress(t *testing.T, tun bool) {
 
 	for _, f := range fetches {
 		t.Run("fetch/"+f.host, func(t *testing.T) {
-			// A 2xx or 3xx status passes: the sites may redirect and only
-			// reaching them matters.
-			if f.err != nil || f.status < 200 || f.status >= 400 {
+			// Any HTTP response passes: only reaching the site matters, and
+			// a site may redirect or refuse the client with a 4xx or 5xx.
+			if f.err != nil {
 				t.Fatalf("status=%d err=%v", f.status, f.err)
 			}
 			t.Logf("status=%d", f.status)

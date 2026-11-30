@@ -311,9 +311,9 @@ func checkFetch(t *testing.T, r proxyRun, c proxyCase) {
 
 	rawURL := "https://" + c.host + "/"
 	status, err := proxyFetch(r.mode, rawURL)
-	// A 2xx or 3xx status passes: the sites may redirect and only reaching
-	// them matters.
-	if err != nil || status < 200 || status >= 400 {
+	// Any HTTP response passes: only reaching the site matters, and a site
+	// may redirect or refuse the client with a 4xx or 5xx.
+	if err != nil {
 		t.Fatalf("%s: status=%d err=%v", rawURL, status, err)
 	}
 	t.Logf("%s status=%d", rawURL, status)
@@ -338,12 +338,7 @@ func proxyFetch(mode, rawURL string) (int, error) {
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := client.Get(rawURL)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	return resp.StatusCode, nil
+	return getStatus(client, rawURL)
 }
 
 // checkUDPDNS sends a DNS query for example.com A to <host>:53 through
