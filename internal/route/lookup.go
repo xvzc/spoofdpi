@@ -14,12 +14,13 @@ import (
 // route to an IPv6 destination.
 var ErrNoIPv6 = errors.New("no IPv6 route")
 
-// Probe destinations are documentation addresses (RFC 5737, RFC 3849):
-// they are routed like any internet address but never answer. Lookup
-// sends no packet to them.
+// Probe destinations stand for "the internet" in route lookups. Lookup
+// sends no packet to them. The IPv4 one is a documentation address (RFC
+// 5737). The IPv6 one is a global address, Google Public DNS, because
+// the documentation range 2001:db8::/32 may be blackholed.
 var (
 	probeDstV4 = netip.MustParseAddr("192.0.2.1")
-	probeDstV6 = netip.MustParseAddr("2001:db8::1")
+	probeDstV6 = netip.MustParseAddr("2001:4860:4860::8888")
 )
 
 // probeDst returns the probe destination of fam, which stands for "the

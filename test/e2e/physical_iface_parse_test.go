@@ -21,18 +21,18 @@ func TestIPRouteDev_NonRoot(t *testing.T) {
 		},
 		{
 			"ipv6 with src, metric and pref",
-			"2606:4700:4700::1111 from :: via fe80::1 dev wlan0 proto ra " +
+			"2001:4860:4860::8888 from :: via fe80::1 dev wlan0 proto ra " +
 				"src 2001:db8::2 metric 600 pref medium\n",
 			"wlan0",
 		},
 		{
 			"ipv6 without gateway",
-			"2606:4700:4700::1111 from :: dev ppp0 src 2001:db8::2 metric 1024\n",
+			"2001:4860:4860::8888 from :: dev ppp0 src 2001:db8::2 metric 1024\n",
 			"ppp0",
 		},
 		{
 			"ipv6 with expires",
-			"2606:4700:4700::1111 from :: via fe80::1 dev eth0 proto ra src 2001:db8::5 " +
+			"2001:4860:4860::8888 from :: via fe80::1 dev eth0 proto ra src 2001:db8::5 " +
 				"metric 100 expires 1797sec pref high\n",
 			"eth0",
 		},
@@ -49,7 +49,7 @@ func TestIPRouteDev_NonRoot(t *testing.T) {
 }
 
 // routeGet4 is the output of "route -n get default" on darwin, routeGet6 that
-// of "route -n get -inet6 2606:4700:4700::1111" on FreeBSD, and
+// of "route -n get -inet6 2001:4860:4860::8888" on FreeBSD, and
 // routeGet6Darwin the same on darwin.
 const (
 	routeGet4 = `   route to: default
@@ -61,7 +61,7 @@ destination: default
  recvpipe  sendpipe  ssthresh  rtt,msec    rttvar  hopcount      mtu     expire
        0         0         0         0         0         0      1500         0
 `
-	routeGet6 = `   route to: 2606:4700:4700::1111
+	routeGet6 = `   route to: 2001:4860:4860::8888
 destination: ::
        mask: ::
     gateway: fe80::1%vtnet1
@@ -71,7 +71,7 @@ destination: ::
  recvpipe  sendpipe  ssthresh  rtt,msec    mtu        weight    expire
        0         0         0         0      1500         1         0
 `
-	routeGet6Darwin = `   route to: 2606:4700:4700::1111
+	routeGet6Darwin = `   route to: 2001:4860:4860::8888
 destination: default
        mask: default
     gateway: fe80::1%en0

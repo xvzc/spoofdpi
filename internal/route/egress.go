@@ -7,9 +7,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 )
 
-// ipv6EgressProbe is a global IPv6 address the kernel is asked to route
-// to. Connecting a UDP socket to it sends no packet.
-var ipv6EgressProbe = &net.UDPAddr{IP: net.ParseIP("2001:4860:4860::8888"), Port: 53}
+// ipv6EgressProbe is probeDstV6 as a UDP address. Connecting a UDP socket
+// to it sends no packet.
+var ipv6EgressProbe = &net.UDPAddr{IP: probeDstV6.AsSlice(), Port: 53}
 
 // IPv6Egress reports whether the host has an IPv6 route to the internet:
 // whether the kernel picks a source address for a global destination that

@@ -33,7 +33,11 @@ func fakeRouteTo(
 
 func TestProbeDst(t *testing.T) {
 	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), probeDst(netutil.FamilyV4))
-	assert.Equal(t, netip.MustParseAddr("2001:db8::1"), probeDst(netutil.FamilyV6))
+	assert.Equal(
+		t,
+		netip.MustParseAddr("2001:4860:4860::8888"),
+		probeDst(netutil.FamilyV6),
+	)
 }
 
 func TestLookup(t *testing.T) {

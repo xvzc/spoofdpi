@@ -200,7 +200,7 @@ func TestDiscoverEgresses_IPv4Errors(t *testing.T) {
 		route.ErrNoIPv4,
 	)
 	noRoute6 := fmt.Errorf(
-		"discover egress: route lookup 2001:db8::1: %w",
+		"discover egress: route lookup 2001:4860:4860::8888: %w",
 		route.ErrNoIPv6,
 	)
 	tcs := []struct {
@@ -215,7 +215,7 @@ func TestDiscoverEgresses_IPv4Errors(t *testing.T) {
 			err:  noRoute,
 			wantErr: "no IPv4 or IPv6 route to the internet; fake packets and TUN mode " +
 				"need one: discover egress: route lookup 192.0.2.1: no IPv4 default " +
-				"route; discover egress: route lookup 2001:db8::1: " +
+				"route; discover egress: route lookup 2001:4860:4860::8888: " +
 				route.ErrNoIPv6.Error() +
 				"; disable fake packets and use HTTP or SOCKS5 mode to run without it",
 			wantNoV4:  true,
@@ -454,11 +454,11 @@ func TestDiscoverEgresses_EgressLine(t *testing.T) {
 
 func TestDiscoverEgresses_IPv6(t *testing.T) {
 	noRoute6 := fmt.Errorf(
-		"discover egress: route lookup 2001:db8::1: %w",
+		"discover egress: route lookup 2001:4860:4860::8888: %w",
 		route.ErrNoIPv6,
 	)
 	eafnosupport := fmt.Errorf(
-		"discover egress: route lookup 2001:db8::1: %w",
+		"discover egress: route lookup 2001:4860:4860::8888: %w",
 		syscall.EAFNOSUPPORT,
 	)
 	tcs := []struct {

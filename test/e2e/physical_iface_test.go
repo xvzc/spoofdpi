@@ -16,8 +16,9 @@ import (
 var ipv6EgressProbe = &net.UDPAddr{IP: net.ParseIP("2001:4860:4860::8888"), Port: 53}
 
 // ipv6RouteProbe is the global IPv6 address whose route physicalIface6 looks
-// up, as spoofdpi looks up its route to the internet.
-const ipv6RouteProbe = "2606:4700:4700::1111"
+// up. It is the address spoofdpi probes for its route to the internet, kept
+// as a separate copy so that the harness does not import spoofdpi.
+const ipv6RouteProbe = "2001:4860:4860::8888"
 
 // ipv6OnlyRefusals are the starts of the errors with which spoofdpi refuses TUN
 // mode on an IPv6-only host whose setup it cannot use: an interface with an
