@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -69,7 +70,7 @@ func bsdLinkTypeName(ifType int) string {
 // included: a darwin VPN demotes the physical default to one. A default
 // whose link cannot be read is left out.
 func defaultLinks(fam netutil.Family) ([]LinkInfo, error) {
-	rib, err := xroute.FetchRIB(familyAF(fam), xroute.RIBTypeRoute, 0)
+	rib, err := xroute.FetchRIB(rtsock.AddressFamily(fam), xroute.RIBTypeRoute, 0)
 	if err != nil {
 		return nil, fmt.Errorf("%s default routes: %w", fam, err)
 	}
@@ -99,12 +100,12 @@ func defaultRouteIndexes(msgs []xroute.Message, fam netutil.Family) []int {
 }
 
 func isDefaultRouteMessage(m *xroute.RouteMessage, fam netutil.Family) bool {
-	dst := addrIP(ribAddr(m.Addrs, unix.RTAX_DST))
+	dst := rtsock.IP(rtsock.AddressAt(m.Addrs, unix.RTAX_DST))
 	if !dst.IsValid() || netutil.FamilyOf(dst) != fam || !dst.IsUnspecified() {
 		return false
 	}
-	if mask := ribAddr(m.Addrs, unix.RTAX_NETMASK); mask != nil {
-		if ip := addrIP(mask); !ip.IsValid() || !ip.IsUnspecified() {
+	if mask := rtsock.AddressAt(m.Addrs, unix.RTAX_NETMASK); mask != nil {
+		if ip := rtsock.IP(mask); !ip.IsValid() || !ip.IsUnspecified() {
 			return false
 		}
 	}

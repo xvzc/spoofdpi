@@ -1,4 +1,4 @@
-package route
+package rtsock
 
 import (
 	"syscall"
@@ -6,13 +6,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// routeSocket opens a routing socket of address family af, closed on exec.
+// Socket opens a routing socket of addressFamily, closed on exec.
 // darwin has no SOCK_CLOEXEC, so the fork lock keeps a concurrent fork
 // from inheriting the descriptor before it is marked.
-func routeSocket(af int) (int, error) {
+func Socket(addressFamily int) (int, error) {
 	syscall.ForkLock.RLock()
 	defer syscall.ForkLock.RUnlock()
-	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, af)
+	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, addressFamily)
 	if err != nil {
 		return -1, err
 	}

@@ -9,14 +9,19 @@ import (
 	"net/netip"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
 
 func routePrefixTo(dst netip.Addr) (netip.Prefix, error) {
-	addrs := []xroute.Addr{unix.RTAX_DST: routeAddr(dst)}
-	m, err := rtmGet(familyAF(netutil.FamilyOf(dst)), unix.RTF_UP|unix.RTF_HOST, addrs)
-	if errors.Is(err, errRTMNotFound) {
+	addrs := []xroute.Addr{unix.RTAX_DST: rtsock.Address(dst)}
+	m, err := rtsock.Get(
+		rtsock.AddressFamily(netutil.FamilyOf(dst)),
+		unix.RTF_UP|unix.RTF_HOST,
+		addrs,
+	)
+	if errors.Is(err, rtsock.ErrNotFound) {
 		return netip.Prefix{}, errNoRoute(dst)
 	}
 	if err != nil {
@@ -46,7 +51,7 @@ func prefixFromReply(m *xroute.RouteMessage, dst netip.Addr) (netip.Prefix, erro
 func replyPrefix(m *xroute.RouteMessage, dst netip.Addr) (netip.Prefix, error) {
 	bits := dst.BitLen()
 	if m.Flags&unix.RTF_HOST == 0 {
-		mask := addrIP(ribAddr(m.Addrs, unix.RTAX_NETMASK))
+		mask := rtsock.IP(rtsock.AddressAt(m.Addrs, unix.RTAX_NETMASK))
 		if !mask.IsValid() {
 			return netip.Prefix{}, fmt.Errorf("route lookup %s: no netmask", dst)
 		}

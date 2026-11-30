@@ -11,9 +11,9 @@
 //     messages of the netlink package. They build on every OS, so that
 //     they are tested everywhere; the files with the _linux suffix talk to
 //     the kernel.
-//   - routesocket_*: the routing socket plumbing that lookups and table
-//     writes share on darwin and FreeBSD.
 //
 // The other files hold the links (link_*), the egress interface
-// (egress_*) and the choice of a free TUN subnet (cidr.go).
+// (egress_*) and the choice of a free TUN subnet (cidr.go). The routing
+// socket plumbing that lookups and table writes share on darwin and
+// FreeBSD is in the internal rtsock package.
 package route

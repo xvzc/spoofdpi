@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -19,7 +20,7 @@ func prefixFromBytes(t *testing.T, b []byte, dst string) (netip.Prefix, error) {
 	t.Helper()
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, b)
 	require.NoError(t, err)
-	m := matchRTMReply(msgs, 100, 7)
+	m := rtsock.MatchReply(msgs, 100, 7)
 	require.NotNil(t, m)
 	return prefixFromReply(m, netip.MustParseAddr(dst))
 }
@@ -94,7 +95,7 @@ func TestPrefixFromReply(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			m := matchRTMReply(rtsocktest.Parse(t, tc.m), 100, 7)
+			m := rtsock.MatchReply(rtsocktest.Parse(t, tc.m), 100, 7)
 			require.NotNil(t, m)
 
 			got, err := prefixFromReply(m, netip.MustParseAddr(tc.dst))
@@ -162,7 +163,7 @@ func TestPrefixFromReply_Errors(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			m := matchRTMReply(rtsocktest.Parse(t, tc.m), 100, 7)
+			m := rtsock.MatchReply(rtsocktest.Parse(t, tc.m), 100, 7)
 			require.NotNil(t, m)
 			_, err := prefixFromReply(m, dst)
 			require.Error(t, err)

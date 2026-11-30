@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -21,28 +22,11 @@ func kernelRouteFromBytes(t *testing.T, b []byte, dst string) kernelRoute {
 	t.Helper()
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, b)
 	require.NoError(t, err)
-	m := matchRTMReply(msgs, 100, 7)
+	m := rtsock.MatchReply(msgs, 100, 7)
 	require.NotNil(t, m)
 	kr, err := kernelRouteFromReply(m, netip.MustParseAddr(dst))
 	require.NoError(t, err)
 	return kr
-}
-
-func TestMatchRTMReply(t *testing.T) {
-	other := rtsocktest.Reply(unix.RTF_UP, 4)
-	other.ID = 200
-	oldSeq := rtsocktest.Reply(unix.RTF_UP, 4)
-	oldSeq.Seq = 6
-	change := rtsocktest.Reply(unix.RTF_UP, 4)
-	change.Type = unix.RTM_CHANGE
-	ours := rtsocktest.Reply(unix.RTF_UP|unix.RTF_GATEWAY, 5)
-
-	msgs := rtsocktest.Parse(t, other, oldSeq, change, ours)
-	got := matchRTMReply(msgs, 100, 7)
-	require.NotNil(t, got)
-	assert.Equal(t, 5, got.Index)
-
-	assert.Nil(t, matchRTMReply(msgs[:3], 100, 7))
 }
 
 func TestKernelRouteFromReply(t *testing.T) {
@@ -183,7 +167,7 @@ func TestKernelRouteFromReply(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			msgs := rtsocktest.Parse(t, tc.m)
-			m := matchRTMReply(msgs, 100, 7)
+			m := rtsock.MatchReply(msgs, 100, 7)
 			require.NotNil(t, m)
 
 			got, err := kernelRouteFromReply(m, netip.MustParseAddr(tc.dst))

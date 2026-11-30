@@ -7,35 +7,26 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
-	"time"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
 
-// The rtm names in this file follow the routing socket API, route(4): a
-// request or reply is a routing message (struct rt_msghdr) whose type is
-// an RTM_* constant. rtmGet sends RTM_GET, which asks the kernel for its
-// route to an address, as `route -n get` does.
-
-// errRTMNotFound is returned by rtmGet when the kernel has no matching
-// route.
-var errRTMNotFound = errors.New("not in table")
-
-// rtmReplyTimeout bounds the wait for the kernel's reply to RTM_GET.
-const rtmReplyTimeout = 2 * time.Second
-
 func routeTo(dst netip.Addr) (kernelRoute, error) {
 	addrs := []xroute.Addr{
-		unix.RTAX_DST: routeAddr(dst),
+		unix.RTAX_DST: rtsock.Address(dst),
 		// An empty link address asks the kernel to report the output
 		// interface and its address.
 		unix.RTAX_IFP: &xroute.LinkAddr{},
 	}
-	m, err := rtmGet(familyAF(netutil.FamilyOf(dst)), unix.RTF_UP|unix.RTF_HOST, addrs)
-	if errors.Is(err, errRTMNotFound) {
+	m, err := rtsock.Get(
+		rtsock.AddressFamily(netutil.FamilyOf(dst)),
+		unix.RTF_UP|unix.RTF_HOST,
+		addrs,
+	)
+	if errors.Is(err, rtsock.ErrNotFound) {
 		return kernelRoute{}, errNoRoute(dst)
 	}
 	if err != nil {
@@ -133,8 +124,8 @@ func primaryDefaultIndex() (int, error) {
 		unix.RTAX_NETMASK: &xroute.Inet4Addr{},
 		unix.RTAX_IFP:     &xroute.LinkAddr{},
 	}
-	m, err := rtmGet(unix.AF_INET, unix.RTF_UP, addrs)
-	if errors.Is(err, errRTMNotFound) {
+	m, err := rtsock.Get(unix.AF_INET, unix.RTF_UP, addrs)
+	if errors.Is(err, rtsock.ErrNotFound) {
 		return 0, ErrNoIPv4
 	}
 	if err != nil {
@@ -179,105 +170,6 @@ func otherPhysical(link LinkInfo, others []LinkInfo) (LinkInfo, bool) {
 	return LinkInfo{}, false
 }
 
-// rtmGet sends one RTM_GET request with flags and addrs over a routing
-// socket of address family af and returns the kernel's reply to it. The
-// whole exchange is bounded by rtmReplyTimeout.
-func rtmGet(af, flags int, addrs []xroute.Addr) (*xroute.RouteMessage, error) {
-	deadline := time.Now().Add(rtmReplyTimeout)
-	// The protocol af limits the messages the socket receives to that
-	// family; the reply is of it too.
-	fd, err := routeSocket(af)
-	if err != nil {
-		return nil, os.NewSyscallError("socket", err)
-	}
-	defer func() { _ = unix.Close(fd) }()
-
-	pid, seq := os.Getpid(), int(rtmSeq.Add(1))
-	req := &xroute.RouteMessage{
-		Version: unix.RTM_VERSION,
-		Type:    unix.RTM_GET,
-		Flags:   flags,
-		ID:      uintptr(pid),
-		Seq:     seq,
-		Addrs:   addrs,
-	}
-	b, err := req.Marshal()
-	if err != nil {
-		return nil, fmt.Errorf("marshal RTM_GET: %w", err)
-	}
-	// The kernel reports a failed request as the error of the write. The
-	// reply's rtm_errno is not used: x/net/route reads RouteMessage.Err
-	// from the wrong offset.
-	if _, err := unix.Write(fd, b); err != nil {
-		if errors.Is(err, unix.ESRCH) {
-			return nil, errRTMNotFound
-		}
-		return nil, os.NewSyscallError("write", err)
-	}
-
-	buf := make([]byte, os.Getpagesize())
-	var parseErr error
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return nil, rtmTimeoutError(parseErr)
-		}
-		// SO_RCVTIMEO bounds one read only, so it is set to what is left
-		// of the deadline before each. A zero timeout would mean none.
-		tv := unix.NsecToTimeval(max(remaining, time.Millisecond).Nanoseconds())
-		err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv)
-		if err != nil {
-			return nil, os.NewSyscallError("setsockopt", err)
-		}
-
-		n, err := unix.Read(fd, buf)
-		switch {
-		case errors.Is(err, unix.EINTR):
-			continue
-		case errors.Is(err, unix.EAGAIN):
-			return nil, rtmTimeoutError(parseErr)
-		case err != nil:
-			return nil, os.NewSyscallError("read", err)
-		}
-		// The socket also carries the other routing messages of the
-		// system. One that does not parse is skipped, and its error is
-		// reported if the reply never comes.
-		msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, buf[:n])
-		if err != nil {
-			parseErr = err
-			continue
-		}
-		if m := matchRTMReply(msgs, pid, seq); m != nil {
-			return m, nil
-		}
-	}
-}
-
-// rtmTimeoutError returns the error for an RTM_GET reply that did not come
-// in time. parseErr is the last message that failed to parse, if any.
-func rtmTimeoutError(parseErr error) error {
-	err := fmt.Errorf(
-		"no RTM_GET reply from the routing socket within %s",
-		rtmReplyTimeout,
-	)
-	if parseErr != nil {
-		return fmt.Errorf("%w (last unparsable message: %w)", err, parseErr)
-	}
-	return err
-}
-
-// matchRTMReply returns the reply to the RTM_GET request of pid and seq
-// among msgs, or nil if there is none.
-func matchRTMReply(msgs []xroute.Message, pid, seq int) *xroute.RouteMessage {
-	for _, msg := range msgs {
-		m, ok := msg.(*xroute.RouteMessage)
-		if ok && m.Type == unix.RTM_GET && m.ID == uintptr(pid) && m.Seq == seq {
-			return m
-		}
-	}
-	return nil
-}
-
 // kernelRouteFromReply reads the route to dst from m, the kernel's reply
 // to RTM_GET. A reject or blackhole route counts as no route. Scoped
 // routes (RTF_IFSCOPE) are kept: they are what the kernel chose. The
@@ -293,7 +185,7 @@ func kernelRouteFromReply(
 	}
 
 	kr := kernelRoute{ifIndex: m.Index}
-	ifp, ok := ribAddr(m.Addrs, unix.RTAX_IFP).(*xroute.LinkAddr)
+	ifp, ok := rtsock.AddressAt(m.Addrs, unix.RTAX_IFP).(*xroute.LinkAddr)
 	if ok && ifp.Index > 0 {
 		kr.ifIndex = ifp.Index
 	}
@@ -301,11 +193,11 @@ func kernelRouteFromReply(
 		return kernelRoute{}, fmt.Errorf("route lookup %s: no output interface", dst)
 	}
 	if m.Flags&unix.RTF_GATEWAY != 0 {
-		kr.gateway = addrIP(ribAddr(m.Addrs, unix.RTAX_GATEWAY))
+		kr.gateway = rtsock.IP(rtsock.AddressAt(m.Addrs, unix.RTAX_GATEWAY))
 	}
 	// RTAX_IFA is the route's interface address, not a source chosen by
 	// RFC 6724. A link-local one is not a usable source for dst.
-	ifa := addrIP(ribAddr(m.Addrs, unix.RTAX_IFA))
+	ifa := rtsock.IP(rtsock.AddressAt(m.Addrs, unix.RTAX_IFA))
 	if ifa.IsValid() && ifa.Is4() == dst.Is4() && !ifa.IsLinkLocalUnicast() {
 		kr.src = ifa
 	}

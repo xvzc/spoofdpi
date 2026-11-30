@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -124,7 +125,7 @@ func DeleteRoute(r TableRoute) error {
 // destination is not an address of fam or whose netmask is not a prefix of
 // it is left out.
 func Routes(fam netutil.Family, fib int) ([]TableRoute, error) {
-	rib, err := fetchRouteDump(familyAF(fam), fib)
+	rib, err := fetchRouteDump(rtsock.AddressFamily(fam), fib)
 	if err != nil {
 		return nil, fmt.Errorf("dump %s routes of fib %d: %w", fam, fib, err)
 	}
@@ -160,7 +161,7 @@ func writeRouteMessage(typ int, r TableRoute) error {
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
-	fd, err := routeSocket(familyAF(netutil.FamilyOf(r.Dst.Addr())))
+	fd, err := rtsock.Socket(rtsock.AddressFamily(netutil.FamilyOf(r.Dst.Addr())))
 	if err != nil {
 		return os.NewSyscallError("socket", err)
 	}
@@ -201,7 +202,7 @@ func routeMessage(
 
 	flags := unix.RTF_UP | unix.RTF_STATIC | r.Flags&callerRouteFlags
 	addrs := make([]xroute.Addr, unix.RTAX_NETMASK+1)
-	addrs[unix.RTAX_DST] = routeAddr(dst.Addr())
+	addrs[unix.RTAX_DST] = rtsock.Address(dst.Addr())
 	switch {
 	case !withGateway:
 	case r.Gateway.Zone() != "":
@@ -223,7 +224,7 @@ func routeMessage(
 	case r.Gateway.IsValid():
 		// An IPv4 link-local gateway has no scope and goes as is.
 		flags |= unix.RTF_GATEWAY
-		addrs[unix.RTAX_GATEWAY] = routeAddr(r.Gateway)
+		addrs[unix.RTAX_GATEWAY] = rtsock.Address(r.Gateway)
 	case r.GatewayLink > 0:
 		gw, err := link(r.GatewayLink)
 		if err != nil {
@@ -236,7 +237,7 @@ func routeMessage(
 	} else {
 		mask := net.CIDRMask(dst.Bits(), dst.Addr().BitLen())
 		addr, _ := netip.AddrFromSlice(mask)
-		addrs[unix.RTAX_NETMASK] = routeAddr(addr)
+		addrs[unix.RTAX_NETMASK] = rtsock.Address(addr)
 	}
 
 	return &xroute.RouteMessage{
@@ -245,7 +246,7 @@ func routeMessage(
 		Flags:   flags,
 		Index:   r.Index,
 		ID:      uintptr(os.Getpid()),
-		Seq:     int(rtmSeq.Add(1)),
+		Seq:     rtsock.NextSequence(),
 		Addrs:   addrs,
 	}, nil
 }
@@ -281,13 +282,13 @@ func tableRouteFromMessage(
 	fam netutil.Family,
 	names map[int]string,
 ) (TableRoute, bool) {
-	dst := addrIP(ribAddr(m.Addrs, unix.RTAX_DST))
+	dst := rtsock.IP(rtsock.AddressAt(m.Addrs, unix.RTAX_DST))
 	if !dst.IsValid() || netutil.FamilyOf(dst) != fam {
 		return TableRoute{}, false
 	}
 	bits := dst.BitLen()
-	if mask := ribAddr(m.Addrs, unix.RTAX_NETMASK); mask != nil {
-		ip := addrIP(mask)
+	if mask := rtsock.AddressAt(m.Addrs, unix.RTAX_NETMASK); mask != nil {
+		ip := rtsock.IP(mask)
 		if !ip.IsValid() {
 			return TableRoute{}, false
 		}
@@ -303,19 +304,19 @@ func tableRouteFromMessage(
 		Index: m.Index,
 		Flags: m.Flags,
 	}
-	switch gw := ribAddr(m.Addrs, unix.RTAX_GATEWAY).(type) {
+	switch gw := rtsock.AddressAt(m.Addrs, unix.RTAX_GATEWAY).(type) {
 	case *xroute.LinkAddr:
 		r.GatewayLink = gw.Index
 	case *xroute.Inet4Addr:
-		r.Gateway = addrIP(gw)
+		r.Gateway = rtsock.IP(gw)
 	case *xroute.Inet6Addr:
-		r.Gateway = addrIP(gw)
+		r.Gateway = rtsock.IP(gw)
 		if r.Gateway.IsLinkLocalUnicast() {
 			r.GatewayScope = gw.ZoneID
 		}
 	}
 	r.IfName = names[m.Index]
-	ifp, ok := ribAddr(m.Addrs, unix.RTAX_IFP).(*xroute.LinkAddr)
+	ifp, ok := rtsock.AddressAt(m.Addrs, unix.RTAX_IFP).(*xroute.LinkAddr)
 	if ok && ifp.Name != "" {
 		r.IfName = ifp.Name
 	}

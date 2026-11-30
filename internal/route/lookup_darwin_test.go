@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock"
 	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -16,7 +17,7 @@ import (
 
 // darwinDefaultReply is a live RTM_GET reply for 192.0.2.1 on macOS 26
 // (en0, IPv4), read unprivileged from a routing socket with the request
-// rtmGet sends. The MAC, the addresses, the pid and the seq are replaced;
+// rtsock.Get sends. The MAC, the addresses, the pid and the seq are replaced;
 // the rest is as the kernel wrote it. The netmask of the default route is
 // a zero-length sockaddr in 4 bytes, the sockaddr_dl of en0 is 20 bytes,
 // and the gateway carries a stray byte in sin_zero.
@@ -79,7 +80,7 @@ func TestKernelRouteFromReply_Scoped(t *testing.T) {
 			&xroute.LinkAddr{Index: 4, Name: "en0"},
 			nil,
 		)...)
-	reply := matchRTMReply(rtsocktest.Parse(t, m), 100, 7)
+	reply := rtsock.MatchReply(rtsocktest.Parse(t, m), 100, 7)
 	require.NotNil(t, reply)
 
 	got, err := kernelRouteFromReply(reply, netip.MustParseAddr("192.0.2.1"))
