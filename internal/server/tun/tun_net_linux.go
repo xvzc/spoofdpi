@@ -87,7 +87,7 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 	}
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
-	_, hasIPv6Egress := route.IPv6Egress()
+	hasIPv6Egress := route.IPv6Egress()
 	tunIPv6Disabled := ipv6Disabled(
 		fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", tunName),
 	)

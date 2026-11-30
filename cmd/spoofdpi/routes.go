@@ -21,11 +21,8 @@ type routeFinder struct {
 }
 
 var osRouteFinder = routeFinder{
-	egress: route.DiscoverEgress,
-	hasIPv6Egress: func() bool {
-		_, ok := route.IPv6Egress()
-		return ok
-	},
+	egress:        route.DiscoverEgress,
+	hasIPv6Egress: route.IPv6Egress,
 }
 
 // ipv6OffCause is why discoverEgresses turned IPv6 off in the config.

@@ -166,8 +166,5 @@ func familyOf(addr netip.Addr) netutil.Family {
 // errNoRoute returns the error for a destination the kernel has no route
 // to.
 func errNoRoute(dst netip.Addr) error {
-	if familyOf(dst) == netutil.FamilyV6 {
-		return fmt.Errorf("route lookup %s: %w", dst, ErrNoIPv6)
-	}
-	return fmt.Errorf("route lookup %s: %w", dst, ErrNoIPv4)
+	return fmt.Errorf("route lookup %s: %w", dst, noRouteError(familyOf(dst)))
 }

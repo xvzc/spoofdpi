@@ -103,7 +103,7 @@ func collectNetworkInfo(
 	}
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
-	_, hasIPv6Egress := route.IPv6Egress()
+	hasIPv6Egress := route.IPv6Egress()
 	ipv6Routable := sysNet.egress6 != nil && hasIPv6Egress
 
 	var fibDefault6 route.TableRoute

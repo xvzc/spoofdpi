@@ -8,19 +8,15 @@ var ipv6EgressProbe = &net.UDPAddr{IP: net.ParseIP("2001:4860:4860::8888"), Port
 
 // IPv6Egress reports whether the host has an IPv6 route to the internet:
 // whether the kernel picks a global unicast source address for a global
-// destination. src is that address. It sends no packet.
-func IPv6Egress() (src net.IP, ok bool) {
+// destination. It sends no packet.
+func IPv6Egress() bool {
 	conn, err := net.DialUDP("udp6", nil, ipv6EgressProbe)
 	if err != nil {
-		return nil, false
+		return false
 	}
 	defer func() { _ = conn.Close() }()
 
-	src = conn.LocalAddr().(*net.UDPAddr).IP
-	if !isIPv6EgressSource(src) {
-		return nil, false
-	}
-	return src, true
+	return isIPv6EgressSource(conn.LocalAddr().(*net.UDPAddr).IP)
 }
 
 // isIPv6EgressSource reports whether ip is a source address that reaches

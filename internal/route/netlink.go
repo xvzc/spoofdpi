@@ -100,6 +100,12 @@ func linuxFamily(fam netutil.Family) uint8 {
 // resolved the way a socket connected to dst would be (no dump), with the
 // table of the matching route reported (RTM_F_LOOKUP_TABLE).
 func encodeRouteGet(seq uint32, dst netip.Addr) []byte {
+	return encodeRouteGetFlags(seq, dst, rtmFLookupTable)
+}
+
+// encodeRouteGetFlags returns an RTM_GETROUTE request for the route to
+// dst with the rtm_flags flags (no dump).
+func encodeRouteGetFlags(seq uint32, dst netip.Addr, flags uint32) []byte {
 	addr := dst.AsSlice()
 	attrs := appendAttr(nil, rtaDst, addr)
 
@@ -109,7 +115,7 @@ func encodeRouteGet(seq uint32, dst netip.Addr) []byte {
 		uint8(len(addr)*8),         // rtm_dst_len
 		0, 0, 0, 0, 0, 0,           // src_len, tos, table, protocol, scope, type
 	)
-	b = binary.NativeEndian.AppendUint32(b, rtmFLookupTable)
+	b = binary.NativeEndian.AppendUint32(b, flags)
 	return append(b, attrs...)
 }
 
@@ -355,17 +361,7 @@ const rtmFFibMatch = 0x2000
 // table entry that the kernel matches for dst (RTM_F_FIB_MATCH), resolved
 // the way a socket connected to dst would be (no dump).
 func encodeRouteFIBMatch(seq uint32, dst netip.Addr) []byte {
-	addr := dst.AsSlice()
-	attrs := appendAttr(nil, rtaDst, addr)
-
-	b := appendNetlinkHeader(nil, rtmsgLen+len(attrs), rtmGetRoute, nlmFRequest, seq)
-	b = append(b,
-		linuxFamily(familyOf(dst)), // rtm_family
-		uint8(len(addr)*8),         // rtm_dst_len
-		0, 0, 0, 0, 0, 0,           // src_len, tos, table, protocol, scope, type
-	)
-	b = binary.NativeEndian.AppendUint32(b, rtmFFibMatch)
-	return append(b, attrs...)
+	return encodeRouteGetFlags(seq, dst, rtmFFibMatch)
 }
 
 // prefixFromNetlink reads the prefix of the route that matched dst from

@@ -339,13 +339,13 @@ func TestDiscover_Timeout(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), time.Second)
 
-	// Without a deadline of its own, the lookup gets DiscoveryTimeout.
+	// Without a deadline of its own, the lookup gets discoveryTimeout.
 	quick, cancelQuick := context.WithCancel(context.Background())
 	cancelQuick()
 	start = time.Now()
 	_, err = Discover(quick, blocking)
 	assert.ErrorIs(t, err, context.Canceled)
-	assert.WithinDuration(t, start.Add(DiscoveryTimeout), deadline, time.Second)
+	assert.WithinDuration(t, start.Add(discoveryTimeout), deadline, time.Second)
 }
 
 func TestDiscover_FailedLookup(t *testing.T) {

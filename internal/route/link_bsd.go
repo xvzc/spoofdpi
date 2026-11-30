@@ -69,11 +69,7 @@ func bsdLinkTypeName(ifType int) string {
 // included: a darwin VPN demotes the physical default to one. A default
 // whose link cannot be read is left out.
 func defaultLinks(fam netutil.Family) ([]LinkInfo, error) {
-	af := unix.AF_INET
-	if fam == netutil.FamilyV6 {
-		af = unix.AF_INET6
-	}
-	rib, err := xroute.FetchRIB(af, xroute.RIBTypeRoute, 0)
+	rib, err := xroute.FetchRIB(familyAF(fam), xroute.RIBTypeRoute, 0)
 	if err != nil {
 		return nil, fmt.Errorf("%s default routes: %w", fam, err)
 	}

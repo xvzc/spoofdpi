@@ -14,11 +14,7 @@ import (
 
 func routePrefixTo(dst netip.Addr) (netip.Prefix, error) {
 	addrs := []xroute.Addr{unix.RTAX_DST: routeAddr(dst)}
-	af := unix.AF_INET
-	if dst.Is6() {
-		af = unix.AF_INET6
-	}
-	m, err := rtmGet(af, unix.RTF_UP|unix.RTF_HOST, addrs)
+	m, err := rtmGet(familyAF(familyOf(dst)), unix.RTF_UP|unix.RTF_HOST, addrs)
 	if errors.Is(err, errRTMNotFound) {
 		return netip.Prefix{}, errNoRoute(dst)
 	}

@@ -199,8 +199,8 @@ func CheckUsable(p Prefix) error {
 // the network (RFC 7050).
 const DiscoveryHost = "ipv4only.arpa"
 
-// DiscoveryTimeout caps the time Discover waits for its lookup.
-const DiscoveryTimeout = 2 * time.Second
+// discoveryTimeout caps the time Discover waits for its lookup.
+const discoveryTimeout = 2 * time.Second
 
 // wellKnownIPv4 are the addresses of ipv4only.arpa's A records, which a
 // DNS64 server embeds in the AAAA records it synthesizes.
@@ -223,11 +223,11 @@ func SystemLookup(ctx context.Context, host string) ([]netip.Addr, error) {
 // AAAA records of DiscoveryHost that lookup returns, without duplicates.
 // A record yields the prefix at whose RFC 6052 position it holds one of
 // wellKnownIPv4; a record that holds one at more than one position is
-// ambiguous and yields none. The lookup gets at most DiscoveryTimeout.
+// ambiguous and yields none. The lookup gets at most discoveryTimeout.
 // Discover fails when the lookup does or no record yields a prefix, as on
 // a network without DNS64. The prefixes are not checked with CheckUsable.
 func Discover(ctx context.Context, lookup LookupFunc) ([]Prefix, error) {
-	ctx, cancel := context.WithTimeout(ctx, DiscoveryTimeout)
+	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
 	addrs, err := lookup(ctx, DiscoveryHost)
 	if err != nil {

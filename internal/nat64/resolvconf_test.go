@@ -428,7 +428,7 @@ func TestFirstLookup(t *testing.T) {
 	})
 	t.Run("empty resolv.conf falls back to the system lookup", func(t *testing.T) {
 		path := writeResolvConf(t)
-		addrs, err := FirstLookup(ResolvConfLookup(path), succeed)(
+		addrs, err := FirstLookup(resolvConfLookup(path), succeed)(
 			context.Background(), DiscoveryHost,
 		)
 		require.NoError(t, err)

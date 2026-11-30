@@ -22,7 +22,7 @@ const ResolvConfPath = "/etc/resolv.conf"
 // with it, because the servers are asked at the same time.
 // directBudgetShare is the share of the time left to the context that it
 // takes at most, so that a lookup that follows it, such as the system
-// resolver, keeps the rest of DiscoveryTimeout.
+// resolver, keeps the rest of discoveryTimeout.
 const (
 	directBudget      = 1200 * time.Millisecond
 	directBudgetShare = 0.6
@@ -45,11 +45,11 @@ func FirstLookup(lookups ...LookupFunc) LookupFunc {
 	}
 }
 
-// ResolvConfLookup returns a LookupFunc that asks the DNS servers of the
+// resolvConfLookup returns a LookupFunc that asks the DNS servers of the
 // resolv.conf file at path directly, as dig does, because the system
 // resolver can fail to return the AAAA records that a DNS64 server
 // synthesizes, such as on macOS with CLAT.
-func ResolvConfLookup(path string) LookupFunc {
+func resolvConfLookup(path string) LookupFunc {
 	return func(ctx context.Context, host string) ([]netip.Addr, error) {
 		addrs, _, err := LookupResolvConf(ctx, path, host)
 		return addrs, err

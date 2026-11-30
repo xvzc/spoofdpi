@@ -338,3 +338,39 @@ func TestLastAddrV4(t *testing.T) {
 		})
 	}
 }
+
+func TestAddrInCIDR(t *testing.T) {
+	tcs := []struct {
+		name    string
+		cidr    string
+		n       int
+		want    string
+		wantErr bool
+	}{
+		{name: "IPv4 first address", cidr: "198.18.0.0/15", n: 0, want: "198.18.0.0"},
+		{name: "IPv4 offset", cidr: "198.18.0.0/15", n: 2, want: "198.18.0.2"},
+		{
+			name: "IPv4 offset from a host address",
+			cidr: "10.0.0.5/24",
+			n:    3,
+			want: "10.0.0.8",
+		},
+		{name: "IPv4 last address", cidr: "10.0.0.0/30", n: 3, want: "10.0.0.3"},
+		{name: "IPv4 beyond the range", cidr: "10.0.0.0/30", n: 4, wantErr: true},
+		{name: "IPv6 is not supported", cidr: "fd00::/64", n: 1, wantErr: true},
+		{name: "IPv6 with n 0 is not supported", cidr: "fd00::/64", n: 0, wantErr: true},
+		{name: "invalid CIDR", cidr: "not-a-cidr", n: 1, wantErr: true},
+		{name: "address without a prefix length", cidr: "10.0.0.1", n: 0, wantErr: true},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := AddrInCIDR(tc.cidr, tc.n)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

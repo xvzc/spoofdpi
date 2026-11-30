@@ -76,7 +76,7 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 	}
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
-	_, hasIPv6Egress := route.IPv6Egress()
+	hasIPv6Egress := route.IPv6Egress()
 
 	var ulaConflictIface string
 	var ulaCheckErr error
