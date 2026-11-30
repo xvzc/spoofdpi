@@ -8,20 +8,21 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/dns64"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/server/tun"
 )
 
 // discoverNAT64 returns the usable NAT64 prefixes of the network, found
-// through lookup as nat64.Discover does and checked with
+// through lookup as dns64.Discover does and checked with
 // nat64.CheckUsable. It returns none when the network has no DNS64, which
 // is common. The prefixes are logged once used (nat64Discovery.logUsed).
 func discoverNAT64(
 	ctx context.Context,
 	logger zerolog.Logger,
-	lookup nat64.LookupFunc,
+	lookup dns64.LookupFunc,
 ) []nat64.Prefix {
-	found, err := nat64.Discover(ctx, lookup)
+	found, err := dns64.Discover(ctx, lookup)
 	if err != nil {
 		logger.Debug().Err(err).Msg("no nat64 prefix found")
 		return nil
@@ -66,7 +67,7 @@ func (d *nat64Discovery) logUsed(used []netip.Prefix) {
 		d.logged = append(d.logged, p)
 		d.logger.Info().
 			Stringer("prefix", p).
-			Str("source", nat64.DiscoveryHost).
+			Str("source", dns64.DiscoveryHost).
 			Msg("nat64")
 	}
 }
@@ -108,7 +109,7 @@ func newNAT64Translator(
 // hint when the DNS server of cfg's udp mode is an IPv4 address, which is
 // unreachable too.
 func noNAT64Warning(cfg *config.Config) string {
-	msg := "no NAT64 prefix found (" + nat64.DiscoveryHost + "); " +
+	msg := "no NAT64 prefix found (" + dns64.DiscoveryHost + "); " +
 		"IPv4-only destinations are unreachable"
 	dnsOpts := &cfg.DNS
 	if cfg.App.Mode != config.AppModeTUN &&
@@ -143,9 +144,9 @@ func tunNAT64Prefixes(
 // system resolver, which can miss the AAAA records that DNS64 synthesizes,
 // such as on macOS with CLAT. It logs at debug level which one answered and
 // why the other did not.
-func nat64Lookup(logger zerolog.Logger) nat64.LookupFunc {
+func nat64Lookup(logger zerolog.Logger) dns64.LookupFunc {
 	direct := func(ctx context.Context, host string) ([]netip.Addr, error) {
-		addrs, servers, err := nat64.LookupResolvConf(ctx, nat64.ResolvConfPath, host)
+		addrs, servers, err := dns64.LookupResolvConf(ctx, dns64.ResolvConfPath, host)
 		if err != nil {
 			logger.Debug().Err(err).Msg("nat64; direct lookup failed")
 			return nil, err
@@ -154,7 +155,7 @@ func nat64Lookup(logger zerolog.Logger) nat64.LookupFunc {
 		return addrs, nil
 	}
 	system := func(ctx context.Context, host string) ([]netip.Addr, error) {
-		addrs, err := nat64.SystemLookup(ctx, host)
+		addrs, err := dns64.SystemLookup(ctx, host)
 		if err != nil {
 			logger.Debug().Err(err).Msg("nat64; system resolver lookup failed")
 			return nil, err
@@ -162,5 +163,5 @@ func nat64Lookup(logger zerolog.Logger) nat64.LookupFunc {
 		logger.Debug().Msg("nat64; answered by the system resolver")
 		return addrs, nil
 	}
-	return nat64.FirstLookup(direct, system)
+	return dns64.FirstLookup(direct, system)
 }

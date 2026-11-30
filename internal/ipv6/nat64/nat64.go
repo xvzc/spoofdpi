@@ -1,16 +1,12 @@
-// Package nat64 handles the NAT64 prefixes of RFC 6052, which embed an IPv4
-// address in an IPv6 one, and finds the prefix of the network through
-// ipv4only.arpa (RFC 7050).
 package nat64
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"slices"
-	"time"
+
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 )
 
 // prefixLengths are the prefix lengths that RFC 6052 defines.
@@ -165,9 +161,9 @@ func (p Prefix) Translatable(v4 netip.Addr) bool {
 // overlap: the reserved ::/8, which holds the unspecified and loopback
 // addresses, link-local and multicast.
 var unusableRanges = [...]netip.Prefix{
-	netip.MustParsePrefix("::/8"),
-	netip.MustParsePrefix("fe80::/10"),
-	netip.MustParsePrefix("ff00::/8"),
+	ipv6.Reserved,
+	ipv6.LinkLocal,
+	ipv6.Multicast,
 }
 
 // wellKnownRanges are the ranges reserved for NAT64 inside ::/8: the
@@ -195,65 +191,15 @@ func CheckUsable(p Prefix) error {
 	return nil
 }
 
-// DiscoveryHost is the name whose AAAA records reveal the NAT64 prefix of
-// the network (RFC 7050).
-const DiscoveryHost = "ipv4only.arpa"
-
-// discoveryTimeout caps the time Discover waits for its lookup.
-const discoveryTimeout = 2 * time.Second
-
-// wellKnownIPv4 are the addresses of ipv4only.arpa's A records, which a
-// DNS64 server embeds in the AAAA records it synthesizes.
-var wellKnownIPv4 = [...]netip.Addr{
-	netip.AddrFrom4([4]byte{192, 0, 0, 170}),
-	netip.AddrFrom4([4]byte{192, 0, 0, 171}),
-}
-
-// LookupFunc returns the IPv6 addresses of host.
-type LookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
-
-// SystemLookup returns the IPv6 addresses of host from the system's
-// resolver, which a DNS64 server answers on a network with NAT64.
-func SystemLookup(ctx context.Context, host string) ([]netip.Addr, error) {
-	var r net.Resolver
-	return r.LookupNetIP(ctx, "ip6", host)
-}
-
-// Discover returns the NAT64 prefixes of the network, in the order of the
-// AAAA records of DiscoveryHost that lookup returns, without duplicates.
-// A record yields the prefix at whose RFC 6052 position it holds one of
-// wellKnownIPv4; a record that holds one at more than one position is
-// ambiguous and yields none. The lookup gets at most discoveryTimeout.
-// Discover fails when the lookup does or no record yields a prefix, as on
-// a network without DNS64. The prefixes are not checked with CheckUsable.
-func Discover(ctx context.Context, lookup LookupFunc) ([]Prefix, error) {
-	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
-	defer cancel()
-	addrs, err := lookup(ctx, DiscoveryHost)
-	if err != nil {
-		return nil, fmt.Errorf("failed to look up %s: %w", DiscoveryHost, err)
-	}
-	var found []Prefix
-	for _, a := range addrs {
-		if p, ok := prefixOf(a); ok && !slices.Contains(found, p) {
-			found = append(found, p)
-		}
-	}
-	if len(found) == 0 {
-		return nil, fmt.Errorf("no NAT64 prefix in the AAAA records of %s", DiscoveryHost)
-	}
-	return found, nil
-}
-
-// prefixOf returns the prefix at whose RFC 6052 position a holds one of
-// wellKnownIPv4, and false when there is no such position or more than one.
-// RFC 7050, section 3, has a node that finds a well-known address at more
-// than one position settle the position with the record of the other
-// well-known address. Such an address is skipped instead: the other record,
-// which DNS64 synthesizes with the same prefix, is unambiguous in practice
-// and yields the prefix on its own, and guessing a position could route a
-// wrong prefix into the TUN.
-func prefixOf(a netip.Addr) (Prefix, bool) {
+// FindPrefix returns the prefix at whose RFC 6052 position the IPv6 address a
+// holds one of the IPv4 addresses embedded, and false when there is no such
+// position or more than one. RFC 7050, section 3, has a node that finds an
+// embedded address at more than one position settle the position with the
+// record of another embedded address. Such an address is skipped instead:
+// the other record, which DNS64 synthesizes with the same prefix, is
+// unambiguous in practice and yields the prefix on its own, and guessing a
+// position could route a wrong prefix into the TUN.
+func FindPrefix(a netip.Addr, embedded []netip.Addr) (Prefix, bool) {
 	var found Prefix
 	n := 0
 	for _, bits := range prefixLengths {
@@ -261,7 +207,7 @@ func prefixOf(a netip.Addr) (Prefix, bool) {
 		if err != nil {
 			continue
 		}
-		if v4, ok := p.Extract(a); ok && slices.Contains(wellKnownIPv4[:], v4) {
+		if v4, ok := p.Extract(a); ok && slices.Contains(embedded, v4) {
 			found = p
 			n++
 		}

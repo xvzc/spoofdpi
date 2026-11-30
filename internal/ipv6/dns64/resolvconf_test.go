@@ -1,4 +1,4 @@
-package nat64
+package dns64
 
 import (
 	"context"

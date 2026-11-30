@@ -122,7 +122,7 @@ func ulaConflict(addrs map[int][]netip.Addr, tunIndex int) (iface int, found boo
 }
 
 // SelectNAT64Prefixes returns the prefixes of found, the NAT64 prefixes
-// found through nat64.DiscoveryHost, that the IPv6 capture may route into
+// found through dns64.DiscoveryHost, that the IPv6 capture may route into
 // the TUN. It leaves out, with a debug log, a prefix that
 // nat64.CheckUsable refuses or that overlaps tunULASite, whose addresses
 // would then lead into the TUN from both sides. It does not log the
