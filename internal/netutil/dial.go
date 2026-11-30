@@ -221,10 +221,10 @@ func waitNextAttempt(
 // starting with the family of addrs[0], and keeps the order of addrs within
 // each family. An IPv4-mapped IPv6 address counts as IPv4.
 func interleaveFamilies(addrs []net.IP) []net.IP {
-	firstIs4 := addrs[0].To4() != nil
+	firstIs4 := FamilyOfIP(addrs[0]) == FamilyV4
 	var first, second []net.IP
 	for _, ip := range addrs {
-		if (ip.To4() != nil) == firstIs4 {
+		if (FamilyOfIP(ip) == FamilyV4) == firstIs4 {
 			first = append(first, ip)
 		} else {
 			second = append(second, ip)

@@ -10,6 +10,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/dns64"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/server/tun"
 )
 
@@ -113,7 +114,7 @@ func noNAT64Warning(cfg *config.Config) string {
 		"IPv4-only destinations are unreachable"
 	dnsOpts := &cfg.DNS
 	if cfg.App.Mode != config.AppModeTUN &&
-		dnsOpts.Mode == config.DNSModeUDP && dnsOpts.Addr.IP.To4() != nil {
+		dnsOpts.Mode == config.DNSModeUDP && netutil.FamilyOfIP(dnsOpts.Addr.IP) == netutil.FamilyV4 {
 		msg += "; the DNS server " + dnsOpts.Addr.String() + " is IPv4: " +
 			"set --dns-addr [2001:4860:4860::8888]:53 or --dns-mode system"
 	}

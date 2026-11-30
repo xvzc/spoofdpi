@@ -1,6 +1,7 @@
 package netutil
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 
@@ -16,6 +17,28 @@ func TestFamily_String(t *testing.T) {
 func TestFamilyOf(t *testing.T) {
 	assert.Equal(t, FamilyV4, FamilyOf(netip.MustParseAddr("192.0.2.1")))
 	assert.Equal(t, FamilyV6, FamilyOf(netip.MustParseAddr("2001:db8::1")))
+}
+
+func TestFamilyOfIP(t *testing.T) {
+	tcs := []struct {
+		name string
+		ip   net.IP
+		want Family
+	}{
+		{"nil", nil, 0},
+		{"malformed", net.IP{1, 2, 3}, 0},
+		{"ipv4 4 bytes", net.IP{192, 0, 2, 1}, FamilyV4},
+		{"ipv4 16 bytes", net.ParseIP("192.0.2.1"), FamilyV4},
+		{"ipv4-mapped", net.ParseIP("::ffff:192.0.2.1"), FamilyV4},
+		{"ipv6", net.ParseIP("2001:db8::1"), FamilyV6},
+		{"ipv6 link-local", net.ParseIP("fe80::1"), FamilyV6},
+		{"ipv6 unspecified", net.IPv6zero, FamilyV6},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, FamilyOfIP(tc.ip))
+		})
+	}
 }
 
 func TestFamilySet_Has(t *testing.T) {

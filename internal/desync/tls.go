@@ -304,7 +304,7 @@ func (d *TLSDesyncer) sendSegments(
 ) (int, error) {
 	var isIPv4 bool
 	if tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
-		isIPv4 = tcpAddr.IP.To4() != nil
+		isIPv4 = netutil.FamilyOfIP(tcpAddr.IP) == netutil.FamilyV4
 	}
 
 	var ttlErrored bool

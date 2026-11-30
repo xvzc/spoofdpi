@@ -126,14 +126,7 @@ var tcpCaptureWarnings = captureWarnings{
 // LearnsSeq reports whether a sniffer of s captures the SYN/ACKs of
 // remote's address family. An IPv4-mapped IPv6 address is IPv4.
 func (s *TCPStack) LearnsSeq(remote net.IP) bool {
-	switch {
-	case remote.To4() != nil:
-		return s.learns.Has(netutil.FamilyV4)
-	case remote.To16() != nil:
-		return s.learns.Has(netutil.FamilyV6)
-	default:
-		return false
-	}
+	return s.learns.Has(netutil.FamilyOfIP(remote))
 }
 
 // Wait returns the sequence numbers the sniffers learned for key, as
