@@ -29,8 +29,8 @@ func TestClassification(t *testing.T) {
 		{addr: "3fff::1", globalUnicast: true, egressSource: true},
 		{addr: "4000::1", egressSource: true},
 		{addr: "64:ff9b::1.2.3.4", egressSource: true},
-		{addr: "fc00::1", uniqueLocal: true},
-		{addr: "fd00::1", uniqueLocal: true},
+		{addr: "fc00::1", uniqueLocal: true, egressSource: true},
+		{addr: "fd00::1", uniqueLocal: true, egressSource: true},
 		{addr: "fec0::1", egressSource: true},
 		{addr: "fe80::1", needsZone: true},
 		{addr: "fe80::1%en0", needsZone: true},
@@ -51,14 +51,18 @@ func TestClassification(t *testing.T) {
 		},
 		{addr: "4000::", egressSource: true},
 		{addr: "fbff::1", egressSource: true},
-		{addr: "fc00::", uniqueLocal: true},
-		{addr: "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", uniqueLocal: true},
+		{addr: "fc00::", uniqueLocal: true, egressSource: true},
+		{
+			addr:         "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+			uniqueLocal:  true,
+			egressSource: true,
+		},
 		{addr: "fe00::1", egressSource: true},
 		{addr: "fe80::", needsZone: true},
 		{addr: "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff", needsZone: true},
 		{addr: "ff00::"},
 		{addr: "2001:db8::1%en0", globalUnicast: true, egressSource: true},
-		{addr: "fd00::1%en0", uniqueLocal: true},
+		{addr: "fd00::1%en0", uniqueLocal: true, egressSource: true},
 		{addr: "1.2.3.4"},
 		{addr: "169.254.1.1"},
 		{addr: ""},
@@ -74,8 +78,8 @@ func TestClassification(t *testing.T) {
 	}
 }
 
-// TestMatchesNetIP pins IsEgressSource and NeedsZone to the net.IP
-// expressions that they replace.
+// TestMatchesNetIP pins IsEgressSource and NeedsZone to equivalent net.IP
+// expressions.
 func TestMatchesNetIP(t *testing.T) {
 	addrs := []string{
 		"::", "::1", "fe80::1", "fe80::1%en0", "ff02::1", "fc00::1", "fd00::1",
@@ -95,7 +99,7 @@ func TestMatchesNetIP(t *testing.T) {
 			ip := net.IP(a.WithZone("").AsSlice())
 
 			assert.Equal(t,
-				ip.To4() == nil && ip.IsGlobalUnicast() && !ip.IsPrivate(),
+				ip.To4() == nil && ip.IsGlobalUnicast(),
 				IsEgressSource(a), "IsEgressSource")
 			assert.Equal(t,
 				ip.To4() == nil && ip.IsLinkLocalUnicast(),

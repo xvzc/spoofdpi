@@ -140,7 +140,7 @@ func runFakeEgress(t *testing.T, tun bool) {
 	if phys.v4 == "" && phys.v6 == "" {
 		ipv6 := "no IPv6 route to the internet"
 		if tun {
-			ipv6 += " with a global source address, which TUN mode needs"
+			ipv6 += " with a source address of global scope (unique local included), which TUN mode needs"
 		}
 		t.Skipf("no IPv4 default route and %s; fake packets need one", ipv6)
 	}

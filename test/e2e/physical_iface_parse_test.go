@@ -114,8 +114,8 @@ func TestIsIPv6EgressSource_NonRoot(t *testing.T) {
 	}{
 		{"2001:4860::1", true},
 		{"2a00:1450::5", true},
-		{"fd00::1", false},
-		{"fc00::1", false},
+		{"fd00::1", true},
+		{"fc00::1", true},
 		{"fe80::1", false},
 		{"::1", false},
 		{"192.0.2.1", false},
@@ -255,7 +255,7 @@ func TestSelectPhysicalIfaces_NonRoot(t *testing.T) {
 		route4        string
 		route6        string
 		tun           bool
-		globalSource6 bool
+		egressSource6 bool
 		want          physicalIfaces
 	}{
 		{
@@ -277,28 +277,28 @@ func TestSelectPhysicalIfaces_NonRoot(t *testing.T) {
 			route4:        "eth0",
 			route6:        "wlan0",
 			tun:           true,
-			globalSource6: true,
+			egressSource6: true,
 			want:          physicalIfaces{v4: "eth0", v6: "wlan0"},
 		},
 		{
-			name:   "tun, unique local source",
+			name:   "tun, link-local source only",
 			route4: "en0",
 			route6: "en0",
 			tun:    true,
 			want:   physicalIfaces{v4: "en0"},
 		},
-		{name: "tun, ipv6 only, unique local source", route6: "ens5", tun: true},
+		{name: "tun, ipv6 only, link-local source only", route6: "ens5", tun: true},
 		{
 			name:          "tun, ipv6 only, global source",
 			route6:        "ens5",
 			tun:           true,
-			globalSource6: true,
+			egressSource6: true,
 			want:          physicalIfaces{v6: "ens5"},
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			got := selectPhysicalIfaces(tc.route4, tc.route6, tc.tun, tc.globalSource6)
+			got := selectPhysicalIfaces(tc.route4, tc.route6, tc.tun, tc.egressSource6)
 			if got != tc.want {
 				t.Errorf("selectPhysicalIfaces = %v, want %v", got, tc.want)
 			}

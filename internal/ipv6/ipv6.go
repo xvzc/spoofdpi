@@ -41,12 +41,13 @@ func NeedsZone(a netip.Addr) bool {
 
 // IsEgressSource reports whether a is eligible as an egress source address:
 // an IPv6 address of global scope by the rules of the Go standard library
-// (neither unspecified, loopback, link-local unicast nor multicast) that is
-// not within UniqueLocal. It is wider than IsGlobalUnicast, which it does not
+// (neither unspecified, loopback, link-local unicast nor multicast). An
+// address within UniqueLocal counts, as a host behind NAT66 reaches the
+// internet from one. It is wider than IsGlobalUnicast, which it does not
 // use: addresses such as 4000::1 and the site-local fec0::1 count. It is
 // false for IPv4, IPv4-mapped and zero addresses. The zone of a is ignored.
 func IsEgressSource(a netip.Addr) bool {
-	return isIPv6(a) && a.IsGlobalUnicast() && !a.IsPrivate()
+	return isIPv6(a) && a.IsGlobalUnicast()
 }
 
 // isIn reports whether a is an IPv6 address within p. It strips the zone,

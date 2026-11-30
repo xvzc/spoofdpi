@@ -92,14 +92,14 @@ $ sudo -v
 $ go test -exec sudo -tags e2e -count=1 -v -run RequireRoot ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
 ```
 
-The tests run on IPv4-only, dual-stack, and IPv6-only hosts. The physical interfaces come from the OS's own commands, not from spoofdpi's route code: on macOS and FreeBSD, the interface of `route -n get default` for IPv4 and of `route -n get -inet6 2606:4700:4700::1111` for IPv6; on Linux, the `dev` of `ip -4 route get 1.1.1.1` and of `ip -6 route get 2606:4700:4700::1111`. The IPv6 interface follows spoofdpi in each mode: proxy mode sends IPv6 fakes through any IPv6 route, whatever its source address, while TUN mode uses IPv6 only when the kernel picks a global source address outside `fc00::/7` for a global destination, so in TUN mode a host with link-local or unique local IPv6 addresses only counts as IPv4-only. The test logs the interfaces in a `physical interfaces: ipv4=<if> ipv6=<if>` line, with `-` for a family without one, and captures on each of them once:
+The tests run on IPv4-only, dual-stack, and IPv6-only hosts. The physical interfaces come from the OS's own commands, not from spoofdpi's route code: on macOS and FreeBSD, the interface of `route -n get default` for IPv4 and of `route -n get -inet6 2606:4700:4700::1111` for IPv6; on Linux, the `dev` of `ip -4 route get 1.1.1.1` and of `ip -6 route get 2606:4700:4700::1111`. The IPv6 interface follows spoofdpi in each mode: proxy mode sends IPv6 fakes through any IPv6 route, whatever its source address, while TUN mode uses IPv6 only when the kernel picks a source address of global scope for a global destination, a unique local one (`fc00::/7`) included, so in TUN mode a host with link-local IPv6 addresses only counts as IPv4-only. The test logs the interfaces in a `physical interfaces: ipv4=<if> ipv6=<if>` line, with `-` for a family without one, and captures on each of them once:
 
 | Network kind | Physical interfaces | Requirements |
 | --- | --- | --- |
 | IPv4-only | the IPv4 one | an IPv4 default route |
 | Dual-stack, one interface | that interface, captured once | both routes |
 | Dual-stack, two interfaces | both; `fakes-on-physical` counts the fakes across them, and fails on IPv4 fakes on the IPv6 interface or IPv6 fakes on the IPv4 one | both routes |
-| IPv6-only | the IPv6 one | an IPv6 route, with a global source address in TUN mode; spoofdpi logs `network; egress6=<if> kind=ipv6-only` |
+| IPv6-only | the IPv6 one | an IPv6 route, with a source address of global scope (unique local included) in TUN mode; spoofdpi logs `network; egress6=<if> kind=ipv6-only` |
 
 Both root tests skip on a host with neither route. On an IPv6-only host, the TUN test also skips when spoofdpi exits at startup with one of its errors that refuse the host's IPv6 setup, which start with `IPv6-only network: interface` (an interface with an address in the TUN's unique local range, macOS), `IPv6-only network: the TUN cannot forward IPv6` (FreeBSD and Linux), or `IPv6-only network: IPv6 is disabled on` (Linux); the skip quotes the error. Other early exits fail the test.
 

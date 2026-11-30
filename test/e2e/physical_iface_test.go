@@ -52,16 +52,16 @@ func findPhysicalIfaces(tun bool) physicalIfaces {
 // selectPhysicalIfaces returns the physical interfaces of a mode from route4
 // and route6, the interfaces of the IPv4 and the IPv6 route to the internet, or
 // "". It mirrors spoofdpi: the proxy mode sends IPv6 fakes through any IPv6
-// route, while TUN mode uses IPv6 only when globalSource6 tells that the kernel
-// picks a global source address outside the unique local range for a global
-// destination. In TUN mode, a host with link-local or unique local IPv6
-// addresses only has no IPv6 interface.
+// route, while TUN mode uses IPv6 only when egressSource6 tells that the kernel
+// picks a source address of global scope, a unique local one included, for a
+// global destination. In TUN mode, a host with link-local IPv6 addresses only
+// has no IPv6 interface.
 func selectPhysicalIfaces(
 	route4, route6 string,
-	tun, globalSource6 bool,
+	tun, egressSource6 bool,
 ) physicalIfaces {
 	p := physicalIfaces{v4: route4, v6: route6}
-	if tun && !globalSource6 {
+	if tun && !egressSource6 {
 		p.v6 = ""
 	}
 	return p
@@ -136,10 +136,10 @@ func hasIPv6Egress() bool {
 	return isIPv6EgressSource(conn.LocalAddr().(*net.UDPAddr).IP)
 }
 
-// isIPv6EgressSource reports whether ip is a global unicast IPv6 address
-// outside the unique local range (fc00::/7).
+// isIPv6EgressSource reports whether ip is an IPv6 address of global scope,
+// a unique local one (fc00::/7) included, as behind NAT66.
 func isIPv6EgressSource(ip net.IP) bool {
-	return ip.To4() == nil && ip.IsGlobalUnicast() && !ip.IsPrivate()
+	return ip.To4() == nil && ip.IsGlobalUnicast()
 }
 
 // ipRouteDev returns the interface after "dev" in the output of Linux's
