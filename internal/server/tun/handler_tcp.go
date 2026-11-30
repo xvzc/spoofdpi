@@ -68,7 +68,7 @@ func NewTCPHandler(
 func (h *TCPHandler) Dial(
 	ctx context.Context,
 	dst *netutil.Destination,
-	sysNet TUNSystemNetwork,
+	netConfig NetworkConfigurator,
 ) (net.Conn, error) {
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
 
@@ -82,7 +82,7 @@ func (h *TCPHandler) Dial(
 
 	rConn, err := h.dial(ctx, dst, "tcp", netutil.DialOptions{
 		Timeout: cfg.Conn.TCPTimeout,
-		Bind:    sysNet.BindDialer,
+		Bind:    netConfig.BindDialer,
 		Control: netutil.NoAutoFlowLabelControl(logger),
 	})
 	if err != nil {

@@ -38,7 +38,7 @@ func (h *UDPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
 	dst *netutil.Destination,
-	sysNet TUNSystemNetwork,
+	netConfig NetworkConfigurator,
 ) {
 	defer netutil.CloseConns(lConn)
 
@@ -61,7 +61,7 @@ func (h *UDPHandler) Handle(
 	// Dial remote connection
 	rawConn, err := netutil.DialFastest(
 		ctx, dst, "udp", netutil.DialOptions{
-			Bind:    sysNet.BindDialer,
+			Bind:    netConfig.BindDialer,
 			Control: netutil.NoAutoFlowLabelControl(logger),
 		},
 	)

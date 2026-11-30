@@ -383,7 +383,7 @@ func createServer(
 			egress6 != nil && cfg.App.AutoConfigureNetwork,
 			discoverPrefixes,
 		)
-		sysNet, err := tun.NewTUNSystemNetwork(
+		netConfig, err := tun.NewNetworkConfigurator(
 			logger,
 			defaultRoute,
 			egress6,
@@ -408,7 +408,7 @@ func createServer(
 				ruleSet,
 				&cfg.RuntimeConfig,
 			),
-			sysNet,
+			netConfig,
 		), nil
 
 	default:

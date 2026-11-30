@@ -71,9 +71,9 @@ func createTunDevice() (tun.Device, error) {
 }
 
 func collectNetworkInfo(
-	sysNet *tunSystemNetworkFreeBSD,
+	netConfig *networkConfiguratorFreeBSD,
 ) (*tunNetworkInfoFreeBSD, error) {
-	tunName, err := sysNet.TunDevice().Name()
+	tunName, err := netConfig.TunDevice().Name()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get tunName: %w", err)
 	}
@@ -82,10 +82,10 @@ func collectNetworkInfo(
 		return nil, fmt.Errorf("failed to get TUN interface %s: %w", tunName, err)
 	}
 
-	ipv6Only := sysNet.egress4 == nil
+	ipv6Only := netConfig.egress4 == nil
 	var phys physIfaceInfo
 	if !ipv6Only {
-		if phys, err = collectPhysIfaceInfo(sysNet); err != nil {
+		if phys, err = collectPhysIfaceInfo(netConfig); err != nil {
 			return nil, err
 		}
 	}
@@ -106,12 +106,12 @@ func collectNetworkInfo(
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
 	hasIPv6Egress := route.IPv6Egress()
-	ipv6Routable := sysNet.egress6 != nil && hasIPv6Egress
+	ipv6Routable := netConfig.egress6 != nil && hasIPv6Egress
 
 	var fibDefault6 tables.Route
 	var fibDefault6Err error
 	if ipv6Routable {
-		fibDefault6, fibDefault6Err = collectIPv6FIBDefault(sysNet, tunIface.Index)
+		fibDefault6, fibDefault6Err = collectIPv6FIBDefault(netConfig, tunIface.Index)
 	}
 	switch {
 	case ipv6Only:
@@ -119,11 +119,11 @@ func collectNetworkInfo(
 			return nil, err
 		}
 	case fibDefault6Err != nil:
-		sysNet.logger.Warn().Err(fibDefault6Err).Msg("IPv6 is refused")
+		netConfig.logger.Warn().Err(fibDefault6Err).Msg("IPv6 is refused")
 	}
 
 	return &tunNetworkInfoFreeBSD{ //exhaustruct:enforce
-		FIBID:             sysNet.FIBID(),
+		FIBID:             netConfig.FIBID(),
 		Gateway:           phys.gateway,
 		PhysIfaceName:     phys.name,
 		PhysIfaceIndex:    phys.index,
@@ -134,10 +134,10 @@ func collectNetworkInfo(
 		TUNIndex:          tunIface.Index,
 		TunAddr:           tunAddr,
 		RouteTargets:      routeTargets,
-		IPv6Enabled:       sysNet.egress6 != nil,
+		IPv6Enabled:       netConfig.egress6 != nil,
 		HasIPv6Egress:     hasIPv6Egress,
 		IPv6FIBDefault:    fibDefault6,
-		NAT64Prefixes:     sysNet.nat64,
+		NAT64Prefixes:     netConfig.nat64,
 		IPv6Only:          ipv6Only,
 	}, nil
 }
@@ -199,53 +199,55 @@ type physIfaceInfo struct {
 }
 
 // collectPhysIfaceInfo collects the physical interface of the IPv4 egress
-// of sysNet, and checks that the FIB of sysNet is free for its IPv4 routes.
-func collectPhysIfaceInfo(sysNet *tunSystemNetworkFreeBSD) (physIfaceInfo, error) {
-	fibRoutes, err := tables.Routes(netutil.FamilyV4, sysNet.FIBID())
+// of netConfig, and checks that the FIB of netConfig is free for its IPv4 routes.
+func collectPhysIfaceInfo(
+	netConfig *networkConfiguratorFreeBSD,
+) (physIfaceInfo, error) {
+	fibRoutes, err := tables.Routes(netutil.FamilyV4, netConfig.FIBID())
 	if err != nil {
 		return physIfaceInfo{}, fmt.Errorf(
 			"failed to read the routes of FIB %d: %w",
-			sysNet.FIBID(),
+			netConfig.FIBID(),
 			err,
 		)
 	}
 	var gateway netip.Addr
-	if gw := gatewayIP(sysNet.egress4); gw != "" {
+	if gw := gatewayIP(netConfig.egress4); gw != "" {
 		gateway, err = netip.ParseAddr(gw)
 		if err != nil {
 			return physIfaceInfo{}, fmt.Errorf("failed to parse gateway %s: %w", gw, err)
 		}
 		gateway = gateway.Unmap()
 	}
-	physIfaceP2P := sysNet.egress4.Iface.Flags&net.FlagPointToPoint != 0
+	physIfaceP2P := netConfig.egress4.Iface.Flags&net.FlagPointToPoint != 0
 	var physIfaceSubnet netip.Prefix
 	if needsFIBSubnetRoute(physIfaceP2P, gateway) {
-		physIfaceSubnet, err = getInterfaceSubnet(sysNet.egress4.Iface.Name)
+		physIfaceSubnet, err = getInterfaceSubnet(netConfig.egress4.Iface.Name)
 		if err != nil {
 			return physIfaceInfo{}, fmt.Errorf("failed to get interface subnet: %w", err)
 		}
 	}
-	if err := checkFIBUnused(sysNet.FIBID(), fibRoutes, physIfaceSubnet); err != nil {
+	if err := checkFIBUnused(netConfig.FIBID(), fibRoutes, physIfaceSubnet); err != nil {
 		return physIfaceInfo{}, err
 	}
 	return physIfaceInfo{
-		name:    sysNet.egress4.Iface.Name,
-		index:   sysNet.egress4.Iface.Index,
+		name:    netConfig.egress4.Iface.Name,
+		index:   netConfig.egress4.Iface.Index,
 		gateway: gateway,
 		p2p:     physIfaceP2P,
 		subnet:  physIfaceSubnet,
 		fibHasSubnetRoute: hasKernelSubnetRoute(
 			fibRoutes,
 			physIfaceSubnet,
-			sysNet.egress4.Iface.Index,
+			netConfig.egress4.Iface.Index,
 		),
 	}, nil
 }
 
 // collectIPv6FIBDefault reads what ipv6FIBDefault needs for the FIB of
-// sysNet and returns its result. tunIndex is the TUN's interface index.
+// netConfig and returns its result. tunIndex is the TUN's interface index.
 func collectIPv6FIBDefault(
-	sysNet *tunSystemNetworkFreeBSD,
+	netConfig *networkConfiguratorFreeBSD,
 	tunIndex int,
 ) (tables.Route, error) {
 	addrs, err := interfaceAddrs()
@@ -259,15 +261,15 @@ func collectIPv6FIBDefault(
 			conflictName = iface.Name
 		}
 	}
-	fibRoutes6, err := tables.Routes(netutil.FamilyV6, sysNet.FIBID())
+	fibRoutes6, err := tables.Routes(netutil.FamilyV6, netConfig.FIBID())
 	if err != nil {
 		return tables.Route{}, fmt.Errorf(
 			"failed to read the IPv6 routes of FIB %d: %w",
-			sysNet.FIBID(),
+			netConfig.FIBID(),
 			err,
 		)
 	}
-	return ipv6FIBDefault(sysNet.FIBID(), sysNet.egress6, fibRoutes6, conflictName)
+	return ipv6FIBDefault(netConfig.FIBID(), netConfig.egress6, fibRoutes6, conflictName)
 }
 
 // ipv6FIBDefault returns the tagged IPv6 default route of fib through
@@ -419,7 +421,7 @@ func hasKernelSubnetRoute(
 	})
 }
 
-func (n *tunSystemNetworkFreeBSD) BuildJobs() ([]server.NetworkJob, error) {
+func (n *networkConfiguratorFreeBSD) BuildJobs() ([]server.NetworkJob, error) {
 	info, err := collectNetworkInfo(n)
 	if err != nil {
 		return nil, err
@@ -755,7 +757,7 @@ func needsFIBSubnetRoute(physIfaceP2P bool, gateway netip.Addr) bool {
 	return !physIfaceP2P || gateway.IsValid()
 }
 
-type tunSystemNetworkFreeBSD struct {
+type networkConfiguratorFreeBSD struct {
 	logger    zerolog.Logger
 	tunDevice tun.Device
 	egress4   *route.Egress
@@ -767,18 +769,18 @@ type tunSystemNetworkFreeBSD struct {
 	ipv6  ipv6Switch
 }
 
-// NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on
+// NewNetworkConfigurator creates a new NetworkConfigurator for TUN mode on
 // FreeBSD with the IPv4 and IPv6 egresses, which routes spoofdpi's own
 // traffic through FIB fibID. It fails when the kernel has no such FIB.
 // egress6 is nil when IPv6 is off; IPv6 is routed into the TUN only when
 // it is not. nat64Prefixes are the NAT64 prefixes of the network that the
 // IPv6 capture routes into the TUN besides 2000::/3.
-func NewTUNSystemNetwork(
+func NewNetworkConfigurator(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
-) (TUNSystemNetwork, error) {
+) (NetworkConfigurator, error) {
 	fibs, err := unix.SysctlUint32("net.fibs")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read net.fibs: %w", err)
@@ -795,7 +797,7 @@ func NewTUNSystemNetwork(
 		return nil, err
 	}
 
-	return &tunSystemNetworkFreeBSD{
+	return &networkConfiguratorFreeBSD{
 		logger:    logger,
 		tunDevice: dev,
 		egress4:   egress4,
@@ -831,19 +833,19 @@ func checkFIBNumber(fib, fibs int, vnetJail bool) error {
 	return err
 }
 
-func (n *tunSystemNetworkFreeBSD) TunDevice() tun.Device {
+func (n *networkConfiguratorFreeBSD) TunDevice() tun.Device {
 	return n.tunDevice
 }
 
-func (n *tunSystemNetworkFreeBSD) IPv6Forwarding() bool {
+func (n *networkConfiguratorFreeBSD) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
 }
 
-func (n *tunSystemNetworkFreeBSD) NAT64Prefixes() []netip.Prefix {
+func (n *networkConfiguratorFreeBSD) NAT64Prefixes() []netip.Prefix {
 	return n.nat64
 }
 
-func (n *tunSystemNetworkFreeBSD) FIBID() int {
+func (n *networkConfiguratorFreeBSD) FIBID() int {
 	return n.fibID
 }
 
@@ -897,7 +899,7 @@ func setFIBError(fib int, err error) error {
 	return err
 }
 
-func (n *tunSystemNetworkFreeBSD) BindDialer(
+func (n *networkConfiguratorFreeBSD) BindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,

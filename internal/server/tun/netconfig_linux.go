@@ -67,8 +67,10 @@ func createTunDevice() (tun.Device, error) {
 	return tun.CreateTUN(linuxTUNName, 1500)
 }
 
-func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, error) {
-	tunName, err := sysNet.TunDevice().Name()
+func collectNetworkInfo(
+	netConfig *networkConfiguratorLinux,
+) (*tunNetworkInfoLinux, error) {
+	tunName, err := netConfig.TunDevice().Name()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get tunName: %w", err)
 	}
@@ -81,10 +83,10 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 		return nil, fmt.Errorf("failed to allocate routing table ID: %w", err)
 	}
 
-	ipv6Only := sysNet.egress4 == nil
+	ipv6Only := netConfig.egress4 == nil
 	var ipv4 ipv4Info
 	if !ipv6Only {
-		if ipv4, err = collectIPv4Info(sysNet); err != nil {
+		if ipv4, err = collectIPv4Info(netConfig); err != nil {
 			return nil, err
 		}
 	}
@@ -95,7 +97,11 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 		fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", tunName),
 	)
 	if ipv6Only {
-		err := checkIPv6OnlyRoutable(sysNet.egress6 != nil, hasIPv6Egress, tunIPv6Disabled)
+		err := checkIPv6OnlyRoutable(
+			netConfig.egress6 != nil,
+			hasIPv6Egress,
+			tunIPv6Disabled,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -103,20 +109,20 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 
 	var ipv6Prefs []uint32
 	var ipv6FromPrefixes []netip.Prefix
-	if sysNet.egress6 != nil && hasIPv6Egress && !tunIPv6Disabled {
+	if netConfig.egress6 != nil && hasIPv6Egress && !tunIPv6Disabled {
 		ipv6FromPrefixes = ipv6EgressPrefixes(
-			sysNet.logger,
-			sysNet.egress6.Iface,
+			netConfig.logger,
+			netConfig.egress6.Iface,
 			tunIface.Index,
 		)
 		if ipv6Only {
-			err := checkIPv6OnlyFromPrefixes(ipv6FromPrefixes, sysNet.egress6.Iface.Name)
+			err := checkIPv6OnlyFromPrefixes(ipv6FromPrefixes, netConfig.egress6.Iface.Name)
 			if err != nil {
 				return nil, err
 			}
 		}
 		ipv6Prefs, err = ipv6RulePrefs(
-			sysNet.logger,
+			netConfig.logger,
 			tables.Rules,
 			2+len(ipv6FromPrefixes),
 			ipv6Only,
@@ -144,8 +150,8 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 		IPv6FromRulePrefs:   prefs.ipv6From,
 		IPv6CaptureRulePref: prefs.ipv6Capture,
 		IPv6FromPrefixes:    ipv6FromPrefixes,
-		NAT64Prefixes:       sysNet.nat64,
-		IPv6Enabled:         sysNet.egress6 != nil,
+		NAT64Prefixes:       netConfig.nat64,
+		IPv6Enabled:         netConfig.egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
 		TunIPv6Disabled:     tunIPv6Disabled,
 		IPv6Only:            ipv6Only,
@@ -161,10 +167,10 @@ type ipv4Info struct {
 	prefs []uint32
 }
 
-// collectIPv4Info collects the IPv4 addresses and rule prefs of sysNet,
+// collectIPv4Info collects the IPv4 addresses and rule prefs of netConfig,
 // which has an IPv4 egress.
-func collectIPv4Info(sysNet *tunSystemNetworkLinux) (ipv4Info, error) {
-	physIfaceName := sysNet.egress4.Iface.Name
+func collectIPv4Info(netConfig *networkConfiguratorLinux) (ipv4Info, error) {
+	physIfaceName := netConfig.egress4.Iface.Name
 
 	physIfaceIP, err := getInterfaceIP(physIfaceName)
 	if err != nil {
@@ -196,7 +202,7 @@ func collectIPv4Info(sysNet *tunSystemNetworkLinux) (ipv4Info, error) {
 	if err != nil {
 		return ipv4Info{}, fmt.Errorf("failed to choose IPv4 rule prefs: %w", err)
 	}
-	warnRulesAhead(sysNet.logger, "IPv4", ahead)
+	warnRulesAhead(netConfig.logger, "IPv4", ahead)
 	return ipv4Info{
 		physIfaceIP: physIfaceIP,
 		tunLocalIP:  tunLocalIP,
@@ -388,7 +394,7 @@ func warnRulesAhead(logger zerolog.Logger, family string, ahead []tables.Rule) {
 			"they are placed before these rules", family)
 }
 
-func (n *tunSystemNetworkLinux) BuildJobs() ([]server.NetworkJob, error) {
+func (n *networkConfiguratorLinux) BuildJobs() ([]server.NetworkJob, error) {
 	err := checkRuleProtocol(
 		func() ([]tables.Rule, error) { return tables.Rules(netutil.FamilyV4) },
 		tables.RuleProtocolSupported,
@@ -753,8 +759,8 @@ func routeJob(description string, e tables.RouteEntry, dev string) server.Networ
 	}
 }
 
-// tunSystemNetworkLinux implements TUNSystemNetwork for Linux
-type tunSystemNetworkLinux struct {
+// networkConfiguratorLinux implements NetworkConfigurator for Linux
+type networkConfiguratorLinux struct {
 	logger    zerolog.Logger
 	tunDevice tun.Device
 	egress4   *route.Egress
@@ -765,23 +771,23 @@ type tunSystemNetworkLinux struct {
 	ipv6  ipv6Switch
 }
 
-// NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on Linux
+// NewNetworkConfigurator creates a new NetworkConfigurator for TUN mode on Linux
 // with the IPv4 and IPv6 egresses. fibID is ignored on Linux
 // (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is routed into
 // the TUN only when it is not. nat64Prefixes are the NAT64 prefixes of the
 // network that the IPv6 capture routes into the TUN besides 2000::/3.
-func NewTUNSystemNetwork(
+func NewNetworkConfigurator(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
-) (TUNSystemNetwork, error) {
+) (NetworkConfigurator, error) {
 	dev, err := createTunDevice()
 	if err != nil {
 		return nil, err
 	}
 
-	return &tunSystemNetworkLinux{
+	return &networkConfiguratorLinux{
 		logger:    logger,
 		tunDevice: dev,
 		egress4:   egress4,
@@ -790,19 +796,19 @@ func NewTUNSystemNetwork(
 	}, nil
 }
 
-func (n *tunSystemNetworkLinux) TunDevice() tun.Device {
+func (n *networkConfiguratorLinux) TunDevice() tun.Device {
 	return n.tunDevice
 }
 
-func (n *tunSystemNetworkLinux) IPv6Forwarding() bool {
+func (n *networkConfiguratorLinux) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
 }
 
-func (n *tunSystemNetworkLinux) NAT64Prefixes() []netip.Prefix {
+func (n *networkConfiguratorLinux) NAT64Prefixes() []netip.Prefix {
 	return n.nat64
 }
 
-func (n *tunSystemNetworkLinux) FIBID() int {
+func (n *networkConfiguratorLinux) FIBID() int {
 	return 1
 }
 
@@ -855,7 +861,7 @@ func EgressControl(
 	}
 }
 
-func (n *tunSystemNetworkLinux) BindDialer(
+func (n *networkConfiguratorLinux) BindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,

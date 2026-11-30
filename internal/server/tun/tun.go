@@ -36,8 +36,8 @@ import (
 // Ensure tcpip is used to avoid "imported and not used" error
 var _ tcpip.NetworkProtocolNumber = ipv4.ProtocolNumber
 
-// TUNSystemNetwork handles OS-specific network configuration for TUN mode.
-type TUNSystemNetwork interface {
+// NetworkConfigurator handles OS-specific network configuration for TUN mode.
+type NetworkConfigurator interface {
 	TunDevice() tun.Device
 	FIBID() int
 	BindDialer(dialer *net.Dialer, network string, targetIP net.IP) error
@@ -62,7 +62,7 @@ type TunServer struct {
 	tcpHandler *TCPHandler
 	udpHandler *UDPHandler
 
-	sysNet TUNSystemNetwork
+	netConfig NetworkConfigurator
 
 	device   tun.Device
 	netStack *stack.Stack
@@ -79,20 +79,20 @@ func NewTUNServer(
 	logger zerolog.Logger,
 	tcpHandler *TCPHandler,
 	udpHandler *UDPHandler,
-	sysNet TUNSystemNetwork,
+	netConfig NetworkConfigurator,
 ) server.Server {
 	return &TunServer{
 		logger:     logger,
 		tcpHandler: tcpHandler,
 		udpHandler: udpHandler,
-		sysNet:     sysNet,
+		netConfig:  netConfig,
 	}
 }
 
 func (s *TunServer) Listen(ctx context.Context) error {
 	logger := logging.WithLocalScope(ctx, s.logger, "tun")
 
-	tunDevice := s.sysNet.TunDevice()
+	tunDevice := s.netConfig.TunDevice()
 	if tunDevice == nil {
 		return fmt.Errorf("tun device not available")
 	}
@@ -187,7 +187,7 @@ func (s *TunServer) Listen(ctx context.Context) error {
 			return true
 		}
 		s.conns.Go(s.serveCtx, conn, func(ctx context.Context) {
-			s.udpHandler.Handle(ctx, conn, dst, s.sysNet)
+			s.udpHandler.Handle(ctx, conn, dst, s.netConfig)
 		})
 		return true
 	})
@@ -259,7 +259,7 @@ func (s *TunServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 	traceID := logging.NewTraceID()
 	dst := endpointDst(id)
 	rConn, err := s.tcpHandler.Dial(
-		logging.ContextWithTraceID(s.serveCtx, traceID), dst, s.sysNet,
+		logging.ContextWithTraceID(s.serveCtx, traceID), dst, s.netConfig,
 	)
 	if err != nil {
 		r.Complete(true)
@@ -345,7 +345,7 @@ func endpointDst(id stack.TransportEndpointID) *netutil.Destination {
 // the desync path.
 func (s *TunServer) refuses(id stack.TransportEndpointID) bool {
 	return id.LocalAddress.Len() == header.IPv6AddressSize &&
-		!s.sysNet.IPv6Forwarding()
+		!s.netConfig.IPv6Forwarding()
 }
 
 // dropsIPv6 reports whether the IPv6 packet read from the TUN is dropped
@@ -410,7 +410,7 @@ func connToDst(conn net.Conn) (*netutil.Destination, error) {
 }
 
 func (s *TunServer) Addr() string {
-	if dev := s.sysNet.TunDevice(); dev != nil {
+	if dev := s.netConfig.TunDevice(); dev != nil {
 		if name, err := dev.Name(); err == nil {
 			return name
 		}
@@ -454,7 +454,7 @@ func (s *TunServer) tunToStack(
 	for i := range bufs {
 		bufs[i] = backing[i*bufSize : (i+1)*bufSize]
 	}
-	nat64 := s.sysNet.NAT64Prefixes()
+	nat64 := s.netConfig.NAT64Prefixes()
 
 	for {
 		// Reset sizes before each Read; wireguard-go overwrites them with actual
@@ -582,5 +582,5 @@ func (s *TunServer) stackToTun(
 }
 
 func (s *TunServer) SetupNetworkJobs(_ context.Context) ([]server.NetworkJob, error) {
-	return s.sysNet.BuildJobs()
+	return s.netConfig.BuildJobs()
 }

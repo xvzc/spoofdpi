@@ -59,8 +59,10 @@ func createTunDevice() (tun.Device, error) {
 	return tun.CreateTUN("utun", 1500)
 }
 
-func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, error) {
-	tunName, err := sysNet.TunDevice().Name()
+func collectNetworkInfo(
+	netConfig *networkConfiguratorDarwin,
+) (*tunNetworkInfoDarwin, error) {
+	tunName, err := netConfig.TunDevice().Name()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get tunName: %w", err)
 	}
@@ -69,10 +71,10 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 		return nil, fmt.Errorf("failed to get interface %s: %w", tunName, err)
 	}
 
-	ipv6Only := sysNet.egress4 == nil
+	ipv6Only := netConfig.egress4 == nil
 	var ipv4 ipv4InfoDarwin
 	if !ipv6Only {
-		if ipv4, err = collectIPv4InfoDarwin(sysNet); err != nil {
+		if ipv4, err = collectIPv4InfoDarwin(netConfig); err != nil {
 			return nil, err
 		}
 	}
@@ -82,12 +84,12 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 
 	var ulaConflictIface string
 	var ulaCheckErr error
-	if sysNet.egress6 != nil && hasIPv6Egress {
+	if netConfig.egress6 != nil && hasIPv6Egress {
 		ulaConflictIface, ulaCheckErr = findULAConflict(tunIface.Index)
 	}
 	if ipv6Only {
 		err := ipv6OnlyRoutableDarwin(
-			sysNet.egress6 != nil && hasIPv6Egress, ulaConflictIface, ulaCheckErr,
+			netConfig.egress6 != nil && hasIPv6Egress, ulaConflictIface, ulaCheckErr,
 		)
 		if err != nil {
 			return nil, err
@@ -103,12 +105,12 @@ func collectNetworkInfo(sysNet *tunSystemNetworkDarwin) (*tunNetworkInfoDarwin, 
 		TunLocal:            ipv4.tunLocal,
 		TunRemote:           ipv4.tunRemote,
 		RouteTargetCIDRs:    ipv4.routeTargetCIDRs,
-		IPv6Enabled:         sysNet.egress6 != nil,
+		IPv6Enabled:         netConfig.egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
 		ULAConflictIface:    ulaConflictIface,
 		ULACheckErr:         ulaCheckErr,
-		IPv6Forwarding:      &sysNet.ipv6,
-		NAT64Prefixes:       sysNet.nat64,
+		IPv6Forwarding:      &netConfig.ipv6,
+		NAT64Prefixes:       netConfig.nat64,
 		SystemScopedDefault: ipv4.systemScopedDefault,
 		IPv6Only:            ipv6Only,
 	}, nil
@@ -125,8 +127,10 @@ type ipv4InfoDarwin struct {
 }
 
 // collectIPv4InfoDarwin collects the TUN's IPv4 addresses and routes and
-// the physical interface of the IPv4 egress of sysNet.
-func collectIPv4InfoDarwin(sysNet *tunSystemNetworkDarwin) (ipv4InfoDarwin, error) {
+// the physical interface of the IPv4 egress of netConfig.
+func collectIPv4InfoDarwin(
+	netConfig *networkConfiguratorDarwin,
+) (ipv4InfoDarwin, error) {
 	cidr, err := route.FindSafeCIDR()
 	if err != nil {
 		return ipv4InfoDarwin{}, fmt.Errorf("failed to find safe subnet: %w", err)
@@ -143,10 +147,10 @@ func collectIPv4InfoDarwin(sysNet *tunSystemNetworkDarwin) (ipv4InfoDarwin, erro
 	if err != nil {
 		return ipv4InfoDarwin{}, fmt.Errorf("failed to read routes: %w", err)
 	}
-	physIface := sysNet.egress4.Iface
+	physIface := netConfig.egress4.Iface
 
 	return ipv4InfoDarwin{
-		gateway:   gateway4(sysNet.egress4),
+		gateway:   gateway4(netConfig.egress4),
 		physIface: physIface,
 		tunLocal:  netip.PrefixFrom(tunLocalIP, tunCIDR.Bits()),
 		tunRemote: tunRemoteIP,
@@ -238,7 +242,7 @@ func systemScopedDefault(routes []tables.Route, index int) *tables.Route {
 	return nil
 }
 
-func (n *tunSystemNetworkDarwin) BuildJobs() ([]server.NetworkJob, error) {
+func (n *networkConfiguratorDarwin) BuildJobs() ([]server.NetworkJob, error) {
 	info, err := collectNetworkInfo(n)
 	if err != nil {
 		return nil, err
@@ -439,8 +443,8 @@ func addedRoutes(jobs []server.NetworkJob) []tables.Route {
 	return routes
 }
 
-// tunSystemNetworkDarwin implements TUNSystemNetwork for Darwin
-type tunSystemNetworkDarwin struct {
+// networkConfiguratorDarwin implements NetworkConfigurator for Darwin
+type networkConfiguratorDarwin struct {
 	logger    zerolog.Logger
 	tunDevice tun.Device
 	egress4   *route.Egress
@@ -451,23 +455,23 @@ type tunSystemNetworkDarwin struct {
 	ipv6  ipv6Switch
 }
 
-// NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on Darwin
+// NewNetworkConfigurator creates a new NetworkConfigurator for TUN mode on Darwin
 // with the IPv4 and IPv6 egresses. fibID is ignored on Darwin
 // (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is routed into
 // the TUN only when it is not. nat64Prefixes are the NAT64 prefixes of the
 // network that the IPv6 capture routes into the TUN besides 2000::/3.
-func NewTUNSystemNetwork(
+func NewNetworkConfigurator(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
-) (TUNSystemNetwork, error) {
+) (NetworkConfigurator, error) {
 	dev, err := createTunDevice()
 	if err != nil {
 		return nil, err
 	}
 
-	return &tunSystemNetworkDarwin{
+	return &networkConfiguratorDarwin{
 		logger:    logger,
 		tunDevice: dev,
 		egress4:   egress4,
@@ -476,19 +480,19 @@ func NewTUNSystemNetwork(
 	}, nil
 }
 
-func (n *tunSystemNetworkDarwin) TunDevice() tun.Device {
+func (n *networkConfiguratorDarwin) TunDevice() tun.Device {
 	return n.tunDevice
 }
 
-func (n *tunSystemNetworkDarwin) IPv6Forwarding() bool {
+func (n *networkConfiguratorDarwin) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
 }
 
-func (n *tunSystemNetworkDarwin) NAT64Prefixes() []netip.Prefix {
+func (n *networkConfiguratorDarwin) NAT64Prefixes() []netip.Prefix {
 	return n.nat64
 }
 
-func (n *tunSystemNetworkDarwin) FIBID() int {
+func (n *networkConfiguratorDarwin) FIBID() int {
 	return 1
 }
 
@@ -543,7 +547,7 @@ func socketFamily(network string, fallback netutil.Family) netutil.Family {
 	}
 }
 
-func (n *tunSystemNetworkDarwin) BindDialer(
+func (n *networkConfiguratorDarwin) BindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,

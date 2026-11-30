@@ -632,7 +632,7 @@ func TestTCPHandler_DialFails(t *testing.T) {
 }
 
 // plainSysNet dials without binding to an interface.
-type plainSysNet struct{ TUNSystemNetwork }
+type plainSysNet struct{ NetworkConfigurator }
 
 func (plainSysNet) BindDialer(*net.Dialer, string, net.IP) error { return nil }
 

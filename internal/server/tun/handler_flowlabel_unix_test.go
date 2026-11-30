@@ -27,7 +27,7 @@ import (
 // IPV6_AUTOFLOWLABEL on, as a kernel default may, and keeps the socket of
 // the dial, so a test can read the option the socket ends up with.
 type flowLabelSysNet struct {
-	TUNSystemNetwork
+	NetworkConfigurator
 	mu   sync.Mutex
 	sock syscall.RawConn
 }
@@ -92,14 +92,14 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	)
 	lConn, peer := net.Pipe()
 	t.Cleanup(func() { _ = peer.Close() })
-	sysNet := &flowLabelSysNet{}
+	netConfig := &flowLabelSysNet{}
 	addr := ln.Addr().(*net.TCPAddr)
 	dst := &netutil.Destination{
 		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
 		Port:  addr.Port,
 	}
 
-	rConn, err := h.Dial(context.Background(), dst, sysNet)
+	rConn, err := h.Dial(context.Background(), dst, netConfig)
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
@@ -114,7 +114,7 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the handler did not dial the destination")
 	}
-	assert.Equal(t, 0, sysNet.autoFlowLabel(t))
+	assert.Equal(t, 0, netConfig.autoFlowLabel(t))
 
 	_ = peer.Close()
 	<-done
@@ -137,7 +137,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	)
 	lConn, peer := net.Pipe()
 	t.Cleanup(func() { _ = peer.Close() })
-	sysNet := &flowLabelSysNet{}
+	netConfig := &flowLabelSysNet{}
 	addr := pc.LocalAddr().(*net.UDPAddr)
 	dst := &netutil.Destination{
 		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
@@ -146,7 +146,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, dst, sysNet)
+		h.Handle(context.Background(), lConn, dst, netConfig)
 		close(done)
 	}()
 	go func() { _, _ = peer.Write([]byte("ping")) }()
@@ -154,7 +154,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	require.NoError(t, pc.SetReadDeadline(time.Now().Add(5*time.Second)))
 	_, _, err = pc.ReadFrom(make([]byte, 16))
 	require.NoError(t, err, "the handler must relay the datagram")
-	assert.Equal(t, 0, sysNet.autoFlowLabel(t))
+	assert.Equal(t, 0, netConfig.autoFlowLabel(t))
 
 	_ = peer.Close()
 	<-done

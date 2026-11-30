@@ -151,7 +151,7 @@ func TestSocketFamily(t *testing.T) {
 // UDP connect sends nothing.
 func TestBindDialer_UsesEgressControl(t *testing.T) {
 	rt := internetRoute(t)
-	n := &tunSystemNetworkDarwin{egress4: rt}
+	n := &networkConfiguratorDarwin{egress4: rt}
 
 	var d net.Dialer
 	require.NoError(t, n.BindDialer(&d, "udp4", net.IPv4(192, 0, 2, 1)))
@@ -174,7 +174,7 @@ func TestBindDialer_IPv6(t *testing.T) {
 		Iface:  net.Interface{Index: 999, Name: "en999"},
 	}
 	egress6 := loopbackRoute(t, netutil.FamilyV6)
-	n := &tunSystemNetworkDarwin{egress4: egress4, egress6: egress6}
+	n := &networkConfiguratorDarwin{egress4: egress4, egress6: egress6}
 
 	for _, network := range []string{"tcp", "tcp6", "udp6"} {
 		t.Run(network, func(t *testing.T) {
@@ -190,7 +190,7 @@ func TestBindDialer_IPv6(t *testing.T) {
 }
 
 func TestBindDialer_NoEgressForFamily(t *testing.T) {
-	n := &tunSystemNetworkDarwin{egress4: loopbackRoute(t, netutil.FamilyV4)}
+	n := &networkConfiguratorDarwin{egress4: loopbackRoute(t, netutil.FamilyV4)}
 	var d net.Dialer
 	err := n.BindDialer(&d, "tcp", net.ParseIP("2001:db8::1"))
 	require.EqualError(t, err, "no ipv6 egress for target 2001:db8::1")
