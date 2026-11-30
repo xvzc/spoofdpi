@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
@@ -56,7 +57,7 @@ type tunNetworkInfoFreeBSD struct {
 	// TableRoute when IPv6 is refused.
 	IPv6FIBDefault route.TableRoute
 	// NAT64Prefixes are the NAT64 prefixes that the IPv6 jobs route into
-	// the TUN besides ipv6CaptureCIDR.
+	// the TUN besides ipv6.GlobalUnicast.
 	NAT64Prefixes []netip.Prefix
 	// IPv6Only reports an IPv6-only network: there is no IPv4 egress, so
 	// the physical interface fields are zero, no IPv4 route job is built,
@@ -469,7 +470,7 @@ func buildJobs(
 	// IPv6-only network, the IPv4 route jobs are left out and the IPv6 jobs
 	// are required, as TUN mode carries nothing without them.
 	if info.IPv6Enabled && info.HasIPv6Egress {
-		jobs = append(jobs, ipv6Jobs(info, sw, logger, mainFIBTargetV6)...)
+		jobs = append(jobs, ipv6Jobs(info, sw, logger, ipv6.GlobalUnicast)...)
 	}
 
 	return jobs
@@ -597,9 +598,6 @@ var mainFIBTargetsV4 = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/1"),
 	netip.MustParsePrefix("128.0.0.0/1"),
 }
-
-// mainFIBTargetV6 is ipv6CaptureCIDR as a prefix.
-var mainFIBTargetV6 = netip.MustParsePrefix(ipv6CaptureCIDR)
 
 // tunRoute returns the tagged route of dst through the TUN of info, as
 // `route add -net dst -interface tun` adds it.

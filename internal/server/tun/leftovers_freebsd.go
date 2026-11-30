@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
@@ -421,11 +422,11 @@ func isFIBRouteShape6(r route.TableRoute) bool {
 
 // isMainFIBRouteShape reports whether r has the shape of a route that
 // spoofdpi adds to the main FIB, the tag aside: a route of
-// mainFIBTargetsV4, mainFIBTargetV6 or a NAT64 prefix through the
+// mainFIBTargetsV4, ipv6.GlobalUnicast or a NAT64 prefix through the
 // interface tunIndex. Any valid NAT64 prefix counts, as the network's
 // prefix may have changed since the run that added the route.
 func isMainFIBRouteShape(r route.TableRoute, tunIndex int) bool {
-	isTarget := r.Dst == mainFIBTargetV6 || slices.Contains(mainFIBTargetsV4, r.Dst) ||
+	isTarget := r.Dst == ipv6.GlobalUnicast || slices.Contains(mainFIBTargetsV4, r.Dst) ||
 		isNAT64Prefix(r.Dst)
 	return isTarget && isStaticRoute(r) &&
 		r.Flags&unix.RTF_GATEWAY == 0 && r.GatewayLink == tunIndex

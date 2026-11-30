@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -248,7 +249,7 @@ func assertLiveIPv6(t *testing.T, info *tunNetworkInfoLinux, snap captureSnapsho
 		}
 	}
 	wantRoutes := []routeShape{{
-		Dst:      ipv6CapturePrefix,
+		Dst:      ipv6.GlobalUnicast,
 		Oif:      info.TUNIndex,
 		Protocol: captureProtocol,
 		Type:     route.RouteTypeUnicast,

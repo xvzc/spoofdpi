@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	spoofipv6 "github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -48,11 +49,6 @@ type TUNSystemNetwork interface {
 	// capture routes into the TUN besides global unicast, or none.
 	NAT64Prefixes() []netip.Prefix
 }
-
-// ipv6CaptureCIDR is the IPv6 range routed into the TUN when IPv6 is enabled
-// and the host has an IPv6 route to the internet. It covers global unicast addresses only, so
-// link-local, unique local and multicast traffic keeps its on-link routes.
-const ipv6CaptureCIDR = "2000::/3"
 
 // ipv6RejectWarning is logged once the IPv6 capture route or rule has been
 // added.
@@ -350,9 +346,6 @@ func (s *TunServer) refuses(id stack.TransportEndpointID) bool {
 		!s.sysNet.IPv6Forwarding()
 }
 
-// ipv6GlobalUnicast is 2000::/3, the global unicast range the TUN captures.
-var ipv6GlobalUnicast = netip.MustParsePrefix(ipv6CaptureCIDR)
-
 // dropsIPv6 reports whether the IPv6 packet read from the TUN is dropped
 // before it reaches the stack: one too short for an IPv6 header, or one
 // whose destination is neither global unicast nor inside one of nat64, the
@@ -364,7 +357,7 @@ func dropsIPv6(packet []byte, nat64 []netip.Prefix) bool {
 		return true
 	}
 	dst := netip.AddrFrom16(header.IPv6(packet).DestinationAddress().As16())
-	if ipv6GlobalUnicast.Contains(dst) {
+	if spoofipv6.GlobalUnicast.Contains(dst) {
 		return false
 	}
 	for _, p := range nat64 {

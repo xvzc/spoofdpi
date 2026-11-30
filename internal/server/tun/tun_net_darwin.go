@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -42,7 +43,7 @@ type tunNetworkInfoDarwin struct {
 	// when no IPv6 jobs are built.
 	IPv6Forwarding *ipv6Switch
 	// NAT64Prefixes are the NAT64 prefixes that the IPv6 jobs route into
-	// the TUN besides ipv6CaptureCIDR.
+	// the TUN besides ipv6.GlobalUnicast.
 	NAT64Prefixes []netip.Prefix
 	// SystemScopedDefault is the scoped default route of the physical
 	// interface that is there without TUN mode, or nil when there is none.
@@ -297,7 +298,7 @@ func buildJobs(
 		info.ULAConflictIface == "" && info.ULACheckErr == nil {
 		jobs = append(
 			jobs,
-			ipv6Jobs(logger, info, netip.MustParsePrefix(ipv6CaptureCIDR))...)
+			ipv6Jobs(logger, info, ipv6.GlobalUnicast)...)
 	}
 
 	return jobs

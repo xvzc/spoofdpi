@@ -52,9 +52,6 @@ const (
 	legacyTableLast  uint32 = 250
 )
 
-// ipv6CapturePrefix is ipv6CaptureCIDR as a prefix.
-var ipv6CapturePrefix = netip.MustParsePrefix(ipv6CaptureCIDR)
-
 // captureRule returns the rule of fam at pref that sends unmarked packets
 // to table, the capture rule. It is the anchor of the leftover search.
 func captureRule(fam netutil.Family, pref, table uint32) route.Rule {
@@ -142,7 +139,7 @@ func ipv6SourcePrefixes(addrs []netip.Prefix) []netip.Prefix {
 }
 
 // captureRoute returns the route of fam in table that leads into the TUN
-// with index oif: the default route for IPv4, ipv6CaptureCIDR for IPv6.
+// with index oif: the default route for IPv4, ipv6.GlobalUnicast for IPv6.
 func captureRoute(fam netutil.Family, table uint32, oif int) route.RouteEntry {
 	e := route.RouteEntry{
 		Table:    table,
@@ -153,7 +150,7 @@ func captureRoute(fam netutil.Family, table uint32, oif int) route.RouteEntry {
 		Type:     route.RouteTypeUnicast,
 	}
 	if fam == netutil.FamilyV6 {
-		e.Dst = ipv6CapturePrefix
+		e.Dst = ipv6.GlobalUnicast
 		e.Scope = route.RouteScopeUniverse
 	}
 	return e
@@ -241,7 +238,7 @@ func isCaptureRouteShape(e route.RouteEntry) bool {
 	if e.Dst.Addr().Is4() {
 		return e.Dst.Bits() == 0 && e.Scope == route.RouteScopeLink
 	}
-	if e.Dst == ipv6CapturePrefix {
+	if e.Dst == ipv6.GlobalUnicast {
 		return true
 	}
 	_, err := nat64.PrefixFrom(e.Dst)

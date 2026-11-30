@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -46,7 +47,7 @@ type tunNetworkInfoLinux struct {
 	// them the TUN netstack refuses IPv6.
 	IPv6FromPrefixes []netip.Prefix
 	// NAT64Prefixes are the NAT64 prefixes that the IPv6 capture routes
-	// into the TUN besides ipv6CaptureCIDR.
+	// into the TUN besides ipv6.GlobalUnicast.
 	NAT64Prefixes   []netip.Prefix
 	IPv6Enabled     bool
 	HasIPv6Egress   bool
@@ -653,7 +654,7 @@ func ipv6Jobs(
 
 	// Capture starts with this route, so it goes last, after the switch.
 	capture := routeJob(
-		fmt.Sprintf("add IPv6 route %s to capture table", ipv6CaptureCIDR),
+		fmt.Sprintf("add IPv6 route %s to capture table", ipv6.GlobalUnicast),
 		captureRoute(netutil.FamilyV6, table, info.TUNIndex),
 		info.TUNName,
 	)
