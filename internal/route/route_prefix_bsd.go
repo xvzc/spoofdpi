@@ -8,13 +8,14 @@ import (
 	"net"
 	"net/netip"
 
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
 
 func routePrefixTo(dst netip.Addr) (netip.Prefix, error) {
 	addrs := []xroute.Addr{unix.RTAX_DST: routeAddr(dst)}
-	m, err := rtmGet(familyAF(familyOf(dst)), unix.RTF_UP|unix.RTF_HOST, addrs)
+	m, err := rtmGet(familyAF(netutil.FamilyOf(dst)), unix.RTF_UP|unix.RTF_HOST, addrs)
 	if errors.Is(err, errRTMNotFound) {
 		return netip.Prefix{}, errNoRoute(dst)
 	}

@@ -1,7 +1,6 @@
 package route
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -9,14 +8,7 @@ import (
 	"strconv"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
-)
-
-// Linux route constants (<linux/rtnetlink.h>); see netlink.go for why
-// they are kept here.
-const (
-	rtaPriority    = 6
-	rtaNhID        = 30
-	rtScopeNowhere = 255
+	"github.com/xvzc/spoofdpi/internal/route/netlink"
 )
 
 // Route scopes (rtm_scope, <linux/rtnetlink.h>) of a RouteEntry. The
@@ -31,7 +23,7 @@ const (
 )
 
 // RouteTypeUnicast is the rtm_type of a route to a gateway or a link.
-const RouteTypeUnicast uint8 = rtnUnicast
+const RouteTypeUnicast uint8 = netlink.RouteTypeUnicast
 
 // RouteEntry is a route in a Linux routing table, as RTM_NEWROUTE carries
 // it.
@@ -147,119 +139,61 @@ func checkRouteDelete(r RouteEntry) error {
 	return nil
 }
 
-// encodeRouteModify returns an RTM_NEWROUTE (add) or RTM_DELROUTE request
-// for r, which checkRoute accepts. The table goes in RTA_TABLE, so that
-// tables above 255 work. See routeDeleteMatches for the routes a delete
-// removes.
-func encodeRouteModify(seq uint32, r RouteEntry, add bool) []byte {
-	var attrs []byte
-	attrs = appendAttr(attrs, rtaTable, binary.NativeEndian.AppendUint32(nil, r.Table))
-	if r.Dst.Bits() > 0 {
-		attrs = appendAttr(attrs, rtaDst, r.Dst.Addr().AsSlice())
+// netlinkRouteMessage returns r, which checkRoute accepts, as netlink sends it.
+func netlinkRouteMessage(r RouteEntry) netlink.RouteMessage {
+	return netlink.RouteMessage{
+		Family:            netlink.AddressFamily(netutil.FamilyOf(r.Dst.Addr())),
+		DestinationLength: uint8(r.Dst.Bits()),
+		TOS:               r.TOS,
+		Protocol:          r.Protocol,
+		Scope:             r.Scope,
+		Type:              r.Type,
+		Table:             r.Table,
+		OutputInterface:   r.Oif,
+		Destination:       r.Dst.Addr(),
+		Gateway:           r.Gateway,
+		Metric:            r.Metric,
 	}
-	if r.Oif != 0 {
-		attrs = appendAttr(
-			attrs,
-			rtaOif,
-			binary.NativeEndian.AppendUint32(nil, uint32(int32(r.Oif))),
-		)
-	}
-	if r.Gateway.IsValid() {
-		attrs = appendAttr(attrs, rtaGateway, r.Gateway.AsSlice())
-	}
-	if r.Metric != 0 {
-		attrs = appendAttr(
-			attrs,
-			rtaPriority,
-			binary.NativeEndian.AppendUint32(nil, r.Metric),
-		)
-	}
-
-	typ := uint16(rtmDelRoute)
-	routeType := r.Type
-	if add {
-		typ = rtmNewRoute
-		if routeType == 0 {
-			routeType = rtnUnicast
-		}
-	}
-	b := appendModifyHeader(nil, rtmsgLen+len(attrs), typ, seq, add)
-	b = append(b,
-		linuxFamily(familyOf(r.Dst.Addr())), // rtm_family
-		uint8(r.Dst.Bits()),                 // rtm_dst_len
-		0,                                   // rtm_src_len
-		r.TOS,
-		0, // rtm_table: RTA_TABLE instead
-		r.Protocol,
-		r.Scope,
-		routeType,
-	)
-	b = binary.NativeEndian.AppendUint32(b, 0) // rtm_flags
-	return append(b, attrs...)
 }
 
-// routeEntriesFromNetlink reads the routes of fam from reply, a route dump
-// (encodeRouteDump).
-func routeEntriesFromNetlink(
-	reply []netlinkMessage,
+// routeEntryFromMessage returns the RouteEntry of m, a dumped route of
+// fam.
+func routeEntryFromMessage(
+	m netlink.RouteMessage,
 	fam netutil.Family,
-) ([]RouteEntry, error) {
-	var routes []RouteEntry
-	for _, m := range reply {
-		if m.typ != rtmNewRoute {
-			continue
-		}
-		r, err := parseNetlinkRoute(m.data)
-		if err != nil {
-			return nil, err
-		}
-		if r.family != linuxFamily(fam) {
-			continue
-		}
-		dst, err := routeDst(r, fam)
-		if err != nil {
-			return nil, err
-		}
-		entry := RouteEntry{
-			Table:    uint32(r.table),
-			Dst:      dst,
-			Oif:      r.oif,
-			Gateway:  r.gateway,
-			Protocol: r.protocol,
-			Scope:    r.scope,
-			Type:     r.typ,
-			TOS:      m.data[3],
-		}
-		// parseNetlinkRoute already rejected malformed attributes.
-		_ = walkAttrs(m.data[rtmsgLen:], func(typ uint16, val []byte) {
-			switch typ {
-			case rtaTable, rtaDst, rtaOif, rtaGateway:
-			case rtaPriority:
-				if len(val) >= 4 {
-					entry.Metric = binary.NativeEndian.Uint32(val)
-				}
-			default:
-				entry.OtherAttrs = append(entry.OtherAttrs, typ)
-			}
-		})
-		routes = append(routes, entry)
+) (RouteEntry, error) {
+	dst, err := routeDst(m, fam)
+	if err != nil {
+		return RouteEntry{}, err
 	}
-	return routes, nil
+	return RouteEntry{
+		Table:      m.Table,
+		Dst:        dst,
+		Oif:        m.OutputInterface,
+		Gateway:    m.Gateway,
+		Metric:     m.Metric,
+		Protocol:   m.Protocol,
+		Scope:      m.Scope,
+		Type:       m.Type,
+		TOS:        m.TOS,
+		OtherAttrs: m.OtherAttributes,
+	}, nil
 }
 
-// routeDst returns the destination prefix of r, a route of fam. A default
+// routeDst returns the destination prefix of m, a route of fam. A default
 // route carries no RTA_DST.
-func routeDst(r netlinkRoute, fam netutil.Family) (netip.Prefix, error) {
-	if r.dstLen == 0 {
+func routeDst(m netlink.RouteMessage, fam netutil.Family) (netip.Prefix, error) {
+	if m.DestinationLength == 0 {
 		if fam == netutil.FamilyV6 {
 			return netip.PrefixFrom(netip.IPv6Unspecified(), 0), nil
 		}
 		return netip.PrefixFrom(netip.IPv4Unspecified(), 0), nil
 	}
-	if !r.dst.IsValid() || familyOf(r.dst) != fam || int(r.dstLen) > r.dst.BitLen() {
+	if !m.Destination.IsValid() || netutil.FamilyOf(m.Destination) != fam ||
+		int(m.DestinationLength) > m.Destination.BitLen() {
 		return netip.Prefix{}, errors.New("netlink: route without a valid destination")
 	}
-	return netip.PrefixFrom(r.dst, int(r.dstLen)), nil
+	return netip.PrefixFrom(m.Destination, int(m.DestinationLength)), nil
 }
 
 // RouteDeleteAmbiguous reports whether DeleteRoute(target) could delete a
@@ -282,7 +216,7 @@ func RouteDeleteAmbiguous(target RouteEntry, dump []RouteEntry) bool {
 }
 
 // routeDeleteMatches reports whether the kernel's delete of filter, as
-// encodeRouteModify sends it, could remove r. Both kernels look up the
+// DeleteRoute sends it, could remove r. Both kernels look up the
 // table and the exact prefix, and then ignore a zero protocol, metric,
 // output link and gateway. IPv4 also compares a nonzero type and the
 // scope; IPv6 ignores both. The TOS that the IPv4 kernel looks routes up
@@ -298,7 +232,7 @@ func routeDeleteMatches(filter, r RouteEntry) bool {
 		if filter.Type != 0 && r.Type != filter.Type {
 			return false
 		}
-		if filter.Scope != rtScopeNowhere && r.Scope != filter.Scope {
+		if filter.Scope != netlink.RouteScopeNowhere && r.Scope != filter.Scope {
 			return false
 		}
 	}
@@ -309,7 +243,8 @@ func routeDeleteMatches(filter, r RouteEntry) bool {
 		return false
 	}
 	hiddenNexthops := slices.ContainsFunc(r.OtherAttrs, func(typ uint16) bool {
-		return typ == rtaMultipath || typ == rtaNhID
+		return typ == netlink.RouteAttributeMultipath ||
+			typ == netlink.RouteAttributeNexthopID
 	})
 	if hiddenNexthops {
 		return true

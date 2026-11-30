@@ -7,151 +7,79 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/netlink"
 )
 
-// nlRouteFull encodes an rtmsg with every header field the dump parser
-// reads, followed by attrs.
-func nlRouteFull(
-	family, dstLen, table, protocol, scope, typ uint8,
-	attrs ...[]byte,
-) []byte {
-	b := []byte{family, dstLen, 0, 0, table, protocol, scope, typ, 0, 0, 0, 0}
-	for _, a := range attrs {
-		b = append(b, a...)
+// TestRouteMessageConversion checks that every field of a RouteEntry
+// that AddRoute and DeleteRoute send reaches the netlink message, and that
+// a dumped message converts back to the same RouteEntry.
+func TestRouteMessageConversion(t *testing.T) {
+	full := RouteEntry{
+		Table:      0x53504401,
+		Dst:        netip.MustParsePrefix("2000::/3"),
+		Oif:        9,
+		Gateway:    netip.MustParseAddr("fe80::1"),
+		Metric:     1024,
+		Protocol:   213,
+		Scope:      200,
+		Type:       6,
+		TOS:        0x10,
+		OtherAttrs: []uint16{12},
 	}
-	return b
+	assert.Equal(t, netlink.RouteMessage{
+		Family:            linuxAFInet6,
+		DestinationLength: 3,
+		TOS:               0x10,
+		Protocol:          213,
+		Scope:             200,
+		Type:              6,
+		Table:             0x53504401,
+		OutputInterface:   9,
+		Destination:       netip.MustParseAddr("2000::"),
+		Gateway:           netip.MustParseAddr("fe80::1"),
+		Metric:            1024,
+	}, netlinkRouteMessage(full), "OtherAttrs are not sent")
+
+	defaultRoute := RouteEntry{
+		Table:    254,
+		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
+		Oif:      2,
+		Protocol: 213,
+		Scope:    RouteScopeLink,
+		Type:     RouteTypeUnicast,
+	}
+	m := netlinkRouteMessage(defaultRoute)
+	assert.Equal(t, linuxAFInet, m.Family)
+	assert.Equal(t, uint8(0), m.DestinationLength)
+
+	for _, e := range []RouteEntry{full, defaultRoute} {
+		m := netlinkRouteMessage(e)
+		m.OtherAttributes = e.OtherAttrs
+		got, err := routeEntryFromMessage(m, netutil.FamilyOf(e.Dst.Addr()))
+		require.NoError(t, err)
+		assert.Equal(t, e, got)
+	}
 }
 
-func TestEncodeRouteModify(t *testing.T) {
+func TestRouteEntryFromMessage(t *testing.T) {
 	tcs := []struct {
-		name      string
-		route     RouteEntry
-		add       bool
-		wantTyp   uint16
-		wantFlags uint16
-		wantHdr   []byte
-		wantAttrs []byte
+		name  string
+		fam   netutil.Family
+		route netlink.RouteMessage
+		want  RouteEntry
 	}{
 		{
-			name: "add ipv4 default dev in a 32-bit table",
-			route: RouteEntry{
-				Table:    0x53504401,
-				Dst:      netip.MustParsePrefix("0.0.0.0/0"),
-				Oif:      9,
-				Protocol: 213,
-				Scope:    RouteScopeLink,
+			name: "ipv4 default dev in a 32-bit table",
+			fam:  netutil.FamilyV4,
+			route: netlink.RouteMessage{
+				Family:          linuxAFInet,
+				Table:           0x53504401,
+				OutputInterface: 9,
+				Protocol:        213,
+				Scope:           RouteScopeLink,
+				Type:            netlink.RouteTypeUnicast,
 			},
-			add:       true,
-			wantTyp:   rtmNewRoute,
-			wantFlags: addFlags,
-			wantHdr: []byte{
-				linuxAFInet, 0, 0, 0, 0, 213, RouteScopeLink, rtnUnicast, 0, 0, 0, 0,
-			},
-			wantAttrs: append(
-				nlAttr(rtaTable, nlU32(0x53504401)),
-				nlAttr(rtaOif, nlU32(9))...,
-			),
-		},
-		{
-			name: "delete ipv6 prefix keeps a zero type",
-			route: RouteEntry{
-				Table:    0x53504401,
-				Dst:      netip.MustParsePrefix("2000::/3"),
-				Oif:      9,
-				Protocol: 213,
-			},
-			wantTyp:   rtmDelRoute,
-			wantFlags: delFlags,
-			wantHdr:   []byte{linuxAFInet6, 3, 0, 0, 0, 213, 0, 0, 0, 0, 0, 0},
-			wantAttrs: append(append(
-				nlAttr(rtaTable, nlU32(0x53504401)),
-				nlAttr(rtaDst, nlAddr("2000::"))...),
-				nlAttr(rtaOif, nlU32(9))...,
-			),
-		},
-		{
-			name: "add ipv4 prefix via gateway in main",
-			route: RouteEntry{
-				Table:   254,
-				Dst:     netip.MustParsePrefix("198.51.100.0/24"),
-				Gateway: netip.MustParseAddr("192.0.2.1"),
-				Type:    RouteTypeUnicast,
-			},
-			add:       true,
-			wantTyp:   rtmNewRoute,
-			wantFlags: addFlags,
-			wantHdr:   []byte{linuxAFInet, 24, 0, 0, 0, 0, 0, rtnUnicast, 0, 0, 0, 0},
-			wantAttrs: append(append(
-				nlAttr(rtaTable, nlU32(254)),
-				nlAttr(rtaDst, nlAddr("198.51.100.0"))...),
-				nlAttr(rtaGateway, nlAddr("192.0.2.1"))...,
-			),
-		},
-		{
-			name: "delete ipv6 with a metric",
-			route: RouteEntry{
-				Table:    0x53504401,
-				Dst:      netip.MustParsePrefix("2000::/3"),
-				Metric:   1024,
-				Protocol: 213,
-			},
-			wantTyp:   rtmDelRoute,
-			wantFlags: delFlags,
-			wantHdr:   []byte{linuxAFInet6, 3, 0, 0, 0, 213, 0, 0, 0, 0, 0, 0},
-			wantAttrs: append(append(
-				nlAttr(rtaTable, nlU32(0x53504401)),
-				nlAttr(rtaDst, nlAddr("2000::"))...),
-				nlAttr(rtaPriority, nlU32(1024))...,
-			),
-		},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			m := parseOneRequest(t, encodeRouteModify(11, tc.route, tc.add))
-			assert.Equal(t, tc.wantTyp, m.typ)
-			assert.Equal(t, tc.wantFlags, m.flags)
-			assert.Equal(t, uint32(11), m.seq)
-			require.GreaterOrEqual(t, len(m.data), rtmsgLen)
-			assert.Equal(t, tc.wantHdr, m.data[:rtmsgLen])
-			assert.Equal(t, tc.wantAttrs, m.data[rtmsgLen:])
-		})
-	}
-}
-
-func TestRouteEntriesFromNetlink(t *testing.T) {
-	msg := func(payload []byte) netlinkMessage {
-		return netlinkMessage{typ: rtmNewRoute, data: payload}
-	}
-
-	t.Run("ipv4", func(t *testing.T) {
-		reply := []netlinkMessage{
-			// default dev 9 table 0x53504401 proto 213 scope link
-			msg(nlRouteFull(linuxAFInet, 0, 252, 213, RouteScopeLink, rtnUnicast,
-				nlAttr(rtaTable, nlU32(0x53504401)),
-				nlAttr(rtaOif, nlU32(9)),
-			)),
-			// 192.0.2.0/24 via 10.0.0.1 dev 2 proto static in main
-			msg(nlRouteFull(linuxAFInet, 24, 254, 4, 0, rtnUnicast,
-				nlAttr(rtaTable, nlU32(254)),
-				nlAttr(rtaDst, nlAddr("192.0.2.0")),
-				nlAttr(rtaGateway, nlAddr("10.0.0.1")),
-				nlAttr(rtaOif, nlU32(2)),
-			)),
-			// A local route without RTA_TABLE keeps the header's table.
-			msg(nlRouteFull(linuxAFInet, 32, 255, 2, 254, 2,
-				nlAttr(rtaDst, nlAddr("127.0.0.1")),
-				nlAttr(rtaOif, nlU32(1)),
-			)),
-			// Another family and other message types are skipped.
-			msg(nlRouteFull(linuxAFInet6, 0, 254, 0, 0, rtnUnicast)),
-			{typ: rtmNewLink, data: []byte{1}},
-		}
-
-		got, err := routeEntriesFromNetlink(reply, netutil.FamilyV4)
-		require.NoError(t, err)
-		assert.Equal(t, []RouteEntry{
-			{
+			want: RouteEntry{
 				Table:    0x53504401,
 				Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 				Oif:      9,
@@ -159,7 +87,21 @@ func TestRouteEntriesFromNetlink(t *testing.T) {
 				Scope:    RouteScopeLink,
 				Type:     RouteTypeUnicast,
 			},
-			{
+		},
+		{
+			name: "ipv4 prefix via gateway",
+			fam:  netutil.FamilyV4,
+			route: netlink.RouteMessage{
+				Family:            linuxAFInet,
+				DestinationLength: 24,
+				Table:             254,
+				Destination:       netip.MustParseAddr("192.0.2.0"),
+				OutputInterface:   2,
+				Gateway:           netip.MustParseAddr("10.0.0.1"),
+				Protocol:          4,
+				Type:              netlink.RouteTypeUnicast,
+			},
+			want: RouteEntry{
 				Table:    254,
 				Dst:      netip.MustParsePrefix("192.0.2.0/24"),
 				Oif:      2,
@@ -167,77 +109,43 @@ func TestRouteEntriesFromNetlink(t *testing.T) {
 				Protocol: 4,
 				Type:     RouteTypeUnicast,
 			},
-			{
-				Table:    255,
-				Dst:      netip.MustParsePrefix("127.0.0.1/32"),
-				Oif:      1,
-				Protocol: 2,
-				Scope:    254,
-				Type:     2,
+		},
+		{
+			name: "metric, tos and other attributes",
+			fam:  netutil.FamilyV4,
+			route: netlink.RouteMessage{
+				Family:          linuxAFInet,
+				TOS:             0x10,
+				Table:           254,
+				Metric:          600,
+				PreferredSource: netip.MustParseAddr("10.0.0.2"),
+				Protocol:        16,
+				Type:            netlink.RouteTypeUnicast,
+				// RTA_PREFSRC and RTA_MULTIPATH.
+				OtherAttributes: []uint16{7, netlink.RouteAttributeMultipath},
 			},
-		}, got)
-	})
-
-	t.Run("metric and other attributes", func(t *testing.T) {
-		reply := []netlinkMessage{
-			msg(nlRouteFull(linuxAFInet, 0, 254, 16, 0, rtnUnicast,
-				nlAttr(rtaTable, nlU32(254)),
-				nlAttr(rtaPriority, nlU32(600)),
-				nlAttr(rtaPrefsrc, nlAddr("10.0.0.2")),
-				nlAttr(rtaMultipath, make([]byte, 8)),
-			)),
-		}
-		got, err := routeEntriesFromNetlink(reply, netutil.FamilyV4)
-		require.NoError(t, err)
-		assert.Equal(t, []RouteEntry{{
-			Table:      254,
-			Dst:        netip.MustParsePrefix("0.0.0.0/0"),
-			Metric:     600,
-			Protocol:   16,
-			Type:       RouteTypeUnicast,
-			OtherAttrs: []uint16{rtaPrefsrc, rtaMultipath},
-		}}, got)
-	})
-
-	t.Run("tos", func(t *testing.T) {
-		payload := nlRouteFull(linuxAFInet, 0, 254, 4, 0, rtnUnicast,
-			nlAttr(rtaTable, nlU32(254)),
-		)
-		payload[3] = 0x10
-		got, err := routeEntriesFromNetlink(
-			[]netlinkMessage{msg(payload)},
-			netutil.FamilyV4,
-		)
-		require.NoError(t, err)
-		require.Len(t, got, 1)
-		assert.Equal(t, uint8(0x10), got[0].TOS)
-	})
-
-	t.Run("ipv6", func(t *testing.T) {
-		reply := []netlinkMessage{
-			msg(nlRouteFull(linuxAFInet6, 3, 252, 213, 0, rtnUnicast,
-				nlAttr(rtaTable, nlU32(0x53504401)),
-				nlAttr(rtaDst, nlAddr("2000::")),
-				nlAttr(rtaOif, nlU32(9)),
-			)),
-			msg(nlRouteFull(linuxAFInet6, 0, 254, 9, 0, rtnUnicast,
-				nlAttr(rtaTable, nlU32(254)),
-				nlAttr(rtaGateway, nlAddr("fe80::1")),
-				nlAttr(rtaOif, nlU32(2)),
-			)),
-		}
-
-		got, err := routeEntriesFromNetlink(reply, netutil.FamilyV6)
-		require.NoError(t, err)
-		assert.Equal(t, []RouteEntry{
-			{
-				Table:    0x53504401,
-				Dst:      netip.MustParsePrefix("2000::/3"),
-				Oif:      9,
-				Protocol: 213,
-				Type:     RouteTypeUnicast,
+			want: RouteEntry{
+				Table:      254,
+				Dst:        netip.MustParsePrefix("0.0.0.0/0"),
+				Metric:     600,
+				Protocol:   16,
+				Type:       RouteTypeUnicast,
+				TOS:        0x10,
+				OtherAttrs: []uint16{7, netlink.RouteAttributeMultipath},
 			},
-			{
+		},
+		{
+			name: "ipv6 default via link-local gateway",
+			fam:  netutil.FamilyV6,
+			route: netlink.RouteMessage{
+				Family:          linuxAFInet6,
+				Table:           254,
+				Gateway:         netip.MustParseAddr("fe80::1"),
+				OutputInterface: 2,
+				Protocol:        9,
+				Type:            netlink.RouteTypeUnicast,
+			},
+			want: RouteEntry{
 				Table:    254,
 				Dst:      netip.MustParsePrefix("::/0"),
 				Oif:      2,
@@ -245,38 +153,31 @@ func TestRouteEntriesFromNetlink(t *testing.T) {
 				Protocol: 9,
 				Type:     RouteTypeUnicast,
 			},
-		}, got)
-	})
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := routeEntryFromMessage(tc.route, tc.fam)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 
 	t.Run("prefix without its destination", func(t *testing.T) {
-		reply := []netlinkMessage{msg(nlRouteFull(linuxAFInet, 24, 254, 0, 0, rtnUnicast))}
-		_, err := routeEntriesFromNetlink(reply, netutil.FamilyV4)
+		_, err := routeEntryFromMessage(netlink.RouteMessage{
+			Family: linuxAFInet, DestinationLength: 24,
+		}, netutil.FamilyV4)
 		assert.Error(t, err)
 	})
 
 	t.Run("destination of another family", func(t *testing.T) {
-		reply := []netlinkMessage{msg(nlRouteFull(linuxAFInet, 24, 254, 0, 0, rtnUnicast,
-			nlAttr(rtaDst, nlAddr("2001:db8::")),
-		))}
-		_, err := routeEntriesFromNetlink(reply, netutil.FamilyV4)
+		_, err := routeEntryFromMessage(netlink.RouteMessage{
+			Family:            linuxAFInet,
+			DestinationLength: 24,
+			Destination:       netip.MustParseAddr("2001:db8::"),
+		}, netutil.FamilyV4)
 		assert.Error(t, err)
-	})
-
-	t.Run("encoded add parses back", func(t *testing.T) {
-		want := RouteEntry{
-			Table:    0x53504401,
-			Dst:      netip.MustParsePrefix("2000::/3"),
-			Oif:      9,
-			Metric:   1024,
-			TOS:      0x10,
-			Protocol: 213,
-			Type:     RouteTypeUnicast,
-		}
-		m := parseOneRequest(t, encodeRouteModify(1, want, true))
-		m.typ = rtmNewRoute
-		got, err := routeEntriesFromNetlink([]netlinkMessage{m}, netutil.FamilyV6)
-		require.NoError(t, err)
-		assert.Equal(t, []RouteEntry{want}, got)
 	})
 }
 
@@ -459,7 +360,7 @@ func TestRouteDeleteAmbiguous(t *testing.T) {
 			target: target,
 			dump: []RouteEntry{target, with(target, func(r *RouteEntry) {
 				r.Oif = 0
-				r.OtherAttrs = []uint16{rtaMultipath}
+				r.OtherAttrs = []uint16{netlink.RouteAttributeMultipath}
 			})},
 			want: true,
 		},
@@ -467,7 +368,7 @@ func TestRouteDeleteAmbiguous(t *testing.T) {
 			name:   "target missing but another route matches",
 			target: target,
 			dump: []RouteEntry{with(target, func(r *RouteEntry) {
-				r.OtherAttrs = []uint16{rtaPrefsrc}
+				r.OtherAttrs = []uint16{7} // RTA_PREFSRC
 			})},
 			want: true,
 		},

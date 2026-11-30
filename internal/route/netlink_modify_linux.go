@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/netlink"
 )
 
 // The functions below change the kernel's addresses, links, routes and
@@ -25,9 +26,7 @@ func IsNotExist(err error) bool {
 
 // AddAddress adds a to its link, like `ip addr add`.
 func AddAddress(a InterfaceAddr) error {
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeAddrModify(seq, a, true)
-	}); err != nil {
+	if err := netlink.AddAddress(netlinkAddressMessage(a)); err != nil {
 		return fmt.Errorf("add address %s: %w", a, err)
 	}
 	return nil
@@ -35,9 +34,7 @@ func AddAddress(a InterfaceAddr) error {
 
 // DeleteAddress deletes a from its link, like `ip addr del`.
 func DeleteAddress(a InterfaceAddr) error {
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeAddrModify(seq, a, false)
-	}); err != nil {
+	if err := netlink.DeleteAddress(netlinkAddressMessage(a)); err != nil {
 		return fmt.Errorf("delete address %s: %w", a, err)
 	}
 	return nil
@@ -45,9 +42,7 @@ func DeleteAddress(a InterfaceAddr) error {
 
 // SetLinkUp sets the link with index up, like `ip link set up`.
 func SetLinkUp(index int) error {
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeLinkSetUp(seq, index, true)
-	}); err != nil {
+	if err := netlink.SetLinkState(index, true); err != nil {
 		return fmt.Errorf("set link %d up: %w", index, err)
 	}
 	return nil
@@ -55,9 +50,7 @@ func SetLinkUp(index int) error {
 
 // SetLinkDown sets the link with index down, like `ip link set down`.
 func SetLinkDown(index int) error {
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeLinkSetUp(seq, index, false)
-	}); err != nil {
+	if err := netlink.SetLinkState(index, false); err != nil {
 		return fmt.Errorf("set link %d down: %w", index, err)
 	}
 	return nil
@@ -68,9 +61,7 @@ func SetLinkDown(index int) error {
 // must be called before the link is set up: an address that the kernel
 // already made stays.
 func SetLinkIPv6AddrGenModeNone(index int) error {
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeLinkAddrGenModeNone(seq, index)
-	}); err != nil {
+	if err := netlink.SetLinkIPv6AddressGenerationNone(index); err != nil {
 		return fmt.Errorf("set link %d addrgenmode none: %w", index, err)
 	}
 	return nil
@@ -81,9 +72,7 @@ func AddRoute(r RouteEntry) error {
 	if err := checkRoute(r); err != nil {
 		return fmt.Errorf("add route %s: %w", r, err)
 	}
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeRouteModify(seq, r, true)
-	}); err != nil {
+	if err := netlink.AddRoute(netlinkRouteMessage(r)); err != nil {
 		return fmt.Errorf("add route %s: %w", r, err)
 	}
 	return nil
@@ -98,9 +87,7 @@ func DeleteRoute(r RouteEntry) error {
 	if err := checkRouteDelete(r); err != nil {
 		return fmt.Errorf("delete route %s: %w", r, err)
 	}
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeRouteModify(seq, r, false)
-	}); err != nil {
+	if err := netlink.DeleteRoute(netlinkRouteMessage(r)); err != nil {
 		return fmt.Errorf("delete route %s: %w", r, err)
 	}
 	return nil
@@ -109,15 +96,17 @@ func DeleteRoute(r RouteEntry) error {
 // Routes returns the routes of fam in every routing table. Callers pick
 // a table by RouteEntry.Table.
 func Routes(fam netutil.Family) ([]RouteEntry, error) {
-	reply, err := netlinkDump(func(seq uint32) []byte {
-		return encodeRouteDump(seq, fam)
-	})
+	msgs, err := netlink.DumpRoutes(fam)
 	if err != nil {
 		return nil, fmt.Errorf("%s routes: %w", fam, err)
 	}
-	routes, err := routeEntriesFromNetlink(reply, fam)
-	if err != nil {
-		return nil, fmt.Errorf("%s routes: %w", fam, err)
+	var routes []RouteEntry
+	for _, m := range msgs {
+		r, err := routeEntryFromMessage(m, fam)
+		if err != nil {
+			return nil, fmt.Errorf("%s routes: %w", fam, err)
+		}
+		routes = append(routes, r)
 	}
 	return routes, nil
 }
@@ -128,9 +117,7 @@ func AddRule(r Rule) error {
 	if err := checkRuleAdd(r); err != nil {
 		return fmt.Errorf("add rule %s: %w", r, err)
 	}
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeRuleModify(seq, r, true)
-	}); err != nil {
+	if err := netlink.AddRule(netlinkRuleMessage(r)); err != nil {
 		return fmt.Errorf("add rule %s: %w", r, err)
 	}
 	return nil
@@ -147,9 +134,7 @@ func DeleteRule(r Rule) error {
 	if err := checkRuleDelete(r); err != nil {
 		return fmt.Errorf("delete rule %s: %w", r, err)
 	}
-	if err := netlinkModify(func(seq uint32) []byte {
-		return encodeRuleModify(seq, r, false)
-	}); err != nil {
+	if err := netlink.DeleteRule(netlinkRuleMessage(r)); err != nil {
 		return fmt.Errorf("delete rule %s: %w", r, err)
 	}
 	return nil
@@ -157,15 +142,13 @@ func DeleteRule(r Rule) error {
 
 // Rules returns the policy routing rules of fam, in the kernel's order.
 func Rules(fam netutil.Family) ([]Rule, error) {
-	reply, err := netlinkDump(func(seq uint32) []byte {
-		return encodeRuleDump(seq, fam)
-	})
+	msgs, err := netlink.DumpRules(fam)
 	if err != nil {
 		return nil, fmt.Errorf("%s rules: %w", fam, err)
 	}
-	rules, err := rulesFromNetlink(reply, fam)
-	if err != nil {
-		return nil, fmt.Errorf("%s rules: %w", fam, err)
+	var rules []Rule
+	for _, m := range msgs {
+		rules = append(rules, ruleFromMessage(m))
 	}
 	return rules, nil
 }
@@ -181,28 +164,4 @@ func RuleProtocolSupported() (bool, error) {
 		return false, err
 	}
 	return slices.ContainsFunc(rules, func(r Rule) bool { return r.HasProtocol }), nil
-}
-
-// netlinkModify sends the request that encode returns for a new sequence
-// number and waits for the kernel's acknowledgement.
-func netlinkModify(encode func(seq uint32) []byte) error {
-	seq := netlinkSeq.Add(1)
-	_, err := netlinkRequest(encode(seq), seq, false)
-	return err
-}
-
-// netlinkDump sends the dump request that encode returns for a new
-// sequence number and returns every message of the dump. A dump that a
-// concurrent change interrupts is tried once more.
-func netlinkDump(encode func(seq uint32) []byte) ([]netlinkMessage, error) {
-	var reply []netlinkMessage
-	var err error
-	for range 2 {
-		seq := netlinkSeq.Add(1)
-		reply, err = netlinkRequest(encode(seq), seq, true)
-		if !errors.Is(err, errNetlinkDumpInterrupted) {
-			break
-		}
-	}
-	return reply, err
 }

@@ -151,7 +151,7 @@ func writeRouteMessage(typ, fib int, r TableRoute) error {
 	if err != nil {
 		return fmt.Errorf("marshal: %w", err)
 	}
-	fd, err := routeSocket(familyAF(familyOf(r.Dst.Addr())))
+	fd, err := routeSocket(familyAF(netutil.FamilyOf(r.Dst.Addr())))
 	if err != nil {
 		return os.NewSyscallError("socket", err)
 	}
@@ -270,7 +270,7 @@ func tableRouteFromMessage(
 	names map[int]string,
 ) (TableRoute, bool) {
 	dst := addrIP(ribAddr(m.Addrs, unix.RTAX_DST))
-	if !dst.IsValid() || familyOf(dst) != fam {
+	if !dst.IsValid() || netutil.FamilyOf(dst) != fam {
 		return TableRoute{}, false
 	}
 	bits := dst.BitLen()

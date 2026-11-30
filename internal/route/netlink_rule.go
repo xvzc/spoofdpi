@@ -1,42 +1,18 @@
 package route
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
-)
-
-// Linux policy routing rule constants (<linux/rtnetlink.h>,
-// <linux/fib_rules.h>); see netlink.go for why they are kept here.
-const (
-	rtmNewRule    = 32
-	rtmDelRule    = 33
-	rtmGetRule    = 34
-	fibRuleHdrLen = 12
-
-	fraSrc               = 2
-	fraPriority          = 6
-	fraFwmark            = 10
-	fraSuppressPrefixlen = 14
-	fraTable             = 15
-	fraFwmask            = 16
-	fraProtocol          = 21
-
-	frActToTbl    = 1
-	fibRuleInvert = 0x2
-
-	// suppressPrefixlenUnset is the FRA_SUPPRESS_PREFIXLEN the kernel
-	// dumps for a rule without suppress_prefixlength: -1 as a u32.
-	suppressPrefixlenUnset = 0xffffffff
+	"github.com/xvzc/spoofdpi/internal/route/netlink"
 )
 
 // RuleActionToTable is the action of a rule that looks up a table
 // (FR_ACT_TO_TBL), the `lookup` of `ip rule`.
-const RuleActionToTable uint8 = frActToTbl
+const RuleActionToTable uint8 = netlink.RuleActionToTable
 
 // Rule is a Linux policy routing rule, as RTM_NEWRULE carries it. The Has
 // fields report whether the attribute is there: a dump sets them from the
@@ -112,7 +88,7 @@ func (r Rule) String() string {
 	if len(r.OtherAttrs) > 0 {
 		s += fmt.Sprintf(" attrs %v", r.OtherAttrs)
 	}
-	if r.Action == frActToTbl || r.Action == 0 {
+	if r.Action == RuleActionToTable || r.Action == 0 {
 		s += fmt.Sprintf(" lookup %d", r.Table)
 	} else {
 		s += fmt.Sprintf(" action %d table %d", r.Action, r.Table)
@@ -153,138 +129,48 @@ func checkRuleDelete(r Rule) error {
 	return nil
 }
 
-// encodeRuleModify returns an RTM_NEWRULE (add) or RTM_DELRULE request for
-// r. The table goes in FRA_TABLE, so that tables above 255 work. See
-// RuleDeleteAmbiguous for the rules a delete may remove.
-func encodeRuleModify(seq uint32, r Rule, add bool) []byte {
-	u32 := func(v uint32) []byte { return binary.NativeEndian.AppendUint32(nil, v) }
-
-	var attrs []byte
-	attrs = appendAttr(attrs, fraPriority, u32(r.Priority))
-	attrs = appendAttr(attrs, fraTable, u32(r.Table))
-	var srcLen uint8
-	if r.Src.IsValid() {
-		srcLen = uint8(r.Src.Bits())
-		attrs = appendAttr(attrs, fraSrc, r.Src.Addr().AsSlice())
+// netlinkRuleMessage returns r as netlink sends it.
+func netlinkRuleMessage(r Rule) netlink.RuleMessage {
+	return netlink.RuleMessage{
+		Family:                  r.Family,
+		Priority:                r.Priority,
+		Table:                   r.Table,
+		Action:                  r.Action,
+		Invert:                  r.Invert,
+		Source:                  r.Src,
+		TOS:                     r.TOS,
+		FirewallMark:            r.Fwmark,
+		HasFirewallMark:         r.HasFwmark,
+		FirewallMask:            r.Fwmask,
+		HasFirewallMask:         r.HasFwmask,
+		SuppressPrefixLength:    r.SuppressPrefixlen,
+		HasSuppressPrefixLength: r.HasSuppressPrefixlen,
+		Protocol:                r.Protocol,
+		HasProtocol:             r.HasProtocol,
+		OtherAttributes:         r.OtherAttrs,
 	}
-	if r.HasFwmark {
-		attrs = appendAttr(attrs, fraFwmark, u32(r.Fwmark))
-	}
-	if r.HasFwmask {
-		attrs = appendAttr(attrs, fraFwmask, u32(r.Fwmask))
-	}
-	if r.HasSuppressPrefixlen {
-		attrs = appendAttr(attrs, fraSuppressPrefixlen, u32(r.SuppressPrefixlen))
-	}
-	if r.HasProtocol {
-		attrs = appendAttr(attrs, fraProtocol, []byte{r.Protocol})
-	}
-
-	typ := uint16(rtmDelRule)
-	action := r.Action
-	if add {
-		typ = rtmNewRule
-		if action == 0 {
-			action = frActToTbl
-		}
-	}
-	var flags uint32
-	if r.Invert {
-		flags = fibRuleInvert
-	}
-	b := appendModifyHeader(nil, fibRuleHdrLen+len(attrs), typ, seq, add)
-	b = append(b,
-		linuxFamily(r.Family),
-		0,      // dst_len
-		srcLen, // src_len
-		r.TOS,
-		0,    // table: FRA_TABLE instead
-		0, 0, // res1, res2
-		action,
-	)
-	b = binary.NativeEndian.AppendUint32(b, flags)
-	return append(b, attrs...)
 }
 
-// encodeRuleDump returns an RTM_GETRULE request that dumps the rules of
-// fam.
-func encodeRuleDump(seq uint32, fam netutil.Family) []byte {
-	b := appendNetlinkHeader(nil, fibRuleHdrLen, rtmGetRule, nlmFRequest|nlmFDump, seq)
-	b = append(b, linuxFamily(fam))
-	return append(b, make([]byte, fibRuleHdrLen-1)...)
-}
-
-// parseNetlinkRule decodes data, the payload of an RTM_NEWRULE message of
-// fam. FRA_TABLE, when present, overrides the 8-bit table of the header.
-func parseNetlinkRule(data []byte, fam netutil.Family) (Rule, error) {
-	if len(data) < fibRuleHdrLen {
-		return Rule{}, errors.New("netlink: short rule message")
+// ruleFromMessage returns the Rule of m, a dumped rule.
+func ruleFromMessage(m netlink.RuleMessage) Rule {
+	return Rule{
+		Family:               m.Family,
+		Priority:             m.Priority,
+		Table:                m.Table,
+		Action:               m.Action,
+		Invert:               m.Invert,
+		Src:                  m.Source,
+		TOS:                  m.TOS,
+		Fwmark:               m.FirewallMark,
+		HasFwmark:            m.HasFirewallMark,
+		Fwmask:               m.FirewallMask,
+		HasFwmask:            m.HasFirewallMask,
+		SuppressPrefixlen:    m.SuppressPrefixLength,
+		HasSuppressPrefixlen: m.HasSuppressPrefixLength,
+		Protocol:             m.Protocol,
+		HasProtocol:          m.HasProtocol,
+		OtherAttrs:           m.OtherAttributes,
 	}
-	r := Rule{
-		Family: fam,
-		TOS:    data[3],
-		Table:  uint32(data[4]),
-		Action: data[7],
-		Invert: binary.NativeEndian.Uint32(data[8:12])&fibRuleInvert != 0,
-	}
-	srcLen := int(data[2])
-	u32 := func(val []byte) (uint32, bool) {
-		if len(val) < 4 {
-			return 0, false
-		}
-		return binary.NativeEndian.Uint32(val), true
-	}
-	var srcErr error
-	err := walkAttrs(data[fibRuleHdrLen:], func(typ uint16, val []byte) {
-		switch typ {
-		case fraPriority:
-			r.Priority, _ = u32(val)
-		case fraTable:
-			if v, ok := u32(val); ok {
-				r.Table = v
-			}
-		case fraSrc:
-			addr, ok := netip.AddrFromSlice(val)
-			if !ok || familyOf(addr) != fam || srcLen > addr.BitLen() {
-				srcErr = errors.New("netlink: rule with a bad source")
-				return
-			}
-			r.Src = netip.PrefixFrom(addr, srcLen)
-		case fraFwmark:
-			r.Fwmark, r.HasFwmark = u32(val)
-		case fraFwmask:
-			r.Fwmask, r.HasFwmask = u32(val)
-		case fraSuppressPrefixlen:
-			v, ok := u32(val)
-			if ok && v != suppressPrefixlenUnset {
-				r.SuppressPrefixlen, r.HasSuppressPrefixlen = v, true
-			}
-		case fraProtocol:
-			if len(val) >= 1 {
-				r.Protocol, r.HasProtocol = val[0], true
-			}
-		default:
-			r.OtherAttrs = append(r.OtherAttrs, typ)
-		}
-	})
-	return r, errors.Join(err, srcErr)
-}
-
-// rulesFromNetlink reads the rules of fam from reply, the answer to
-// encodeRuleDump.
-func rulesFromNetlink(reply []netlinkMessage, fam netutil.Family) ([]Rule, error) {
-	var rules []Rule
-	for _, m := range reply {
-		if m.typ != rtmNewRule || len(m.data) == 0 || m.data[0] != linuxFamily(fam) {
-			continue
-		}
-		r, err := parseNetlinkRule(m.data, fam)
-		if err != nil {
-			return nil, err
-		}
-		rules = append(rules, r)
-	}
-	return rules, nil
 }
 
 // RuleDeleteAmbiguous reports whether DeleteRule(target) could delete a
@@ -310,8 +196,8 @@ func RuleDeleteAmbiguous(target Rule, dump []Rule) bool {
 	return len(matches) > 1 || len(matches) == 1 && !rulesEqual(matches[0], target)
 }
 
-// ruleDeleteMayMatch reports whether a delete of filter, as
-// encodeRuleModify sends it, may remove r on some kernel (rule_find in
+// ruleDeleteMayMatch reports whether a delete of filter, as DeleteRule
+// sends it, may remove r on some kernel (rule_find in
 // net/core/fib_rules.c): r has filter's family and preference, and its
 // table and action unless filter leaves them zero, which match any value.
 // Every other attribute is taken as a possible wildcard.

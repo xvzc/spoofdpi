@@ -39,7 +39,7 @@ func routeTo(dst netip.Addr) (kernelRoute, error) {
 		// interface and its address.
 		unix.RTAX_IFP: &xroute.LinkAddr{},
 	}
-	m, err := rtmGet(familyAF(familyOf(dst)), unix.RTF_UP|unix.RTF_HOST, addrs)
+	m, err := rtmGet(familyAF(netutil.FamilyOf(dst)), unix.RTF_UP|unix.RTF_HOST, addrs)
 	if errors.Is(err, errRTMNotFound) {
 		return kernelRoute{}, errNoRoute(dst)
 	}

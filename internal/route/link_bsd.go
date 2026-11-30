@@ -100,7 +100,7 @@ func defaultRouteIndexes(msgs []xroute.Message, fam netutil.Family) []int {
 
 func isDefaultRouteMessage(m *xroute.RouteMessage, fam netutil.Family) bool {
 	dst := addrIP(ribAddr(m.Addrs, unix.RTAX_DST))
-	if !dst.IsValid() || familyOf(dst) != fam || !dst.IsUnspecified() {
+	if !dst.IsValid() || netutil.FamilyOf(dst) != fam || !dst.IsUnspecified() {
 		return false
 	}
 	if mask := ribAddr(m.Addrs, unix.RTAX_NETMASK); mask != nil {

@@ -1,5 +1,7 @@
 package netutil
 
+import "net/netip"
+
 // Family is an IP address family.
 type Family uint8
 
@@ -17,6 +19,14 @@ func (f Family) String() string {
 	default:
 		return "unknown"
 	}
+}
+
+// FamilyOf returns the family of addr, which is valid and unmapped.
+func FamilyOf(addr netip.Addr) Family {
+	if addr.Is4() {
+		return FamilyV4
+	}
+	return FamilyV6
 }
 
 // FamilySet is a set of IP address families. The zero value is empty.

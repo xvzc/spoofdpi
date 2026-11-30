@@ -1,6 +1,7 @@
-package route
+package netlink
 
 import (
+	"errors"
 	"syscall"
 	"testing"
 
@@ -8,9 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestNetlinkConstants_MatchOS checks the constants that netlink.go keeps
-// for every OS against the Linux definitions.
-func TestNetlinkConstants_MatchOS(t *testing.T) {
+// TestConstants_MatchOS checks the constants that netlink.go and link.go
+// keep for every OS against the Linux definitions.
+func TestConstants_MatchOS(t *testing.T) {
 	assert.Equal(t, unix.SizeofNlMsghdr, nlmsgHdrLen)
 	assert.Equal(t, unix.NLMSG_ERROR, nlmsgError)
 	assert.Equal(t, unix.NLMSG_DONE, nlmsgDone)
@@ -64,4 +65,55 @@ func TestNetlinkConstants_MatchOS(t *testing.T) {
 	assert.Equal(t, syscall.EINVAL, syscall.Errno(linuxEINVAL))
 	assert.Equal(t, syscall.ENETUNREACH, syscall.Errno(linuxENETUNREACH))
 	assert.Equal(t, syscall.EHOSTUNREACH, syscall.Errno(linuxEHOSTUNREACH))
+}
+
+// TestModifyConstants_MatchOS checks the constants of the requests that
+// change addresses, links, routes and rules against the Linux definitions.
+// x/sys/unix has neither fib_rule_hdr, whose 12 bytes are family, dst_len,
+// src_len, tos, table, res1, res2, action and a u32 of flags, nor
+// RTA_NH_ID, which is 30.
+func TestModifyConstants_MatchOS(t *testing.T) {
+	assert.Equal(t, unix.NLM_F_ACK, nlmFAck)
+	assert.Equal(t, unix.NLM_F_EXCL, nlmFExcl)
+	assert.Equal(t, unix.NLM_F_CREATE, nlmFCreate)
+
+	assert.Equal(t, unix.RTM_NEWADDR, rtmNewAddr)
+	assert.Equal(t, unix.RTM_DELADDR, rtmDelAddr)
+	assert.Equal(t, unix.RTM_DELROUTE, rtmDelRoute)
+	assert.Equal(t, unix.SizeofIfAddrmsg, ifaddrmsgLen)
+	assert.Equal(t, unix.IFA_ADDRESS, ifaAddress)
+	assert.Equal(t, unix.IFA_LOCAL, ifaLocal)
+	assert.Equal(t, unix.IFF_UP, iffUp)
+	assert.Equal(t, unix.NLA_F_NESTED, nlaFNested)
+	assert.Equal(t, unix.IFLA_AF_SPEC, iflaAfSpec)
+	assert.Equal(t, unix.IFLA_INET6_ADDR_GEN_MODE, iflaInet6AddrGenMode)
+
+	assert.Equal(t, unix.RTA_PRIORITY, rtaPriority)
+	assert.Equal(t, unix.RT_SCOPE_NOWHERE, rtScopeNowhere)
+
+	assert.Equal(t, unix.RTM_NEWRULE, rtmNewRule)
+	assert.Equal(t, unix.RTM_DELRULE, rtmDelRule)
+	assert.Equal(t, unix.RTM_GETRULE, rtmGetRule)
+	assert.Equal(t, unix.FRA_SRC, fraSrc)
+	assert.Equal(t, unix.FRA_PRIORITY, fraPriority)
+	assert.Equal(t, unix.FRA_FWMARK, fraFwmark)
+	assert.Equal(t, unix.FRA_SUPPRESS_PREFIXLEN, fraSuppressPrefixlen)
+	assert.Equal(t, unix.FRA_TABLE, fraTable)
+	assert.Equal(t, unix.FRA_FWMASK, fraFwmask)
+	assert.Equal(t, unix.FRA_PROTOCOL, fraProtocol)
+	assert.Equal(t, unix.FR_ACT_TO_TBL, frActToTbl)
+	assert.Equal(t, unix.FIB_RULE_INVERT, fibRuleInvert)
+}
+
+// TestMessageError_Errno checks that the error of an NLMSG_ERROR wraps the
+// kernel's errno, so that callers can test it with errors.Is against the
+// syscall constants, as route.IsNotExist does.
+func TestMessageError_Errno(t *testing.T) {
+	for _, errno := range []syscall.Errno{
+		syscall.ESRCH, syscall.ENOENT, syscall.EEXIST, syscall.EADDRNOTAVAIL, syscall.ENODEV,
+	} {
+		err := messageError(message{data: nlErrorPayload(int32(errno))})
+		assert.True(t, errors.Is(err, errno), errno)
+		assert.EqualError(t, err, "netlink: "+errno.Error())
+	}
 }

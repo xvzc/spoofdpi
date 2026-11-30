@@ -1,4 +1,4 @@
-package route
+package netlink
 
 import (
 	"encoding/binary"
@@ -11,9 +11,9 @@ import (
 
 // parseOneRequest parses b, an encoded request, as exactly one netlink
 // message whose length field covers all of b.
-func parseOneRequest(t *testing.T, b []byte) netlinkMessage {
+func parseOneRequest(t *testing.T, b []byte) message {
 	t.Helper()
-	msgs, err := parseNetlinkMessages(b)
+	msgs, err := parseMessages(b)
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
 	assert.Equal(t, len(b), int(binary.NativeEndian.Uint32(b[0:4])))
@@ -25,10 +25,10 @@ const (
 	delFlags = nlmFRequest | nlmFAck
 )
 
-func TestEncodeAddrModify(t *testing.T) {
+func TestEncodeAddressModify(t *testing.T) {
 	tcs := []struct {
 		name      string
-		addr      InterfaceAddr
+		addr      AddressMessage
 		add       bool
 		wantTyp   uint16
 		wantFlags uint16
@@ -37,11 +37,11 @@ func TestEncodeAddrModify(t *testing.T) {
 	}{
 		{
 			name: "add ipv4 with peer",
-			addr: InterfaceAddr{
-				Index:     7,
-				Local:     netip.MustParseAddr("10.200.0.1"),
-				Peer:      netip.MustParseAddr("10.200.0.2"),
-				PrefixLen: 32,
+			addr: AddressMessage{
+				Index:        7,
+				Local:        netip.MustParseAddr("10.200.0.1"),
+				Peer:         netip.MustParseAddr("10.200.0.2"),
+				PrefixLength: 32,
 			},
 			add:       true,
 			wantTyp:   rtmNewAddr,
@@ -54,10 +54,10 @@ func TestEncodeAddrModify(t *testing.T) {
 		},
 		{
 			name: "delete ipv4 without peer",
-			addr: InterfaceAddr{
-				Index:     3,
-				Local:     netip.MustParseAddr("192.0.2.1"),
-				PrefixLen: 24,
+			addr: AddressMessage{
+				Index:        3,
+				Local:        netip.MustParseAddr("192.0.2.1"),
+				PrefixLength: 24,
 			},
 			wantTyp:   rtmDelAddr,
 			wantFlags: delFlags,
@@ -69,10 +69,10 @@ func TestEncodeAddrModify(t *testing.T) {
 		},
 		{
 			name: "add ipv6",
-			addr: InterfaceAddr{
-				Index:     4,
-				Local:     netip.MustParseAddr("fd00::1"),
-				PrefixLen: 64,
+			addr: AddressMessage{
+				Index:        4,
+				Local:        netip.MustParseAddr("fd00::1"),
+				PrefixLength: 64,
 			},
 			add:       true,
 			wantTyp:   rtmNewAddr,
@@ -87,7 +87,7 @@ func TestEncodeAddrModify(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			m := parseOneRequest(t, encodeAddrModify(9, tc.addr, tc.add))
+			m := parseOneRequest(t, encodeAddressModify(9, tc.addr, tc.add))
 			assert.Equal(t, tc.wantTyp, m.typ)
 			assert.Equal(t, tc.wantFlags, m.flags)
 			assert.Equal(t, uint32(9), m.seq)
@@ -146,18 +146,4 @@ func TestEncodeLinkAddrGenModeNone(t *testing.T) {
 	want = binary.NativeEndian.AppendUint16(want, 8)
 	want = append(want, 1, 0, 0, 0)
 	assert.Equal(t, want, m.data[ifinfomsgLen:])
-}
-
-func TestInterfaceAddrString(t *testing.T) {
-	assert.Equal(t, "10.200.0.1 peer 10.200.0.2/32 dev 7", InterfaceAddr{
-		Index:     7,
-		Local:     netip.MustParseAddr("10.200.0.1"),
-		Peer:      netip.MustParseAddr("10.200.0.2"),
-		PrefixLen: 32,
-	}.String())
-	assert.Equal(t, "192.0.2.1/24 dev 3", InterfaceAddr{
-		Index:     3,
-		Local:     netip.MustParseAddr("192.0.2.1"),
-		PrefixLen: 24,
-	}.String())
 }

@@ -437,7 +437,7 @@ func TestLinkAddrRouteModify_RequireRoot(t *testing.T) {
 	}
 	for _, r := range routes {
 		t.Run("route "+r.Dst.String(), func(t *testing.T) {
-			fam := familyOf(r.Dst.Addr())
+			fam := netutil.FamilyOf(r.Dst.Addr())
 			if fam == netutil.FamilyV6 {
 				skipWithoutIPv6(t)
 			}
@@ -509,7 +509,7 @@ func addRoutePair(t *testing.T, first, second RouteEntry) (order string, ok bool
 	require.NoError(t, err)
 	err = AddRoute(second)
 	if errors.Is(err, syscall.EEXIST) {
-		deleteTestRoutes(t, familyOf(first.Dst.Addr()))
+		deleteTestRoutes(t, netutil.FamilyOf(first.Dst.Addr()))
 		return "", false
 	}
 	require.NoError(t, err)
@@ -571,7 +571,7 @@ func TestRouteDeleteFilter_RequireRoot(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			fam := familyOf(tc.target.Dst.Addr())
+			fam := netutil.FamilyOf(tc.target.Dst.Addr())
 			if fam == netutil.FamilyV6 {
 				skipWithoutIPv6(t)
 			}

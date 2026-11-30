@@ -1,64 +1,46 @@
 package route
 
 import (
-	"encoding/binary"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/netlink"
 )
 
-// nlLink encodes an ifinfomsg of arphrd, index and flags, with the name
-// and, when kind is not empty, IFLA_LINKINFO/IFLA_INFO_KIND.
-func nlLink(arphrd uint16, index int, flags uint32, name, kind string) []byte {
-	b := []byte{0, 0}
-	b = binary.NativeEndian.AppendUint16(b, arphrd)
-	b = binary.NativeEndian.AppendUint32(b, uint32(int32(index)))
-	b = binary.NativeEndian.AppendUint32(b, flags)
-	b = binary.NativeEndian.AppendUint32(b, 0)
-	b = append(b, nlAttr(iflaIfname, append([]byte(name), 0))...)
-	if kind != "" {
-		info := nlAttr(iflaInfoKind, append([]byte(kind), 0))
-		b = append(b, nlAttr(iflaLinkinfo|0x8000, info)...)
+// Link types (ARPHRD_*) of the test links that netlink does not export.
+const (
+	linkTypeRawIP = 519
+	linkTypeSit   = 776
+	linkTypeIPGRE = 778
+	linkTypeNone  = 0xfffe
+)
+
+// linkMessage returns the link of linkType, index, flags, name and kind.
+func linkMessage(
+	linkType uint16,
+	index int,
+	flags uint32,
+	name, kind string,
+) netlink.LinkMessage {
+	return netlink.LinkMessage{
+		Index: index,
+		Name:  name,
+		Type:  linkType,
+		Flags: flags,
+		Kind:  kind,
 	}
-	return b
 }
 
-func TestEncodeLinkGet(t *testing.T) {
-	msgs, err := parseNetlinkMessages(encodeLinkGet(3, 7))
-	require.NoError(t, err)
-	require.Len(t, msgs, 1)
-	m := msgs[0]
-	assert.Equal(t, uint16(rtmGetLink), m.typ)
-	assert.Equal(t, uint16(nlmFRequest), m.flags)
-	assert.Equal(t, uint32(3), m.seq)
-	require.Len(t, m.data, ifinfomsgLen)
-	assert.Equal(t, uint32(7), binary.NativeEndian.Uint32(m.data[4:8]))
-}
-
-func TestEncodeRouteDump(t *testing.T) {
-	msgs, err := parseNetlinkMessages(encodeRouteDump(4, netutil.FamilyV6))
-	require.NoError(t, err)
-	require.Len(t, msgs, 1)
-	m := msgs[0]
-	assert.Equal(t, uint16(rtmGetRoute), m.typ)
-	assert.Equal(t, uint16(nlmFRequest|nlmFDump), m.flags)
-	require.Len(t, m.data, rtmsgLen)
-	assert.Equal(t, uint8(linuxAFInet6), m.data[0])
-	assert.Equal(t, make([]byte, rtmsgLen-1), m.data[1:])
-}
-
-func TestLinkInfoFromNetlink(t *testing.T) {
+func TestLinuxLinkInfo(t *testing.T) {
 	const up = 0x1
 	tcs := []struct {
-		name    string
-		payload []byte
-		want    LinkInfo
+		name string
+		link netlink.LinkMessage
+		want LinkInfo
 	}{
 		{
-			name:    "ethernet without kind is physical",
-			payload: nlLink(arphrdEther, 2, up, "eth0", ""),
+			name: "ethernet without kind is physical",
+			link: linkMessage(netlink.LinkTypeEthernet, 2, up, "eth0", ""),
 			want: LinkInfo{
 				Index:  2,
 				Name:   "eth0",
@@ -67,15 +49,15 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "raw-ip modem without kind is physical",
-			payload: nlLink(arphrdNone, 3, up|iffPointopoint, "wwan0", ""),
+			name: "raw-ip modem without kind is physical",
+			link: linkMessage(linkTypeNone, 3, up|netlink.LinkFlagPointToPoint, "wwan0", ""),
 			want: LinkInfo{
 				Index: 3, Name: "wwan0", Kind: LinkPhysical, Detail: "ARPHRD_NONE p2p",
 			},
 		},
 		{
-			name:    "rmnet is physical",
-			payload: nlLink(arphrdRawIP, 4, up, "rmnet_data0", "rmnet"),
+			name: "rmnet is physical",
+			link: linkMessage(linkTypeRawIP, 4, up, "rmnet_data0", "rmnet"),
 			want: LinkInfo{
 				Index:  4,
 				Name:   "rmnet_data0",
@@ -84,8 +66,8 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "team is physical",
-			payload: nlLink(arphrdEther, 15, up, "team0", "team"),
+			name: "team is physical",
+			link: linkMessage(netlink.LinkTypeEthernet, 15, up, "team0", "team"),
 			want: LinkInfo{
 				Index:  15,
 				Name:   "team0",
@@ -94,29 +76,35 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "macvtap is physical",
-			payload: nlLink(arphrdEther, 16, up, "macvtap0", "macvtap"),
+			name: "macvtap is physical",
+			link: linkMessage(netlink.LinkTypeEthernet, 16, up, "macvtap0", "macvtap"),
 			want: LinkInfo{
 				Index: 16, Name: "macvtap0", Kind: LinkPhysical, Detail: "kind=macvtap",
 			},
 		},
 		{
-			name:    "ipvtap is physical",
-			payload: nlLink(arphrdEther, 17, up, "ipvtap0", "ipvtap"),
+			name: "ipvtap is physical",
+			link: linkMessage(netlink.LinkTypeEthernet, 17, up, "ipvtap0", "ipvtap"),
 			want: LinkInfo{
 				Index: 17, Name: "ipvtap0", Kind: LinkPhysical, Detail: "kind=ipvtap",
 			},
 		},
 		{
-			name:    "ovpn-dco is vpn",
-			payload: nlLink(arphrdNone, 18, up|iffPointopoint, "tun1", "ovpn-dco"),
+			name: "ovpn-dco is vpn",
+			link: linkMessage(
+				linkTypeNone,
+				18,
+				up|netlink.LinkFlagPointToPoint,
+				"tun1",
+				"ovpn-dco",
+			),
 			want: LinkInfo{
 				Index: 18, Name: "tun1", Kind: LinkOther, Detail: "kind=ovpn-dco p2p",
 			},
 		},
 		{
-			name:    "bridge is physical",
-			payload: nlLink(arphrdEther, 5, up, "br0", "bridge"),
+			name: "bridge is physical",
+			link: linkMessage(netlink.LinkTypeEthernet, 5, up, "br0", "bridge"),
 			want: LinkInfo{
 				Index:  5,
 				Name:   "br0",
@@ -125,15 +113,27 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "wireguard is vpn",
-			payload: nlLink(arphrdNone, 7, up|iffPointopoint, "wg0", "wireguard"),
+			name: "wireguard is vpn",
+			link: linkMessage(
+				linkTypeNone,
+				7,
+				up|netlink.LinkFlagPointToPoint,
+				"wg0",
+				"wireguard",
+			),
 			want: LinkInfo{
 				Index: 7, Name: "wg0", Kind: LinkOther, Detail: "kind=wireguard p2p",
 			},
 		},
 		{
-			name:    "tun is vpn",
-			payload: nlLink(arphrdNone, 8, up|iffPointopoint, "tun0", "tun"),
+			name: "tun is vpn",
+			link: linkMessage(
+				linkTypeNone,
+				8,
+				up|netlink.LinkFlagPointToPoint,
+				"tun0",
+				"tun",
+			),
 			want: LinkInfo{
 				Index:  8,
 				Name:   "tun0",
@@ -142,8 +142,8 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "tap is vpn",
-			payload: nlLink(arphrdEther, 19, up, "tap0", "tun"),
+			name: "tap is vpn",
+			link: linkMessage(netlink.LinkTypeEthernet, 19, up, "tap0", "tun"),
 			want: LinkInfo{
 				Index:  19,
 				Name:   "tap0",
@@ -152,8 +152,14 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "ppp kind",
-			payload: nlLink(arphrdPPP, 9, up|iffPointopoint, "ppp0", "ppp"),
+			name: "ppp kind",
+			link: linkMessage(
+				netlink.LinkTypePPP,
+				9,
+				up|netlink.LinkFlagPointToPoint,
+				"ppp0",
+				"ppp",
+			),
 			want: LinkInfo{
 				Index:  9,
 				Name:   "ppp0",
@@ -162,8 +168,14 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "ppp link type without kind",
-			payload: nlLink(arphrdPPP, 10, up|iffPointopoint, "ppp1", ""),
+			name: "ppp link type without kind",
+			link: linkMessage(
+				netlink.LinkTypePPP,
+				10,
+				up|netlink.LinkFlagPointToPoint,
+				"ppp1",
+				"",
+			),
 			want: LinkInfo{
 				Index:  10,
 				Name:   "ppp1",
@@ -172,8 +184,8 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "sit is an ip tunnel",
-			payload: nlLink(arphrdSit, 11, up, "sit1", "sit"),
+			name: "sit is an ip tunnel",
+			link: linkMessage(linkTypeSit, 11, up, "sit1", "sit"),
 			want: LinkInfo{
 				Index:  11,
 				Name:   "sit1",
@@ -182,8 +194,8 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "gre is an ip tunnel",
-			payload: nlLink(arphrdIPGRE, 12, up, "gre1", "gre"),
+			name: "gre is an ip tunnel",
+			link: linkMessage(linkTypeIPGRE, 12, up, "gre1", "gre"),
 			want: LinkInfo{
 				Index:  12,
 				Name:   "gre1",
@@ -192,8 +204,8 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "unlisted kind is unknown",
-			payload: nlLink(arphrdEther, 13, up, "dummy0", "dummy"),
+			name: "unlisted kind is unknown",
+			link: linkMessage(netlink.LinkTypeEthernet, 13, up, "dummy0", "dummy"),
 			want: LinkInfo{
 				Index:  13,
 				Name:   "dummy0",
@@ -202,8 +214,14 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "loopback",
-			payload: nlLink(arphrdLoopback, 1, up|iffLoopback, "lo", ""),
+			name: "loopback",
+			link: linkMessage(
+				netlink.LinkTypeLoopback,
+				1,
+				up|netlink.LinkFlagLoopback,
+				"lo",
+				"",
+			),
 			want: LinkInfo{
 				Index:  1,
 				Name:   "lo",
@@ -212,8 +230,8 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			},
 		},
 		{
-			name:    "unnamed link type",
-			payload: nlLink(32, 14, up, "ib0", ""),
+			name: "unnamed link type",
+			link: linkMessage(32, 14, up, "ib0", ""),
 			want: LinkInfo{
 				Index:  14,
 				Name:   "ib0",
@@ -225,54 +243,7 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			reply := []netlinkMessage{{typ: rtmNewLink, data: tc.payload}}
-			got, err := linkInfoFromNetlink(reply, tc.want.Index)
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
-func TestLinkInfoFromNetlink_Errors(t *testing.T) {
-	eth0 := nlLink(arphrdEther, 2, 0, "eth0", "")
-	tcs := []struct {
-		name    string
-		reply   []netlinkMessage
-		wantMsg string
-	}{
-		{name: "no message", wantMsg: "no link in the reply"},
-		{
-			name:    "not a link message",
-			reply:   []netlinkMessage{{typ: rtmNewRoute, data: eth0}},
-			wantMsg: "no link in the reply",
-		},
-		{
-			name: "other link",
-			reply: []netlinkMessage{
-				{typ: rtmNewLink, data: nlLink(arphrdEther, 3, 0, "eth1", "")},
-			},
-			wantMsg: "reply for link 3",
-		},
-		{
-			name:    "short message",
-			reply:   []netlinkMessage{{typ: rtmNewLink, data: eth0[:8]}},
-			wantMsg: "short link message",
-		},
-		{
-			name: "bad nested attribute",
-			reply: []netlinkMessage{{typ: rtmNewLink, data: append(
-				nlLink(arphrdEther, 2, 0, "eth0", ""),
-				nlAttr(iflaLinkinfo, []byte{0xff, 0, 1, 0})...,
-			)}},
-			wantMsg: "bad attribute",
-		},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := linkInfoFromNetlink(tc.reply, 2)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantMsg)
+			assert.Equal(t, tc.want, linuxLinkInfo(tc.link))
 		})
 	}
 }

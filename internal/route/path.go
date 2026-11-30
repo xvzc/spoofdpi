@@ -131,7 +131,7 @@ func Lookup(dst netip.Addr) (*Path, error) {
 // newPath builds the Path to dst through iface from the kernel's answer.
 func newPath(dst netip.Addr, iface net.Interface, kr kernelRoute) (*Path, error) {
 	p := &Path{
-		Family: familyOf(dst),
+		Family: netutil.FamilyOf(dst),
 		Dst:    dst,
 		Iface:  iface,
 		Table:  kr.table,
@@ -155,16 +155,8 @@ func newPath(dst netip.Addr, iface net.Interface, kr kernelRoute) (*Path, error)
 	return p, nil
 }
 
-// familyOf returns the family of addr, which is valid and unmapped.
-func familyOf(addr netip.Addr) netutil.Family {
-	if addr.Is4() {
-		return netutil.FamilyV4
-	}
-	return netutil.FamilyV6
-}
-
 // errNoRoute returns the error for a destination the kernel has no route
 // to.
 func errNoRoute(dst netip.Addr) error {
-	return fmt.Errorf("route lookup %s: %w", dst, noRouteError(familyOf(dst)))
+	return fmt.Errorf("route lookup %s: %w", dst, noRouteError(netutil.FamilyOf(dst)))
 }

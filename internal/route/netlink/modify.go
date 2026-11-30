@@ -1,9 +1,10 @@
-package route
+package netlink
 
 import (
 	"encoding/binary"
-	"fmt"
 	"net/netip"
+
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // Linux constants of the requests that change addresses, links, routes and
@@ -33,9 +34,9 @@ const (
 	in6AddrGenModeNone   = 1
 )
 
-// InterfaceAddr is an address of a Linux link, as `ip addr add Local/PrefixLen
-// peer Peer dev <Index>` sets it.
-type InterfaceAddr struct {
+// AddressMessage is an address of a link, as RTM_NEWADDR and RTM_DELADDR
+// carry it.
+type AddressMessage struct {
 	// Index is the interface index of the link.
 	Index int
 	// Local is the address of the link (IFA_LOCAL).
@@ -43,17 +44,9 @@ type InterfaceAddr struct {
 	// Peer is the address of the other end of a point-to-point link
 	// (IFA_ADDRESS). The zero Addr means none: IFA_ADDRESS is then Local.
 	Peer netip.Addr
-	// PrefixLen is the prefix length of Peer, or of Local without a peer.
-	// ip uses the full address length when none is given.
-	PrefixLen int
-}
-
-func (a InterfaceAddr) String() string {
-	s := fmt.Sprintf("%s/%d", a.Local, a.PrefixLen)
-	if a.Peer.IsValid() {
-		s = fmt.Sprintf("%s peer %s/%d", a.Local, a.Peer, a.PrefixLen)
-	}
-	return fmt.Sprintf("%s dev %d", s, a.Index)
+	// PrefixLength is ifa_prefixlen, the prefix length of Peer, or of
+	// Local without a peer.
+	PrefixLength int
 }
 
 // appendModifyHeader appends the netlink header of a request that changes
@@ -71,13 +64,13 @@ func appendModifyHeader(
 	if create {
 		flags |= nlmFCreate | nlmFExcl
 	}
-	return appendNetlinkHeader(b, payloadLen, typ, flags, seq)
+	return appendHeader(b, payloadLen, typ, flags, seq)
 }
 
-// encodeAddrModify returns an RTM_NEWADDR (add) or RTM_DELADDR request for
-// a. A delete removes the address of a.Index that matches the local and
-// peer addresses and the prefix length.
-func encodeAddrModify(seq uint32, a InterfaceAddr, add bool) []byte {
+// encodeAddressModify returns an RTM_NEWADDR (add) or RTM_DELADDR request
+// for a. A delete removes the address of a.Index that matches the local
+// and peer addresses and the prefix length.
+func encodeAddressModify(seq uint32, a AddressMessage, add bool) []byte {
 	peer := a.Peer
 	if !peer.IsValid() {
 		peer = a.Local
@@ -91,9 +84,9 @@ func encodeAddrModify(seq uint32, a InterfaceAddr, add bool) []byte {
 	}
 	b := appendModifyHeader(nil, ifaddrmsgLen+len(attrs), typ, seq, add)
 	b = append(b,
-		linuxFamily(familyOf(a.Local)), // ifa_family
-		uint8(a.PrefixLen),             // ifa_prefixlen
-		0, 0,                           // ifa_flags, ifa_scope
+		AddressFamily(netutil.FamilyOf(a.Local)), // ifa_family
+		uint8(a.PrefixLength),                    // ifa_prefixlen
+		0, 0,                                     // ifa_flags, ifa_scope
 	)
 	b = binary.NativeEndian.AppendUint32(b, uint32(int32(a.Index)))
 	return append(b, attrs...)
