@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 )
