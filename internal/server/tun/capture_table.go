@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
@@ -122,7 +123,7 @@ func ipv6SourcePrefixes(addrs []netip.Prefix) []netip.Prefix {
 	var prefixes []netip.Prefix
 	for _, a := range addrs {
 		addr := a.Addr().WithZone("")
-		if !addr.Is6() || addr.Is4In6() || addr.IsLinkLocalUnicast() ||
+		if !addr.Is6() || addr.Is4In6() || ipv6.NeedsZone(addr) ||
 			addr.IsLoopback() || addr.IsMulticast() {
 			continue
 		}

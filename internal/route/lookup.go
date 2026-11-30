@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -108,7 +109,7 @@ func Lookup(dst netip.Addr) (*Path, error) {
 			dst,
 		)
 	}
-	if dst.Is6() && dst.IsLinkLocalUnicast() {
+	if ipv6.NeedsZone(dst) {
 		return nil, fmt.Errorf(
 			"route lookup %s: link-local destinations need a zone, which is not supported",
 			dst,
@@ -145,7 +146,7 @@ func newPath(dst netip.Addr, iface net.Interface, kr kernelRoute) (*Path, error)
 			)
 		}
 		p.Gateway = gw.WithZone("")
-		if p.Gateway.Is6() && p.Gateway.IsLinkLocalUnicast() {
+		if ipv6.NeedsZone(p.Gateway) {
 			p.Zone = iface.Name
 		}
 	}

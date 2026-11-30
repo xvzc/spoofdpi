@@ -39,4 +39,10 @@ func TestNeedsZone(t *testing.T) {
 			assert.Equal(t, tc.want, NeedsZone(net.ParseIP(tc.ip)))
 		})
 	}
+	t.Run("nil", func(t *testing.T) {
+		assert.False(t, NeedsZone(nil))
+	})
+	t.Run("4-byte IPv4", func(t *testing.T) {
+		assert.False(t, NeedsZone(net.IP{169, 254, 1, 1}))
+	})
 }
