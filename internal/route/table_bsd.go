@@ -15,8 +15,12 @@ import (
 )
 
 // TableRoute is a route of a kernel routing table as the routing socket
-// writes it with AddRoute and DeleteRoute and as DumpRoutes reads it.
+// writes it with AddRoute and DeleteRoute and as Routes reads it.
 type TableRoute struct {
+	// FIB is the routing table of the route: the FIB on FreeBSD, and 0 on
+	// darwin, which has no FIBs. The zero FIB is FreeBSD's main table, so a
+	// write to another table sets it. Routes fills it in.
+	FIB int
 	// Dst is the destination; 0.0.0.0/0 or ::/0 for a default route.
 	Dst netip.Prefix
 	// Gateway is the IP gateway, or the zero Addr for an interface route.
@@ -73,24 +77,24 @@ func (r TableRoute) String() string {
 	return s + fmt.Sprintf(" flags %#x", r.Flags)
 }
 
-// AddRoute adds r to the routing table of fib with RTM_ADD, as
+// AddRoute adds r to the routing table of r.FIB with RTM_ADD, as
 // `route add` does. It sets RTF_UP and RTF_STATIC, RTF_GATEWAY for an IP
 // gateway, and RTF_HOST for a destination of full length, which is sent
 // without netmask. r needs a gateway: an IP or a link. darwin has no FIBs
-// and accepts fib 0 only. An IPv6 link-local gateway needs its
+// and accepts FIB 0 only. An IPv6 link-local gateway needs its
 // GatewayScope, and only FreeBSD takes one. A failure of the kernel wraps
 // its errno, such as unix.EEXIST for a route that exists.
-func AddRoute(fib int, r TableRoute) error {
+func AddRoute(r TableRoute) error {
 	if !r.Gateway.IsValid() && r.GatewayLink <= 0 {
 		return fmt.Errorf("add route %s: no gateway", r)
 	}
-	if err := writeRouteMessage(unix.RTM_ADD, fib, r); err != nil {
+	if err := writeRouteMessage(unix.RTM_ADD, r); err != nil {
 		return fmt.Errorf("add route %s: %w", r, err)
 	}
 	return nil
 }
 
-// DeleteRoute deletes the route to r.Dst from the routing table of fib
+// DeleteRoute deletes the route to r.Dst from the routing table of r.FIB
 // with RTM_DELETE, as `route delete` does. Which route that is differs:
 //   - darwin finds it by destination, netmask and scope: an RTF_IFSCOPE
 //     route only with RTF_IFSCOPE and its Index in r, any other only
@@ -107,18 +111,19 @@ func AddRoute(fib int, r TableRoute) error {
 // read just before, by its tag, RTF_STATIC, no RTF_WASCLONED and its exact
 // shape. A failure of the kernel wraps its errno, such as unix.ESRCH for
 // a route that does not exist.
-func DeleteRoute(fib int, r TableRoute) error {
-	if err := writeRouteMessage(unix.RTM_DELETE, fib, r); err != nil {
+func DeleteRoute(r TableRoute) error {
+	if err := writeRouteMessage(unix.RTM_DELETE, r); err != nil {
 		return fmt.Errorf("delete route %s: %w", r, err)
 	}
 	return nil
 }
 
-// DumpRoutes returns the routes of fam in the routing table of fib, read
-// from the routing sysctl (NET_RT_DUMP), in table order. darwin has no
-// FIBs and accepts fib 0 only. A route whose destination is not an
-// address of fam or whose netmask is not a prefix of it is left out.
-func DumpRoutes(fam netutil.Family, fib int) ([]TableRoute, error) {
+// Routes returns the routes of fam in the routing table of fib, with their
+// FIB set to fib, read from the routing sysctl (NET_RT_DUMP), in table
+// order. darwin has no FIBs and accepts fib 0 only. A route whose
+// destination is not an address of fam or whose netmask is not a prefix of
+// it is left out.
+func Routes(fam netutil.Family, fib int) ([]TableRoute, error) {
 	rib, err := fetchRouteDump(familyAF(fam), fib)
 	if err != nil {
 		return nil, fmt.Errorf("dump %s routes of fib %d: %w", fam, fib, err)
@@ -133,14 +138,18 @@ func DumpRoutes(fam netutil.Family, fib int) ([]TableRoute, error) {
 	for _, iface := range ifaces {
 		names[iface.Index] = iface.Name
 	}
-	return tableRoutes(msgs, fam, names), nil
+	routes := tableRoutes(msgs, fam, names)
+	for i := range routes {
+		routes[i].FIB = fib
+	}
+	return routes, nil
 }
 
 // writeRouteMessage sends one routing message of type typ for r over a
-// routing socket of fib. The kernel reports a failed request as the error
+// routing socket of r.FIB. The kernel reports a failed request as the error
 // of the write, so the reply is not read.
-func writeRouteMessage(typ, fib int, r TableRoute) error {
-	if err := checkFIB(fib); err != nil {
+func writeRouteMessage(typ int, r TableRoute) error {
+	if err := checkFIB(r.FIB); err != nil {
 		return err
 	}
 	m, err := routeMessage(typ, r, linkGateway)
@@ -156,7 +165,7 @@ func writeRouteMessage(typ, fib int, r TableRoute) error {
 		return os.NewSyscallError("socket", err)
 	}
 	defer func() { _ = unix.Close(fd) }()
-	if err := setRouteSocketFIB(fd, fib); err != nil {
+	if err := setRouteSocketFIB(fd, r.FIB); err != nil {
 		return err
 	}
 	if _, err := unix.Write(fd, b); err != nil {
@@ -239,7 +248,7 @@ func routeMessage(
 }
 
 // tableRoutes returns the routes of fam among msgs, a routing table dump,
-// in dump order. names maps interface indexes to names. See DumpRoutes for
+// in dump order. names maps interface indexes to names. See Routes for
 // the routes left out.
 func tableRoutes(
 	msgs []xroute.Message,

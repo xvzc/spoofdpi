@@ -137,7 +137,7 @@ func collectIPv4InfoDarwin(sysNet *tunSystemNetworkDarwin) (ipv4InfoDarwin, erro
 	tunLocalIP := tunCIDR.Addr().Next()
 	tunRemoteIP := tunLocalIP.Next()
 
-	routes, err := route.DumpRoutes(netutil.FamilyV4, 0)
+	routes, err := route.Routes(netutil.FamilyV4, 0)
 	if err != nil {
 		return ipv4InfoDarwin{}, fmt.Errorf("failed to read routes: %w", err)
 	}

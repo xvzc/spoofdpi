@@ -29,7 +29,7 @@ type addRouteAction struct {
 }
 
 func (a addRouteAction) Run() error {
-	return route.AddRoute(0, a.route)
+	return route.AddRoute(a.route)
 }
 
 func (a addRouteAction) String() string {
@@ -43,7 +43,7 @@ type deleteRouteAction struct {
 }
 
 func (a deleteRouteAction) Run() error {
-	return route.DeleteRoute(0, a.route)
+	return route.DeleteRoute(a.route)
 }
 
 func (a deleteRouteAction) String() string {

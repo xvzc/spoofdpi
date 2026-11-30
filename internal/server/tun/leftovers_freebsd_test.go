@@ -74,12 +74,17 @@ func (s *fakeSystem) env() leftoverEnv {
 			var out []route.TableRoute
 			for _, r := range s.routes[fib] {
 				if r.Dst.Addr().Is4() == (fam == netutil.FamilyV4) {
+					// Like route.Routes, the dump sets the FIB of each route.
+					r.FIB = fib
 					out = append(out, r)
 				}
 			}
 			return out, nil
 		},
-		deleteRoute: func(fib int, r route.TableRoute) error {
+		// deleteRoute deletes from the FIB that r carries, so a delete that
+		// lost the FIB of its route misses it, as the kernel's would.
+		deleteRoute: func(r route.TableRoute) error {
+			fib := r.FIB
 			i := slices.IndexFunc(s.routes[fib], func(have route.TableRoute) bool {
 				return have.Dst == r.Dst && have.Gateway == r.Gateway &&
 					have.GatewayScope == r.GatewayScope &&
@@ -468,23 +473,23 @@ func TestCleanLeftovers_DeleteKeepsOtherNexthops(t *testing.T) {
 	var deletes []route.TableRoute
 	env := s.env()
 	deleteRoute := env.deleteRoute
-	env.deleteRoute = func(fib int, r route.TableRoute) error {
+	env.deleteRoute = func(r route.TableRoute) error {
 		deletes = append(deletes, r)
-		return deleteRoute(fib, r)
+		return deleteRoute(r)
 	}
 
 	server.RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), 3))
 
 	assert.Equal(t, []route.TableRoute{
-		{Dst: testDefaultDst, Gateway: netip.MustParseAddr("192.168.1.1")},
-		{Dst: netip.MustParsePrefix("192.168.1.0/24"), GatewayLink: testPhysIndex},
-	}, deletes, "each delete names the gateway of the route")
+		{FIB: 3, Dst: testDefaultDst, Gateway: netip.MustParseAddr("192.168.1.1")},
+		{FIB: 3, Dst: netip.MustParsePrefix("192.168.1.0/24"), GatewayLink: testPhysIndex},
+	}, deletes, "each delete names the FIB and the gateway of the route")
 }
 
 func TestCleanLeftovers_PermissionHint(t *testing.T) {
 	s := &fakeSystem{tun: tunMissing, fibs: 4, routes: crashedRun(3)}
 	env := s.env()
-	env.deleteRoute = func(int, route.TableRoute) error {
+	env.deleteRoute = func(route.TableRoute) error {
 		return fmt.Errorf("delete route: %w", unix.EPERM)
 	}
 
@@ -558,9 +563,9 @@ func TestCleanLeftovers_IPv6Default(t *testing.T) {
 	var deletes []route.TableRoute
 	env := s.env()
 	deleteRoute := env.deleteRoute
-	env.deleteRoute = func(fib int, r route.TableRoute) error {
+	env.deleteRoute = func(r route.TableRoute) error {
 		deletes = append(deletes, r)
-		return deleteRoute(fib, r)
+		return deleteRoute(r)
 	}
 
 	leftovers := env.find(zerolog.Nop(), 3)
@@ -572,6 +577,7 @@ func TestCleanLeftovers_IPv6Default(t *testing.T) {
 		"fib 3 ::/0",
 	}, s.deleted)
 	assert.Contains(t, deletes, route.TableRoute{
+		FIB:          3,
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: scope,

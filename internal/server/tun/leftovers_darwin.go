@@ -17,7 +17,7 @@ import (
 // routeTable reads and changes the routing table for the leftover search.
 // Tests replace it with a fake.
 type routeTable struct {
-	// dump returns the routes of a family, as route.DumpRoutes does.
+	// dump returns the routes of a family, as route.Routes does.
 	dump func(fam netutil.Family) ([]route.TableRoute, error)
 	// delete deletes a route, as route.DeleteRoute does.
 	delete func(r route.TableRoute) error
@@ -28,10 +28,10 @@ type routeTable struct {
 // systemRouteTable is the routing table of the host.
 var systemRouteTable = routeTable{
 	dump: func(fam netutil.Family) ([]route.TableRoute, error) {
-		return route.DumpRoutes(fam, 0)
+		return route.Routes(fam, 0)
 	},
 	delete: func(r route.TableRoute) error {
-		return route.DeleteRoute(0, r)
+		return route.DeleteRoute(r)
 	},
 	interfaceNames: func() (map[int]string, error) {
 		ifaces, err := net.Interfaces()

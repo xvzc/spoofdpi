@@ -185,7 +185,7 @@ func dumpedIPv6Route(
 	a route.TableRoute,
 ) (route.TableRoute, bool) {
 	t.Helper()
-	routes, err := route.DumpRoutes(netutil.FamilyV6, fib)
+	routes, err := route.Routes(netutil.FamilyV6, fib)
 	require.NoError(t, err)
 	for _, r := range routes {
 		if r.Dst == a.Dst && r.Gateway == a.Gateway && r.GatewayScope == a.GatewayScope &&
@@ -236,7 +236,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 		t.Skipf("IPv6 would be refused: %v", err)
 	}
 	routes4 := func(fib int) []route.TableRoute {
-		routes, err := route.DumpRoutes(netutil.FamilyV4, fib)
+		routes, err := route.Routes(netutil.FamilyV4, fib)
 		require.NoError(t, err)
 		return slices.DeleteFunc(routes, func(r route.TableRoute) bool {
 			return !isTaggedRoute(r)

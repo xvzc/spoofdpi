@@ -91,7 +91,7 @@ type leftoverEnv struct {
 	destroy     func(name string) error
 	fibCount    func() (int, error)
 	dumpRoutes  func(fam netutil.Family, fib int) ([]route.TableRoute, error)
-	deleteRoute func(fib int, r route.TableRoute) error
+	deleteRoute func(r route.TableRoute) error
 }
 
 func systemLeftoverEnv() leftoverEnv {
@@ -104,7 +104,7 @@ func systemLeftoverEnv() leftoverEnv {
 			n, err := unix.SysctlUint32("net.fibs")
 			return int(n), err
 		},
-		dumpRoutes:  route.DumpRoutes,
+		dumpRoutes:  route.Routes,
 		deleteRoute: route.DeleteRoute,
 	}
 }
@@ -337,7 +337,8 @@ func (e leftoverEnv) removeRoute(
 		if !slices.Contains(routes, want) {
 			return errors.New("the route changed or went away since it was found")
 		}
-		err = e.deleteRoute(fib, route.TableRoute{
+		err = e.deleteRoute(route.TableRoute{
+			FIB:          want.FIB,
 			Dst:          want.Dst,
 			Gateway:      want.Gateway,
 			GatewayScope: want.GatewayScope,

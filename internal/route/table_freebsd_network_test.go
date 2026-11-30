@@ -40,11 +40,12 @@ func TestAddRoute_OtherFIB_RequireRoot(t *testing.T) {
 	require.NoError(t, err)
 
 	r := TableRoute{
+		FIB:         fib,
 		Dst:         netip.MustParsePrefix("192.0.2.124/32"),
 		GatewayLink: lo.Index,
 		Flags:       unix.RTF_PROTO2,
 	}
-	addTestRoute(t, fib, r)
+	addTestRoute(t, r)
 	_, ok := findTableRoute(t, netutil.FamilyV4, fib, r.Dst)
 	assert.True(t, ok, "%s is not in fib %d", r.Dst, fib)
 	_, ok = findTableRoute(t, netutil.FamilyV4, 0, r.Dst)
@@ -85,6 +86,7 @@ func TestAddDeleteRoute_LinkLocalGateway_RequireRoot(t *testing.T) {
 	}
 
 	r := TableRoute{
+		FIB:          fib,
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      gw,
 		GatewayScope: iface.Index,
@@ -93,5 +95,5 @@ func TestAddDeleteRoute_LinkLocalGateway_RequireRoot(t *testing.T) {
 	if got, ok := findTableRoute(t, netutil.FamilyV6, fib, r.Dst); ok {
 		t.Skipf("fib %d already has %s", fib, got)
 	}
-	testAddDeleteRoute(t, netutil.FamilyV6, fib, r)
+	testAddDeleteRoute(t, netutil.FamilyV6, r)
 }

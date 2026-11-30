@@ -157,7 +157,7 @@ func testNetworkInfo(t *testing.T) (*tunNetworkInfoDarwin, tun.Device) {
 	require.NoError(t, err)
 	tunCIDR := netip.MustParsePrefix(cidr).Masked()
 
-	routes, err := route.DumpRoutes(netutil.FamilyV4, 0)
+	routes, err := route.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 	require.Nil(t, systemScopedDefault(routes, lo.Index),
 		"lo0 has a scoped default route before the test")
@@ -193,7 +193,7 @@ func (d *closingDevice) Close() error {
 // added, and whether there is one.
 func dumpedRoute(t *testing.T, a route.TableRoute) (route.TableRoute, bool) {
 	t.Helper()
-	routes, err := route.DumpRoutes(netutil.FamilyV4, 0)
+	routes, err := route.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 	for _, r := range routes {
 		if isAddedRoute(r, a) {
@@ -303,7 +303,7 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	info, dev := testNetworkInfo(t)
 	added := applyTestJobs(t, info)
-	before, err := route.DumpRoutes(netutil.FamilyV4, 0)
+	before, err := route.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 
 	require.NoError(t, dev.Close())
@@ -324,7 +324,7 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 	_, ok := dumpedRoute(t, scopedDefaultRoute(info))
 	assert.False(t, ok, "the scoped default route is removed")
 
-	after, err := route.DumpRoutes(netutil.FamilyV4, 0)
+	after, err := route.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 	for _, r := range before {
 		if r.Flags&unix.RTF_WASCLONED != 0 || r.Index == info.TUNIndex ||
@@ -366,7 +366,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 		})
 	}
 	hasRoute := func() bool {
-		routes, err := route.DumpRoutes(netutil.FamilyV6, 0)
+		routes, err := route.Routes(netutil.FamilyV6, 0)
 		require.NoError(t, err)
 		return slices.ContainsFunc(routes, func(r route.TableRoute) bool {
 			return r.Dst == capture && r.GatewayLink == info.TUNIndex
@@ -425,7 +425,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	}
 	assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
 	routes6 := func() []route.TableRoute {
-		routes, err := route.DumpRoutes(netutil.FamilyV6, 0)
+		routes, err := route.Routes(netutil.FamilyV6, 0)
 		require.NoError(t, err)
 		return slices.DeleteFunc(routes, func(r route.TableRoute) bool {
 			return r.GatewayLink != info.TUNIndex || r.Flags&routeTag == 0

@@ -199,7 +199,7 @@ type physIfaceInfo struct {
 // collectPhysIfaceInfo collects the physical interface of the IPv4 egress
 // of sysNet, and checks that the FIB of sysNet is free for its IPv4 routes.
 func collectPhysIfaceInfo(sysNet *tunSystemNetworkFreeBSD) (physIfaceInfo, error) {
-	fibRoutes, err := route.DumpRoutes(netutil.FamilyV4, sysNet.FIBID())
+	fibRoutes, err := route.Routes(netutil.FamilyV4, sysNet.FIBID())
 	if err != nil {
 		return physIfaceInfo{}, fmt.Errorf(
 			"failed to read the routes of FIB %d: %w",
@@ -257,7 +257,7 @@ func collectIPv6FIBDefault(
 			conflictName = iface.Name
 		}
 	}
-	fibRoutes6, err := route.DumpRoutes(netutil.FamilyV6, sysNet.FIBID())
+	fibRoutes6, err := route.Routes(netutil.FamilyV6, sysNet.FIBID())
 	if err != nil {
 		return route.TableRoute{}, fmt.Errorf(
 			"failed to read the IPv6 routes of FIB %d: %w",
@@ -612,42 +612,42 @@ func tunRoute(dst netip.Prefix, info *tunNetworkInfoFreeBSD) route.TableRoute {
 	}
 }
 
-// routeJob returns the job that adds r to fib and deletes it again. The
-// delete carries the gateway of r, so it removes only that route.
+// routeJob returns the job that adds r to fib and deletes it again. It
+// sets the FIB of r to fib, whatever r carries. The delete carries the
+// gateway of r, so it removes only that route.
 func routeJob(description string, fib int, r route.TableRoute) server.NetworkJob {
+	r.FIB = fib
 	return server.NetworkJob{
 		Description: description,
-		Apply:       routeAddAction{FIB: fib, Route: r},
-		Reset:       routeDeleteAction{FIB: fib, Route: r},
+		Apply:       routeAddAction{Route: r},
+		Reset:       routeDeleteAction{Route: r},
 	}
 }
 
-// routeAddAction adds Route to the routing table of FIB.
+// routeAddAction adds Route to the routing table of its FIB.
 type routeAddAction struct {
-	FIB   int
 	Route route.TableRoute
 }
 
 func (a routeAddAction) Run() error {
-	return route.AddRoute(a.FIB, a.Route)
+	return route.AddRoute(a.Route)
 }
 
 func (a routeAddAction) String() string {
-	return fmt.Sprintf("add route %s to fib %d", a.Route, a.FIB)
+	return fmt.Sprintf("add route %s to fib %d", a.Route, a.Route.FIB)
 }
 
-// routeDeleteAction deletes Route from the routing table of FIB.
+// routeDeleteAction deletes Route from the routing table of its FIB.
 type routeDeleteAction struct {
-	FIB   int
 	Route route.TableRoute
 }
 
 func (a routeDeleteAction) Run() error {
-	return route.DeleteRoute(a.FIB, a.Route)
+	return route.DeleteRoute(a.Route)
 }
 
 func (a routeDeleteAction) String() string {
-	return fmt.Sprintf("delete route %s from fib %d", a.Route, a.FIB)
+	return fmt.Sprintf("delete route %s from fib %d", a.Route, a.Route.FIB)
 }
 
 // tunAddressAddAction sets Addr on the interface Name and brings it up, as

@@ -266,7 +266,7 @@ func TestRouteMessage_KernelFlags(t *testing.T) {
 // TestAddRoute_NoGateway checks that AddRoute refuses a route without
 // gateway before it opens a routing socket.
 func TestAddRoute_NoGateway(t *testing.T) {
-	err := AddRoute(0, TableRoute{Dst: netip.MustParsePrefix("192.0.2.0/24")})
+	err := AddRoute(TableRoute{Dst: netip.MustParsePrefix("192.0.2.0/24")})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no gateway")
 }
@@ -405,11 +405,11 @@ func TestTableRouteString(t *testing.T) {
 	assert.Equal(t, "::/0 gateway fe80::1%3 flags 0x0", r.String())
 }
 
-// TestDumpRoutes_Loopback reads the real routing table, which needs no
+// TestRoutes_Loopback reads the real routing table, which needs no
 // privileges, and finds the host route to 127.0.0.1 on the loopback
 // interface.
-func TestDumpRoutes_Loopback(t *testing.T) {
-	routes, err := DumpRoutes(netutil.FamilyV4, 0)
+func TestRoutes_Loopback(t *testing.T) {
+	routes, err := Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 	i := slices.IndexFunc(routes, func(r TableRoute) bool {
 		return r.Dst == netip.MustParsePrefix("127.0.0.1/32")
@@ -420,7 +420,7 @@ func TestDumpRoutes_Loopback(t *testing.T) {
 	assert.Positive(t, lo.Index)
 	assert.NotZero(t, lo.Flags&unix.RTF_HOST)
 
-	routes, err = DumpRoutes(netutil.FamilyV6, 0)
+	routes, err = Routes(netutil.FamilyV6, 0)
 	require.NoError(t, err)
 	for _, r := range routes {
 		assert.True(t, r.Dst.Addr().Is6(), "route %s", r)

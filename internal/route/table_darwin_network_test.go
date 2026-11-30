@@ -31,5 +31,5 @@ func TestAddDeleteRoute_Scoped_RequireRoot(t *testing.T) {
 		Index:   lo.Index,
 		Flags:   unix.RTF_PROTO2 | unix.RTF_IFSCOPE,
 	}
-	testAddDeleteRoute(t, netutil.FamilyV4, 0, r)
+	testAddDeleteRoute(t, netutil.FamilyV4, r)
 }

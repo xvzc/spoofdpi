@@ -84,11 +84,11 @@ func TestTableRoutes_DarwinKernelForm(t *testing.T) {
 }
 
 func TestRoutes_DarwinHasNoFIBs(t *testing.T) {
-	_, err := DumpRoutes(netutil.FamilyV4, 1)
+	_, err := Routes(netutil.FamilyV4, 1)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no FIBs")
 
-	err = DeleteRoute(1, TableRoute{Dst: netip.MustParsePrefix("192.0.2.123/32")})
+	err = DeleteRoute(TableRoute{FIB: 1, Dst: netip.MustParsePrefix("192.0.2.123/32")})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no FIBs")
 }

@@ -11,8 +11,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// rtmSeq numbers the RTM_GET requests of this process, so each reply can
-// be told apart from the other messages on the routing socket.
+// rtmSeq numbers the routing messages this process sends, RTM_GET
+// requests and table writes, so that the reply to an RTM_GET can be told
+// apart from the other messages on the routing socket.
 var rtmSeq atomic.Uint32
 
 // familyAF returns the address family constant of fam.

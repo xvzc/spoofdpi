@@ -28,12 +28,14 @@ var (
 	testTunAddr    = netip.MustParsePrefix("10.200.0.1/30")
 )
 
-// testRouteJob returns the job that adds r to fib and deletes it again.
+// testRouteJob returns the job that adds r, with its FIB set to fib, to
+// that FIB and deletes it again.
 func testRouteJob(description string, fib int, r route.TableRoute) server.NetworkJob {
+	r.FIB = fib
 	return server.NetworkJob{
 		Description: description,
-		Apply:       routeAddAction{FIB: fib, Route: r},
-		Reset:       routeDeleteAction{FIB: fib, Route: r},
+		Apply:       routeAddAction{Route: r},
+		Reset:       routeDeleteAction{Route: r},
 	}
 }
 
@@ -295,7 +297,7 @@ func TestBuildJobs_FreeBSD_RoutesAreLeftovers(t *testing.T) {
 			}
 			assert.True(t, isTaggedRoute(dumped), job.Description)
 			switch {
-			case add.FIB == mainFIB:
+			case add.Route.FIB == mainFIB:
 				assert.True(t, isMainFIBRouteShape(dumped, testTUNIndex), job.Description)
 			case dumped.Dst.Addr().Is6():
 				assert.True(t, isFIBRouteShape6(dumped), job.Description)
