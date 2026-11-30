@@ -111,23 +111,68 @@ func (p Prefix) Synthesize(v4 netip.Addr) (netip.Addr, bool) {
 // wellKnownPrefix is the well-known prefix of RFC 6052, section 2.1.
 var wellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
 
-// nonGlobalIPv4 are the IPv4 ranges that are not global, as the IANA
-// IPv4 Special-Purpose Address Registry marks them, which RFC 6052,
-// section 3.1, forbids embedding in the well-known prefix.
+// The two lists below were checked against the IANA IPv4 Special-Purpose
+// Address Registry, Last Updated 2025-10-09:
+// https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml
+//
+// globalIPv4 are the addresses inside a nonGlobalIPv4 range that the
+// registry marks as Globally Reachable = True, so that the well-known prefix
+// may carry them. Translatable checks them before nonGlobalIPv4.
+var globalIPv4 = [...]netip.Prefix{
+	// Port Control Protocol Anycast, RFC 7723: Globally Reachable = True.
+	netip.MustParsePrefix("192.0.0.9/32"),
+	// Traversal Using Relays around NAT Anycast, RFC 8155: Globally Reachable = True.
+	netip.MustParsePrefix("192.0.0.10/32"),
+}
+
+// nonGlobalIPv4 are the IPv4 ranges that the registry marks as Globally
+// Reachable = False, which RFC 6052, section 3.1, forbids embedding in the
+// well-known prefix, and the multicast range, which the registry does not
+// list but which is no global unicast destination. The registry names each
+// range in its comment.
+//
+// The registry leaves Globally Reachable blank for 192.88.99.0/24, the
+// deprecated 6to4 Relay Anycast of RFC 7526 terminated in 2015-03, so it is
+// not listed and stays translatable. The single address 192.88.99.2/32 is
+// listed because the registry marks it False.
+//
+// The registry's 0.0.0.0/32 "This host on this network" and its 192.0.0.0/29,
+// 192.0.0.8/32, 192.0.0.170/32 and 192.0.0.171/32 entries, all False, lie
+// inside 0.0.0.0/8 and 192.0.0.0/24, and 255.255.255.255/32 "Limited
+// Broadcast" lies inside 240.0.0.0/4, so they need no entry of their own.
 var nonGlobalIPv4 = [...]netip.Prefix{
+	// "This network", RFC 791, section 3.2: Globally Reachable = False.
 	netip.MustParsePrefix("0.0.0.0/8"),
+	// Private-Use, RFC 1918: Globally Reachable = False.
 	netip.MustParsePrefix("10.0.0.0/8"),
+	// Shared Address Space, RFC 6598: Globally Reachable = False.
 	netip.MustParsePrefix("100.64.0.0/10"),
+	// Loopback, RFC 1122, section 3.2.1.3: Globally Reachable = False, with a registry
+	// footnote that protocol exceptions such as RFC 8029 and RFC 5884 apply.
 	netip.MustParsePrefix("127.0.0.0/8"),
+	// Link Local, RFC 3927: Globally Reachable = False.
 	netip.MustParsePrefix("169.254.0.0/16"),
+	// Private-Use, RFC 1918: Globally Reachable = False.
 	netip.MustParsePrefix("172.16.0.0/12"),
+	// IETF Protocol Assignments, RFC 6890, section 2.1: Globally Reachable = False, with
+	// the registry footnote "Not useable unless by virtue of a more specific
+	// reservation", which globalIPv4 gives for 192.0.0.9 and 192.0.0.10.
 	netip.MustParsePrefix("192.0.0.0/24"),
+	// Documentation (TEST-NET-1), RFC 5737: Globally Reachable = False.
 	netip.MustParsePrefix("192.0.2.0/24"),
+	// 6a44-relay anycast address, RFC 6751: Globally Reachable = False.
+	netip.MustParsePrefix("192.88.99.2/32"),
+	// Private-Use, RFC 1918: Globally Reachable = False.
 	netip.MustParsePrefix("192.168.0.0/16"),
+	// Benchmarking, RFC 2544: Globally Reachable = False.
 	netip.MustParsePrefix("198.18.0.0/15"),
+	// Documentation (TEST-NET-2), RFC 5737: Globally Reachable = False.
 	netip.MustParsePrefix("198.51.100.0/24"),
+	// Documentation (TEST-NET-3), RFC 5737: Globally Reachable = False.
 	netip.MustParsePrefix("203.0.113.0/24"),
+	// Multicast, RFC 5771: not in the registry, no global unicast destination.
 	netip.MustParsePrefix("224.0.0.0/4"),
+	// Reserved, RFC 1112, section 4: Globally Reachable = False.
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
@@ -146,6 +191,11 @@ func (p Prefix) Translatable(v4 netip.Addr) bool {
 		return false
 	}
 	if p.p == wellKnownPrefix {
+		for _, r := range globalIPv4 {
+			if r.Contains(v4) {
+				return true
+			}
+		}
 		for _, r := range nonGlobalIPv4 {
 			if r.Contains(v4) {
 				return false
