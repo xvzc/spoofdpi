@@ -14,7 +14,7 @@ import (
 
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"golang.org/x/sys/unix"
 )
 
@@ -82,15 +82,15 @@ func (a linkAction) String() string {
 // routeAction adds entry, whose output link is named dev, or deletes it.
 type routeAction struct {
 	add   bool
-	entry route.RouteEntry
+	entry tables.RouteEntry
 	dev   string
 }
 
 func (a routeAction) Run() error {
 	if a.add {
-		return route.AddRoute(a.entry)
+		return tables.AddRoute(a.entry)
 	}
-	return route.DeleteRoute(a.entry)
+	return tables.DeleteRoute(a.entry)
 }
 
 func (a routeAction) String() string {
@@ -104,14 +104,14 @@ func (a routeAction) String() string {
 // ruleAction adds rule, or deletes it.
 type ruleAction struct {
 	add  bool
-	rule route.Rule
+	rule tables.Rule
 }
 
 func (a ruleAction) Run() error {
 	if a.add {
-		return route.AddRule(a.rule)
+		return tables.AddRule(a.rule)
 	}
-	return route.DeleteRule(a.rule)
+	return tables.DeleteRule(a.rule)
 }
 
 func (a ruleAction) String() string {
@@ -160,16 +160,16 @@ func tunFlagsPersistent(flags string) (bool, error) {
 	return v&unix.IFF_PERSIST != 0, nil
 }
 
-func (systemNetlink) Rules(fam netutil.Family) ([]route.Rule, error) {
-	rules, err := route.Rules(fam)
+func (systemNetlink) Rules(fam netutil.Family) ([]tables.Rule, error) {
+	rules, err := tables.Rules(fam)
 	if dumpUnsupported(err) {
 		return nil, nil
 	}
 	return rules, err
 }
 
-func (systemNetlink) Routes(fam netutil.Family) ([]route.RouteEntry, error) {
-	routes, err := route.Routes(fam)
+func (systemNetlink) Routes(fam netutil.Family) ([]tables.RouteEntry, error) {
+	routes, err := tables.Routes(fam)
 	if dumpUnsupported(err) {
 		return nil, nil
 	}
@@ -198,12 +198,12 @@ func (systemNetlink) InterfaceAddrs() (map[int][]netip.Addr, error) {
 	return addrs, nil
 }
 
-func (systemNetlink) DeleteRule(r route.Rule) error {
-	return route.DeleteRule(r)
+func (systemNetlink) DeleteRule(r tables.Rule) error {
+	return tables.DeleteRule(r)
 }
 
-func (systemNetlink) DeleteRoute(e route.RouteEntry) error {
-	return route.DeleteRoute(e)
+func (systemNetlink) DeleteRoute(e tables.RouteEntry) error {
+	return tables.DeleteRoute(e)
 }
 
 // dumpUnsupported reports whether err is the kernel refusing a dump

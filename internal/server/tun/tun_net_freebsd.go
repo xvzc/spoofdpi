@@ -16,6 +16,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"
@@ -55,7 +56,7 @@ type tunNetworkInfoFreeBSD struct {
 	// IPv6FIBDefault is the IPv6 default route of the FIB that lets the
 	// TUN netstack forward IPv6, as ipv6FIBDefault returns it, or the zero
 	// TableRoute when IPv6 is refused.
-	IPv6FIBDefault route.TableRoute
+	IPv6FIBDefault tables.TableRoute
 	// NAT64Prefixes are the NAT64 prefixes that the IPv6 jobs route into
 	// the TUN besides ipv6.GlobalUnicast.
 	NAT64Prefixes []netip.Prefix
@@ -107,7 +108,7 @@ func collectNetworkInfo(
 	hasIPv6Egress := route.IPv6Egress()
 	ipv6Routable := sysNet.egress6 != nil && hasIPv6Egress
 
-	var fibDefault6 route.TableRoute
+	var fibDefault6 tables.TableRoute
 	var fibDefault6Err error
 	if ipv6Routable {
 		fibDefault6, fibDefault6Err = collectIPv6FIBDefault(sysNet, tunIface.Index)
@@ -200,7 +201,7 @@ type physIfaceInfo struct {
 // collectPhysIfaceInfo collects the physical interface of the IPv4 egress
 // of sysNet, and checks that the FIB of sysNet is free for its IPv4 routes.
 func collectPhysIfaceInfo(sysNet *tunSystemNetworkFreeBSD) (physIfaceInfo, error) {
-	fibRoutes, err := route.Routes(netutil.FamilyV4, sysNet.FIBID())
+	fibRoutes, err := tables.Routes(netutil.FamilyV4, sysNet.FIBID())
 	if err != nil {
 		return physIfaceInfo{}, fmt.Errorf(
 			"failed to read the routes of FIB %d: %w",
@@ -246,10 +247,10 @@ func collectPhysIfaceInfo(sysNet *tunSystemNetworkFreeBSD) (physIfaceInfo, error
 func collectIPv6FIBDefault(
 	sysNet *tunSystemNetworkFreeBSD,
 	tunIndex int,
-) (route.TableRoute, error) {
+) (tables.TableRoute, error) {
 	addrs, err := interfaceAddrs()
 	if err != nil {
-		return route.TableRoute{}, err
+		return tables.TableRoute{}, err
 	}
 	var conflictName string
 	if index, found := ulaConflict(addrs, tunIndex); found {
@@ -258,9 +259,9 @@ func collectIPv6FIBDefault(
 			conflictName = iface.Name
 		}
 	}
-	fibRoutes6, err := route.Routes(netutil.FamilyV6, sysNet.FIBID())
+	fibRoutes6, err := tables.Routes(netutil.FamilyV6, sysNet.FIBID())
 	if err != nil {
-		return route.TableRoute{}, fmt.Errorf(
+		return tables.TableRoute{}, fmt.Errorf(
 			"failed to read the IPv6 routes of FIB %d: %w",
 			sysNet.FIBID(),
 			err,
@@ -281,11 +282,11 @@ func collectIPv6FIBDefault(
 func ipv6FIBDefault(
 	fib int,
 	egress6 *route.Route,
-	fibRoutes6 []route.TableRoute,
+	fibRoutes6 []tables.TableRoute,
 	ulaConflictIface string,
-) (route.TableRoute, error) {
+) (tables.TableRoute, error) {
 	if ulaConflictIface != "" {
-		return route.TableRoute{}, fmt.Errorf(
+		return tables.TableRoute{}, fmt.Errorf(
 			"interface %s has an address in %s, which the TUN takes its "+
 				"IPv6 address %s from",
 			ulaConflictIface, tunULASite, tunULA.Addr(),
@@ -296,18 +297,18 @@ func ipv6FIBDefault(
 			continue
 		}
 		if isTaggedRoute(r) && isFIBRouteShape6(r) {
-			return route.TableRoute{}, fmt.Errorf(
+			return tables.TableRoute{}, fmt.Errorf(
 				"FIB %d still has the IPv6 default route %s of an earlier "+
 					"spoofdpi run, which could not be removed; remove it with '%s'",
 				fib, r, manualRouteDelete(fib, r),
 			)
 		}
-		return route.TableRoute{}, fmt.Errorf(
+		return tables.TableRoute{}, fmt.Errorf(
 			"FIB %d already has an IPv6 default route %s",
 			fib, r,
 		)
 	}
-	r := route.TableRoute{
+	r := tables.TableRoute{
 		Dst:   netip.PrefixFrom(netip.IPv6Unspecified(), 0),
 		Flags: routeTag,
 	}
@@ -318,14 +319,14 @@ func ipv6FIBDefault(
 	case egress6.Zone != "":
 		gateway, ok := netip.AddrFromSlice(egress6.Gateway)
 		if !ok {
-			return route.TableRoute{}, fmt.Errorf(
+			return tables.TableRoute{}, fmt.Errorf(
 				"invalid IPv6 gateway %s", egress6.GatewayString(),
 			)
 		}
 		r.Gateway = gateway
 		r.GatewayScope = egress6.Iface.Index
 	default:
-		return route.TableRoute{}, fmt.Errorf(
+		return tables.TableRoute{}, fmt.Errorf(
 			"the IPv6 gateway %s is not link-local, which is not supported",
 			egress6.GatewayString(),
 		)
@@ -371,7 +372,7 @@ func interfaceAddrs() (map[int][]netip.Addr, error) {
 // hasKernelSubnetRoute tells. A default route that CleanLeftovers would
 // have removed means that it could not, and the error tells how to remove
 // it by hand.
-func checkFIBUnused(fib int, fibRoutes []route.TableRoute, subnet netip.Prefix) error {
+func checkFIBUnused(fib int, fibRoutes []tables.TableRoute, subnet netip.Prefix) error {
 	for _, r := range fibRoutes {
 		if r.Dst.Bits() != 0 {
 			if subnet.IsValid() && r.Dst == subnet && !isTaggedRoute(r) &&
@@ -405,14 +406,14 @@ func checkFIBUnused(fib int, fibRoutes []route.TableRoute, subnet netip.Prefix) 
 // kernel adds for an address of the interface physIndex in subnet, which
 // it adds to every FIB with net.add_addr_allfibs=1.
 func hasKernelSubnetRoute(
-	fibRoutes []route.TableRoute,
+	fibRoutes []tables.TableRoute,
 	subnet netip.Prefix,
 	physIndex int,
 ) bool {
 	if !subnet.IsValid() {
 		return false
 	}
-	return slices.ContainsFunc(fibRoutes, func(r route.TableRoute) bool {
+	return slices.ContainsFunc(fibRoutes, func(r tables.TableRoute) bool {
 		return r.Dst == subnet && r.Index == physIndex &&
 			r.Flags&(unix.RTF_STATIC|unix.RTF_GATEWAY) == 0
 	})
@@ -488,7 +489,7 @@ func ipv4RouteJobs(info *tunNetworkInfoFreeBSD) []server.NetworkJob {
 		jobs = append(jobs, routeJob(
 			"add FIB subnet route",
 			info.FIBID,
-			route.TableRoute{
+			tables.TableRoute{
 				Dst:         info.PhysIfaceSubnet,
 				GatewayLink: info.PhysIfaceIndex,
 				IfName:      info.PhysIfaceName,
@@ -499,7 +500,7 @@ func ipv4RouteJobs(info *tunNetworkInfoFreeBSD) []server.NetworkJob {
 
 	// Without a gateway, the FIB default route leaves through the
 	// interface itself.
-	fibDefault := route.TableRoute{
+	fibDefault := tables.TableRoute{
 		Dst:     netip.PrefixFrom(netip.IPv4Unspecified(), 0),
 		Gateway: info.Gateway,
 		Flags:   routeTag,
@@ -601,8 +602,8 @@ var mainFIBTargetsV4 = []netip.Prefix{
 
 // tunRoute returns the tagged route of dst through the TUN of info, as
 // `route add -net dst -interface tun` adds it.
-func tunRoute(dst netip.Prefix, info *tunNetworkInfoFreeBSD) route.TableRoute {
-	return route.TableRoute{
+func tunRoute(dst netip.Prefix, info *tunNetworkInfoFreeBSD) tables.TableRoute {
+	return tables.TableRoute{
 		Dst:         dst,
 		GatewayLink: info.TUNIndex,
 		IfName:      info.TUNName,
@@ -613,7 +614,7 @@ func tunRoute(dst netip.Prefix, info *tunNetworkInfoFreeBSD) route.TableRoute {
 // routeJob returns the job that adds r to fib and deletes it again. It
 // sets the FIB of r to fib, whatever r carries. The delete carries the
 // gateway of r, so it removes only that route.
-func routeJob(description string, fib int, r route.TableRoute) server.NetworkJob {
+func routeJob(description string, fib int, r tables.TableRoute) server.NetworkJob {
 	r.FIB = fib
 	return server.NetworkJob{
 		Description: description,
@@ -624,11 +625,11 @@ func routeJob(description string, fib int, r route.TableRoute) server.NetworkJob
 
 // routeAddAction adds Route to the routing table of its FIB.
 type routeAddAction struct {
-	Route route.TableRoute
+	Route tables.TableRoute
 }
 
 func (a routeAddAction) Run() error {
-	return route.AddRoute(a.Route)
+	return tables.AddRoute(a.Route)
 }
 
 func (a routeAddAction) String() string {
@@ -637,11 +638,11 @@ func (a routeAddAction) String() string {
 
 // routeDeleteAction deletes Route from the routing table of its FIB.
 type routeDeleteAction struct {
-	Route route.TableRoute
+	Route tables.TableRoute
 }
 
 func (a routeDeleteAction) Run() error {
-	return route.DeleteRoute(a.Route)
+	return tables.DeleteRoute(a.Route)
 }
 
 func (a routeDeleteAction) String() string {

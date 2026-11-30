@@ -1,6 +1,6 @@
 //go:build network && linux
 
-package route
+package tables
 
 import (
 	"errors"

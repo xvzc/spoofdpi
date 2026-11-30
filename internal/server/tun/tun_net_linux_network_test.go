@@ -19,6 +19,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.org/x/sys/unix"
@@ -122,7 +123,7 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 	if err := syscall.Unshare(syscall.CLONE_NEWNET); err != nil {
 		t.Skipf("unshare CLONE_NEWNET: %v", err)
 	}
-	if ok, err := route.RuleProtocolSupported(); err != nil || !ok {
+	if ok, err := tables.RuleProtocolSupported(); err != nil || !ok {
 		t.Skipf("the kernel does not keep rule tags: %v", err)
 	}
 	logger := zerolog.New(zerolog.NewTestWriter(t))
@@ -168,7 +169,7 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 	} else {
 		t.Log("no IPv6 in the namespace; only the IPv4 jobs are checked")
 	}
-	var appliedRules []route.Rule
+	var appliedRules []tables.Rule
 	for _, j := range applied {
 		if a, ok := unwrapCaptureStart(j.Apply).(ruleAction); ok {
 			appliedRules = append(appliedRules, dumpedRuleOf(a.rule))
@@ -217,7 +218,7 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 // after the jobs of info were applied, against what the jobs add.
 func assertLiveIPv6(t *testing.T, info *tunNetworkInfoLinux, snap captureSnapshot) {
 	t.Helper()
-	var want []route.Rule
+	var want []tables.Rule
 	for i, prefix := range info.IPv6FromPrefixes {
 		want = append(want, dumpedRuleOf(fromRule6(info.IPv6FromRulePrefs[i], prefix)))
 	}
@@ -227,7 +228,7 @@ func assertLiveIPv6(t *testing.T, info *tunNetworkInfoLinux, snap captureSnapsho
 			captureRule(netutil.FamilyV6, info.IPv6CaptureRulePref, info.CaptureTableID),
 		),
 	)
-	var got []route.Rule
+	var got []tables.Rule
 	for _, r := range snap.rules[netutil.FamilyV6] {
 		if isTagged(r) {
 			got = append(got, r)
@@ -252,14 +253,14 @@ func assertLiveIPv6(t *testing.T, info *tunNetworkInfoLinux, snap captureSnapsho
 		Dst:      ipv6.GlobalUnicast,
 		Oif:      info.TUNIndex,
 		Protocol: captureProtocol,
-		Type:     route.RouteTypeUnicast,
+		Type:     tables.RouteTypeUnicast,
 	}}
 	for _, p := range info.NAT64Prefixes {
 		wantRoutes = append(wantRoutes, routeShape{
 			Dst:      p,
 			Oif:      info.TUNIndex,
 			Protocol: captureProtocol,
-			Type:     route.RouteTypeUnicast,
+			Type:     tables.RouteTypeUnicast,
 		})
 	}
 	assert.ElementsMatch(t, wantRoutes, routes, "the IPv6 routes of the capture table")
@@ -294,7 +295,7 @@ func liveSnapshot(t *testing.T, nl systemNetlink) captureSnapshot {
 }
 
 // dumpedRuleOf returns r as the kernel dumps it: without a mark of 0.
-func dumpedRuleOf(r route.Rule) route.Rule {
+func dumpedRuleOf(r tables.Rule) tables.Rule {
 	if r.HasFwmark && r.Fwmark == 0 {
 		r.HasFwmark = false
 	}
@@ -302,8 +303,8 @@ func dumpedRuleOf(r route.Rule) route.Rule {
 }
 
 // taggedRules returns the rules of snap that carry TUN mode's tag.
-func taggedRules(snap captureSnapshot) []route.Rule {
-	var tagged []route.Rule
+func taggedRules(snap captureSnapshot) []tables.Rule {
+	var tagged []tables.Rule
 	for _, fam := range captureFamilies {
 		for _, r := range snap.rules[fam] {
 			if isTagged(r) {
@@ -323,8 +324,8 @@ func liveNetworkInfo(
 	tunIndex int,
 ) *tunNetworkInfoLinux {
 	t.Helper()
-	var rules []route.Rule
-	var routes []route.RouteEntry
+	var rules []tables.Rule
+	var routes []tables.RouteEntry
 	for _, fam := range captureFamilies {
 		rules = append(rules, snap.rules[fam]...)
 		routes = append(routes, snap.routes[fam]...)

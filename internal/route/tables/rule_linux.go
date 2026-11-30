@@ -1,4 +1,4 @@
-package route
+package tables
 
 import (
 	"errors"

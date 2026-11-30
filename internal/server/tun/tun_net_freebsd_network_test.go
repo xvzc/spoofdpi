@@ -20,6 +20,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.org/x/sys/unix"
@@ -182,10 +183,10 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 func dumpedIPv6Route(
 	t *testing.T,
 	fib int,
-	a route.TableRoute,
-) (route.TableRoute, bool) {
+	a tables.TableRoute,
+) (tables.TableRoute, bool) {
 	t.Helper()
-	routes, err := route.Routes(netutil.FamilyV6, fib)
+	routes, err := tables.Routes(netutil.FamilyV6, fib)
 	require.NoError(t, err)
 	for _, r := range routes {
 		if r.Dst == a.Dst && r.Gateway == a.Gateway && r.GatewayScope == a.GatewayScope &&
@@ -193,7 +194,7 @@ func dumpedIPv6Route(
 			return r, true
 		}
 	}
-	return route.TableRoute{}, false
+	return tables.TableRoute{}, false
 }
 
 // interfaceAddrsOf returns the addresses of the interface index, without
@@ -235,10 +236,10 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
 	}
-	routes4 := func(fib int) []route.TableRoute {
-		routes, err := route.Routes(netutil.FamilyV4, fib)
+	routes4 := func(fib int) []tables.TableRoute {
+		routes, err := tables.Routes(netutil.FamilyV4, fib)
 		require.NoError(t, err)
-		return slices.DeleteFunc(routes, func(r route.TableRoute) bool {
+		return slices.DeleteFunc(routes, func(r tables.TableRoute) bool {
 			return !isTaggedRoute(r)
 		})
 	}

@@ -1,6 +1,6 @@
 //go:build network && darwin
 
-package route
+package tables
 
 import (
 	"net"

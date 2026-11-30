@@ -1,6 +1,6 @@
 //go:build network && (darwin || freebsd)
 
-package route
+package tables
 
 import (
 	"errors"

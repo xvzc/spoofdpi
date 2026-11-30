@@ -24,6 +24,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.org/x/sys/unix"
@@ -157,7 +158,7 @@ func testNetworkInfo(t *testing.T) (*tunNetworkInfoDarwin, tun.Device) {
 	require.NoError(t, err)
 	tunCIDR := netip.MustParsePrefix(cidr).Masked()
 
-	routes, err := route.Routes(netutil.FamilyV4, 0)
+	routes, err := tables.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 	require.Nil(t, systemScopedDefault(routes, lo.Index),
 		"lo0 has a scoped default route before the test")
@@ -191,21 +192,21 @@ func (d *closingDevice) Close() error {
 
 // dumpedRoute returns the route of the dump that a, a route of the jobs,
 // added, and whether there is one.
-func dumpedRoute(t *testing.T, a route.TableRoute) (route.TableRoute, bool) {
+func dumpedRoute(t *testing.T, a tables.TableRoute) (tables.TableRoute, bool) {
 	t.Helper()
-	routes, err := route.Routes(netutil.FamilyV4, 0)
+	routes, err := tables.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 	for _, r := range routes {
 		if isAddedRoute(r, a) {
 			return r, true
 		}
 	}
-	return route.TableRoute{}, false
+	return tables.TableRoute{}, false
 }
 
 // applyTestJobs applies the jobs of info and resets them when the test
 // ends, unless the test reset them.
-func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []route.TableRoute {
+func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []tables.TableRoute {
 	t.Helper()
 	jobs := buildJobs(zerolog.Nop(), info)
 	applied, err := server.ApplyJobs(zerolog.New(io.Discard), jobs)
@@ -231,7 +232,7 @@ func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []route.TableRoute 
 func testRouteTable(t *testing.T, index int) routeTable {
 	t.Helper()
 	table := systemRouteTable
-	table.dump = func(fam netutil.Family) ([]route.TableRoute, error) {
+	table.dump = func(fam netutil.Family) ([]tables.TableRoute, error) {
 		routes, err := systemRouteTable.dump(fam)
 		if err != nil {
 			return nil, err
@@ -240,7 +241,7 @@ func testRouteTable(t *testing.T, index int) routeTable {
 		if err != nil {
 			return nil, err
 		}
-		return slices.DeleteFunc(routes, func(r route.TableRoute) bool {
+		return slices.DeleteFunc(routes, func(r tables.TableRoute) bool {
 			onIndex := r.Index == index || r.GatewayLink == index
 			throughUTUN := isUTUN(names[r.Index]) || isUTUN(names[r.GatewayLink]) ||
 				isUTUN(r.IfName)
@@ -303,7 +304,7 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	info, dev := testNetworkInfo(t)
 	added := applyTestJobs(t, info)
-	before, err := route.Routes(netutil.FamilyV4, 0)
+	before, err := tables.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 
 	require.NoError(t, dev.Close())
@@ -324,14 +325,14 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 	_, ok := dumpedRoute(t, scopedDefaultRoute(info))
 	assert.False(t, ok, "the scoped default route is removed")
 
-	after, err := route.Routes(netutil.FamilyV4, 0)
+	after, err := tables.Routes(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 	for _, r := range before {
 		if r.Flags&unix.RTF_WASCLONED != 0 || r.Index == info.TUNIndex ||
 			r.GatewayLink == info.TUNIndex || isAddedRoute(r, scopedDefaultRoute(info)) {
 			continue
 		}
-		assert.True(t, slices.ContainsFunc(after, func(o route.TableRoute) bool {
+		assert.True(t, slices.ContainsFunc(after, func(o tables.TableRoute) bool {
 			return sameRoute(o, r)
 		}), "%s of others stays", r)
 	}
@@ -366,9 +367,9 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 		})
 	}
 	hasRoute := func() bool {
-		routes, err := route.Routes(netutil.FamilyV6, 0)
+		routes, err := tables.Routes(netutil.FamilyV6, 0)
 		require.NoError(t, err)
-		return slices.ContainsFunc(routes, func(r route.TableRoute) bool {
+		return slices.ContainsFunc(routes, func(r tables.TableRoute) bool {
 			return r.Dst == capture && r.GatewayLink == info.TUNIndex
 		})
 	}
@@ -424,10 +425,10 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 		assert.False(t, ok && ipNet.IP.To4() != nil, "no IPv4 address on the utun: %s", a)
 	}
 	assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
-	routes6 := func() []route.TableRoute {
-		routes, err := route.Routes(netutil.FamilyV6, 0)
+	routes6 := func() []tables.TableRoute {
+		routes, err := tables.Routes(netutil.FamilyV6, 0)
 		require.NoError(t, err)
-		return slices.DeleteFunc(routes, func(r route.TableRoute) bool {
+		return slices.DeleteFunc(routes, func(r tables.TableRoute) bool {
 			return r.GatewayLink != info.TUNIndex || r.Flags&routeTag == 0
 		})
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"golang.zx2c4.com/wireguard/tun"
 )
@@ -116,7 +117,7 @@ func collectNetworkInfo(sysNet *tunSystemNetworkLinux) (*tunNetworkInfoLinux, er
 		}
 		ipv6Prefs, err = ipv6RulePrefs(
 			sysNet.logger,
-			route.Rules,
+			tables.Rules,
 			2+len(ipv6FromPrefixes),
 			ipv6Only,
 		)
@@ -187,7 +188,7 @@ func collectIPv4Info(sysNet *tunSystemNetworkLinux) (ipv4Info, error) {
 		return ipv4Info{}, err
 	}
 
-	ipv4Rules, err := route.Rules(netutil.FamilyV4)
+	ipv4Rules, err := tables.Rules(netutil.FamilyV4)
 	if err != nil {
 		return ipv4Info{}, fmt.Errorf("failed to list IPv4 rules: %w", err)
 	}
@@ -253,12 +254,12 @@ func checkIPv6OnlyFromPrefixes(prefixes []netip.Prefix, egressName string) error
 }
 
 // ipv6RulePrefs returns the n prefs of the IPv6 rules, which rules dumps,
-// as route.Rules does. When they cannot be chosen, it fails if required,
+// as tables.Rules does. When they cannot be chosen, it fails if required,
 // as on an IPv6-only network, and otherwise returns nil with a warning:
 // IPv6 is optional in TUN mode then, so this does not fail it.
 func ipv6RulePrefs(
 	logger zerolog.Logger,
-	rules func(netutil.Family) ([]route.Rule, error),
+	rules func(netutil.Family) ([]tables.Rule, error),
 	n int,
 	required bool,
 ) ([]uint32, error) {
@@ -373,7 +374,7 @@ func interfaceName(index int) string {
 
 // warnRulesAhead warns that TUN mode's rules come before the rules ahead,
 // which were installed earlier and would otherwise come first.
-func warnRulesAhead(logger zerolog.Logger, family string, ahead []route.Rule) {
+func warnRulesAhead(logger zerolog.Logger, family string, ahead []tables.Rule) {
 	if len(ahead) == 0 {
 		return
 	}
@@ -389,8 +390,8 @@ func warnRulesAhead(logger zerolog.Logger, family string, ahead []route.Rule) {
 
 func (n *tunSystemNetworkLinux) BuildJobs() ([]server.NetworkJob, error) {
 	err := checkRuleProtocol(
-		func() ([]route.Rule, error) { return route.Rules(netutil.FamilyV4) },
-		route.RuleProtocolSupported,
+		func() ([]tables.Rule, error) { return tables.Rules(netutil.FamilyV4) },
+		tables.RuleProtocolSupported,
 		kernelRelease,
 	)
 	if err != nil {
@@ -409,10 +410,10 @@ func (n *tunSystemNetworkLinux) BuildJobs() ([]server.NetworkJob, error) {
 // rule, or drops the protocol tag of rules, as kernels before 4.17 do
 // without an error, so that the next start could not tell TUN mode's rules
 // from others to remove them after a crash. rules dumps the IPv4 rules,
-// supported is route.RuleProtocolSupported, and release returns the
+// supported is tables.RuleProtocolSupported, and release returns the
 // kernel's version for the errors.
 func checkRuleProtocol(
-	rules func() ([]route.Rule, error),
+	rules func() ([]tables.Rule, error),
 	supported func() (bool, error),
 	release func() string,
 ) error {
@@ -734,7 +735,7 @@ func (a addrGenModeNoneAction) String() string {
 }
 
 // ruleJob returns the job that adds r and deletes it on reset.
-func ruleJob(description string, r route.Rule) server.NetworkJob {
+func ruleJob(description string, r tables.Rule) server.NetworkJob {
 	return server.NetworkJob{
 		Description: description,
 		Apply:       ruleAction{add: true, rule: r},
@@ -744,7 +745,7 @@ func ruleJob(description string, r route.Rule) server.NetworkJob {
 
 // routeJob returns the job that adds e, whose output link is named dev,
 // and deletes it on reset.
-func routeJob(description string, e route.RouteEntry, dev string) server.NetworkJob {
+func routeJob(description string, e tables.RouteEntry, dev string) server.NetworkJob {
 	return server.NetworkJob{
 		Description: description,
 		Apply:       routeAction{add: true, entry: e, dev: dev},
@@ -878,8 +879,8 @@ func ipv6Disabled(path string) bool {
 // IPv6 route and that no rule refers to.
 func findAvailableTableID() (uint32, error) {
 	nl := systemNetlink{}
-	var rules []route.Rule
-	var routes []route.RouteEntry
+	var rules []tables.Rule
+	var routes []tables.RouteEntry
 	for _, fam := range captureFamilies {
 		famRules, err := nl.Rules(fam)
 		if err != nil {

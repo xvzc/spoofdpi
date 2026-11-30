@@ -14,6 +14,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"
@@ -47,7 +48,7 @@ type tunNetworkInfoDarwin struct {
 	NAT64Prefixes []netip.Prefix
 	// SystemScopedDefault is the scoped default route of the physical
 	// interface that is there without TUN mode, or nil when there is none.
-	SystemScopedDefault *route.TableRoute
+	SystemScopedDefault *tables.TableRoute
 	// IPv6Only reports an IPv6-only network: there is no IPv4 egress, so
 	// the IPv4 fields are zero, no IPv4 job is built, and the IPv6 jobs
 	// are required.
@@ -120,7 +121,7 @@ type ipv4InfoDarwin struct {
 	tunLocal            netip.Prefix
 	tunRemote           netip.Addr
 	routeTargetCIDRs    []netip.Prefix
-	systemScopedDefault *route.TableRoute
+	systemScopedDefault *tables.TableRoute
 }
 
 // collectIPv4InfoDarwin collects the TUN's IPv4 addresses and routes and
@@ -138,7 +139,7 @@ func collectIPv4InfoDarwin(sysNet *tunSystemNetworkDarwin) (ipv4InfoDarwin, erro
 	tunLocalIP := tunCIDR.Addr().Next()
 	tunRemoteIP := tunLocalIP.Next()
 
-	routes, err := route.Routes(netutil.FamilyV4, 0)
+	routes, err := tables.Routes(netutil.FamilyV4, 0)
 	if err != nil {
 		return ipv4InfoDarwin{}, fmt.Errorf("failed to read routes: %w", err)
 	}
@@ -228,7 +229,7 @@ func gateway4(rt *route.Route) netip.Addr {
 // with index among routes that TUN mode did not add, or nil when there is
 // none. A tagged one is the leftover of a run that CleanLeftovers could
 // not remove.
-func systemScopedDefault(routes []route.TableRoute, index int) *route.TableRoute {
+func systemScopedDefault(routes []tables.TableRoute, index int) *tables.TableRoute {
 	for _, r := range routes {
 		if isScopedDefault4(r) && r.Index == index && r.Flags&routeTag == 0 {
 			return &r
@@ -396,8 +397,8 @@ func ipv6Jobs(
 
 // tunRoute returns the tagged route to dst through the TUN, as
 // `route add -net dst -interface tun` adds it.
-func tunRoute(info *tunNetworkInfoDarwin, dst netip.Prefix) route.TableRoute {
-	return route.TableRoute{
+func tunRoute(info *tunNetworkInfoDarwin, dst netip.Prefix) tables.TableRoute {
+	return tables.TableRoute{
 		Dst:         dst,
 		GatewayLink: info.TUNIndex,
 		IfName:      info.TUNName,
@@ -408,8 +409,8 @@ func tunRoute(info *tunNetworkInfoDarwin, dst netip.Prefix) route.TableRoute {
 // scopedDefaultRoute returns the tagged default route scoped to the
 // physical interface, through its gateway, or without a gateway through
 // the interface itself, as `route add -ifscope phys default gw` adds it.
-func scopedDefaultRoute(info *tunNetworkInfoDarwin) route.TableRoute {
-	r := route.TableRoute{
+func scopedDefaultRoute(info *tunNetworkInfoDarwin) tables.TableRoute {
+	r := tables.TableRoute{
 		Dst:     defaultDst4,
 		Gateway: info.Gateway,
 		Index:   info.PhysIfaceIndex,
@@ -423,8 +424,8 @@ func scopedDefaultRoute(info *tunNetworkInfoDarwin) route.TableRoute {
 }
 
 // addedRoutes returns the routes that jobs add.
-func addedRoutes(jobs []server.NetworkJob) []route.TableRoute {
-	var routes []route.TableRoute
+func addedRoutes(jobs []server.NetworkJob) []tables.TableRoute {
+	var routes []tables.TableRoute
 	for _, job := range jobs {
 		switch a := job.Apply.(type) {
 		case addRouteAction:

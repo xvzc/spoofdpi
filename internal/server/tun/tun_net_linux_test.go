@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
@@ -337,24 +337,24 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 	}, jobs[0].Apply)
 	assert.Equal(t, addrGenModeNoneAction{index: 7, dev: "tun-spoofdpi"}, jobs[1].Apply)
 	assert.Equal(t, linkAction{up: true, index: 7, dev: "tun-spoofdpi"}, jobs[2].Apply)
-	assert.Equal(t, ruleAction{add: true, rule: route.Rule{
+	assert.Equal(t, ruleAction{add: true, rule: tables.Rule{
 		Family:      netutil.FamilyV4,
 		Priority:    32765,
 		Table:       0x53504401,
-		Action:      route.RuleActionToTable,
+		Action:      tables.RuleActionToTable,
 		HasFwmark:   true,
 		Fwmask:      0xffffffff,
 		HasFwmask:   true,
 		Protocol:    213,
 		HasProtocol: true,
 	}}, jobs[3].Apply)
-	assert.Equal(t, routeAction{add: true, entry: route.RouteEntry{
+	assert.Equal(t, routeAction{add: true, entry: tables.RouteEntry{
 		Table:    0x53504401,
 		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 		Oif:      7,
 		Protocol: 213,
-		Scope:    route.RouteScopeLink,
-		Type:     route.RouteTypeUnicast,
+		Scope:    tables.RouteScopeLink,
+		Type:     tables.RouteTypeUnicast,
 	}, dev: "tun-spoofdpi"}, jobs[6].Apply)
 	assert.Equal(t, addressAction{
 		add: true,
@@ -365,24 +365,24 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 		},
 		dev: "tun-spoofdpi",
 	}, jobs[10].Apply)
-	assert.Equal(t, ruleAction{add: true, rule: route.Rule{
+	assert.Equal(t, ruleAction{add: true, rule: tables.Rule{
 		Family:      netutil.FamilyV6,
 		Priority:    32763,
 		Src:         netip.MustParsePrefix("2001:db8:1::/64"),
 		Table:       mainTable,
-		Action:      route.RuleActionToTable,
+		Action:      tables.RuleActionToTable,
 		Protocol:    213,
 		HasProtocol: true,
 	}}, jobs[11].Apply)
 	assert.Equal(t, ipv6ForwardAction{sw: &sw, on: true}, jobs[12].Apply)
 	assert.Equal(t, ipv6CaptureStartAction{
-		add: routeAction{add: true, entry: route.RouteEntry{
+		add: routeAction{add: true, entry: tables.RouteEntry{
 			Table:    0x53504401,
 			Dst:      netip.MustParsePrefix("2000::/3"),
 			Oif:      7,
 			Protocol: 213,
-			Scope:    route.RouteScopeUniverse,
-			Type:     route.RouteTypeUnicast,
+			Scope:    tables.RouteScopeUniverse,
+			Type:     tables.RouteTypeUnicast,
 		}, dev: "tun-spoofdpi"},
 		sw:     &sw,
 		logger: logger,
@@ -807,14 +807,14 @@ func assertResetUndoesApply(t *testing.T, jobs []server.NetworkJob) {
 
 func TestCheckRuleProtocol(t *testing.T) {
 	release := func() string { return "4.14.0-test" }
-	someRules := func() ([]route.Rule, error) { return defaultRules, nil }
+	someRules := func() ([]tables.Rule, error) { return defaultRules, nil }
 	supported := func(ok bool) func() (bool, error) {
 		return func() (bool, error) { return ok, nil }
 	}
 
 	tcs := []struct {
 		name      string
-		rules     func() ([]route.Rule, error)
+		rules     func() ([]tables.Rule, error)
 		supported func() (bool, error)
 		want      []string
 	}{
@@ -827,7 +827,7 @@ func TestCheckRuleProtocol(t *testing.T) {
 		},
 		{
 			name: "no policy routing",
-			rules: func() ([]route.Rule, error) {
+			rules: func() ([]tables.Rule, error) {
 				return nil, fmt.Errorf("rules: %w", syscall.EAFNOSUPPORT)
 			},
 			supported: supported(false),
@@ -835,13 +835,13 @@ func TestCheckRuleProtocol(t *testing.T) {
 		},
 		{
 			name:      "dump failed",
-			rules:     func() ([]route.Rule, error) { return nil, errors.New("dump failed") },
+			rules:     func() ([]tables.Rule, error) { return nil, errors.New("dump failed") },
 			supported: supported(false),
 			want:      []string{"dump failed"},
 		},
 		{
 			name:      "no IPv4 rules",
-			rules:     func() ([]route.Rule, error) { return nil, nil },
+			rules:     func() ([]tables.Rule, error) { return nil, nil },
 			supported: supported(false),
 			want:      []string{"shows none", "4.14.0-test"},
 		},
@@ -1087,8 +1087,8 @@ func TestBuildJobs_Linux_IPv6OnlyCrashLeftovers(t *testing.T) {
 		for _, keepRoutes := range []bool{false, true} {
 			name := fmt.Sprintf("after %d jobs, routes kept %v", n, keepRoutes)
 			t.Run(name, func(t *testing.T) {
-				var rules []route.Rule
-				var routes []route.RouteEntry
+				var rules []tables.Rule
+				var routes []tables.RouteEntry
 				for _, j := range jobs[:n] {
 					switch a := unwrapCaptureStart(j.Apply).(type) {
 					case ruleAction:
@@ -1133,13 +1133,13 @@ func TestCheckIPv6OnlyFromPrefixes(t *testing.T) {
 }
 
 func TestIPv6RulePrefs(t *testing.T) {
-	v6Rules := func(rules ...route.Rule) func(netutil.Family) ([]route.Rule, error) {
-		return func(fam netutil.Family) ([]route.Rule, error) {
+	v6Rules := func(rules ...tables.Rule) func(netutil.Family) ([]tables.Rule, error) {
+		return func(fam netutil.Family) ([]tables.Rule, error) {
 			require.Equal(t, netutil.FamilyV6, fam)
 			return rules, nil
 		}
 	}
-	dumpFails := func(netutil.Family) ([]route.Rule, error) {
+	dumpFails := func(netutil.Family) ([]tables.Rule, error) {
 		return nil, syscall.EAFNOSUPPORT
 	}
 
@@ -1153,7 +1153,7 @@ func TestIPv6RulePrefs(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		rules func(netutil.Family) ([]route.Rule, error)
+		rules func(netutil.Family) ([]tables.Rule, error)
 		what  string
 	}{
 		{"the dump fails", dumpFails, "failed to list IPv6 rules"},

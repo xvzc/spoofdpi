@@ -107,7 +107,7 @@ func TestModifyConstants_MatchOS(t *testing.T) {
 
 // TestMessageError_Errno checks that the error of an NLMSG_ERROR wraps the
 // kernel's errno, so that callers can test it with errors.Is against the
-// syscall constants, as route.IsNotExist does.
+// syscall constants, as tables.IsNotExist does.
 func TestMessageError_Errno(t *testing.T) {
 	for _, errno := range []syscall.Errno{
 		syscall.ESRCH, syscall.ENOENT, syscall.EEXIST, syscall.EADDRNOTAVAIL, syscall.ENODEV,

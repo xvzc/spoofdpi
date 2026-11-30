@@ -7,25 +7,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 )
 
 func TestFreeCaptureTable(t *testing.T) {
-	table, err := freeCaptureTable(defaultRules, []route.RouteEntry{mainRoute()})
+	table, err := freeCaptureTable(defaultRules, []tables.RouteEntry{mainRoute()})
 	require.NoError(t, err)
 	assert.Equal(t, captureTableFirst, table)
 
 	ipv6Route := captureRoute(netutil.FamilyV6, captureTableFirst, 3)
 	ruleOfSecond := lookupRule(100, captureTableFirst+1)
 	table, err = freeCaptureTable(
-		append([]route.Rule{ruleOfSecond}, defaultRules...),
-		[]route.RouteEntry{ipv6Route},
+		append([]tables.Rule{ruleOfSecond}, defaultRules...),
+		[]tables.RouteEntry{ipv6Route},
 	)
 	require.NoError(t, err)
 	assert.Equal(t, captureTableFirst+2, table,
 		"a table with an IPv6 route or a rule that looks it up is taken")
 
-	var full []route.RouteEntry
+	var full []tables.RouteEntry
 	for id := captureTableFirst; id <= captureTableLast; id++ {
 		full = append(full, captureRoute(netutil.FamilyV4, id, 3))
 	}
@@ -39,7 +39,7 @@ func TestIPRuleCommand(t *testing.T) {
 	src.TOS = 0x10
 
 	tcs := []struct {
-		rule route.Rule
+		rule tables.Rule
 		want string
 	}{
 		{
@@ -119,26 +119,26 @@ func TestIsFromShape6(t *testing.T) {
 	base := fromRule6(32764, netip.MustParsePrefix("2001:db8::/48"))
 	tcs := []struct {
 		name   string
-		change func(*route.Rule)
+		change func(*tables.Rule)
 		want   bool
 	}{
-		{"from rule", func(*route.Rule) {}, true},
-		{"untagged", func(r *route.Rule) { r.HasProtocol, r.Protocol = false, 0 }, true},
-		{"single address", func(r *route.Rule) {
+		{"from rule", func(*tables.Rule) {}, true},
+		{"untagged", func(r *tables.Rule) { r.HasProtocol, r.Protocol = false, 0 }, true},
+		{"single address", func(r *tables.Rule) {
 			r.Src = netip.MustParsePrefix("2001:db8::1/128")
 		}, true},
-		{"IPv4", func(r *route.Rule) {
+		{"IPv4", func(r *tables.Rule) {
 			r.Family, r.Src = netutil.FamilyV4, netip.MustParsePrefix("192.0.2.1/32")
 		}, false},
-		{"no source", func(r *route.Rule) { r.Src = netip.Prefix{} }, false},
-		{"marked", func(r *route.Rule) { r.Fwmark, r.HasFwmark = 1, true }, false},
-		{"masked", func(r *route.Rule) { r.Fwmask, r.HasFwmask = 0xff, true }, false},
-		{"other table", func(r *route.Rule) { r.Table = 100 }, false},
-		{"suppressed", func(r *route.Rule) {
+		{"no source", func(r *tables.Rule) { r.Src = netip.Prefix{} }, false},
+		{"marked", func(r *tables.Rule) { r.Fwmark, r.HasFwmark = 1, true }, false},
+		{"masked", func(r *tables.Rule) { r.Fwmask, r.HasFwmask = 0xff, true }, false},
+		{"other table", func(r *tables.Rule) { r.Table = 100 }, false},
+		{"suppressed", func(r *tables.Rule) {
 			r.SuppressPrefixlen, r.HasSuppressPrefixlen = 0, true
 		}, false},
-		{"not", func(r *route.Rule) { r.Invert = true }, false},
-		{"tos", func(r *route.Rule) { r.TOS = 0x10 }, false},
+		{"not", func(r *tables.Rule) { r.Invert = true }, false},
+		{"tos", func(r *tables.Rule) { r.TOS = 0x10 }, false},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {

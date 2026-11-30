@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"golang.org/x/sys/unix"
 )
@@ -30,7 +31,7 @@ var (
 
 // testRouteJob returns the job that adds r, with its FIB set to fib, to
 // that FIB and deletes it again.
-func testRouteJob(description string, fib int, r route.TableRoute) server.NetworkJob {
+func testRouteJob(description string, fib int, r tables.TableRoute) server.NetworkJob {
 	r.FIB = fib
 	return server.NetworkJob{
 		Description: description,
@@ -53,7 +54,7 @@ func testTunRouteJobs() []server.NetworkJob {
 		jobs = append(jobs, testRouteJob(
 			"add CIDR route "+dst+" via TUN",
 			0,
-			route.TableRoute{
+			tables.TableRoute{
 				Dst:         netip.MustParsePrefix(dst),
 				GatewayLink: testTUNIndex,
 				IfName:      "tun-spoofdpi",
@@ -65,7 +66,7 @@ func testTunRouteJobs() []server.NetworkJob {
 }
 
 func testSubnetJob(subnet, ifName string) server.NetworkJob {
-	return testRouteJob("add FIB subnet route", 3, route.TableRoute{
+	return testRouteJob("add FIB subnet route", 3, tables.TableRoute{
 		Dst:         netip.MustParsePrefix(subnet),
 		GatewayLink: testPhysIndex,
 		IfName:      ifName,
@@ -74,7 +75,7 @@ func testSubnetJob(subnet, ifName string) server.NetworkJob {
 }
 
 func testDefaultViaGatewayJob(gateway string) server.NetworkJob {
-	return testRouteJob("add FIB default route", 3, route.TableRoute{
+	return testRouteJob("add FIB default route", 3, tables.TableRoute{
 		Dst:     testDefaultDst,
 		Gateway: netip.MustParseAddr(gateway),
 		Flags:   unix.RTF_PROTO2,
@@ -96,7 +97,7 @@ func testInfo() *tunNetworkInfoFreeBSD {
 		RouteTargets:      mainFIBTargetsV4,
 		IPv6Enabled:       false,
 		HasIPv6Egress:     false,
-		IPv6FIBDefault:    route.TableRoute{},
+		IPv6FIBDefault:    tables.TableRoute{},
 	}
 }
 
@@ -105,7 +106,7 @@ var testDefaultDst6 = netip.MustParsePrefix("::/0")
 // testIPv6CaptureJob returns the job that routes 2000::/3 into the TUN and
 // logs with logger what the netstack does with it, as sw tells.
 func testIPv6CaptureJob(sw *ipv6Switch, logger zerolog.Logger) server.NetworkJob {
-	job := testRouteJob("add IPv6 route 2000::/3 via TUN", 0, route.TableRoute{
+	job := testRouteJob("add IPv6 route 2000::/3 via TUN", 0, tables.TableRoute{
 		Dst:         netip.MustParsePrefix("2000::/3"),
 		GatewayLink: testTUNIndex,
 		IfName:      "tun-spoofdpi",
@@ -121,7 +122,7 @@ func testIPv6CaptureJob(sw *ipv6Switch, logger zerolog.Logger) server.NetworkJob
 // the FIB's IPv6 default route.
 func testIPv6EgressJobs(
 	sw *ipv6Switch,
-	fibDefault route.TableRoute,
+	fibDefault tables.TableRoute,
 ) []server.NetworkJob {
 	address := server.NetworkJob{
 		Description: "configure TUN interface IPv6 address",
@@ -144,8 +145,8 @@ func testIPv6EgressJobs(
 
 // testLinkLocalDefault6 is the FIB's IPv6 default route through fe80::1 on
 // em0.
-func testLinkLocalDefault6() route.TableRoute {
-	return route.TableRoute{
+func testLinkLocalDefault6() tables.TableRoute {
+	return tables.TableRoute{
 		Dst:          testDefaultDst6,
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: testPhysIndex,
@@ -193,7 +194,7 @@ func TestBuildJobs_FreeBSD(t *testing.T) {
 }
 
 func TestBuildJobs_FreeBSD_NoGateway(t *testing.T) {
-	fibDefaultJob := testRouteJob("add FIB default route", 3, route.TableRoute{
+	fibDefaultJob := testRouteJob("add FIB default route", 3, tables.TableRoute{
 		Dst:         testDefaultDst,
 		GatewayLink: testPhysIndex,
 		IfName:      "ppp0",
@@ -274,7 +275,7 @@ func TestBuildJobs_FreeBSD_RoutesAreLeftovers(t *testing.T) {
 		info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
 		if p2p {
 			info.Gateway, info.PhysIfaceP2P = netip.Addr{}, true
-			info.IPv6FIBDefault = route.TableRoute{
+			info.IPv6FIBDefault = tables.TableRoute{
 				Dst:         testDefaultDst6,
 				GatewayLink: testPhysIndex,
 				IfName:      "ppp0",
@@ -311,12 +312,12 @@ func TestBuildJobs_FreeBSD_RoutesAreLeftovers(t *testing.T) {
 }
 
 func TestCheckFIBUnused(t *testing.T) {
-	loopback := route.TableRoute{
+	loopback := tables.TableRoute{
 		Dst:         netip.MustParsePrefix("127.0.0.1/32"),
 		GatewayLink: 1,
 		Flags:       unix.RTF_UP | unix.RTF_HOST | unix.RTF_STATIC,
 	}
-	taggedDefault := route.TableRoute{
+	taggedDefault := tables.TableRoute{
 		Dst:     testDefaultDst,
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Flags:   unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_STATIC | unix.RTF_PROTO2,
@@ -325,7 +326,7 @@ func TestCheckFIBUnused(t *testing.T) {
 	foreignDefault.Flags &^= unix.RTF_PROTO2
 
 	subnet := netip.MustParsePrefix("192.168.1.0/24")
-	staticSubnet := route.TableRoute{
+	staticSubnet := tables.TableRoute{
 		Dst:         subnet,
 		GatewayLink: testPhysIndex,
 		Index:       testPhysIndex,
@@ -336,46 +337,46 @@ func TestCheckFIBUnused(t *testing.T) {
 
 	tcs := []struct {
 		name   string
-		routes []route.TableRoute
+		routes []tables.TableRoute
 		subnet netip.Prefix
 
 		wantErr string
 	}{
 		{"empty FIB", nil, subnet, ""},
-		{"loopback route of the rc scripts", []route.TableRoute{loopback}, subnet, ""},
+		{"loopback route of the rc scripts", []tables.TableRoute{loopback}, subnet, ""},
 		{
 			"tagged default route that the cleanup left",
-			[]route.TableRoute{taggedDefault},
+			[]tables.TableRoute{taggedDefault},
 			subnet,
 			"remove it with 'route -n delete default 192.168.1.1 -fib 3'",
 		},
 		{
 			"untagged default route",
-			[]route.TableRoute{loopback, foreignDefault},
+			[]tables.TableRoute{loopback, foreignDefault},
 			subnet,
 			"FIB 3 is already in use",
 		},
 		{
 			"static route to the physical subnet",
-			[]route.TableRoute{loopback, staticSubnet},
+			[]tables.TableRoute{loopback, staticSubnet},
 			subnet,
 			"FIB 3 is already in use: it has the route 192.168.1.0/24",
 		},
 		{
 			"static route to the physical subnet names the delete command",
-			[]route.TableRoute{staticSubnet},
+			[]tables.TableRoute{staticSubnet},
 			subnet,
 			"route -n delete -net 192.168.1.0/24 -fib 3",
 		},
 		{
 			"kernel route to the physical subnet",
-			[]route.TableRoute{kernelSubnet},
+			[]tables.TableRoute{kernelSubnet},
 			subnet,
 			"",
 		},
 		{
 			"static route to the subnet when no subnet job runs",
-			[]route.TableRoute{staticSubnet},
+			[]tables.TableRoute{staticSubnet},
 			netip.Prefix{},
 			"",
 		},
@@ -394,7 +395,7 @@ func TestCheckFIBUnused(t *testing.T) {
 
 func TestHasKernelSubnetRoute(t *testing.T) {
 	subnet := netip.MustParsePrefix("192.168.1.0/24")
-	kernel := route.TableRoute{
+	kernel := tables.TableRoute{
 		Dst:         subnet,
 		GatewayLink: testPhysIndex,
 		Index:       testPhysIndex,
@@ -407,21 +408,21 @@ func TestHasKernelSubnetRoute(t *testing.T) {
 
 	assert.True(
 		t,
-		hasKernelSubnetRoute([]route.TableRoute{kernel}, subnet, testPhysIndex),
+		hasKernelSubnetRoute([]tables.TableRoute{kernel}, subnet, testPhysIndex),
 	)
 	assert.False(
 		t,
-		hasKernelSubnetRoute([]route.TableRoute{static}, subnet, testPhysIndex),
+		hasKernelSubnetRoute([]tables.TableRoute{static}, subnet, testPhysIndex),
 		"a static route is someone's, not the kernel's",
 	)
 	assert.False(
 		t,
-		hasKernelSubnetRoute([]route.TableRoute{otherIface}, subnet, testPhysIndex),
+		hasKernelSubnetRoute([]tables.TableRoute{otherIface}, subnet, testPhysIndex),
 	)
 	assert.False(t, hasKernelSubnetRoute(nil, subnet, testPhysIndex))
 	assert.False(
 		t,
-		hasKernelSubnetRoute([]route.TableRoute{kernel}, netip.Prefix{}, testPhysIndex),
+		hasKernelSubnetRoute([]tables.TableRoute{kernel}, netip.Prefix{}, testPhysIndex),
 	)
 }
 
@@ -483,13 +484,13 @@ func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
 			testDefaultViaGatewayJob("192.168.1.1"),
 		},
 		testTunRouteJobs()...)
-	noGateway := route.TableRoute{
+	noGateway := tables.TableRoute{
 		Dst:         testDefaultDst6,
 		GatewayLink: testPhysIndex,
 		IfName:      "em0",
 		Flags:       unix.RTF_PROTO2,
 	}
-	for name, fibDefault := range map[string]route.TableRoute{
+	for name, fibDefault := range map[string]tables.TableRoute{
 		"link-local gateway": testLinkLocalDefault6(),
 		"no gateway":         noGateway,
 	} {
@@ -520,7 +521,7 @@ func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
 // testNAT64Job returns the job that routes the NAT64 prefix dst into the
 // TUN.
 func testNAT64Job(dst string) server.NetworkJob {
-	job := testRouteJob("add IPv6 route "+dst+" via TUN", 0, route.TableRoute{
+	job := testRouteJob("add IPv6 route "+dst+" via TUN", 0, tables.TableRoute{
 		Dst:         netip.MustParsePrefix(dst),
 		GatewayLink: testTUNIndex,
 		IfName:      "tun-spoofdpi",
@@ -701,7 +702,7 @@ func TestIPv6FIBDefault(t *testing.T) {
 		Gateway: net.ParseIP("2001:db8::1"),
 	}
 	upGw := unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_STATIC
-	foreignDefault := route.TableRoute{
+	foreignDefault := tables.TableRoute{
 		Dst:          testDefaultDst6,
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: testPhysIndex,
@@ -710,7 +711,7 @@ func TestIPv6FIBDefault(t *testing.T) {
 	}
 	taggedDefault := foreignDefault
 	taggedDefault.Flags |= unix.RTF_PROTO2
-	otherRoute := route.TableRoute{
+	otherRoute := tables.TableRoute{
 		Dst:         netip.MustParsePrefix("::1/128"),
 		GatewayLink: 1,
 		Flags:       unix.RTF_UP | unix.RTF_HOST | unix.RTF_STATIC,
@@ -719,21 +720,21 @@ func TestIPv6FIBDefault(t *testing.T) {
 	tcs := []struct {
 		name        string
 		egress6     *route.Route
-		routes      []route.TableRoute
+		routes      []tables.TableRoute
 		ulaConflict string
-		want        route.TableRoute
+		want        tables.TableRoute
 		wantErr     string
 	}{
 		{
 			name:    "link-local gateway carries its scope without a zone",
 			egress6: linkLocal,
-			routes:  []route.TableRoute{otherRoute},
+			routes:  []tables.TableRoute{otherRoute},
 			want:    testLinkLocalDefault6(),
 		},
 		{
 			name:    "no gateway leaves through the interface",
 			egress6: noGateway,
-			want: route.TableRoute{
+			want: tables.TableRoute{
 				Dst:         testDefaultDst6,
 				GatewayLink: testPhysIndex,
 				IfName:      "em0",
@@ -748,13 +749,13 @@ func TestIPv6FIBDefault(t *testing.T) {
 		{
 			name:    "untagged IPv6 default route in the FIB",
 			egress6: linkLocal,
-			routes:  []route.TableRoute{foreignDefault},
+			routes:  []tables.TableRoute{foreignDefault},
 			wantErr: "FIB 3 already has an IPv6 default route ::/0",
 		},
 		{
 			name:    "tagged IPv6 default route of an earlier run",
 			egress6: linkLocal,
-			routes:  []route.TableRoute{taggedDefault},
+			routes:  []tables.TableRoute{taggedDefault},
 			wantErr: "remove it with 'route -n delete -inet6 default fe80::1%",
 		},
 		{
@@ -769,7 +770,7 @@ func TestIPv6FIBDefault(t *testing.T) {
 			got, err := ipv6FIBDefault(3, tc.egress6, tc.routes, tc.ulaConflict)
 			if tc.wantErr != "" {
 				assert.ErrorContains(t, err, tc.wantErr)
-				assert.Equal(t, route.TableRoute{}, got)
+				assert.Equal(t, tables.TableRoute{}, got)
 				return
 			}
 			require.NoError(t, err)

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netif"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.org/x/sys/unix"
@@ -40,7 +40,7 @@ func leftoverTestFIB(t *testing.T) int {
 	}
 	fib := int(fibs) - 1
 	for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
-		routes, err := route.Routes(fam, fib)
+		routes, err := tables.Routes(fam, fib)
 		require.NoError(t, err)
 		for _, r := range routes {
 			if r.Dst.Bits() == 0 || isTaggedRoute(r) {
@@ -74,16 +74,16 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		RouteTargets:      mainFIBTargetsV4,
 		IPv6Enabled:       false,
 		HasIPv6Egress:     false,
-		IPv6FIBDefault:    route.TableRoute{},
+		IPv6FIBDefault:    tables.TableRoute{},
 	}
 	// Each route added is deleted at the end whatever happens; one that the
 	// cleanup removed fails to delete harmlessly. A route that failed to add
 	// is not deleted, as it may be someone else's.
-	addTestRoute := func(r route.TableRoute) {
-		require.NoError(t, route.AddRoute(r), "add %s", r)
-		t.Cleanup(func() { _ = route.DeleteRoute(r) })
+	addTestRoute := func(r tables.TableRoute) {
+		require.NoError(t, tables.AddRoute(r), "add %s", r)
+		t.Cleanup(func() { _ = tables.DeleteRoute(r) })
 	}
-	var added []route.TableRoute
+	var added []tables.TableRoute
 	for _, job := range buildJobs(info, &ipv6Switch{}, zerolog.Nop()) {
 		add, ok := job.Apply.(routeAddAction)
 		if !ok || add.Route.FIB != fib {
@@ -93,7 +93,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		added = append(added, add.Route)
 	}
 	require.Len(t, added, 2, "the FIB subnet and default routes")
-	foreign := route.TableRoute{
+	foreign := tables.TableRoute{
 		FIB:         fib,
 		Dst:         netip.MustParsePrefix("198.51.100.0/24"),
 		GatewayLink: lo.Index,
@@ -104,7 +104,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 	env.tunName = testLeftoverTun
 	server.RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), fib))
 
-	routes, err := route.Routes(netutil.FamilyV4, fib)
+	routes, err := tables.Routes(netutil.FamilyV4, fib)
 	require.NoError(t, err)
 	for _, r := range added {
 		assert.NotContains(t, routeDsts(routes), r.Dst)
@@ -138,7 +138,7 @@ func TestCleanLeftovers_ClosedTun_RequireRoot(t *testing.T) {
 	assert.ErrorIs(t, err, unix.ENXIO)
 }
 
-func routeDsts(routes []route.TableRoute) []netip.Prefix {
+func routeDsts(routes []tables.TableRoute) []netip.Prefix {
 	dsts := make([]netip.Prefix, 0, len(routes))
 	for _, r := range routes {
 		dsts = append(dsts, r.Dst)

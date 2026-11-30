@@ -1,6 +1,6 @@
 //go:build network && freebsd
 
-package route
+package tables
 
 import (
 	"net"

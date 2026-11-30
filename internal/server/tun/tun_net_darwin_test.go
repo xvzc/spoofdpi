@@ -12,7 +12,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"golang.org/x/sys/unix"
 )
@@ -38,7 +38,7 @@ func testInfoDarwin() *tunNetworkInfoDarwin {
 
 // utunJob returns the job of the route to dst through utun9.
 func utunJob(desc, dst string) server.NetworkJob {
-	r := route.TableRoute{
+	r := tables.TableRoute{
 		Dst:         netip.MustParsePrefix(dst),
 		GatewayLink: 30,
 		IfName:      "utun9",
@@ -52,7 +52,7 @@ func utunJob(desc, dst string) server.NetworkJob {
 }
 
 func TestBuildJobs_Darwin(t *testing.T) {
-	scopedDefault := route.TableRoute{
+	scopedDefault := tables.TableRoute{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Index:   4,
@@ -165,7 +165,7 @@ func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
 	for _, job := range jobs {
 		assert.True(t, job.Optional, job.Description)
 	}
-	assert.Equal(t, []route.TableRoute{
+	assert.Equal(t, []tables.TableRoute{
 		tunRoute(info, netip.MustParsePrefix("2000::/3")),
 	}, addedRoutes(jobs), "the wrapped capture route is recorded")
 }
@@ -193,7 +193,7 @@ func TestBuildJobs_Darwin_NAT64(t *testing.T) {
 		nat64Job("64:ff9b::/96"),
 		nat64Job("2001:db8:64::/96"),
 	), jobs)
-	assert.Equal(t, []route.TableRoute{
+	assert.Equal(t, []tables.TableRoute{
 		tunRoute(info, netip.MustParsePrefix("2000::/3")),
 		tunRoute(info, netip.MustParsePrefix("64:ff9b::/96")),
 		tunRoute(info, netip.MustParsePrefix("2001:db8:64::/96")),
@@ -301,7 +301,7 @@ func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
 
 	jobs := buildJobs(zerolog.Nop(), info)
 
-	r := route.TableRoute{
+	r := tables.TableRoute{
 		Dst:         netip.MustParsePrefix("0.0.0.0/0"),
 		GatewayLink: 7,
 		Index:       7,
@@ -314,7 +314,7 @@ func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
 		Apply:       addRouteAction{route: r},
 		Reset:       resetScopedDefaultAction{logger: zerolog.Nop(), route: r},
 	}, jobs[4])
-	assert.True(t, isOwnScopedDefaultShape(route.TableRoute{
+	assert.True(t, isOwnScopedDefaultShape(tables.TableRoute{
 		Dst:         r.Dst,
 		GatewayLink: 7,
 		Index:       7,
@@ -325,7 +325,7 @@ func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
 
 func TestBuildJobs_Darwin_SystemScopedDefault(t *testing.T) {
 	info := testInfoDarwin()
-	info.SystemScopedDefault = &route.TableRoute{
+	info.SystemScopedDefault = &tables.TableRoute{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Index:   4,
@@ -343,7 +343,7 @@ func TestBuildJobs_Darwin_SystemScopedDefault(t *testing.T) {
 
 func TestSystemScopedDefault(t *testing.T) {
 	gw := netip.MustParseAddr("172.20.0.1")
-	system := route.TableRoute{
+	system := tables.TableRoute{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: gw,
 		Index:   11,
@@ -351,7 +351,7 @@ func TestSystemScopedDefault(t *testing.T) {
 	}
 	tagged := system
 	tagged.Flags |= unix.RTF_PROTO2
-	unscoped := route.TableRoute{
+	unscoped := tables.TableRoute{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: gw,
 		Index:   11,
@@ -362,12 +362,12 @@ func TestSystemScopedDefault(t *testing.T) {
 
 	tcs := []struct {
 		name   string
-		routes []route.TableRoute
-		want   *route.TableRoute
+		routes []tables.TableRoute
+		want   *tables.TableRoute
 	}{
-		{"none", []route.TableRoute{unscoped, otherIface}, nil},
-		{"untagged scoped default of the interface", []route.TableRoute{system}, &system},
-		{"tagged leftover", []route.TableRoute{tagged}, nil},
+		{"none", []tables.TableRoute{unscoped, otherIface}, nil},
+		{"untagged scoped default of the interface", []tables.TableRoute{system}, &system},
+		{"tagged leftover", []tables.TableRoute{tagged}, nil},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -380,7 +380,7 @@ func TestAddedRoutes(t *testing.T) {
 	info := testInfoDarwin()
 	routes := addedRoutes(buildJobs(zerolog.Nop(), info))
 
-	assert.Equal(t, []route.TableRoute{
+	assert.Equal(t, []tables.TableRoute{
 		tunRoute(info, netip.MustParsePrefix("10.200.0.0/30")),
 		tunRoute(info, netip.MustParsePrefix("0.0.0.0/1")),
 		tunRoute(info, netip.MustParsePrefix("128.0.0.0/1")),
@@ -422,7 +422,7 @@ func TestBuildJobs_Darwin_IPv6Only(t *testing.T) {
 	for _, job := range jobs {
 		assert.False(t, job.Optional, job.Description)
 	}
-	assert.Equal(t, []route.TableRoute{
+	assert.Equal(t, []tables.TableRoute{
 		tunRoute(info, netip.MustParsePrefix("2000::/3")),
 		tunRoute(info, netip.MustParsePrefix("64:ff9b::/96")),
 	}, addedRoutes(jobs), "only the IPv6 routes are added")
