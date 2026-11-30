@@ -286,7 +286,7 @@ A hop line is `ACTUAL / LEARNED`, the hop count measured and the one spoofdpi wo
 | `path varies` | Some TTL above the actual hop count did not get through in any of the 5 rounds, in an attempt that did not fail on this host. The path probably differs between connections, for example under load balancing, so spoofdpi's own connections may take a longer path. |
 | `local error <ERRNO>` | A socket call failed on this host itself, for example `EMFILE` when it runs out of file descriptors. Such an attempt says nothing about the path, so it is not counted as a TTL that did not get through. During the TTL scan, the hop count is still shown but may be too high. |
 | `not learned` | Packet capture is available, but the learned hop count is `-`: the reply was not captured, including when the capture stopped with an error, or, for UDP, the server answered only with an ICMP port unreachable. |
-| `learned varies 11,12` | spoofdpi would learn different values from the replies of the server during the measurement. spoofdpi keeps the latest one. |
+| `learned varies 11,12` | spoofdpi would learn different values from the replies of the server during the measurement. spoofdpi uses the smallest of its last 8 values. |
 
 When packet capture is unavailable, the learned values are `-` without a note. The single warning on the standard error says so.
 

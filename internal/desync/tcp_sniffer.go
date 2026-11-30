@@ -91,7 +91,7 @@ func (ts *TCPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
 
 	// Only connections to registered servers are tracked: Learn decides
 	// that, without re-inserting a server evicted meanwhile.
-	prev, registered := ts.hops.Learn(ProtoTCP, sa.Src, nhops)
+	prev, cur, registered := ts.hops.Learn(ProtoTCP, sa.Src, nhops)
 	if !registered {
 		logger.Trace().
 			Str("src", joinAddrPort(sa.Src, sa.SrcPort)).
@@ -117,8 +117,9 @@ func (ts *TCPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
 		Str("src", joinAddrPort(sa.Src, sa.SrcPort)).
 		Str("dst", joinAddrPort(sa.Dst, sa.DstPort)).
 		Uint8("nhops", nhops).
-		Uint8("ttlLeft", sa.TTLLeft)
-	if !prev.Learned || nhops != prev.Hops {
+		Uint8("ttlLeft", sa.TTLLeft).
+		Uint8("minHops", cur.Hops)
+	if !prev.Learned || cur.Hops != prev.Hops {
 		event.Msgf("ttl(tcp) update")
 		return
 	}

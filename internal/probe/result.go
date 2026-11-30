@@ -124,8 +124,8 @@ type LearnedResult struct {
 	Hops, TTLLeft uint8
 	// Seen are the distinct hop counts of every reply from the server's
 	// address and port captured during the measurement, in ascending
-	// order. spoofdpi keeps the latest one, so more than one value means
-	// its learned hop count varies.
+	// order. spoofdpi uses the least of its recent samples, so more than
+	// one value means its learned hop count varies.
 	Seen   []uint8
 	Reason string
 }
