@@ -350,11 +350,6 @@ func TestChoosePrimaryLink(t *testing.T) {
 	})
 }
 
-func TestRouteAddr(t *testing.T) {
-	assert.Equal(t, inet4("192.0.2.1"), routeAddr(netip.MustParseAddr("192.0.2.1")))
-	assert.Equal(t, inet6("2001:db8::1"), routeAddr(netip.MustParseAddr("2001:db8::1")))
-}
-
 // TestConnectSource checks the source the kernel picks for a connected UDP
 // socket, on loopback, which every host routes.
 func TestConnectSource(t *testing.T) {

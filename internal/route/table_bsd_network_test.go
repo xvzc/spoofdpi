@@ -75,7 +75,7 @@ func testAddDeleteRoute(t *testing.T, fam netutil.Family, fib int, r TableRoute)
 
 func TestAddDeleteRoute_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
-	fib := rtsockTestFIB(t)
+	fib := tableTestFIB(t)
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
 

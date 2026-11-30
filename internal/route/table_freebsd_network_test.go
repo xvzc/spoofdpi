@@ -16,10 +16,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// rtsockTestFIB returns the FIB the routing socket tests write to: the
+// tableTestFIB returns the FIB the routing socket tests write to: the
 // last one, so that a route a test leaves behind stays out of FIB 0. It
 // skips the test on a host with one FIB.
-func rtsockTestFIB(t *testing.T) int {
+func tableTestFIB(t *testing.T) int {
 	t.Helper()
 	fibs, err := unix.SysctlUint32("net.fibs")
 	if err != nil {
@@ -35,7 +35,7 @@ func rtsockTestFIB(t *testing.T) int {
 // FIB stays out of FIB 0.
 func TestAddRoute_OtherFIB_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
-	fib := rtsockTestFIB(t)
+	fib := tableTestFIB(t)
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
 
@@ -81,7 +81,7 @@ func TestAddDeleteRoute_LinkLocalGateway_RequireRoot(t *testing.T) {
 		fib, err = strconv.Atoi(s)
 		require.NoError(t, err, "SPOOFDPI_TEST_LL_FIB")
 	} else {
-		fib = rtsockTestFIB(t)
+		fib = tableTestFIB(t)
 	}
 
 	r := TableRoute{

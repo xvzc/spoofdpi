@@ -309,11 +309,3 @@ func tableRouteFromMessage(
 	}
 	return r, true
 }
-
-// familyAF returns the address family constant of fam.
-func familyAF(fam netutil.Family) int {
-	if fam == netutil.FamilyV6 {
-		return unix.AF_INET6
-	}
-	return unix.AF_INET
-}

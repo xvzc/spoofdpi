@@ -13,9 +13,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// rtsockTestFIB returns the FIB the routing socket tests write to. darwin
+// tableTestFIB returns the FIB the routing socket tests write to. darwin
 // has only one table.
-func rtsockTestFIB(*testing.T) int { return 0 }
+func tableTestFIB(*testing.T) int { return 0 }
 
 // TestAddDeleteRoute_Scoped_RequireRoot adds a tagged route scoped to lo0
 // via 127.0.0.1, as `route add -ifscope lo0 -net 192.0.2.0/24 127.0.0.1`

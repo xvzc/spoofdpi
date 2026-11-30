@@ -1,0 +1,55 @@
+//go:build darwin || freebsd
+
+package route
+
+import (
+	"net/netip"
+	"sync/atomic"
+
+	"github.com/xvzc/spoofdpi/internal/netutil"
+	xroute "golang.org/x/net/route"
+	"golang.org/x/sys/unix"
+)
+
+// rtmSeq numbers the RTM_GET requests of this process, so each reply can
+// be told apart from the other messages on the routing socket.
+var rtmSeq atomic.Uint32
+
+// familyAF returns the address family constant of fam.
+func familyAF(fam netutil.Family) int {
+	if fam == netutil.FamilyV6 {
+		return unix.AF_INET6
+	}
+	return unix.AF_INET
+}
+
+// routeAddr returns addr as a routing socket address.
+func routeAddr(addr netip.Addr) xroute.Addr {
+	if addr.Is4() {
+		return &xroute.Inet4Addr{IP: addr.As4()}
+	}
+	return &xroute.Inet6Addr{IP: addr.As16()}
+}
+
+// ribAddr returns the address at index i of addrs, or nil if there is
+// none.
+func ribAddr(addrs []xroute.Addr, i int) xroute.Addr {
+	if i < len(addrs) {
+		return addrs[i]
+	}
+	return nil
+}
+
+// addrIP returns a as an IP address without zone, or the zero Addr if it
+// is not one. x/net/route has already moved the scope that the kernel
+// embeds in a link-local address out of it.
+func addrIP(a xroute.Addr) netip.Addr {
+	switch a := a.(type) {
+	case *xroute.Inet4Addr:
+		return netip.AddrFrom4(a.IP)
+	case *xroute.Inet6Addr:
+		return netip.AddrFrom16(a.IP)
+	default:
+		return netip.Addr{}
+	}
+}
