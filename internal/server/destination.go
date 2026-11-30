@@ -68,6 +68,9 @@ func ResolveDestination(
 			return Resolution{}, err
 		}
 		// A new slice, as the resolver may return its cached answer.
+		//
+		// TODO: keep the zone of link-local answers (netutil.NormalizeAddr)
+		// once the system resolver returns it; see the TODO in dns/system.go.
 		res.Addrs = make([]netip.Addr, len(resolved))
 		for i, a := range resolved {
 			res.Addrs[i] = a.Unmap().WithZone("")

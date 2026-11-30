@@ -324,6 +324,8 @@ func (c *udpAssociateConn) selectRule(
 			Msg("dropped udp packet to an unspecified address")
 		return nil, nil, nil, false
 	}
+	// TODO: set Zone: allowed[0].Zone() once DNS answers keep link-local
+	// zones; see the TODO in dns/system.go.
 	dstAddr = &net.UDPAddr{IP: allowed[0].AsSlice(), Port: dstPort}
 
 	peerAddr = dstAddr
