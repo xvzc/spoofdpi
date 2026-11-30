@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"net"
 	"net/netip"
 
 	"github.com/rs/zerolog"
@@ -16,10 +15,9 @@ import (
 
 // Resolution is a destination host as ResolveDestination resolves it.
 type Resolution struct {
-	// Addrs are the addresses to dial.
-	Addrs []net.IP
-	// Zone is the zone of an IPv6 literal host, else "".
-	Zone string
+	// Addrs are the addresses to dial, unmapped; only the address of an
+	// IPv6 link-local literal host has a zone, the zone of the host.
+	Addrs []netip.Addr
 	// Matched is the selected rule, nil when none matches.
 	Matched *config.Rule
 	// Config is the config to apply: Matched's, or base when no rule
@@ -32,13 +30,14 @@ type Resolution struct {
 // ResolveDestination resolves host, a domain name or an IP literal that a
 // client gave as its destination, and selects its rule with SelectRule.
 //
-// An IP literal is not looked up, and its zone, if any, is the zone of the
-// destination; it is dialed at the address translator gives it
-// (DialLiteral). A domain name is resolved by resolver with the DNS
-// options of the domain rule it matches, else with base's; the rule is
-// selected with the whole answer, which is then dialed as NAT64Answer
-// gives it. The selected rule, if any, is logged at trace level before
-// the NAT64 addresses are synthesized.
+// An IP literal is not looked up; it is normalized with
+// netutil.NormalizeAddr, so it keeps its zone only when it is link-local,
+// and dialed at the address translator gives it (DialLiteral). A domain
+// name is resolved by resolver with the DNS options of the domain rule it
+// matches, else with base's; its answer is unmapped and stripped of
+// zones, the rule is selected with the whole answer, which is then dialed
+// as NAT64Answer gives it. The selected rule, if any, is logged at trace
+// level before the NAT64 addresses are synthesized.
 //
 // An empty host is an error, and so is a failed lookup or a NAT64Answer
 // error.
@@ -55,8 +54,7 @@ func ResolveDestination(
 	var nameRule *config.Rule
 
 	if ip, err := netip.ParseAddr(host); err == nil {
-		res.Addrs = []net.IP{DialLiteral(logger, translator, ip.AsSlice())}
-		res.Zone = ip.Zone()
+		res.Addrs = []netip.Addr{DialLiteral(logger, translator, netutil.NormalizeAddr(ip))}
 	} else {
 		if host == "" {
 			return Resolution{}, errors.New("no host to look up")
@@ -69,7 +67,11 @@ func ResolveDestination(
 		if err != nil {
 			return Resolution{}, err
 		}
-		res.Addrs = netutil.IPsFromAddrs(resolved)
+		// A new slice, as the resolver may return its cached answer.
+		res.Addrs = make([]netip.Addr, len(resolved))
+		for i, a := range resolved {
+			res.Addrs[i] = a.Unmap().WithZone("")
+		}
 		res.IsName = true
 	}
 

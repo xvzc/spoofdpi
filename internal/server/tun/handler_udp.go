@@ -45,7 +45,12 @@ func (h *UDPHandler) Handle(
 	logger := logging.WithLocalScope(ctx, h.logger, "udp")
 
 	// Addr-based rule matching; no name is given.
-	matched, cfg := server.SelectRule(h.ruleSet, h.cfg, "", dst.Addrs)
+	matched, cfg := server.SelectRule(
+		h.ruleSet,
+		h.cfg,
+		"",
+		netutil.AddrsFromIPs(dst.Addrs),
+	)
 	if matched != nil {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}

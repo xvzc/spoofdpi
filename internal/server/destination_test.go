@@ -203,6 +203,8 @@ func TestResolveDestination_Zone(t *testing.T) {
 		{"fe80::1%en0", "fe80::1", "en0"},
 		{"fe80::1", "fe80::1", ""},
 		{"192.0.2.1", "192.0.2.1", ""},
+		{"2001:db8::1%en0", "2001:db8::1", ""},
+		{"::ffff:192.0.2.1", "192.0.2.1", ""},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.host, func(t *testing.T) {
@@ -218,11 +220,48 @@ func TestResolveDestination_Zone(t *testing.T) {
 			)
 			require.NoError(t, err)
 			require.Len(t, res.Addrs, 1)
-			assert.Equal(t, tc.wantIP, res.Addrs[0].String())
-			assert.Equal(t, tc.wantZone, res.Zone)
+			assert.Equal(t, tc.wantIP, res.Addrs[0].WithZone("").String())
+			assert.Equal(t, tc.wantZone, res.Addrs[0].Zone())
 			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 		})
 	}
+}
+
+// The addresses of a DNS answer are unmapped, and their zones are dropped.
+func TestResolveDestination_AnswerForm(t *testing.T) {
+	resolver := &fakeResolver{addrs: []netip.Addr{
+		netip.MustParseAddr("fe80::1%en0"),
+		netip.MustParseAddr("::ffff:192.0.2.1"),
+	}}
+
+	res, err := ResolveDestination(
+		context.Background(), zerolog.Nop(), rule.NewRuleSet(), resolver, nil,
+		&config.RuntimeConfig{}, "a.test",
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Addr{
+		netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("192.0.2.1"),
+	}, res.Addrs, "a zone of a DNS answer is dropped")
+}
+
+// The resolver may return its cached answer, which the resolution must
+// not share.
+func TestResolveDestination_DoesNotAliasAnswer(t *testing.T) {
+	answer := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	resolver := &fakeResolver{addrs: answer}
+
+	res, err := ResolveDestination(
+		context.Background(), zerolog.Nop(), rule.NewRuleSet(), resolver, nil,
+		&config.RuntimeConfig{}, "a.test",
+	)
+
+	require.NoError(t, err)
+	require.Len(t, res.Addrs, 1)
+	res.Addrs[0] = netip.MustParseAddr("198.51.100.1")
+	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), answer[0],
+		"resolution does not alias the resolver's slice")
 }
 
 // A name is resolved with the DNS options of the domain rule it matches,

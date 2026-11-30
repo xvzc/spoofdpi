@@ -2,7 +2,7 @@ package server
 
 import (
 	"context"
-	"net"
+	"net/netip"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -39,6 +39,9 @@ func (d *Destinations) Resolve(
 
 // Allowed returns the addresses of addrs that a connection under the
 // selected rule matched may use, with AllowedAddrs.
-func (d *Destinations) Allowed(matched *config.Rule, addrs []net.IP) ([]net.IP, error) {
+func (d *Destinations) Allowed(
+	matched *config.Rule,
+	addrs []netip.Addr,
+) ([]netip.Addr, error) {
 	return AllowedAddrs(matched, addrs, d.Translator)
 }

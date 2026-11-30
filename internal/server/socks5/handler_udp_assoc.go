@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
@@ -292,7 +293,7 @@ func (c *udpAssociateConn) selectRule(
 	// a name, and a link-local address, which is reachable only with a zone,
 	// are dropped instead of being looked up or dialed.
 	if addr, err := netip.ParseAddr(dstHost); err == nil &&
-		(addr.Zone() != "" || netutil.NeedsZone(addr.AsSlice())) {
+		(addr.Zone() != "" || ipv6.NeedsZone(addr)) {
 		c.logger.Debug().
 			Str("addr", dstAddrStr).
 			Msg("dropped udp packet to a link-local or zoned address")
@@ -323,7 +324,7 @@ func (c *udpAssociateConn) selectRule(
 			Msg("dropped udp packet to an unspecified address")
 		return nil, nil, nil, false
 	}
-	dstAddr = &net.UDPAddr{IP: allowed[0], Port: dstPort}
+	dstAddr = &net.UDPAddr{IP: allowed[0].AsSlice(), Port: dstPort}
 
 	peerAddr = dstAddr
 	if !res.IsName {

@@ -115,7 +115,7 @@ func (c *connectConn) checkDestination() error {
 		}
 	}
 
-	addrs, err := c.h.dests.Allowed(c.matched, c.dst.Addrs)
+	addrs, err := c.h.dests.Allowed(c.matched, netutil.AddrsFromIPs(c.dst.Addrs))
 	if err != nil {
 		c.logger.Info().
 			Str("dst", c.dst.String()).
@@ -124,7 +124,7 @@ func (c *connectConn) checkDestination() error {
 		_ = proto.SOCKS5NotAllowedResponse().Write(c.conn)
 		return err
 	}
-	c.dst.Addrs = addrs
+	c.dst.Addrs = netutil.IPsFromAddrs(addrs)
 
 	// A link-local address is reachable only through the interface its zone
 	// names, and a SOCKS5 address has no zone; only a literal sent as a
@@ -271,8 +271,8 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 	c.matched, c.cfg = res.Matched, res.Config
 	c.dst = &netutil.Destination{
 		Host:  req.FQDN,
-		Addrs: res.Addrs,
-		Zone:  res.Zone,
+		Addrs: netutil.IPsFromAddrs(res.Addrs),
+		Zone:  netutil.ZoneOf(res.Addrs),
 		Port:  req.Port,
 	}
 	return nil

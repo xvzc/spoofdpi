@@ -49,8 +49,8 @@ func (d *proxyDeps) selectDestination(
 
 	dst := &netutil.Destination{
 		Host:  host,
-		Addrs: res.Addrs,
-		Zone:  res.Zone,
+		Addrs: netutil.IPsFromAddrs(res.Addrs),
+		Zone:  netutil.ZoneOf(res.Addrs),
 		Port:  port,
 	}
 	return dst, res.Matched, res.Config, true
@@ -106,12 +106,16 @@ func verifyDestination(
 		return destinationSelf
 	}
 
-	addrs, err := server.AllowedAddrs(matched, dst.Addrs, translator)
+	addrs, err := server.AllowedAddrs(
+		matched,
+		netutil.AddrsFromIPs(dst.Addrs),
+		translator,
+	)
 	if err != nil {
 		logger.Info().Str("host", dst.Host).Err(err).Msg("request is refused by policy")
 		return destinationIPv4Only
 	}
-	dst.Addrs = addrs
+	dst.Addrs = netutil.IPsFromAddrs(addrs)
 
 	return destinationAllowed
 }

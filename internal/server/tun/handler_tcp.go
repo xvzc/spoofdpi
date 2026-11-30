@@ -206,7 +206,7 @@ func (h *TCPHandler) handleTLS(
 		// The rule matched by the address was selected and logged at Dial,
 		// and still applies; selecting it again would log it twice.
 		logger.Debug().Msg("no sni in client hello")
-		_, cfg = server.SelectRule(h.ruleSet, h.cfg, "", dst.Addrs)
+		_, cfg = server.SelectRule(h.ruleSet, h.cfg, "", netutil.AddrsFromIPs(dst.Addrs))
 	}
 
 	// Send ClientHello with Desync
@@ -237,7 +237,12 @@ func (h *TCPHandler) selectRule(
 	name string,
 	dst *netutil.Destination,
 ) *config.RuntimeConfig {
-	matched, cfg := server.SelectRule(h.ruleSet, h.cfg, name, dst.Addrs)
+	matched, cfg := server.SelectRule(
+		h.ruleSet,
+		h.cfg,
+		name,
+		netutil.AddrsFromIPs(dst.Addrs),
+	)
 	if matched != nil {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}
