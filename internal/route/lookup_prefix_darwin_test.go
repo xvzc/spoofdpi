@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	"golang.org/x/sys/unix"
 )
 
@@ -25,7 +26,7 @@ func TestPrefixFromReply_DarwinKernelForm(t *testing.T) {
 			// RTAX_NETMASK: 255.0.0.0 in 5 bytes, padded to 8
 			0x05, 0x00, 0, 0, 0xff, 0, 0, 0,
 		}
-		b := rtmKernelMessage(0x5c, unix.RTF_UP|unix.RTF_STATIC, 20, addrs, body)
+		b := rtsocktest.KernelMessage(0x5c, unix.RTF_UP|unix.RTF_STATIC, 20, addrs, body)
 		got, err := prefixFromBytes(t, b, "10.1.2.1")
 		require.NoError(t, err)
 		assert.Equal(t, netip.MustParsePrefix("10.0.0.0/8"), got)
@@ -40,7 +41,7 @@ func TestPrefixFromReply_DarwinKernelForm(t *testing.T) {
 			// RTAX_NETMASK: zero-length sockaddr, padded to 4
 			0x00, 0x00, 0, 0,
 		}
-		b := rtmKernelMessage(
+		b := rtsocktest.KernelMessage(
 			0x5c, unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_STATIC, 4, addrs, body,
 		)
 		got, err := prefixFromBytes(t, b, "192.0.2.1")

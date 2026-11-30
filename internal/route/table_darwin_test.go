@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -27,8 +28,8 @@ func TestRouteMessage_Scoped(t *testing.T) {
 	assert.Equal(t, unix.RTF_UP|unix.RTF_STATIC|unix.RTF_GATEWAY|
 		unix.RTF_IFSCOPE|unix.RTF_PROTO2, m.Flags)
 	assert.Equal(t, 11, m.Index)
-	assert.Equal(t, inet4("172.20.0.1"), m.Addrs[unix.RTAX_GATEWAY])
-	assert.Equal(t, inet4("0.0.0.0"), m.Addrs[unix.RTAX_NETMASK])
+	assert.Equal(t, rtsocktest.Inet4("172.20.0.1"), m.Addrs[unix.RTAX_GATEWAY])
+	assert.Equal(t, rtsocktest.Inet4("0.0.0.0"), m.Addrs[unix.RTAX_NETMASK])
 }
 
 // TestTableRoutes_DarwinKernelForm reads dump entries in the darwin kernel
@@ -43,7 +44,7 @@ func TestTableRoutes_DarwinKernelForm(t *testing.T) {
 	// default 172.20.0.1 UGScIg en0 with the tag.
 	scopedFlags := unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_STATIC |
 		unix.RTF_PRCLONING | unix.RTF_IFSCOPE | unix.RTF_PROTO2
-	scoped := rtmKernelMessage(0x5c, scopedFlags, 11, addrs, []byte{
+	scoped := rtsocktest.KernelMessage(0x5c, scopedFlags, 11, addrs, []byte{
 		// RTAX_DST: 0.0.0.0
 		0x10, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		// RTAX_GATEWAY: 172.20.0.1
@@ -56,12 +57,18 @@ func TestTableRoutes_DarwinKernelForm(t *testing.T) {
 	// 172.20.0.1 link#21 UHW3I utun6.
 	clonedFlags := unix.RTF_UP | unix.RTF_HOST | unix.RTF_WASCLONED |
 		unix.RTF_PROTO3 | unix.RTF_IFSCOPE
-	cloned := rtmKernelMessage(0x5c, clonedFlags, 21, addrs&^unix.RTA_NETMASK, []byte{
-		// RTAX_DST: 172.20.0.1
-		0x10, 0x02, 0, 0, 172, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-		// RTAX_GATEWAY: sockaddr_dl of index 21, 20 bytes
-		0x14, 0x12, 21, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-	})
+	cloned := rtsocktest.KernelMessage(
+		0x5c,
+		clonedFlags,
+		21,
+		addrs&^unix.RTA_NETMASK,
+		[]byte{
+			// RTAX_DST: 172.20.0.1
+			0x10, 0x02, 0, 0, 172, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+			// RTAX_GATEWAY: sockaddr_dl of index 21, 20 bytes
+			0x14, 0x12, 21, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		},
+	)
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(scoped, cloned...))
 	require.NoError(t, err)
@@ -249,13 +256,13 @@ func TestTableRoutes_DarwinLinkLocalGateway(t *testing.T) {
 	}
 	// RTAX_NETMASK: zero-length sockaddr in 4 bytes
 	mask := []byte{0, 0, 0, 0}
-	scopeID := rtmKernelMessage(0x5c, flags, 11, addrs, slices.Concat(dst, []byte{
+	scopeID := rtsocktest.KernelMessage(0x5c, flags, 11, addrs, slices.Concat(dst, []byte{
 		// RTAX_GATEWAY: fe80::1 with sin6_scope_id 11
 		0x1c, 0x1e, 0, 0, 0, 0, 0, 0,
 		0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
 		11, 0, 0, 0,
 	}, mask))
-	kame := rtmKernelMessage(0x5c, flags, 11, addrs, slices.Concat(dst, []byte{
+	kame := rtsocktest.KernelMessage(0x5c, flags, 11, addrs, slices.Concat(dst, []byte{
 		// RTAX_GATEWAY: fe80:b::1, scope 11 embedded in bytes 2 and 3
 		0x1c, 0x1e, 0, 0, 0, 0, 0, 0,
 		0xfe, 0x80, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,

@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -57,7 +58,7 @@ func TestKernelRouteFromReply_DarwinKernelForm(t *testing.T) {
 		}
 		addrs := unix.RTA_DST | unix.RTA_GATEWAY | unix.RTA_NETMASK |
 			unix.RTA_IFP | unix.RTA_IFA
-		b := rtmKernelMessage(0x5c, unix.RTF_UP|unix.RTF_STATIC, 20, addrs, body)
+		b := rtsocktest.KernelMessage(0x5c, unix.RTF_UP|unix.RTF_STATIC, 20, addrs, body)
 		assert.Equal(t, kernelRoute{
 			ifIndex: 20,
 			src:     netip.MustParseAddr("10.8.0.2"),
@@ -68,11 +69,17 @@ func TestKernelRouteFromReply_DarwinKernelForm(t *testing.T) {
 // TestKernelRouteFromReply_Scoped checks that a scoped route, which the
 // kernel chose for the lookup, is kept.
 func TestKernelRouteFromReply_Scoped(t *testing.T) {
-	m := rtmReply(unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_IFSCOPE, 4, rtmAddrs(
-		inet4("0.0.0.0"), inet4("192.168.1.1"), inet4("0.0.0.0"),
-		&xroute.LinkAddr{Index: 4, Name: "en0"}, nil,
-	)...)
-	reply := matchRTMReply(parseRTMFixture(t, m), 100, 7)
+	m := rtsocktest.Reply(
+		unix.RTF_UP|unix.RTF_GATEWAY|unix.RTF_IFSCOPE,
+		4,
+		rtsocktest.Addrs(
+			rtsocktest.Inet4("0.0.0.0"),
+			rtsocktest.Inet4("192.168.1.1"),
+			rtsocktest.Inet4("0.0.0.0"),
+			&xroute.LinkAddr{Index: 4, Name: "en0"},
+			nil,
+		)...)
+	reply := matchRTMReply(rtsocktest.Parse(t, m), 100, 7)
 	require.NotNil(t, reply)
 
 	got, err := kernelRouteFromReply(reply, netip.MustParseAddr("192.0.2.1"))

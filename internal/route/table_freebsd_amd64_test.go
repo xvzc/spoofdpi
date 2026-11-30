@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -21,7 +22,7 @@ func TestTableRoutes_FreeBSDKernelForm(t *testing.T) {
 
 	// A tagged FIB default via gateway, as spoofdpi adds it.
 	defFlags := unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_STATIC | unix.RTF_PROTO2
-	def := rtmKernelMessage(0x98, defFlags, 1, addrs, []byte{
+	def := rtsocktest.KernelMessage(0x98, defFlags, 1, addrs, []byte{
 		// RTAX_DST: 0.0.0.0
 		0x10, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		// RTAX_GATEWAY: 192.168.1.1
@@ -35,7 +36,7 @@ func TestTableRoutes_FreeBSDKernelForm(t *testing.T) {
 	// A tagged FIB subnet route via the interface, as
 	// `route add -net 192.168.1.0/24 -iface em0` adds it.
 	netFlags := unix.RTF_UP | unix.RTF_STATIC | unix.RTF_PROTO2
-	subnet := rtmKernelMessage(0x98, netFlags, 1, addrs, []byte{
+	subnet := rtsocktest.KernelMessage(0x98, netFlags, 1, addrs, []byte{
 		// RTAX_DST: 192.168.1.0
 		0x10, 0x02, 0, 0, 192, 168, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 		// RTAX_GATEWAY: sockaddr_dl_short of index 1, 12 bytes, padded to 16
@@ -134,13 +135,13 @@ func TestTableRoutes_FreeBSDLinkLocalGateway(t *testing.T) {
 		0x14, 0x12, 7, 0, 0x06, 6, 6, 0, 'v', 't', 'n', 'e', 't', '0',
 		0x02, 0, 0, 0, 0, 0x01, 0, 0, 0, 0,
 	}
-	scopeID := rtmKernelMessage(0x98, flags, 7, addrs, slices.Concat(dst, []byte{
+	scopeID := rtsocktest.KernelMessage(0x98, flags, 7, addrs, slices.Concat(dst, []byte{
 		// RTAX_GATEWAY: fe80::1 with sin6_scope_id 7, padded to 32
 		0x1c, 0x1c, 0, 0, 0, 0, 0, 0,
 		0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
 		7, 0, 0, 0, 0, 0, 0, 0,
 	}, maskIfp))
-	kame := rtmKernelMessage(0x98, flags, 7, addrs, slices.Concat(dst, []byte{
+	kame := rtsocktest.KernelMessage(0x98, flags, 7, addrs, slices.Concat(dst, []byte{
 		// RTAX_GATEWAY: fe80:7::1, scope 7 embedded in bytes 2 and 3
 		0x1c, 0x1c, 0, 0, 0, 0, 0, 0,
 		0xfe, 0x80, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,

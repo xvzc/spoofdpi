@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -60,8 +61,8 @@ func TestRouteMessage(t *testing.T) {
 				Flags:       unix.RTF_PROTO2,
 			},
 			wantFlags: upStatic | unix.RTF_HOST | unix.RTF_PROTO2,
-			wantAddrs: rtmAddrs(
-				inet4("192.0.2.123"), &xroute.LinkAddr{Index: 1}, nil, nil, nil,
+			wantAddrs: rtsocktest.Addrs(
+				rtsocktest.Inet4("192.0.2.123"), &xroute.LinkAddr{Index: 1}, nil, nil, nil,
 			)[:unix.RTAX_NETMASK+1],
 		},
 		{
@@ -72,8 +73,8 @@ func TestRouteMessage(t *testing.T) {
 				Gateway: netip.MustParseAddr("192.168.1.1"),
 			},
 			wantFlags: upStatic | unix.RTF_GATEWAY,
-			wantAddrs: rtmAddrs(
-				inet4("192.0.2.0"), inet4("192.168.1.1"), inet4("255.255.255.0"),
+			wantAddrs: rtsocktest.Addrs(
+				rtsocktest.Inet4("192.0.2.0"), rtsocktest.Inet4("192.168.1.1"), rtsocktest.Inet4("255.255.255.0"),
 				nil, nil,
 			)[:unix.RTAX_NETMASK+1],
 		},
@@ -88,8 +89,8 @@ func TestRouteMessage(t *testing.T) {
 			},
 			wantFlags: upStatic | unix.RTF_GATEWAY | unix.RTF_PROTO2,
 			wantIndex: 4,
-			wantAddrs: rtmAddrs(
-				inet4("0.0.0.0"), inet4("172.20.0.1"), inet4("0.0.0.0"), nil, nil,
+			wantAddrs: rtsocktest.Addrs(
+				rtsocktest.Inet4("0.0.0.0"), rtsocktest.Inet4("172.20.0.1"), rtsocktest.Inet4("0.0.0.0"), nil, nil,
 			)[:unix.RTAX_NETMASK+1],
 		},
 		{
@@ -100,8 +101,8 @@ func TestRouteMessage(t *testing.T) {
 				Gateway: netip.MustParseAddr("169.254.1.1"),
 			},
 			wantFlags: upStatic | unix.RTF_GATEWAY,
-			wantAddrs: rtmAddrs(
-				inet4("0.0.0.0"), inet4("169.254.1.1"), inet4("0.0.0.0"), nil, nil,
+			wantAddrs: rtsocktest.Addrs(
+				rtsocktest.Inet4("0.0.0.0"), rtsocktest.Inet4("169.254.1.1"), rtsocktest.Inet4("0.0.0.0"), nil, nil,
 			)[:unix.RTAX_NETMASK+1],
 		},
 		{
@@ -112,8 +113,8 @@ func TestRouteMessage(t *testing.T) {
 				GatewayLink: 20,
 			},
 			wantFlags: upStatic,
-			wantAddrs: rtmAddrs(
-				inet6("2000::"), &xroute.LinkAddr{Index: 20}, inet6("e000::"), nil, nil,
+			wantAddrs: rtsocktest.Addrs(
+				rtsocktest.Inet6("2000::"), &xroute.LinkAddr{Index: 20}, rtsocktest.Inet6("e000::"), nil, nil,
 			)[:unix.RTAX_NETMASK+1],
 		},
 		{
@@ -124,8 +125,8 @@ func TestRouteMessage(t *testing.T) {
 				Flags: unix.RTF_PROTO2,
 			},
 			wantFlags: upStatic | unix.RTF_PROTO2,
-			wantAddrs: rtmAddrs(
-				inet4("0.0.0.0"), nil, inet4("0.0.0.0"), nil, nil,
+			wantAddrs: rtsocktest.Addrs(
+				rtsocktest.Inet4("0.0.0.0"), nil, rtsocktest.Inet4("0.0.0.0"), nil, nil,
 			)[:unix.RTAX_NETMASK+1],
 		},
 		{
@@ -136,8 +137,8 @@ func TestRouteMessage(t *testing.T) {
 				GatewayLink: 1,
 			},
 			wantFlags: upStatic | unix.RTF_HOST,
-			wantAddrs: rtmAddrs(
-				inet6("2001:db8::123"), &xroute.LinkAddr{Index: 1}, nil, nil, nil,
+			wantAddrs: rtsocktest.Addrs(
+				rtsocktest.Inet6("2001:db8::123"), &xroute.LinkAddr{Index: 1}, nil, nil, nil,
 			)[:unix.RTAX_NETMASK+1],
 		},
 	}
@@ -278,49 +279,79 @@ func TestTableRoutes(t *testing.T) {
 	upGw := unix.RTF_UP | unix.RTF_GATEWAY
 
 	dump := func(flags, index int, dst, gw, mask, ifp xroute.Addr) *xroute.RouteMessage {
-		m := rtmReply(flags, index, rtmAddrs(dst, gw, mask, ifp, nil)...)
+		m := rtsocktest.Reply(flags, index, rtsocktest.Addrs(dst, gw, mask, ifp, nil)...)
 		m.Seq = 0
 		return m
 	}
 	// The names of the host's interfaces, for the routes the kernel
 	// reports without one; en0 is not among them.
 	names := map[int]string{1: "lo-host", 20: "utun4"}
-	msgs := parseRTMFixture(t,
+	msgs := rtsocktest.Parse(t,
 		// Tagged host route via an interface.
 		dump(tagged|unix.RTF_HOST, 1,
-			inet4("192.0.2.123"), &xroute.LinkAddr{Index: 1}, nil, lo0),
+			rtsocktest.Inet4("192.0.2.123"), &xroute.LinkAddr{Index: 1}, nil, lo0),
 		// Default route via gateway, without interface name and of an
 		// interface that is gone.
-		dump(upGw|unix.RTF_STATIC, 4,
-			inet4("0.0.0.0"), inet4("192.168.1.1"), inet4("0.0.0.0"), nil),
+		dump(
+			upGw|unix.RTF_STATIC,
+			4,
+			rtsocktest.Inet4("0.0.0.0"),
+			rtsocktest.Inet4("192.168.1.1"),
+			rtsocktest.Inet4("0.0.0.0"),
+			nil,
+		),
 		// Network route.
-		dump(unix.RTF_UP, 4,
-			inet4("192.168.1.0"), &xroute.LinkAddr{Index: 4}, inet4("255.255.255.0"), en0),
+		dump(
+			unix.RTF_UP,
+			4,
+			rtsocktest.Inet4("192.168.1.0"),
+			&xroute.LinkAddr{Index: 4},
+			rtsocktest.Inet4("255.255.255.0"),
+			en0,
+		),
 		// Left out: a netmask that is not a prefix.
-		dump(unix.RTF_UP, 4,
-			inet4("10.0.0.0"), &xroute.LinkAddr{Index: 4}, inet4("255.0.255.0"), en0),
+		dump(
+			unix.RTF_UP,
+			4,
+			rtsocktest.Inet4("10.0.0.0"),
+			&xroute.LinkAddr{Index: 4},
+			rtsocktest.Inet4("255.0.255.0"),
+			en0,
+		),
 		// Left out: no destination.
-		dump(unix.RTF_UP, 4, nil, inet4("192.168.1.1"), nil, en0),
+		dump(unix.RTF_UP, 4, nil, rtsocktest.Inet4("192.168.1.1"), nil, en0),
 		// IPv6 tagged route.
-		dump(tagged, 20,
-			inet6("2000::"), &xroute.LinkAddr{Index: 20}, inet6("e000::"), nil),
+		dump(
+			tagged,
+			20,
+			rtsocktest.Inet6("2000::"),
+			&xroute.LinkAddr{Index: 20},
+			rtsocktest.Inet6("e000::"),
+			nil,
+		),
 		// IPv6 default via a link-local gateway with its scope in
 		// sin6_scope_id.
 		dump(upGw|unix.RTF_STATIC, 4,
-			inet6("::"), &xroute.Inet6Addr{
+			rtsocktest.Inet6("::"), &xroute.Inet6Addr{
 				IP:     netip.MustParseAddr("fe80::1").As16(),
 				ZoneID: 4,
-			}, inet6("::"), en0),
+			}, rtsocktest.Inet6("::"), en0),
 		// The same with the scope embedded in bytes 2 and 3 of the address,
 		// the KAME kernel-internal form.
-		dump(upGw|unix.RTF_STATIC, 4,
-			inet6("::"), inet6("fe80:4::1"), inet6("::"), en0),
+		dump(
+			upGw|unix.RTF_STATIC,
+			4,
+			rtsocktest.Inet6("::"),
+			rtsocktest.Inet6("fe80:4::1"),
+			rtsocktest.Inet6("::"),
+			en0,
+		),
 		// A global gateway has no scope, even with a sin6_scope_id.
 		dump(upGw|unix.RTF_STATIC, 4,
-			inet6("2000::"), &xroute.Inet6Addr{
+			rtsocktest.Inet6("2000::"), &xroute.Inet6Addr{
 				IP:     netip.MustParseAddr("2001:db8::1").As16(),
 				ZoneID: 4,
-			}, inet6("e000::"), en0),
+			}, rtsocktest.Inet6("e000::"), en0),
 	)
 
 	assert.Equal(t, []TableRoute{

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	"golang.org/x/sys/unix"
 )
 
@@ -27,7 +28,7 @@ func TestKernelRouteFromReply_FreeBSDKernelForm(t *testing.T) {
 	}
 	addrs := unix.RTA_DST | unix.RTA_GATEWAY | unix.RTA_NETMASK |
 		unix.RTA_IFP | unix.RTA_IFA
-	b := rtmKernelMessage(0x98, unix.RTF_UP|unix.RTF_GATEWAY, 1, addrs, body)
+	b := rtsocktest.KernelMessage(0x98, unix.RTF_UP|unix.RTF_GATEWAY, 1, addrs, body)
 
 	assert.Equal(t, kernelRoute{
 		ifIndex: 1,

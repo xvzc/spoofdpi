@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/route/internal/rtsock/rtsocktest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -19,7 +20,7 @@ func TestRouteMessage_FreeBSDDeleteWithGateway(t *testing.T) {
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Flags:   unix.RTF_PROTO2,
 	}, linkGateway)
-	assert.Equal(t, inet4("192.168.1.1"), m.Addrs[unix.RTAX_GATEWAY])
+	assert.Equal(t, rtsocktest.Inet4("192.168.1.1"), m.Addrs[unix.RTAX_GATEWAY])
 	assert.NotZero(t, m.Flags&unix.RTF_GATEWAY)
 
 	m = parsedRouteMessage(t, unix.RTM_DELETE, TableRoute{
