@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/netif"
-	"github.com/xvzc/spoofdpi/internal/route/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 	"golang.org/x/sys/unix"
 )
 

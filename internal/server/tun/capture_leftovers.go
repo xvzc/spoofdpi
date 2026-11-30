@@ -11,8 +11,8 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route/tables"
 	"github.com/xvzc/spoofdpi/internal/server"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
 // captureFamilies are the address families of TUN mode's rules and routes.

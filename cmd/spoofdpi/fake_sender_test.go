@@ -18,7 +18,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 func TestFakeSenderOptions(t *testing.T) {

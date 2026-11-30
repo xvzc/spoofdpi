@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // fakeRouteFinder answers the calls of a routeFinder with fixed results per

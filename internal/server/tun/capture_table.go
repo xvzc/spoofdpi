@@ -9,7 +9,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
 // The rules and routes that TUN mode adds on Linux. They live here, apart

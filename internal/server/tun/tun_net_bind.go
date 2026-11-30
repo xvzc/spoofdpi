@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // egressFor returns the egress of target's family, egress4 or egress6, or

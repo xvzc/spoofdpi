@@ -11,8 +11,8 @@ import (
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
-	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server/tun"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // stackOpeners open what setupNetworkStack sets up. Tests replace them to

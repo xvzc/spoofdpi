@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/xvzc/spoofdpi/internal/route/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
 // freeRulePrefs picks n consecutive unused rule preferences that sit below

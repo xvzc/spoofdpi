@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
 func TestFreeCaptureTable(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
 // lookupRule returns the IPv4 rule `pref: from all lookup table`.

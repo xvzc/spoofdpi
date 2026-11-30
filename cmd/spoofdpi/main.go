@@ -19,12 +19,12 @@ import (
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"github.com/xvzc/spoofdpi/internal/server/http"
 	"github.com/xvzc/spoofdpi/internal/server/socks5"
 	"github.com/xvzc/spoofdpi/internal/server/tun"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // Version and commit are set at build time.

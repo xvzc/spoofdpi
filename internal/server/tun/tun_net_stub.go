@@ -8,8 +8,8 @@ import (
 	"syscall"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/server"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"golang.zx2c4.com/wireguard/tun"
 )
 
