@@ -423,28 +423,39 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 }
 
 // A link-local destination without a zone can't be dialed, and a SOCKS5
-// address has no zone, so it gets "address type not supported".
+// address has no zone, so it gets "address type not supported". So does a
+// domain name whose only address is link-local, as the zones of a DNS
+// answer are dropped.
 func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 	reqs := []struct {
-		name string
-		req  *proto.SOCKS5Request
+		name        string
+		req         *proto.SOCKS5Request
+		wantLookups int32
 	}{
 		{"address", &proto.SOCKS5Request{
 			Cmd:  proto.SOCKS5CmdConnect,
 			ATYP: proto.SOCKS5AddrTypeIPv6,
 			IP:   net.ParseIP("fe80::1"),
 			Port: 443,
-		}},
+		}, 0},
 		{"name", &proto.SOCKS5Request{
 			Cmd:  proto.SOCKS5CmdConnect,
 			ATYP: proto.SOCKS5AddrTypeFQDN,
 			FQDN: "fe80::1",
 			Port: 443,
-		}},
+		}, 0},
+		{"resolved name", &proto.SOCKS5Request{
+			Cmd:  proto.SOCKS5CmdConnect,
+			ATYP: proto.SOCKS5AddrTypeFQDN,
+			FQDN: "link-local.test",
+			Port: 443,
+		}, 1},
 	}
 	for _, tc := range reqs {
 		t.Run(tc.name, func(t *testing.T) {
-			resolver := &stubResolver{}
+			resolver := &stubResolver{
+				names: map[string]net.IP{"link-local.test": net.ParseIP("fe80::1")},
+			}
 			h := NewConnectHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
@@ -464,7 +475,7 @@ func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 				readReply(t, client),
 			)
 			assert.Error(t, <-done)
-			assert.Equal(t, int32(0), resolver.lookups.Load())
+			assert.Equal(t, tc.wantLookups, resolver.lookups.Load())
 		})
 	}
 }

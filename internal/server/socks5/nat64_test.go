@@ -14,7 +14,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -230,7 +229,7 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 
 		require.NotNil(t, c.matched)
 		assert.Equal(t, "v4", c.matched.Name)
-		assert.Equal(t, netutil.IPsFromAddrs(answer[:1]), c.dst.Addrs,
+		assert.Equal(t, answer[:1], c.dst.Addrs,
 			"the AAAA record is dialed")
 	})
 

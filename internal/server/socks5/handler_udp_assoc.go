@@ -359,12 +359,12 @@ func (c *udpAssociateConn) openFlow(
 	cfg *config.RuntimeConfig,
 ) (*udpFlow, error) {
 	pktDst := &netutil.Destination{
-		Addrs: []net.IP{dstAddr.IP},
+		Addrs: []netip.Addr{dstAddr.AddrPort().Addr().Unmap()},
 		Port:  dstAddr.Port,
 	}
 
 	// Register destination for TTL learning when fakes will be sent.
-	c.h.desyncer.PrepareHopTrack(netutil.AddrsFromIPs(pktDst.Addrs), &cfg.UDP)
+	c.h.desyncer.PrepareHopTrack(pktDst.Addrs, &cfg.UDP)
 
 	rRawConn, err := netutil.DialFastest(ctx, pktDst, "udp", netutil.DialOptions{
 		Control: netutil.NoAutoFlowLabelControl(c.logger),

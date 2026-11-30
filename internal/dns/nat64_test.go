@@ -207,6 +207,14 @@ func TestNAT64DialAddrs(t *testing.T) {
 		"translated, deduplicated, untranslatable IPv4 kept")
 }
 
+// Each address keeps its zone only when it is link-local.
+func TestNAT64DialAddrs_Zones(t *testing.T) {
+	got := nat64DialAddrs(wellKnownTranslator(t), parseAddrs(
+		"fe80::1%en0", "fe80::1%en1", "2001:db8::1%en0", "2001:db8::1",
+	))
+	assert.Equal(t, parseAddrs("fe80::1%en0", "fe80::1%en1", "2001:db8::1"), got)
+}
+
 // A DoH server given by an IPv4 literal is reached at its NAT64 address,
 // here ::1 through a translator for ::/96, while the request keeps the
 // literal as its host and the TLS handshake sends no SNI, as for any IP

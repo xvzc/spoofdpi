@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
@@ -115,7 +116,7 @@ func (c *connectConn) checkDestination() error {
 		}
 	}
 
-	addrs, err := c.h.dests.Allowed(c.matched, netutil.AddrsFromIPs(c.dst.Addrs))
+	addrs, err := c.h.dests.Allowed(c.matched, c.dst.Addrs)
 	if err != nil {
 		c.logger.Info().
 			Str("dst", c.dst.String()).
@@ -124,12 +125,12 @@ func (c *connectConn) checkDestination() error {
 		_ = proto.SOCKS5NotAllowedResponse().Write(c.conn)
 		return err
 	}
-	c.dst.Addrs = netutil.IPsFromAddrs(addrs)
+	c.dst.Addrs = addrs
 
 	// A link-local address is reachable only through the interface its zone
 	// names, and a SOCKS5 address has no zone; only a literal sent as a
 	// name can carry one.
-	if c.dst.Zone == "" && len(c.dst.Addrs) == 1 && netutil.NeedsZone(c.dst.Addrs[0]) {
+	if len(addrs) == 1 && ipv6.NeedsZone(addrs[0]) && addrs[0].Zone() == "" {
 		_ = proto.SOCKS5AddrNotSupportedResponse().Write(c.conn)
 		return fmt.Errorf("link-local address %s has no zone", c.dst.Addrs[0])
 	}
@@ -140,7 +141,7 @@ func (c *connectConn) checkDestination() error {
 // dial connects to the destination, and writes the failure reply when it
 // can't.
 func (c *connectConn) dial(ctx context.Context) error {
-	c.h.desyncer.PrepareHopTrack(netutil.AddrsFromIPs(c.dst.Addrs), &c.cfg.HTTPS)
+	c.h.desyncer.PrepareHopTrack(c.dst.Addrs, &c.cfg.HTTPS)
 
 	rConn, err := netutil.DialFastest(
 		ctx, c.dst, "tcp", netutil.DialOptions{
@@ -241,15 +242,15 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 
 	var host string
 	if req.IP != nil {
-		// proto.ReadSocks5Request gives a 4- or 16-byte address, which
-		// netip.Addr keeps as it is, an IPv4-mapped one too.
+		// proto.ReadSocks5Request gives a 4- or 16-byte address; an
+		// IPv4-mapped one is taken as the IPv4 address it maps.
 		addr, ok := netip.AddrFromSlice(req.IP)
 		if !ok {
 			logger.Warn().Msg("invalid address in request")
 			_ = proto.SOCKS5FailureResponse().Write(c.conn)
 			return nil
 		}
-		host = addr.String()
+		host = addr.Unmap().String()
 	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN && req.FQDN == "" {
 		logger.Warn().Msg("empty domain name in request")
 		_ = proto.SOCKS5FailureResponse().Write(c.conn)
@@ -271,8 +272,7 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 	c.matched, c.cfg = res.Matched, res.Config
 	c.dst = &netutil.Destination{
 		Host:  req.FQDN,
-		Addrs: netutil.IPsFromAddrs(res.Addrs),
-		Zone:  netutil.ZoneOf(res.Addrs),
+		Addrs: res.Addrs,
 		Port:  req.Port,
 	}
 	return nil

@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 )
 
 type dialResult struct {
@@ -116,7 +119,7 @@ func DialFastest(
 			}
 
 			attempts.Add(1)
-			go func(ip net.IP) {
+			go func(ip netip.Addr) {
 				defer attempts.Done()
 				defer func() { <-sem }() // Return semaphore
 
@@ -161,27 +164,26 @@ func DialFastest(
 }
 
 // dialAttempt dials ip, one of the addresses of dst, on the port of dst, and
-// with its zone when ip is link-local. It closes a conn established after
-// ctx is done, as DialFastest has returned or is returning without it.
+// with its zone only when ip is link-local. It closes a conn established
+// after ctx is done, as DialFastest has returned or is returning without it.
 func dialAttempt(
 	ctx context.Context,
 	dst *Destination,
-	ip net.IP,
+	ip netip.Addr,
 	network string,
 	o DialOptions,
 ) dialResult {
-	host := ip.String()
-	if dst.Zone != "" && NeedsZone(ip) {
-		host += "%" + dst.Zone
+	if !ipv6.NeedsZone(ip) {
+		ip = ip.WithZone("")
 	}
-	targetAddr := net.JoinHostPort(host, strconv.Itoa(dst.Port))
+	targetAddr := net.JoinHostPort(ip.String(), strconv.Itoa(dst.Port))
 	dialer := &net.Dialer{}
 	if o.Timeout > 0 {
 		dialer.Deadline = time.Now().Add(o.Timeout)
 	}
 
 	if o.Bind != nil {
-		if err := o.Bind(dialer, network, ip); err != nil {
+		if err := o.Bind(dialer, network, net.IP(ip.AsSlice())); err != nil {
 			return dialResult{err: err}
 		}
 	}
@@ -220,18 +222,18 @@ func waitNextAttempt(
 // "First Address Family Count" of 1: it alternates between IPv4 and IPv6,
 // starting with the family of addrs[0], and keeps the order of addrs within
 // each family. An IPv4-mapped IPv6 address counts as IPv4.
-func interleaveFamilies(addrs []net.IP) []net.IP {
-	firstIs4 := FamilyOfIP(addrs[0]) == FamilyV4
-	var first, second []net.IP
+func interleaveFamilies(addrs []netip.Addr) []netip.Addr {
+	firstIs4 := addrs[0].Unmap().Is4()
+	var first, second []netip.Addr
 	for _, ip := range addrs {
-		if (FamilyOfIP(ip) == FamilyV4) == firstIs4 {
+		if ip.Unmap().Is4() == firstIs4 {
 			first = append(first, ip)
 		} else {
 			second = append(second, ip)
 		}
 	}
 
-	ordered := make([]net.IP, 0, len(addrs))
+	ordered := make([]netip.Addr, 0, len(addrs))
 	for i := 0; i < len(first) || i < len(second); i++ {
 		if i < len(first) {
 			ordered = append(ordered, first[i])

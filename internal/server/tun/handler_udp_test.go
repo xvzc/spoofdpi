@@ -71,7 +71,7 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 
 			sysNet := &dialCountingSysNet{}
 			dst := &netutil.Destination{
-				Addrs: []net.IP{net.ParseIP(tc.dstIP)},
+				Addrs: []netip.Addr{netip.MustParseAddr(tc.dstIP)},
 				Port:  443,
 			}
 
@@ -129,7 +129,10 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 			)
 			lConn, peer := net.Pipe()
 			t.Cleanup(func() { _ = peer.Close() })
-			dst := &netutil.Destination{Addrs: []net.IP{srvAddr.IP}, Port: srvAddr.Port}
+			dst := &netutil.Destination{
+				Addrs: []netip.Addr{srvAddr.AddrPort().Addr().Unmap()},
+				Port:  srvAddr.Port,
+			}
 
 			done := make(chan struct{})
 			go func() {

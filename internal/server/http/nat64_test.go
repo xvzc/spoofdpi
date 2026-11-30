@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -27,19 +28,18 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 }
 
 // The destination of a request for an IP literal keeps the host and port
-// the client sent, while it is dialed at the address and with the zone
-// that server.ResolveDestination gives.
+// the client sent, while it is dialed at the address, zone included, that
+// server.ResolveDestination gives.
 func TestSelectDestination_Literal(t *testing.T) {
 	tcs := []struct {
 		name       string
 		host       string
 		translator bool
 		wantAddr   string
-		wantZone   string
 	}{
-		{"IPv4 translated", "1.2.3.4", true, "64:ff9b::102:304", ""},
-		{"IPv4 unchanged", "1.2.3.4", false, "1.2.3.4", ""},
-		{"zoned IPv6", "fe80::1%en0", false, "fe80::1", "en0"},
+		{"IPv4 translated", "1.2.3.4", true, "64:ff9b::102:304"},
+		{"IPv4 unchanged", "1.2.3.4", false, "1.2.3.4"},
+		{"zoned IPv6", "fe80::1%en0", false, "fe80::1%en0"},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,7 +69,6 @@ func TestSelectDestination_Literal(t *testing.T) {
 			assert.Equal(t, 443, dst.Port)
 			require.Len(t, dst.Addrs, 1)
 			assert.Equal(t, tc.wantAddr, dst.Addrs[0].String())
-			assert.Equal(t, tc.wantZone, dst.Zone)
 			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 		})
 	}
@@ -82,9 +81,12 @@ func TestVerifyDestination_NAT64IPv4Only(t *testing.T) {
 	matched := ipv6Rule(config.MatchAttrs{Domains: []string{"v4.test"}}, &off)
 	dst := func() *netutil.Destination {
 		return &netutil.Destination{
-			Host:  "v4.test",
-			Addrs: []net.IP{net.ParseIP("2001:db8::1"), net.ParseIP("64:ff9b::102:304")},
-			Port:  443,
+			Host: "v4.test",
+			Addrs: []netip.Addr{
+				netip.MustParseAddr("2001:db8::1"),
+				netip.MustParseAddr("64:ff9b::102:304"),
+			},
+			Port: 443,
 		}
 	}
 
@@ -94,7 +96,7 @@ func TestVerifyDestination_NAT64IPv4Only(t *testing.T) {
 		wellKnownTranslator(t),
 	)
 	assert.Equal(t, destinationAllowed, got)
-	assert.Equal(t, []net.IP{net.ParseIP("64:ff9b::102:304")}, d.Addrs)
+	assert.Equal(t, []netip.Addr{netip.MustParseAddr("64:ff9b::102:304")}, d.Addrs)
 
 	d = dst()
 	got = verifyDestination(

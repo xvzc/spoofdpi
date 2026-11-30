@@ -78,7 +78,7 @@ func (h *TCPHandler) Dial(
 	// from its SYN/ACK only for a registered destination, and the SNI, whose
 	// rule may send fakes, comes after it: dst is registered whatever the
 	// rule.
-	h.desyncer.RegisterHopTrack(netutil.AddrsFromIPs(dst.Addrs))
+	h.desyncer.RegisterHopTrack(dst.Addrs)
 
 	rConn, err := h.dial(ctx, dst, "tcp", netutil.DialOptions{
 		Timeout: cfg.Conn.TCPTimeout,
@@ -206,7 +206,7 @@ func (h *TCPHandler) handleTLS(
 		// The rule matched by the address was selected and logged at Dial,
 		// and still applies; selecting it again would log it twice.
 		logger.Debug().Msg("no sni in client hello")
-		_, cfg = server.SelectRule(h.ruleSet, h.cfg, "", netutil.AddrsFromIPs(dst.Addrs))
+		_, cfg = server.SelectRule(h.ruleSet, h.cfg, "", dst.Addrs)
 	}
 
 	// Send ClientHello with Desync
@@ -241,7 +241,7 @@ func (h *TCPHandler) selectRule(
 		h.ruleSet,
 		h.cfg,
 		name,
-		netutil.AddrsFromIPs(dst.Addrs),
+		dst.Addrs,
 	)
 	if matched != nil {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")

@@ -49,14 +49,14 @@ func (h *UDPHandler) Handle(
 		h.ruleSet,
 		h.cfg,
 		"",
-		netutil.AddrsFromIPs(dst.Addrs),
+		dst.Addrs,
 	)
 	if matched != nil {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}
 
 	// Register destination for TTL learning when fakes will be sent.
-	h.desyncer.PrepareHopTrack(netutil.AddrsFromIPs(dst.Addrs), &cfg.UDP)
+	h.desyncer.PrepareHopTrack(dst.Addrs, &cfg.UDP)
 
 	// Dial remote connection
 	rawConn, err := netutil.DialFastest(

@@ -227,6 +227,36 @@ func TestResolveDestination_Zone(t *testing.T) {
 	}
 }
 
+// On an IPv6-only network, a zoned link-local literal keeps its zone and is
+// not translated, and an IPv4-mapped literal is translated from the IPv4
+// address it maps.
+func TestResolveDestination_LiteralWithTranslator(t *testing.T) {
+	tcs := []struct {
+		host string
+		want netip.Addr
+	}{
+		{"fe80::1%en0", netip.MustParseAddr("fe80::1%en0")},
+		{"::ffff:1.2.3.4", netip.MustParseAddr("64:ff9b::102:304")},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.host, func(t *testing.T) {
+			translator := wellKnownTranslator(t)
+			rs := rule.NewRuleSet()
+			rs.SetTranslator(translator)
+			resolver := &fakeResolver{err: errors.New("lookup failed")}
+
+			res, err := ResolveDestination(
+				context.Background(), zerolog.Nop(), rs, resolver, translator,
+				&config.RuntimeConfig{}, tc.host,
+			)
+
+			require.NoError(t, err)
+			assert.Equal(t, []netip.Addr{tc.want}, res.Addrs)
+			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
+		})
+	}
+}
+
 // The addresses of a DNS answer are unmapped, and their zones are dropped.
 func TestResolveDestination_AnswerForm(t *testing.T) {
 	resolver := &fakeResolver{addrs: []netip.Addr{

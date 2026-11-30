@@ -328,11 +328,13 @@ func (p connPair) Close() error {
 // endpointDst builds a Destination from the local address of id, the
 // original packet destination.
 func endpointDst(id stack.TransportEndpointID) *netutil.Destination {
-	ip := net.IP(id.LocalAddress.AsSlice())
+	// The stack gives the address as 4 or 16 bytes, always valid.
+	a, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	a = a.Unmap()
 	return &netutil.Destination{
-		Host:  ip.String(),
+		Host:  a.String(),
 		Port:  int(id.LocalPort),
-		Addrs: []net.IP{ip},
+		Addrs: []netip.Addr{a},
 	}
 }
 
@@ -388,8 +390,8 @@ func connToDst(conn net.Conn) (*netutil.Destination, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid local addr %q: %w", conn.LocalAddr(), err)
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
 		return nil, fmt.Errorf("non-ip destination %q", host)
 	}
 	port, err := strconv.Atoi(portStr)
@@ -403,7 +405,7 @@ func connToDst(conn net.Conn) (*netutil.Destination, error) {
 	return &netutil.Destination{
 		Host:  host,
 		Port:  port,
-		Addrs: []net.IP{ip},
+		Addrs: []netip.Addr{ip.Unmap()},
 	}, nil
 }
 

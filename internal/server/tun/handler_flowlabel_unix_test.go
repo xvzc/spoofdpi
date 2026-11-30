@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"syscall"
 	"testing"
@@ -93,7 +94,10 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	t.Cleanup(func() { _ = peer.Close() })
 	sysNet := &flowLabelSysNet{}
 	addr := ln.Addr().(*net.TCPAddr)
-	dst := &netutil.Destination{Addrs: []net.IP{addr.IP}, Port: addr.Port}
+	dst := &netutil.Destination{
+		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
+		Port:  addr.Port,
+	}
 
 	rConn, err := h.Dial(context.Background(), dst, sysNet)
 	require.NoError(t, err)
@@ -135,7 +139,10 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	t.Cleanup(func() { _ = peer.Close() })
 	sysNet := &flowLabelSysNet{}
 	addr := pc.LocalAddr().(*net.UDPAddr)
-	dst := &netutil.Destination{Addrs: []net.IP{addr.IP}, Port: addr.Port}
+	dst := &netutil.Destination{
+		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
+		Port:  addr.Port,
+	}
 
 	done := make(chan struct{})
 	go func() {
