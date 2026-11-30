@@ -4,7 +4,7 @@ This project uses cgo for low-level networking, so it needs a C toolchain and a 
 
 ## Prerequisites
 
-* **Go Version:** Go **1.26 or higher** is required.
+* **Go Version:** Go **1.27 or higher** is required.
 * **C Compiler:** A C compiler (GCC or Clang) must be available on your system.
 * **libpcap:** The project relies on the **libpcap** library for packet capture functionality. You must install the development headers for this library before building.
 

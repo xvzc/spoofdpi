@@ -41,7 +41,7 @@ $ pkg install spoofdpi
 ```
 
 ## Manual Build
-To build spoofdpi manually, ensure that you have [Go](https://go.dev) **1.26 or higher** and the [libpcap](https://github.com/the-tcpdump-group/libpcap) library installed.
+To build spoofdpi manually, ensure that you have [Go](https://go.dev) **1.27 or higher** and the [libpcap](https://github.com/the-tcpdump-group/libpcap) library installed.
 !!! note 
     **libpcap** is no longer required on Linux, so `CGO` does not need to be enabled.
 ### Git

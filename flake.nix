@@ -23,14 +23,14 @@
         pkgs = nixpkgs.legacyPackages.${system};
         manifest = builtins.fromJSON (builtins.readFile ./.manifest.json);
         version = manifest.".";
-        go = pkgs.go_1_26;
+        go = pkgs.go_1_27;
       in
       {
         packages.default = pkgs.buildGoModule {
           inherit version go;
           pname = "spoofdpi";
           src = self;
-          vendorHash = "sha256-EJBkjT/JqVap/vuL4yp3Jm+6lnHnnYtwmvi8uTvrZsE=";
+          vendorHash = "sha256-D412B+mLPp+fj0FyGX0RF9X6rtmIUgKmsXA9a9DN+J8=";
           subPackages = [ "cmd/spoofdpi" ];
           buildInputs = pkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.libpcap ];
           env.CGO_ENABLED = if pkgs.stdenv.isDarwin then "1" else "0";

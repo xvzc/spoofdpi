@@ -209,8 +209,11 @@ func routeMessage(
 	case r.GatewayScope != 0 && !linkLocal6:
 		return nil, errors.New("gateway scope without an IPv6 link-local gateway")
 	case linkLocal6:
-		gw, ifp, err := linkLocalGatewayAddrs(r.Gateway, r.GatewayScope)
-		if err != nil {
+		gw, ifp, err := linkLocalGatewayAddrs( //nolint:staticcheck // SA4023, below
+			r.Gateway, r.GatewayScope,
+		)
+		// SA4023: linkLocalGatewayAddrs always fails on darwin, not on FreeBSD.
+		if err != nil { //nolint:staticcheck // SA4023: see the line above
 			return nil, err
 		}
 		flags |= unix.RTF_GATEWAY
