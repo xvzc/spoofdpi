@@ -1,7 +1,6 @@
 package nat64
 
 import (
-	"net"
 	"net/netip"
 	"testing"
 
@@ -9,28 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func ips(ss ...string) []net.IP {
-	out := make([]net.IP, 0, len(ss))
-	for _, s := range ss {
-		out = append(out, net.ParseIP(s))
-	}
-	return out
-}
-
 func addrs(ss ...string) []netip.Addr {
 	out := make([]netip.Addr, 0, len(ss))
 	for _, s := range ss {
 		out = append(out, netip.MustParseAddr(s))
-	}
-	return out
-}
-
-// ipStrings returns the text forms of ips, which compare an IPv4 address
-// in its 4- and 16-byte forms as equal.
-func ipStrings(ips []net.IP) []string {
-	out := make([]string, 0, len(ips))
-	for _, ip := range ips {
-		out = append(out, ip.String())
 	}
 	return out
 }
@@ -61,32 +42,38 @@ func TestTranslator_DialAddr(t *testing.T) {
 		want string
 	}{
 		{"global IPv4", "1.2.3.4", "64:ff9b::102:304"},
-		{"IPv4-mapped", "::ffff:8.8.8.8", "64:ff9b::808:808"},
+		{"IPv4-mapped is translated", "::ffff:8.8.8.8", "64:ff9b::808:808"},
 		{"private IPv4 kept", "192.168.1.1", "192.168.1.1"},
+		{"private IPv4-mapped kept", "::ffff:192.168.1.1", "::ffff:192.168.1.1"},
 		{"loopback kept", "127.0.0.1", "127.0.0.1"},
 		{"IPv6 kept", "2001:db8::1", "2001:db8::1"},
+		{"zoned link-local kept", "fe80::1%en0", "fe80::1%en0"},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, net.ParseIP(tc.want), tr.DialAddr(net.ParseIP(tc.in)))
+			assert.Equal(
+				t,
+				netip.MustParseAddr(tc.want),
+				tr.DialAddr(netip.MustParseAddr(tc.in)),
+			)
 		})
 	}
 
 	t.Run("nil receiver", func(t *testing.T) {
 		var nilT *Translator
-		ip := net.ParseIP("1.2.3.4")
-		assert.Equal(t, ip, nilT.DialAddr(ip))
+		a := netip.MustParseAddr("1.2.3.4")
+		assert.Equal(t, a, nilT.DialAddr(a))
 	})
 }
 
 func TestTranslator_DialAddrs(t *testing.T) {
 	tr := newTestTranslator(t, "64:ff9b::/96")
-	in := ips("2001:db8::1", "1.2.3.4", "10.0.0.1", "8.8.8.8")
+	in := addrs("2001:db8::1", "1.2.3.4", "10.0.0.1", "8.8.8.8")
 	assert.Equal(t,
-		ips("2001:db8::1", "64:ff9b::102:304", "10.0.0.1", "64:ff9b::808:808"),
+		addrs("2001:db8::1", "64:ff9b::102:304", "10.0.0.1", "64:ff9b::808:808"),
 		tr.DialAddrs(in),
 	)
-	assert.Equal(t, ips("2001:db8::1", "1.2.3.4", "10.0.0.1", "8.8.8.8"), in,
+	assert.Equal(t, addrs("2001:db8::1", "1.2.3.4", "10.0.0.1", "8.8.8.8"), in,
 		"the input is left alone")
 
 	t.Run("nil receiver", func(t *testing.T) {
@@ -99,33 +86,43 @@ func TestTranslator_PolicyAddrs(t *testing.T) {
 	tr := newTestTranslator(t, "64:ff9b::/96", "2001:db8:64::/96")
 	tcs := []struct {
 		name string
-		in   []net.IP
-		want []net.IP
+		in   []netip.Addr
+		want []netip.Addr
 	}{
 		{
 			name: "synthesizing prefix",
-			in:   ips("64:ff9b::102:304"),
-			want: ips("64:ff9b::102:304", "1.2.3.4"),
+			in:   addrs("64:ff9b::102:304"),
+			want: addrs("64:ff9b::102:304", "1.2.3.4"),
 		},
 		{
 			name: "other prefix",
-			in:   ips("2001:db8:64::808:808"),
-			want: ips("2001:db8:64::808:808", "8.8.8.8"),
+			in:   addrs("2001:db8:64::808:808"),
+			want: addrs("2001:db8:64::808:808", "8.8.8.8"),
+		},
+		{
+			name: "zoned NAT64 address",
+			in:   addrs("64:ff9b::102:304%en0"),
+			want: addrs("64:ff9b::102:304%en0", "1.2.3.4"),
 		},
 		{
 			name: "outside the prefixes",
-			in:   ips("2001:db8::1", "10.0.0.1"),
-			want: ips("2001:db8::1", "10.0.0.1"),
+			in:   addrs("2001:db8::1", "10.0.0.1"),
+			want: addrs("2001:db8::1", "10.0.0.1"),
 		},
 		{
 			name: "IPv4 address: NAT64 form first",
-			in:   ips("1.2.3.4"),
-			want: ips("64:ff9b::102:304", "1.2.3.4"),
+			in:   addrs("1.2.3.4"),
+			want: addrs("64:ff9b::102:304", "1.2.3.4"),
+		},
+		{
+			name: "IPv4-mapped address: NAT64 form first",
+			in:   addrs("::ffff:1.2.3.4"),
+			want: addrs("64:ff9b::102:304", "::ffff:1.2.3.4"),
 		},
 		{
 			name: "mixed",
-			in:   ips("2001:db8::1", "64:ff9b::808:808", "1.1.1.1"),
-			want: ips(
+			in:   addrs("2001:db8::1", "64:ff9b::808:808", "1.1.1.1"),
+			want: addrs(
 				"2001:db8::1", "64:ff9b::808:808", "64:ff9b::101:101",
 				"1.1.1.1", "8.8.8.8",
 			),
@@ -133,13 +130,13 @@ func TestTranslator_PolicyAddrs(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, ipStrings(tc.want), ipStrings(tr.PolicyAddrs(tc.in)))
+			assert.Equal(t, tc.want, tr.PolicyAddrs(tc.in))
 		})
 	}
 
 	t.Run("nil receiver", func(t *testing.T) {
 		var nilT *Translator
-		in := ips("64:ff9b::102:304")
+		in := addrs("64:ff9b::102:304")
 		assert.Equal(t, in, nilT.PolicyAddrs(in))
 	})
 }
@@ -155,13 +152,16 @@ func TestTranslator_CountsAsIPv4(t *testing.T) {
 		{"1.2.3.4", true, true},
 		{"::ffff:1.2.3.4", true, true},
 		{"64:ff9b::102:304", true, false},
+		{"64:ff9b::102:304%en0", true, false},
 		{"2001:db8:64::102:304", true, false},
 		{"2001:db8::1", false, false},
+		{"fe80::1%en0", false, false},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.in, func(t *testing.T) {
-			assert.Equal(t, tc.want, tr.CountsAsIPv4(net.ParseIP(tc.in)))
-			assert.Equal(t, tc.wantNil, nilT.CountsAsIPv4(net.ParseIP(tc.in)), "nil receiver")
+			a := netip.MustParseAddr(tc.in)
+			assert.Equal(t, tc.want, tr.CountsAsIPv4(a))
+			assert.Equal(t, tc.wantNil, nilT.CountsAsIPv4(a), "nil receiver")
 		})
 	}
 }

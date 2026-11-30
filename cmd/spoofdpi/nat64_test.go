@@ -129,7 +129,11 @@ func TestNewNAT64Translator(t *testing.T) {
 		)
 		require.True(t, got.Active())
 		assert.Equal(t, 1, calls)
-		assert.Equal(t, "64:ff9b::808:808", got.DialAddr(net.IPv4(8, 8, 8, 8)).String())
+		assert.Equal(
+			t,
+			"64:ff9b::808:808",
+			got.DialAddr(netip.MustParseAddr("8.8.8.8")).String(),
+		)
 		assert.Equal(t, nat64Line("64:ff9b::/96")+"\n", buf.String())
 	})
 

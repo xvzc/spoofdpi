@@ -118,7 +118,7 @@ func nat64DialContext(
 func nat64DialAddrs(translator *nat64.Translator, addrs []netip.Addr) []net.IP {
 	var out []net.IP
 	for _, a := range addrs {
-		ip := translator.DialAddr(a.Unmap().AsSlice())
+		ip := net.IP(translator.DialAddr(a.Unmap()).AsSlice())
 		if !slices.ContainsFunc(out, ip.Equal) {
 			out = append(out, ip)
 		}

@@ -2,7 +2,7 @@ package rule
 
 import (
 	"fmt"
-	"net"
+	"net/netip"
 	"sync"
 
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -149,7 +149,7 @@ func (rs *RuleSet) MatchName(name string) *config.Rule {
 // search does, and, with a translator set (SetTranslator), any of the IPv4
 // addresses that the NAT64 addresses among them embed. It returns nil for
 // no addresses and on a nil RuleSet.
-func (rs *RuleSet) MatchAddrs(addrs []net.IP) *config.Rule {
+func (rs *RuleSet) MatchAddrs(addrs []netip.Addr) *config.Rule {
 	if rs == nil || len(addrs) == 0 {
 		return nil
 	}
@@ -157,7 +157,8 @@ func (rs *RuleSet) MatchAddrs(addrs []net.IP) *config.Rule {
 
 	queries := make([]query, len(addrs))
 	for i, addr := range addrs {
-		queries[i] = query{Type: matchTypeAddr, Value: addr.String()}
+		// The trie parses its keys with net.ParseIP, which rejects a zone.
+		queries[i] = query{Type: matchTypeAddr, Value: addr.WithZone("").String()}
 	}
 
 	return rs.search(queries)

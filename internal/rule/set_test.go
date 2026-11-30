@@ -1,7 +1,7 @@
 package rule
 
 import (
-	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -242,10 +242,12 @@ func TestRuleSet_MatchAddrs(t *testing.T) {
 	assert.NoError(t, rs.Add(mkRule("high", 20, nil, []string{"198.51.100.0/24"})))
 	assert.NoError(t, rs.Add(mkRule("domain", 30, []string{"example.com"}, nil)))
 
-	ips := func(ss ...string) []net.IP {
-		out := make([]net.IP, len(ss))
+	assert.NoError(t, rs.Add(mkRule("link-local", 5, nil, []string{"fe80::/10"})))
+
+	ips := func(ss ...string) []netip.Addr {
+		out := make([]netip.Addr, len(ss))
 		for i, s := range ss {
-			out[i] = net.ParseIP(s)
+			out[i] = netip.MustParseAddr(s)
 		}
 		return out
 	}
@@ -253,10 +255,12 @@ func TestRuleSet_MatchAddrs(t *testing.T) {
 	tcs := []struct {
 		name  string
 		rs    *RuleSet
-		addrs []net.IP
+		addrs []netip.Addr
 		want  string
 	}{
 		{"address matches", rs, ips("192.0.2.1"), "low"},
+		{"IPv4-mapped address matches the IPv4 CIDR", rs, ips("::ffff:192.0.2.1"), "low"},
+		{"zoned link-local address matches", rs, ips("fe80::1%en0"), "link-local"},
 		{"higher priority of all addresses", rs, ips("192.0.2.1", "198.51.100.1"), "high"},
 		{"no address matches", rs, ips("203.0.113.1"), ""},
 		{"no addresses", rs, nil, ""},
@@ -295,7 +299,7 @@ func TestRuleSet_SetTranslator(t *testing.T) {
 	nat64Range := mkRule("nat64", 20, nil, []string{"64:ff9b::/96"})
 	nat64Low := mkRule("nat64-low", 5, nil, []string{"64:ff9b::/96"})
 	nat64Tie := mkRule("nat64-tie", 10, nil, []string{"64:ff9b::/96"})
-	addr := []net.IP{net.ParseIP("64:ff9b::102:304")}
+	addr := []netip.Addr{netip.MustParseAddr("64:ff9b::102:304")}
 
 	tcs := []struct {
 		name string

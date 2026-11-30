@@ -1,7 +1,6 @@
 package nat64
 
 import (
-	"net"
 	"net/netip"
 	"slices"
 )
@@ -34,44 +33,43 @@ func (t *Translator) Active() bool {
 	return t != nil
 }
 
-// DialAddr returns the address to dial for ip: the NAT64 address of ip
+// DialAddr returns the address to dial for a: the NAT64 address of a
 // when it is an IPv4 address, or an IPv4-mapped one, that the prefix can
-// translate, else ip itself.
-func (t *Translator) DialAddr(ip net.IP) net.IP {
-	if t == nil || ip.To4() == nil {
-		return ip
+// translate, else a itself, zone included.
+func (t *Translator) DialAddr(a netip.Addr) netip.Addr {
+	if t == nil {
+		return a
 	}
-	v4, ok := netip.AddrFromSlice(ip.To4())
-	if !ok || !t.prefix.Translatable(v4) {
-		return ip
+	v4 := a.Unmap()
+	if !v4.Is4() || !t.prefix.Translatable(v4) {
+		return a
 	}
 	v6, _ := t.prefix.Synthesize(v4)
-	return net.IP(v6.AsSlice())
+	return v6
 }
 
 // DialAddrs returns the addresses to dial for addrs, in the same order,
 // each as DialAddr returns it. A nil t returns addrs itself.
-func (t *Translator) DialAddrs(addrs []net.IP) []net.IP {
+func (t *Translator) DialAddrs(addrs []netip.Addr) []netip.Addr {
 	if t == nil {
 		return addrs
 	}
-	out := make([]net.IP, len(addrs))
-	for i, ip := range addrs {
-		out[i] = t.DialAddr(ip)
+	out := make([]netip.Addr, len(addrs))
+	for i, a := range addrs {
+		out[i] = t.DialAddr(a)
 	}
 	return out
 }
 
-// embeddedIPv4 returns the IPv4 address that ip embeds as a NAT64 address
-// of any prefix of t, and false when ip is inside none.
-func (t *Translator) embeddedIPv4(ip net.IP) (netip.Addr, bool) {
-	if t == nil || ip.To4() != nil {
+// embeddedIPv4 returns the IPv4 address that a embeds as a NAT64 address
+// of any prefix of t, and false when a is inside none. The zone of a is
+// ignored.
+func (t *Translator) embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
+	if t == nil || a.Unmap().Is4() {
 		return netip.Addr{}, false
 	}
-	a, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return netip.Addr{}, false
-	}
+	// Prefix.Contains is false for an address with a zone.
+	a = a.WithZone("")
 	if v4, ok := t.prefix.Extract(a); ok {
 		return v4, true
 	}
@@ -92,31 +90,31 @@ func (t *Translator) embeddedIPv4(ip net.IP) (netip.Addr, bool) {
 // come first, a rule that matches one of them wins a tie of priority
 // against a rule that matches only its IPv4 address. A nil t returns addrs
 // itself.
-func (t *Translator) PolicyAddrs(addrs []net.IP) []net.IP {
+func (t *Translator) PolicyAddrs(addrs []netip.Addr) []netip.Addr {
 	if t == nil {
 		return addrs
 	}
 	out := t.DialAddrs(addrs)
-	for i, ip := range addrs {
-		if !out[i].Equal(ip) {
-			out = append(out, ip)
+	for i, a := range addrs {
+		if out[i] != a {
+			out = append(out, a)
 		}
 	}
-	for _, ip := range addrs {
-		if v4, ok := t.embeddedIPv4(ip); ok {
-			out = append(out, net.IP(v4.AsSlice()))
+	for _, a := range addrs {
+		if v4, ok := t.embeddedIPv4(a); ok {
+			out = append(out, v4)
 		}
 	}
 	return out
 }
 
-// CountsAsIPv4 reports whether ip stands for an IPv4 destination: an IPv4
+// CountsAsIPv4 reports whether a stands for an IPv4 destination: an IPv4
 // address, an IPv4-mapped one, or a NAT64 address of a prefix of t.
-func (t *Translator) CountsAsIPv4(ip net.IP) bool {
-	if ip.To4() != nil {
+func (t *Translator) CountsAsIPv4(a netip.Addr) bool {
+	if a.Unmap().Is4() {
 		return true
 	}
-	_, ok := t.embeddedIPv4(ip)
+	_, ok := t.embeddedIPv4(a)
 	return ok
 }
 

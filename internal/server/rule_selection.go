@@ -46,7 +46,7 @@ func SelectRule(
 		name = ""
 	}
 
-	matched := rules.MatchAddrs(addrs)
+	matched := rules.MatchAddrs(netutil.AddrsFromIPs(addrs))
 	for _, candidate := range candidates {
 		matched = rule.HigherPriority(matched, candidate)
 	}
@@ -82,7 +82,7 @@ func AllowedAddrs(
 
 	allowed := make([]net.IP, 0, len(addrs))
 	for _, ip := range addrs {
-		if translator.CountsAsIPv4(ip) {
+		if a, ok := netip.AddrFromSlice(ip); ok && translator.CountsAsIPv4(a) {
 			allowed = append(allowed, ip)
 		}
 	}
@@ -101,7 +101,11 @@ func DialLiteral(
 	translator *nat64.Translator,
 	ip net.IP,
 ) net.IP {
-	dialed := translator.DialAddr(ip)
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return ip
+	}
+	dialed := net.IP(translator.DialAddr(a).AsSlice())
 	if !dialed.Equal(ip) {
 		logger.Debug().Stringer("dst", ip).Stringer("via", dialed).Msg("dial via nat64")
 	}
@@ -138,7 +142,8 @@ func NAT64Answer(
 		// AllowedAddrs refuses the answer later when it has no IPv4
 		// address.
 		if v4 := slices.DeleteFunc(slices.Clone(addrs), func(ip net.IP) bool {
-			return !translator.CountsAsIPv4(ip)
+			a, ok := netip.AddrFromSlice(ip)
+			return !ok || !translator.CountsAsIPv4(a)
 		}); len(v4) > 0 {
 			addrs = v4
 		}
