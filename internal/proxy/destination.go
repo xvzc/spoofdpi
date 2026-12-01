@@ -33,8 +33,7 @@ type Resolution struct {
 // netutil.NormalizeAddr, so it keeps its zone only when it is link-local,
 // and dialed at the address translator gives it (DialLiteral). A domain
 // name is resolved by resolver with the DNS options of the domain rule it
-// matches, else with base's; its answer is unmapped and stripped of
-// zones, the rule is selected with the whole answer, which is then dialed
+// matches, else with base's; the rule is selected with the whole answer, which is then dialed
 // as NAT64Answer gives it. The selected rule, if any, is logged at trace
 // level before the NAT64 addresses are synthesized.
 //
@@ -66,14 +65,7 @@ func ResolveDestination(
 		if err != nil {
 			return Resolution{}, err
 		}
-		// A new slice, as the resolver may return its cached answer.
-		//
-		// TODO: keep the zone of link-local answers (netutil.NormalizeAddr)
-		// once the system resolver returns it; see the TODO in dns/system.go.
-		res.Addrs = make([]netip.Addr, len(resolved))
-		for i, a := range resolved {
-			res.Addrs[i] = a.Unmap().WithZone("")
-		}
+		res.Addrs = resolved
 		res.IsName = true
 	}
 

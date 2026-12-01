@@ -257,43 +257,6 @@ func TestResolveDestination_LiteralWithTranslator(t *testing.T) {
 	}
 }
 
-// The addresses of a DNS answer are unmapped, and their zones are dropped.
-func TestResolveDestination_AnswerForm(t *testing.T) {
-	resolver := &fakeResolver{addrs: []netip.Addr{
-		netip.MustParseAddr("fe80::1%en0"),
-		netip.MustParseAddr("::ffff:192.0.2.1"),
-	}}
-
-	res, err := ResolveDestination(
-		context.Background(), zerolog.Nop(), rule.NewRuleSet(), resolver, nil,
-		&config.RuntimeConfig{}, "a.test",
-	)
-
-	require.NoError(t, err)
-	assert.Equal(t, []netip.Addr{
-		netip.MustParseAddr("fe80::1"),
-		netip.MustParseAddr("192.0.2.1"),
-	}, res.Addrs, "a zone of a DNS answer is dropped")
-}
-
-// The resolver may return its cached answer, which the resolution must
-// not share.
-func TestResolveDestination_DoesNotAliasAnswer(t *testing.T) {
-	answer := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
-	resolver := &fakeResolver{addrs: answer}
-
-	res, err := ResolveDestination(
-		context.Background(), zerolog.Nop(), rule.NewRuleSet(), resolver, nil,
-		&config.RuntimeConfig{}, "a.test",
-	)
-
-	require.NoError(t, err)
-	require.Len(t, res.Addrs, 1)
-	res.Addrs[0] = netip.MustParseAddr("198.51.100.1")
-	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), answer[0],
-		"resolution does not alias the resolver's slice")
-}
-
 // A name is resolved with the DNS options of the domain rule it matches,
 // and its rule is selected with the whole answer; the config is that rule's.
 func TestResolveDestination_NameRuleDNS(t *testing.T) {

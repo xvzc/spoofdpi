@@ -107,7 +107,8 @@ func NewClient(
 
 // Resolve returns the addresses of domain, looked up as opts says, or as
 // cached from an earlier lookup with the same options. An IP literal is
-// returned as is. The lookup is bounded by opts.Timeout (an unset, zero
+// returned as is. The addresses of a name are unmapped and stripped of
+// zones, in a slice that the caller owns. The lookup is bounded by opts.Timeout (an unset, zero
 // Timeout leaves it unbounded).
 func (c *Client) Resolve(
 	ctx context.Context,
@@ -128,7 +129,7 @@ func (c *Client) Resolve(
 	}
 	if addrs, ok := c.cache.Get(key); ok {
 		logger.Debug().Str("domain", domain).Msg("cache hit")
-		return addrs, nil
+		return canonicalAnswer(addrs), nil
 	}
 	logger.Debug().Str("domain", domain).Msg("cache miss")
 
@@ -162,7 +163,20 @@ func (c *Client) Resolve(
 		_ = c.cache.Set(key, addrs, cache.Options().WithTTL(cacheTTL))
 	}
 
-	return addrs, nil
+	return canonicalAnswer(addrs), nil
+}
+
+// canonicalAnswer returns a new slice of addrs, unmapped and stripped of
+// zones, so that a caller does not share the cached answer.
+//
+// TODO: keep the zone of a link-local answer so that it can be dialed; see
+// the TODO in systemResolver.resolve.
+func canonicalAnswer(addrs []netip.Addr) []netip.Addr {
+	canonical := make([]netip.Addr, len(addrs))
+	for i, a := range addrs {
+		canonical[i] = a.Unmap().WithZone("")
+	}
+	return canonical
 }
 
 func (c *Client) pick(mode config.DNSModeType) internalResolver {
