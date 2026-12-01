@@ -1,6 +1,7 @@
 package socks5
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
@@ -461,6 +462,66 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 
 			assert.Equal(t, int32(0), v4.Load()-v4Before, "IPv4 connections")
 			assert.Equal(t, int32(0), v6.Load()-v6Before, "IPv6 connections")
+		})
+	}
+}
+
+// The refusal by policy logs the requested host as the destination: the
+// name of a domain request, and the address of an address request. Only an
+// IPv6 address is refused, as an IPv4 one always has an IPv4 address.
+func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
+	off := false
+	tcs := []struct {
+		name    string
+		rule    config.MatchAttrs
+		req     *proto.SOCKS5Request
+		wantDst string
+	}{
+		{
+			"ATYP 4 address",
+			loopback6Match,
+			&proto.SOCKS5Request{
+				ATYP: proto.SOCKS5AddrTypeIPv6, IP: net.ParseIP("::1"), Port: 443,
+			},
+			"[::1]:443",
+		},
+		{
+			"domain name",
+			dualNameMatch,
+			&proto.SOCKS5Request{
+				ATYP: proto.SOCKS5AddrTypeFQDN, FQDN: "dual.test", Port: 443,
+			},
+			"dual.test:443",
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := rule.NewRuleSet()
+			require.NoError(t, rs.Add(ipv6Rule(tc.rule, &off)))
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs)
+			h := NewConnectHandler(
+				logger,
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				proxy.NewTLSAlertWatcher(),
+				&proxy.HostResolver{
+					Selector: &proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+					Names: &multiAddrResolver{
+						addrs: []netip.Addr{netip.MustParseAddr("2001:db8::1")},
+					},
+				},
+				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+			)
+			client, server := net.Pipe()
+			go func() { _, _ = io.Copy(io.Discard, client) }()
+			t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+			c := &connectConn{h: h, conn: server, req: tc.req, logger: logger}
+
+			require.ErrorIs(t, c.resolve(context.Background()), proxy.ErrIPv4Only)
+
+			assert.Contains(t, logs.String(), `"dst":"`+tc.wantDst+`"`)
+			assert.Contains(t, logs.String(), "request is refused by policy")
 		})
 	}
 }

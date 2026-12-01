@@ -241,7 +241,7 @@ func (c *connectConn) resolve(ctx context.Context) error {
 		return err
 	case proxy.VerdictIPv4Only:
 		logger.Info().
-			Str("dst", net.JoinHostPort(req.FQDN, strconv.Itoa(req.Port))).
+			Str("dst", net.JoinHostPort(host, strconv.Itoa(req.Port))).
 			Err(err).
 			Msg("request is refused by policy")
 		_ = proto.SOCKS5NotAllowedResponse().Write(c.conn)
