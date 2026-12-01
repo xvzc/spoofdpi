@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/proto"
+	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
 func TestProxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
@@ -262,5 +264,53 @@ func TestProxy_HandleConnection_RequestTimeout(t *testing.T) {
 			assert.ErrorIs(t, err, io.EOF)
 			<-done
 		})
+	}
+}
+
+// ipv6Rule returns a rule matching match whose ipv6 is ipv6, nil when the
+// rule inherits the global value, which is off.
+func ipv6Rule(match config.MatchAttrs, ipv6 *bool) *config.Rule {
+	r := &config.Rule{Name: "rule", Priority: 10, Match: &match, IPv6: ipv6}
+	if ipv6 != nil {
+		r.Config.IPv6 = *ipv6
+	}
+	r.Config.Conn.TCPTimeout = 2 * time.Second
+	return r
+}
+
+var (
+	loopback6Match = config.MatchAttrs{CIDRs: []string{"::1/128"}}
+	loopback4Match = config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}}
+	dualNameMatch  = config.MatchAttrs{Domains: []string{"dual.test"}}
+)
+
+// wellKnownTranslator returns a Translator for 64:ff9b::/96.
+func wellKnownTranslator(t *testing.T) *nat64.Translator {
+	t.Helper()
+	p, err := nat64.ParsePrefix("64:ff9b::/96")
+	require.NoError(t, err)
+	return nat64.NewTranslator([]nat64.Prefix{p})
+}
+
+// nat64RuleSet returns a rule set with translator and rules.
+func nat64RuleSet(
+	t *testing.T,
+	translator *nat64.Translator,
+	rules ...*config.Rule,
+) *rule.RuleSet {
+	t.Helper()
+	rs := rule.NewRuleSet()
+	rs.SetTranslator(translator)
+	for _, r := range rules {
+		require.NoError(t, rs.Add(r))
+	}
+	return rs
+}
+
+func cidrRule(name string, cidrs ...string) *config.Rule {
+	return &config.Rule{
+		Name:     name,
+		Priority: 10,
+		Match:    &config.MatchAttrs{CIDRs: cidrs},
 	}
 }

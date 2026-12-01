@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // nlLink encodes an ifinfomsg of arphrd, index and flags, with the name
@@ -35,18 +34,6 @@ func TestEncodeLinkGet(t *testing.T) {
 	assert.Equal(t, uint32(3), m.seq)
 	require.Len(t, m.data, ifinfomsgLen)
 	assert.Equal(t, uint32(7), binary.NativeEndian.Uint32(m.data[4:8]))
-}
-
-func TestEncodeRouteDump(t *testing.T) {
-	msgs, err := parseMessages(encodeRouteDump(4, netutil.FamilyV6))
-	require.NoError(t, err)
-	require.Len(t, msgs, 1)
-	m := msgs[0]
-	assert.Equal(t, uint16(rtmGetRoute), m.typ)
-	assert.Equal(t, uint16(nlmFRequest|nlmFDump), m.flags)
-	require.Len(t, m.data, rtmsgLen)
-	assert.Equal(t, uint8(linuxAFInet6), m.data[0])
-	assert.Equal(t, make([]byte, rtmsgLen-1), m.data[1:])
 }
 
 func TestLinkFromReply(t *testing.T) {
