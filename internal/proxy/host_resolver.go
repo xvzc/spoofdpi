@@ -123,10 +123,9 @@ const (
 // Check decides whether a connection may go on to resolved on port, for a
 // proxy listening on listenAddr. It refuses the host as VerdictSelf when
 // any of its addresses is unspecified, or is a loopback or local interface
-// address on the listen port (checkSelf), with the
-// reason, or when the local interface addresses cannot be listed to tell,
-// with that error; this comes before the rule's ipv6 = false filter, so all
-// the addresses count. Then it refuses the host as VerdictIPv4Only with
+// address on the listen port (checkSelf), with the reason, or when the
+// local interface addresses cannot be listed to tell, with that error; this
+// comes before the rule's ipv6 = false filter, so all the addresses count. Then it refuses the host as VerdictIPv4Only with
 // ErrIPv4Only when AllowedAddrs leaves none. Else it returns the allowed
 // addresses and VerdictAllowed. It logs nothing.
 func (r *HostResolver) Check(
