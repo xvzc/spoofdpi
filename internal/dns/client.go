@@ -94,7 +94,7 @@ type Client struct {
 // lookup uses the options passed to Resolve. translator, nil on a network
 // with IPv4, makes the DNS servers reachable through NAT64 on an IPv6-only
 // network. The answers are returned as the servers give them; the callers
-// turn them into the addresses to dial (server.NAT64Answer).
+// turn them into the addresses to dial (proxy.NAT64Answer).
 func NewClient(
 	logger zerolog.Logger,
 	opts *config.DNSOptions,

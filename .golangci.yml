@@ -36,7 +36,7 @@ linters:
               desc: foundation packages must not depend on higher layers
             - pkg: github.com/xvzc/spoofdpi/internal/rule
               desc: foundation packages must not depend on higher layers
-            - pkg: github.com/xvzc/spoofdpi/internal/server
+            - pkg: github.com/xvzc/spoofdpi/internal/proxy
               desc: foundation packages must not depend on higher layers
             - pkg: github.com/xvzc/spoofdpi/internal/probe
               desc: foundation packages must not depend on higher layers
@@ -59,7 +59,7 @@ linters:
               desc: config may import only proto and trie
             - pkg: github.com/xvzc/spoofdpi/internal/rule
               desc: config may import only proto and trie
-            - pkg: github.com/xvzc/spoofdpi/internal/server
+            - pkg: github.com/xvzc/spoofdpi/internal/proxy
               desc: config may import only proto and trie
             - pkg: github.com/xvzc/spoofdpi/internal/probe
               desc: config may import only proto and trie
@@ -85,7 +85,7 @@ linters:
               desc: OS adapters must not depend on higher layers
             - pkg: github.com/xvzc/spoofdpi/internal/rule
               desc: OS adapters must not depend on higher layers
-            - pkg: github.com/xvzc/spoofdpi/internal/server
+            - pkg: github.com/xvzc/spoofdpi/internal/proxy
               desc: OS adapters must not depend on higher layers
             - pkg: github.com/xvzc/spoofdpi/internal/probe
               desc: OS adapters must not depend on higher layers
@@ -94,7 +94,7 @@ linters:
           files:
             - "**/internal/netconfig/**"
           deny:
-            - pkg: github.com/xvzc/spoofdpi/internal/server
+            - pkg: github.com/xvzc/spoofdpi/internal/proxy
               desc: netconfig must not depend on proxies
         netconfig-users:
           list-mode: lax

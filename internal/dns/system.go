@@ -52,7 +52,7 @@ func (sr *systemResolver) resolve(
 	// be dialed. LookupNetIP drops zones up to go1.27.4; Go issue #81601
 	// fixes it for go1.28 and is backported to release-branch.go1.27. Once
 	// go.mod asks for a release with the fix, keep the zone here and stop
-	// stripping it in server.ResolveDestination and the SOCKS5 UDP target.
+	// stripping it in proxy.ResolveDestination and the SOCKS5 UDP target.
 	for i, a := range addrs {
 		addrs[i] = a.Unmap()
 	}

@@ -19,11 +19,11 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
+	"github.com/xvzc/spoofdpi/internal/proxy"
+	"github.com/xvzc/spoofdpi/internal/proxy/http"
+	"github.com/xvzc/spoofdpi/internal/proxy/socks5"
+	"github.com/xvzc/spoofdpi/internal/proxy/tun"
 	"github.com/xvzc/spoofdpi/internal/rule"
-	"github.com/xvzc/spoofdpi/internal/server"
-	"github.com/xvzc/spoofdpi/internal/server/http"
-	"github.com/xvzc/spoofdpi/internal/server/socks5"
-	"github.com/xvzc/spoofdpi/internal/server/tun"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
@@ -227,7 +227,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	return srv.Wait()
 }
 
-// proxy is the server of one app mode, which handles the traffic that
+// appProxy is the server of one app mode, which handles the traffic that
 // reaches spoofdpi.
 //
 // It is declared here, where it is used, rather than next to the
@@ -235,13 +235,13 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 // implementations by mode. The constructors return their concrete types, so
 // tests use them without type assertions. Move it to the package of the
 // implementations if more users need it.
-type proxy interface {
+type appProxy interface {
 	// Start acquires what the proxy needs to handle traffic, such as the
 	// listening socket or the TUN device and its network stack, and starts
 	// handling it in the background. On an error it releases what it
 	// acquired. The proxy handles traffic until ctx is cancelled. It then
 	// stops taking new connections, waits at most
-	// server.ShutdownSafetyTimeout for open ones to end, and releases what
+	// proxy.ShutdownSafetyTimeout for open ones to end, and releases what
 	// Start acquired.
 	Start(ctx context.Context) error
 
@@ -264,7 +264,7 @@ type proxy interface {
 // networkConfigurator is how the app configures the network for its mode,
 // once the proxy has started.
 //
-// It is declared here, where it is used, as proxy is: createProxy picks
+// It is declared here, where it is used, as appProxy is: createProxy picks
 // netconfig.TUN for the TUN server and netconfig.SystemProxy for the HTTP
 // and SOCKS5 proxies.
 type networkConfigurator interface {
@@ -284,7 +284,7 @@ type networkConfigurator interface {
 var (
 	_ networkConfigurator = (*netconfig.TUN)(nil)
 	_ networkConfigurator = (*netconfig.SystemProxy)(nil)
-	_ netconfig.TUNDevice = (*tun.TUNServer)(nil)
+	_ netconfig.TUNDevice = (*tun.Proxy)(nil)
 )
 
 // networkConfigFatal tells whether a failure to set up the network config
@@ -299,7 +299,7 @@ func createProxy(
 	appctx context.Context,
 	logger zerolog.Logger,
 	cfg *config.Config,
-) (proxy, networkConfigurator, error) {
+) (appProxy, networkConfigurator, error) {
 	// Egress discovery may turn IPv6 off in cfg, so it runs before anything
 	// reads the ipv6 option or the DNS record types.
 	startup, err := discoverEgresses(logger, cfg, osRouteFinder)
@@ -387,7 +387,7 @@ func createProxy(
 		seqs,
 		tcpCaps,
 	)
-	tlsAlerts := server.NewTLSAlertWatcher()
+	tlsAlerts := proxy.NewTLSAlertWatcher()
 	udpDesyncer := desync.NewUDPDesyncer(
 		logger,
 		udpWriter,
@@ -395,7 +395,7 @@ func createProxy(
 		udpCaps,
 	)
 
-	dests := &server.Destinations{
+	dests := &proxy.Destinations{
 		Rules:      ruleSet,
 		Resolver:   resolver,
 		Translator: translator,
@@ -404,7 +404,7 @@ func createProxy(
 
 	switch cfg.App.Mode {
 	case config.AppModeHTTP:
-		proxy := http.NewHTTPProxy(
+		p := http.NewProxy(
 			logger,
 			http.NewHTTPHandler(
 				logger,
@@ -421,10 +421,10 @@ func createProxy(
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
 		)
-		return proxy, netconfig.NewSystemProxy(logger, "PROXY", cfg.App.ListenAddr), nil
+		return p, netconfig.NewSystemProxy(logger, "PROXY", cfg.App.ListenAddr), nil
 
 	case config.AppModeSOCKS5:
-		proxy := socks5.NewSOCKS5Proxy(
+		p := socks5.NewProxy(
 			logger,
 			socks5.NewConnectHandler(
 				logger,
@@ -442,7 +442,7 @@ func createProxy(
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
 		)
-		return proxy, netconfig.NewSystemProxy(logger, "SOCKS5", cfg.App.ListenAddr), nil
+		return p, netconfig.NewSystemProxy(logger, "SOCKS5", cfg.App.ListenAddr), nil
 
 	case config.AppModeTUN:
 		logTUNNotes(logger, cfg, osRouteFinder.hasIPv6Egress(), startup.IPv6Off)
@@ -456,7 +456,7 @@ func createProxy(
 		// The TUN server comes first: the network config drives its IPv6
 		// forwarding and builds its jobs from the name of its device.
 		binder := netconfig.NewEgressBinder(defaultRoute, egress6, cfg.App.FreebsdFIB)
-		proxy := tun.NewTUNServer(
+		p := tun.NewProxy(
 			logger,
 			netconfig.TUNName,
 			tun.NewTCPHandler(
@@ -478,7 +478,7 @@ func createProxy(
 		)
 		netConfig, err := netconfig.NewTUN(
 			logger,
-			proxy,
+			p,
 			defaultRoute,
 			egress6,
 			nat64Prefixes,
@@ -487,7 +487,7 @@ func createProxy(
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create sysnet: %w", err)
 		}
-		return proxy, netConfig, nil
+		return p, netConfig, nil
 
 	default:
 		return nil, nil, fmt.Errorf("unknown server mode: %s", cfg.App.Mode)
