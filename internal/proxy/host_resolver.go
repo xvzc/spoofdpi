@@ -7,9 +7,21 @@ import (
 	"net/netip"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
+
+// NameResolver looks a domain name up with the given DNS options.
+// *dns.Client implements it. The addresses of a name are unmapped and
+// have no zones, in a slice that the caller owns.
+type NameResolver interface {
+	Resolve(
+		ctx context.Context,
+		opts *config.DNSOptions,
+		name string,
+	) ([]netip.Addr, error)
+}
 
 // HostResolver resolves a destination host that a client gave, selects
 // its rule, and chooses the addresses to dial. Translator may be nil; the

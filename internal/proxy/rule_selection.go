@@ -3,9 +3,7 @@ package proxy
 import (
 	"net/netip"
 
-	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
@@ -28,6 +26,10 @@ import (
 // to apply: the rule's config, or base when no rule matches. With a domain
 // name and no addresses, only the name is matched, so the config's DNS
 // options are the ones to resolve the name with.
+//
+// Outside RuleSelector.Select, only the TUN handlers call it. TODO: fold
+// it into RuleSelector.Select once they select their rules with
+// RuleSelector.
 func SelectRule(
 	rules *rule.RuleSet,
 	base *config.RuntimeConfig,
@@ -52,36 +54,4 @@ func SelectRule(
 	}
 
 	return matched, &matched.Config
-}
-
-// AllowedAddrs returns the addresses of addrs that a connection under the
-// selected rule matched may use, with allowedAddrs.
-func AllowedAddrs(
-	matched *config.Rule,
-	addrs []netip.Addr,
-	translator *nat64.Translator,
-) ([]netip.Addr, error) {
-	return allowedAddrs(matched, addrs, translator)
-}
-
-// DialLiteral returns the address to dial for ip, a destination that a
-// client gave as an IP literal, with literalDialAddr.
-func DialLiteral(
-	logger zerolog.Logger,
-	translator *nat64.Translator,
-	ip netip.Addr,
-) netip.Addr {
-	return literalDialAddr(logger, translator, ip)
-}
-
-// NAT64Answer returns the addresses to dial for addrs, the unmapped DNS
-// answer of name, with answerDialAddrs.
-func NAT64Answer(
-	logger zerolog.Logger,
-	matched *config.Rule,
-	name string,
-	addrs []netip.Addr,
-	translator *nat64.Translator,
-) ([]netip.Addr, error) {
-	return answerDialAddrs(logger, matched, name, addrs, translator)
 }

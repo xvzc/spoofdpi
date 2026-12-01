@@ -9,7 +9,49 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
+	"github.com/xvzc/spoofdpi/internal/rule"
 )
+
+// wellKnownTranslator returns a Translator for 64:ff9b::/96.
+func wellKnownTranslator(t *testing.T) *nat64.Translator {
+	t.Helper()
+	p, err := nat64.ParsePrefix("64:ff9b::/96")
+	require.NoError(t, err)
+	return nat64.NewTranslator([]nat64.Prefix{p})
+}
+
+// selectionRule returns a rule whose DNS options are tagged with its name.
+func selectionRule(
+	name string,
+	priority uint16,
+	domains, cidrs []string,
+) *config.Rule {
+	r := &config.Rule{
+		Name:     name,
+		Priority: priority,
+		Match:    &config.MatchAttrs{Domains: domains, CIDRs: cidrs},
+	}
+	r.Config.DNS.HTTPSURL = name
+	return r
+}
+
+func ips(ss ...string) []netip.Addr {
+	out := make([]netip.Addr, len(ss))
+	for i, s := range ss {
+		out[i] = netip.MustParseAddr(s)
+	}
+	return out
+}
+
+func newRuleSet(t *testing.T, rules ...*config.Rule) *rule.RuleSet {
+	t.Helper()
+	rs := rule.NewRuleSet()
+	for _, r := range rules {
+		require.NoError(t, rs.Add(r))
+	}
+	return rs
+}
 
 func TestRuleSelector_Select(t *testing.T) {
 	const name = "example.com"
