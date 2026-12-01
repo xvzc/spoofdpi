@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"testing"
@@ -475,63 +474,6 @@ func TestDesync_CannotFakeLogsReasons(t *testing.T) {
 	assert.Equal(t, "no route", entries[1]["reason"])
 	assert.NotContains(t, entries[1], "family")
 	assert.Equal(t, "debug", entries[2]["level"])
-}
-
-// Skipped fakes to many servers warn once per kind of cause, though each
-// reason names its server, and the warned causes do not grow with the
-// servers.
-func TestLogCannotFake_WarnsOncePerKind(t *testing.T) {
-	resetCannotFakeWarning(t)
-
-	var log bytes.Buffer
-	logger := zerolog.New(&log).Level(zerolog.DebugLevel)
-
-	const servers = 200
-	for i := range servers {
-		v4 := net.ParseIP(fmt.Sprintf("203.0.%d.%d", i/250, i%250+1))
-		v6 := net.ParseIP(fmt.Sprintf("2001:db8::%x", i+1))
-		logCannotFake(logger, v4, &FakesOffError{
-			Family: netutil.FamilyV4,
-			Kind:   "test-off",
-			Reason: fmt.Sprintf("fakes to %s are off", v4),
-		})
-		logCannotFake(logger, v6, &FakesOffError{
-			Family: netutil.FamilyV6,
-			Kind:   FakesOffIPv6NoSender,
-			Reason: fmt.Sprintf("fakes to %s are off", v6),
-		})
-	}
-
-	warns := map[string]int{}
-	var debugs int
-	lines := bufio.NewScanner(&log)
-	for lines.Scan() {
-		var e map[string]any
-		require.NoError(t, json.Unmarshal(lines.Bytes(), &e))
-		if e["message"] != "skipping fake packets" {
-			continue
-		}
-		switch e["level"] {
-		case "warn":
-			warns[e["family"].(string)]++
-		case "debug":
-			debugs++
-		}
-	}
-	require.NoError(t, lines.Err())
-	assert.Equal(t, map[string]int{"ipv4": 1, "ipv6": 1}, warns)
-	assert.Equal(t, 2*servers-2, debugs)
-
-	var keys []any
-	cannotFakeWarned.Range(func(k, _ any) bool {
-		keys = append(keys, k)
-		return true
-	})
-	assert.ElementsMatch(
-		t,
-		[]any{"ipv4/test-off", "ipv6/ipv6-no-sender"},
-		keys,
-	)
 }
 
 // TestTLSDesync_FakesPerFamily checks the TLS fake path of each family,
@@ -1211,24 +1153,6 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 				"the real Client Hello is still sent",
 			)
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
-		})
-	}
-}
-
-func TestOnLocalLink(t *testing.T) {
-	tcs := []struct {
-		est  HopEstimate
-		want bool
-	}{
-		{HopEstimate{Hops: 0, Source: HopSourceLearned}, true},
-		{HopEstimate{Hops: 0, Source: HopSourceLearnedOther}, true},
-		{HopEstimate{Hops: 1, Source: HopSourceLearned}, false},
-		{HopEstimate{Hops: 0, Source: HopSourceDefault}, false},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.est.Source.String(), func(t *testing.T) {
-			assert.Equal(t, tc.want, onLocalLink(tc.est))
 		})
 	}
 }

@@ -71,11 +71,8 @@ func (d *UDPDesyncer) Desync(
 	}
 	est := d.hops.Lookup(ProtoUDP, dstIP)
 	if onLocalLink(est) {
-		if d.hops.MarkWarned(ProtoUDP, dstIP) {
-			warnLocalLink(logger, dstIP)
-		} else {
-			logger.Trace().Msg("server is on the local link, skipping fake packets")
-		}
+		first := d.hops.MarkWarned(ProtoUDP, dstIP)
+		logLocalLink(logger, dstIP, first, zerolog.TraceLevel)
 		return 0, nil
 	}
 	policy := HopPolicy{ //exhaustruct:enforce

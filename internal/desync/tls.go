@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -142,11 +141,8 @@ func (d *TLSDesyncer) Desync(
 		real := d.learnSeqAck(ctx, logger, conn, httpsOpts)
 		est := d.hops.Lookup(ProtoTCP, dstIP)
 		if onLocalLink(est) {
-			if d.hops.MarkWarned(ProtoTCP, dstIP) {
-				warnLocalLink(logger, dstIP)
-			} else {
-				logger.Debug().Msg("server is on the local link, skipping fake packets")
-			}
+			first := d.hops.MarkWarned(ProtoTCP, dstIP)
+			logLocalLink(logger, dstIP, first, zerolog.DebugLevel)
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
 		seq = &real
@@ -218,76 +214,6 @@ func (d *TLSDesyncer) learnSeqAck(
 		sa = randomSeqAck()
 	}
 	return sa
-}
-
-// onLocalLink reports whether est puts the server on the local link (a
-// learned 0 hops). No TTL can stop a fake packet before such a server, and
-// no DPI can sit in between, so fakes are pointless and only risk the
-// connection.
-func onLocalLink(est HopEstimate) bool {
-	return est.Learned() && est.Hops == 0
-}
-
-// linkScoped reports whether ip is a link-local unicast or a multicast
-// address, of either family. Such a destination is on the local link, or
-// reached without a router in between, so no DPI can sit before it and
-// fakes are pointless, whatever hop count is learned.
-func linkScoped(ip net.IP) bool {
-	return ip.IsLinkLocalUnicast() || ip.IsMulticast()
-}
-
-// logLinkScoped logs, at debug level only as such destinations are
-// expected, that the fake packets to ip are skipped because it is
-// link-scoped.
-func logLinkScoped(logger zerolog.Logger, ip net.IP) {
-	logger.Debug().
-		Str("dst", ip.String()).
-		Msg("link-local or multicast destination, skipping fake packets")
-}
-
-// warnLocalLink warns that the fake packets to the server at ip are
-// skipped because it is on the local link, which also reveals a wrong hop
-// count when the server is not meant to be local. Desyncers warn once per
-// destination.
-func warnLocalLink(logger zerolog.Logger, ip net.IP) {
-	logger.Warn().
-		Str("dst", ip.String()).
-		Msg("server is on the local link, skipping fake packets")
-}
-
-// cannotFakeWarned holds the keys of the causes desyncers have already
-// warned about when skipping fake packets. See cannotFakeKey.
-var cannotFakeWarned sync.Map
-
-// logCannotFake logs that the fake packets to the server at ip are skipped
-// for the reason in err. Desyncers warn the first time per cause in the
-// process, and log at debug level after that.
-func logCannotFake(logger zerolog.Logger, ip net.IP, err error) {
-	event := logger.Debug()
-	if _, seen := cannotFakeWarned.LoadOrStore(cannotFakeKey(err), struct{}{}); !seen {
-		event = logger.Warn()
-	}
-	event = event.Str("dst", ip.String())
-
-	reason := err.Error()
-	var off *FakesOffError
-	if errors.As(err, &off) {
-		reason = off.Reason
-		event = event.Str("family", off.Family.String())
-	}
-	event.Str("reason", reason).Msg("skipping fake packets")
-}
-
-// cannotFakeKey returns the key of the cause of err for warning once per
-// cause. The reason of a FakesOffError may name the destination, so its
-// key is its family and kind instead, and the keys stay few. Other errors
-// are fixed texts.
-func cannotFakeKey(err error) string {
-	var off *FakesOffError
-	if errors.As(err, &off) {
-		return off.Family.String() + "/" + off.Kind
-	}
-	return err.Error()
 }
 
 // fakeSeqAck adds opts.FakeSeqOffset and opts.FakeAckOffset to the
