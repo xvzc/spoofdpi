@@ -393,12 +393,6 @@ func createProxy(
 		udpCaps,
 	)
 
-	dests := &proxy.Destinations{
-		Rules:      ruleSet,
-		Resolver:   resolver,
-		Translator: translator,
-		Base:       &cfg.RuntimeConfig,
-	}
 	hosts := &proxy.HostResolver{
 		Selector:   &proxy.RuleSelector{Rules: ruleSet, Base: &cfg.RuntimeConfig},
 		Names:      resolver,
@@ -433,14 +427,14 @@ func createProxy(
 				logger,
 				tlsDesyncer,
 				tlsAlerts,
-				dests,
+				hosts,
 				cfg.App.ListenAddr,
 			),
 			socks5.NewBindHandler(logger),
 			socks5.NewUdpAssociateHandler(
 				logger,
 				udpDesyncer,
-				dests,
+				hosts,
 			),
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,

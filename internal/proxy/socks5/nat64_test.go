@@ -50,7 +50,7 @@ func cidrRule(name string, cidrs ...string) *config.Rule {
 	}
 }
 
-func TestConnectConn_ResolveDestination_NAT64(t *testing.T) {
+func TestConnectConn_Resolve_NAT64(t *testing.T) {
 	tcs := []struct {
 		name        string
 		req         *proto.SOCKS5Request
@@ -99,25 +99,28 @@ func TestConnectConn_ResolveDestination_NAT64(t *testing.T) {
 			if tc.translator {
 				translator = wellKnownTranslator(t)
 			}
+			base := &config.RuntimeConfig{}
 			h := NewConnectHandler(
 				zerolog.Nop(),
 				nil,
 				nil,
-				&proxy.Destinations{
-					Resolver:   &stubResolver{},
-					Rules:      nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
+				&proxy.HostResolver{
+					Selector: &proxy.RuleSelector{
+						Rules: nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
+						Base:  base,
+					},
+					Names:      &stubResolver{},
 					Translator: translator,
-					Base:       &config.RuntimeConfig{},
 				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 			c := &connectConn{h: h, req: tc.req, logger: zerolog.Nop()}
 
-			require.NoError(t, c.resolveDestination(context.Background()))
+			require.NoError(t, c.resolve(context.Background()))
 
 			require.Len(t, c.dst.Addrs, 1)
 			assert.Equal(t, tc.wantAddr, c.dst.Addrs[0].String())
-			assert.Equal(t, tc.wantMatched, c.matched != nil)
+			assert.Equal(t, tc.wantMatched, c.cfg != base, "the v4 rule's config applies")
 		})
 	}
 }
@@ -131,11 +134,13 @@ func newNAT64UdpConn(
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		nil,
-		&proxy.Destinations{
-			Resolver:   &stubResolver{},
-			Rules:      nat64RuleSet(t, translator, rules...),
+		&proxy.HostResolver{
+			Selector: &proxy.RuleSelector{
+				Rules: nat64RuleSet(t, translator, rules...),
+				Base:  &config.RuntimeConfig{},
+			},
+			Names:      &stubResolver{},
 			Translator: translator,
-			Base:       &config.RuntimeConfig{},
 		},
 	)
 	c := newUdpAssociateConn(h, nil, nil)
@@ -209,15 +214,18 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 
 	t.Run("CONNECT: IPv4 rule matches", func(t *testing.T) {
 		translator := wellKnownTranslator(t)
+		base := &config.RuntimeConfig{}
 		h := NewConnectHandler(
 			zerolog.Nop(),
 			nil,
 			nil,
-			&proxy.Destinations{
-				Resolver:   &multiAddrResolver{addrs: answer},
-				Rules:      nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
+			&proxy.HostResolver{
+				Selector: &proxy.RuleSelector{
+					Rules: nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
+					Base:  base,
+				},
+				Names:      &multiAddrResolver{addrs: answer},
 				Translator: translator,
-				Base:       &config.RuntimeConfig{},
 			},
 			net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		)
@@ -225,10 +233,9 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 			ATYP: proto.SOCKS5AddrTypeFQDN, FQDN: "dual.test", Port: 443,
 		}}
 
-		require.NoError(t, c.resolveDestination(context.Background()))
+		require.NoError(t, c.resolve(context.Background()))
 
-		require.NotNil(t, c.matched)
-		assert.Equal(t, "v4", c.matched.Name)
+		assert.NotSame(t, base, c.cfg, "the v4 rule, the only one, applies")
 		assert.Equal(t, answer[:1], c.dst.Addrs,
 			"the AAAA record is dialed")
 	})
@@ -245,11 +252,13 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 		h := NewUdpAssociateHandler(
 			zerolog.Nop(),
 			nil,
-			&proxy.Destinations{
-				Resolver:   &multiAddrResolver{addrs: answer},
-				Rules:      nat64RuleSet(t, translator, v4Only),
+			&proxy.HostResolver{
+				Selector: &proxy.RuleSelector{
+					Rules: nat64RuleSet(t, translator, v4Only),
+					Base:  &config.RuntimeConfig{},
+				},
+				Names:      &multiAddrResolver{addrs: answer},
 				Translator: translator,
-				Base:       &config.RuntimeConfig{},
 			},
 		)
 		c := newUdpAssociateConn(h, nil, nil)
@@ -300,11 +309,10 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, nil),
-		&proxy.Destinations{
-			Resolver:   &stubResolver{},
-			Rules:      nat64RuleSet(t, translator),
+		&proxy.HostResolver{
+			Selector:   &proxy.RuleSelector{Rules: nat64RuleSet(t, translator), Base: base},
+			Names:      &stubResolver{},
 			Translator: translator,
-			Base:       base,
 		},
 	)
 	a := startUdpAssociation(t, h)
@@ -405,11 +413,13 @@ func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
 			h := NewUdpAssociateHandler(
 				zerolog.Nop(),
 				nil,
-				&proxy.Destinations{
-					Resolver:   &multiAddrResolver{addrs: tc.answer},
-					Rules:      nat64RuleSet(t, translator, tc.rules...),
+				&proxy.HostResolver{
+					Selector: &proxy.RuleSelector{
+						Rules: nat64RuleSet(t, translator, tc.rules...),
+						Base:  &config.RuntimeConfig{},
+					},
+					Names:      &multiAddrResolver{addrs: tc.answer},
 					Translator: translator,
-					Base:       &config.RuntimeConfig{},
 				},
 			)
 			c := newUdpAssociateConn(h, nil, nil)

@@ -30,7 +30,7 @@ const maxUDPFlows = 256
 type UdpAssociateHandler struct {
 	logger   zerolog.Logger
 	desyncer *desync.UDPDesyncer
-	dests    *proxy.Destinations
+	hosts    *proxy.HostResolver
 
 	// maxFlows is how many remote flows one association keeps open.
 	maxFlows int
@@ -39,12 +39,12 @@ type UdpAssociateHandler struct {
 func NewUdpAssociateHandler(
 	logger zerolog.Logger,
 	desyncer *desync.UDPDesyncer,
-	dests *proxy.Destinations,
+	hosts *proxy.HostResolver,
 ) *UdpAssociateHandler {
 	return &UdpAssociateHandler{
 		logger:   logger,
 		desyncer: desyncer,
-		dests:    dests,
+		hosts:    hosts,
 		maxFlows: maxUDPFlows,
 	}
 }
@@ -305,7 +305,7 @@ func (c *udpAssociateConn) selectRule(
 	// matches. A datagram goes to one address: the first one that the rule
 	// lets it be sent to, from the answer in the order of RFC 6724, or
 	// from its NAT64 form on an IPv6-only network.
-	res, err := c.h.dests.Resolve(ctx, c.logger, dstHost)
+	resolved, err := c.h.hosts.Resolve(ctx, c.logger, dstHost)
 	if err != nil {
 		c.logger.Warn().
 			Err(err).
@@ -313,7 +313,7 @@ func (c *udpAssociateConn) selectRule(
 			Msg("failed to resolve udp target")
 		return nil, nil, nil, false
 	}
-	allowed, err := c.h.dests.Allowed(res.Matched, res.Addrs)
+	allowed, err := c.h.hosts.AllowedAddrs(resolved)
 	if err != nil {
 		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
 		return nil, nil, nil, false
@@ -329,10 +329,10 @@ func (c *udpAssociateConn) selectRule(
 	dstAddr = &net.UDPAddr{IP: allowed[0].AsSlice(), Port: dstPort}
 
 	peerAddr = dstAddr
-	if !res.IsName {
+	if !resolved.IsName {
 		peerAddr = &net.UDPAddr{IP: net.ParseIP(dstHost), Port: dstPort}
 	}
-	return dstAddr, peerAddr, res.Config, true
+	return dstAddr, peerAddr, resolved.Config, true
 }
 
 // fetchFlow returns the open flow for key and marks it the most recently

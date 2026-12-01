@@ -21,7 +21,7 @@ type ConnectHandler struct {
 	logger     zerolog.Logger
 	desyncer   *desync.TLSDesyncer
 	alerts     *proxy.TLSAlertWatcher
-	dests      *proxy.Destinations
+	hosts      *proxy.HostResolver
 	listenAddr net.TCPAddr
 }
 
@@ -29,14 +29,14 @@ func NewConnectHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
 	alerts *proxy.TLSAlertWatcher,
-	dests *proxy.Destinations,
+	hosts *proxy.HostResolver,
 	listenAddr net.TCPAddr,
 ) *ConnectHandler {
 	return &ConnectHandler{
 		logger:     logger,
 		desyncer:   desyncer,
 		alerts:     alerts,
-		dests:      dests,
+		hosts:      hosts,
 		listenAddr: listenAddr,
 	}
 }
@@ -58,10 +58,9 @@ type connectConn struct {
 	req    *proto.SOCKS5Request
 	logger zerolog.Logger
 
-	dst     *netutil.Destination
-	matched *config.Rule
-	cfg     *config.RuntimeConfig
-	rConn   net.Conn
+	dst   *netutil.Destination
+	cfg   *config.RuntimeConfig
+	rConn net.Conn
 	// inspectReply checks the server's first reply for a TLS alert. It is
 	// nil unless a Client Hello went to the server.
 	inspectReply func(first []byte)
@@ -70,11 +69,7 @@ type connectConn struct {
 func (c *connectConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "connect")
 
-	if err := c.resolveDestination(ctx); err != nil || c.dst == nil {
-		return err
-	}
-
-	if err := c.checkDestination(); err != nil {
+	if err := c.resolve(ctx); err != nil || c.dst == nil {
 		return err
 	}
 
@@ -99,43 +94,6 @@ func (c *connectConn) serve(ctx context.Context) error {
 	}
 
 	return c.tunnel(ctx, bufConn)
-}
-
-// checkDestination refuses a destination that is not valid, that has no
-// IPv4 address while the selected rule sets ipv6 = false, or that is a
-// link-local address without a zone, and writes the failure reply for it.
-// Under a rule that sets ipv6 = false, it drops the IPv6 addresses of the
-// destination.
-func (c *connectConn) checkDestination() error {
-	ok, err := c.dst.IsValid(&c.h.listenAddr)
-	if err != nil {
-		c.logger.Debug().Err(err).Msg("error determining if valid destination")
-		if !ok {
-			_ = proto.SOCKS5FailureResponse().Write(c.conn)
-			return err
-		}
-	}
-
-	addrs, err := c.h.dests.Allowed(c.matched, c.dst.Addrs)
-	if err != nil {
-		c.logger.Info().
-			Str("dst", c.dst.String()).
-			Err(err).
-			Msg("request is refused by policy")
-		_ = proto.SOCKS5NotAllowedResponse().Write(c.conn)
-		return err
-	}
-	c.dst.Addrs = addrs
-
-	// A link-local address is reachable only through the interface its zone
-	// names, and a SOCKS5 address has no zone; only a literal sent as a
-	// name can carry one.
-	if len(addrs) == 1 && ipv6.NeedsZone(addrs[0]) && addrs[0].Zone() == "" {
-		_ = proto.SOCKS5AddrNotSupportedResponse().Write(c.conn)
-		return fmt.Errorf("link-local address %s has no zone", c.dst.Addrs[0])
-	}
-
-	return nil
 }
 
 // dial connects to the destination, and writes the failure reply when it
@@ -230,14 +188,18 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 	)
 }
 
-// resolveDestination resolves the request's destination and selects its
-// rule with proxy.ResolveDestination: an IP address, sent as such or as a
-// name, is not looked up, and a domain name is. It sets the destination,
-// the selected rule (nil when none matches) and the config to apply. It
-// leaves the destination nil, without an error, when the request names no
-// address to connect to. An empty domain name is malformed: it gets the
-// failure reply, and the destination stays nil.
-func (c *connectConn) resolveDestination(ctx context.Context) error {
+// resolve resolves the request's destination, selects its rule and
+// checks the destination. An IP address, sent as such or as a name, is not
+// looked up, and a domain name is. It sets the destination, with the
+// addresses its rule allows, and the config to apply. It leaves the
+// destination nil, without an error, when the request names no address to
+// connect to. An empty domain name is malformed: it gets the failure
+// reply, and the destination stays nil.
+//
+// It refuses a destination that is the proxy itself, that has no IPv4
+// address while the selected rule sets ipv6 = false, or that is a
+// link-local address without a zone, and writes the failure reply for it.
+func (c *connectConn) resolve(ctx context.Context) error {
 	h, req, logger := c.h, c.req, c.logger
 
 	var host string
@@ -262,18 +224,42 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 		return nil
 	}
 
-	res, err := h.dests.Resolve(ctx, logger, host)
+	resolved, err := h.hosts.Resolve(ctx, logger, host)
 	if err != nil {
 		logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
 		_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
 		return err
 	}
 
-	c.matched, c.cfg = res.Matched, res.Config
-	c.dst = &netutil.Destination{
+	dst := &netutil.Destination{
 		Host:  req.FQDN,
-		Addrs: res.Addrs,
+		Addrs: resolved.Addrs,
 		Port:  req.Port,
 	}
+	addrs, verdict, err := h.hosts.Check(resolved, req.Port, &h.listenAddr)
+	switch verdict {
+	case proxy.VerdictSelf:
+		logger.Debug().Err(err).Msg("error determining if valid destination")
+		_ = proto.SOCKS5FailureResponse().Write(c.conn)
+		return err
+	case proxy.VerdictIPv4Only:
+		logger.Info().
+			Str("dst", dst.String()).
+			Err(err).
+			Msg("request is refused by policy")
+		_ = proto.SOCKS5NotAllowedResponse().Write(c.conn)
+		return err
+	}
+	dst.Addrs = addrs
+
+	// A link-local address is reachable only through the interface its zone
+	// names, and a SOCKS5 address has no zone; only a literal sent as a
+	// name can carry one.
+	if len(addrs) == 1 && ipv6.NeedsZone(addrs[0]) && addrs[0].Zone() == "" {
+		_ = proto.SOCKS5AddrNotSupportedResponse().Write(c.conn)
+		return fmt.Errorf("link-local address %s has no zone", dst.Addrs[0])
+	}
+
+	c.dst, c.cfg = dst, resolved.Config
 	return nil
 }

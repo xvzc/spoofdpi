@@ -187,10 +187,9 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.Destinations{
-					Resolver: &multiAddrResolver{addrs: tc.answer},
-					Rules:    rs,
-					Base:     base,
+				&proxy.HostResolver{
+					Selector: &proxy.RuleSelector{Rules: rs, Base: base},
+					Names:    &multiAddrResolver{addrs: tc.answer},
 				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
@@ -282,10 +281,9 @@ func TestUdpAssociateHandler_SelectRule_RuleIPv6Off(t *testing.T) {
 			h := NewUdpAssociateHandler(
 				zerolog.Nop(),
 				nil,
-				&proxy.Destinations{
-					Resolver: &multiAddrResolver{addrs: tc.answer},
-					Rules:    rs,
-					Base:     &config.RuntimeConfig{},
+				&proxy.HostResolver{
+					Selector: &proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+					Names:    &multiAddrResolver{addrs: tc.answer},
 				},
 			)
 			c := newUdpAssociateConn(h, nil, nil)
@@ -330,10 +328,9 @@ func TestUdpAssociateHandler_SelectRule_WholeAnswer(t *testing.T) {
 		h := NewUdpAssociateHandler(
 			zerolog.Nop(),
 			nil,
-			&proxy.Destinations{
-				Resolver: &multiAddrResolver{addrs: dual},
-				Rules:    rs,
-				Base:     &config.RuntimeConfig{},
+			&proxy.HostResolver{
+				Selector: &proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+				Names:    &multiAddrResolver{addrs: dual},
 			},
 		)
 		c := newUdpAssociateConn(h, nil, nil)
@@ -445,10 +442,9 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.Destinations{
-					Resolver: &multiAddrResolver{addrs: tc.answer},
-					Rules:    rs,
-					Base:     base,
+				&proxy.HostResolver{
+					Selector: &proxy.RuleSelector{Rules: rs, Base: base},
+					Names:    &multiAddrResolver{addrs: tc.answer},
 				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tc.listenPort},
 			)

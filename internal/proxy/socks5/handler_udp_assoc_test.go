@@ -196,7 +196,10 @@ func newRelayingUdpAssociateHandler(
 	return NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		&proxy.Destinations{Resolver: &stubResolver{}, Rules: rs, Base: base},
+		&proxy.HostResolver{
+			Selector: &proxy.RuleSelector{Rules: rs, Base: base},
+			Names:    &stubResolver{},
+		},
 	)
 }
 
@@ -341,7 +344,7 @@ func TestUdpAssociateHandler_Handle_NameLookup(t *testing.T) {
 		names: map[string]net.IP{"rule.test": dst.IP, "base.test": dst.IP},
 		errs:  map[string]error{"fail.test": errors.New("lookup failed")},
 	}
-	h.dests.Resolver = resolver
+	h.hosts.Names = resolver
 	a := startUdpAssociation(t, h)
 
 	// A failed lookup drops only that datagram.
@@ -394,7 +397,10 @@ func TestUdpAssociateHandler_SelectRule_FirstResolvedAddress(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		nil,
-		&proxy.Destinations{Resolver: resolver, Rules: rs, Base: base},
+		&proxy.HostResolver{
+			Selector: &proxy.RuleSelector{Rules: rs, Base: base},
+			Names:    resolver,
+		},
 	)
 	c := newUdpAssociateConn(h, nil, nil)
 	c.logger = zerolog.Nop()
@@ -417,10 +423,9 @@ func TestUdpAssociateHandler_Handle_NameResolvedOnce(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		&proxy.Destinations{
-			Resolver: dns.NewClient(zerolog.Nop(), nil),
-			Rules:    rule.NewRuleSet(),
-			Base:     base,
+		&proxy.HostResolver{
+			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
+			Names:    dns.NewClient(zerolog.Nop(), nil),
 		},
 	)
 	a := startUdpAssociation(t, h)
@@ -437,10 +442,12 @@ func TestUdpAssociateHandler_SelectRule_LinkLocalDropped(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		nil,
-		&proxy.Destinations{
-			Resolver: resolver,
-			Rules:    rule.NewRuleSet(),
-			Base:     &config.RuntimeConfig{},
+		&proxy.HostResolver{
+			Selector: &proxy.RuleSelector{
+				Rules: rule.NewRuleSet(),
+				Base:  &config.RuntimeConfig{},
+			},
+			Names: resolver,
 		},
 	)
 	c := newUdpAssociateConn(h, nil, nil)
@@ -526,7 +533,7 @@ func TestUdpAssociateHandler_Handle_NameRule(t *testing.T) {
 			logs := traceLogs(h)
 			dst := startUDPEcho(t)
 			resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
-			h.dests.Resolver = resolver
+			h.hosts.Names = resolver
 			a := startUdpAssociation(t, h)
 
 			a.sendToName(t, name, dst.Port, "by name")
@@ -552,7 +559,7 @@ func TestUdpAssociateHandler_Handle_NameRuleOnFlowOpenedByAddr(t *testing.T) {
 	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
-	h.dests.Resolver = resolver
+	h.hosts.Names = resolver
 	a := startUdpAssociation(t, h)
 
 	// The address opens a flow to the address the name resolves to.
@@ -589,7 +596,7 @@ func TestUdpAssociateHandler_Handle_AddrRuleOnFlowOpenedByName(t *testing.T) {
 	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
-	h.dests.Resolver = resolver
+	h.hosts.Names = resolver
 	a := startUdpAssociation(t, h)
 
 	// The name's higher-priority rule opens the flow.
@@ -611,7 +618,7 @@ func TestUdpAssociateHandler_Handle_InvalidDestination(t *testing.T) {
 	dst := startUDPEcho(t)
 	// "unset.test" resolves to no address.
 	resolver := &stubResolver{names: map[string]net.IP{}}
-	h.dests.Resolver = resolver
+	h.hosts.Names = resolver
 	a := startUdpAssociation(t, h)
 
 	unspecified := &net.UDPAddr{IP: net.IPv4zero.To4(), Port: dst.Port}
@@ -716,7 +723,7 @@ func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 		h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules...)
 		dst := startUDPEcho(t)
 		resolver := &stubResolver{names: map[string]net.IP{nameA: dst.IP, nameB: dst.IP}}
-		h.dests.Resolver = resolver
+		h.hosts.Names = resolver
 		return h, dst
 	}
 
@@ -811,7 +818,7 @@ func TestUdpAssociateHandler_Handle_ReplySourceIsDestination(t *testing.T) {
 	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, nameRule)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
-	h.dests.Resolver = resolver
+	h.hosts.Names = resolver
 	a := startUdpAssociation(t, h)
 
 	// Replies on the flow to dst carry dst as the source in the SOCKS5
