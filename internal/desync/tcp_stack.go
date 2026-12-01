@@ -32,7 +32,7 @@ type SeqSource interface {
 	// connections to remote. Waiting for any other would always time out.
 	LearnsSeq(remote net.IP) bool
 	// Wait returns the sequence numbers learned for key, as
-	// SeqTracker.Wait does.
+	// TCPSeqStore.Wait does.
 	Wait(ctx context.Context, key netutil.NATKey, timeout time.Duration) (SeqAck, bool)
 }
 
@@ -48,7 +48,7 @@ type TCPStack struct {
 	Writer   *TCPWriter
 	// Seqs holds the sequence numbers the sniffers learn, or is nil when
 	// no sniffer runs.
-	Seqs *SeqTracker
+	Seqs *TCPSeqStore
 
 	// learns is the set of the address families the sniffers capture.
 	learns netutil.FamilySet
@@ -86,7 +86,7 @@ func OpenTCPStack(
 	senders Senders,
 	hops *HopStore,
 ) (*TCPStack, error) {
-	seqs := NewSeqTracker(seqEntryTTL)
+	seqs := NewTCPSeqStore(seqEntryTTL)
 	stack := &TCPStack{Writer: NewTCPWriter(logger, senders)}
 	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *TCPSniffer {
 		return NewTCPSniffer(runID, logger, h, fams, hops, seqs)
@@ -130,7 +130,7 @@ func (s *TCPStack) LearnsSeq(remote net.IP) bool {
 }
 
 // Wait returns the sequence numbers the sniffers learned for key, as
-// SeqTracker.Wait does. ok is false at once when no sniffer runs.
+// TCPSeqStore.Wait does. ok is false at once when no sniffer runs.
 func (s *TCPStack) Wait(
 	ctx context.Context,
 	key netutil.NATKey,

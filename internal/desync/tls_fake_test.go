@@ -257,7 +257,7 @@ func stutterRunWith(
 	}
 	log := &eventLog{}
 	var sent int
-	seqs := NewSeqTracker(time.Minute)
+	seqs := NewTCPSeqStore(time.Minute)
 	d := NewTLSDesyncer(
 		logger,
 		eventWriter{log: log, failAt: failAt, sent: &sent},

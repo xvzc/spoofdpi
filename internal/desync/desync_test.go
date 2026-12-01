@@ -657,7 +657,7 @@ func mustReadTLS(raw []byte) *proto.TLSMessage {
 
 // seqSource returns a seq source that gives the sequence numbers put in
 // seqs, for the connections of the families in learns.
-func seqSource(seqs *SeqTracker, learns netutil.FamilySet) *TCPStack {
+func seqSource(seqs *TCPSeqStore, learns netutil.FamilySet) *TCPStack {
 	return &TCPStack{Seqs: seqs, learns: learns}
 }
 

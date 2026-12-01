@@ -19,7 +19,7 @@ import (
 // trackerSeqs is a seq source that gives the sequence numbers put in its
 // tracker, for connections to any server.
 type trackerSeqs struct {
-	*desync.SeqTracker
+	*desync.TCPSeqStore
 }
 
 func (trackerSeqs) LearnsSeq(net.IP) bool { return true }
@@ -161,7 +161,7 @@ func TestFakeDesyncer(t *testing.T) {
 			}()
 
 			real := desync.SeqAck{Seq: 1000, Ack: 70000}
-			seqs := desync.NewSeqTracker(time.Second)
+			seqs := desync.NewTCPSeqStore(time.Second)
 			seqs.Put(desync.SeqKey(
 				client.LocalAddr().(*net.TCPAddr),
 				client.RemoteAddr().(*net.TCPAddr),

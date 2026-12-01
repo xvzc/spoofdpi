@@ -23,24 +23,24 @@ type seqEntry struct {
 	expiresAt time.Time
 }
 
-// SeqTracker records, per TCP connection, the sequence numbers learned from
+// TCPSeqStore records, per TCP connection, the sequence numbers learned from
 // the server's SYN/ACK, so that crafted packets can carry the connection's
 // real sequence numbers.
 //
 // The sniffer and the sender race: the sender may ask for a connection
 // before the sniffer goroutine has processed its SYN/ACK. Wait handles both
 // orders by parking on a per-connection channel that Put closes.
-type SeqTracker struct {
+type TCPSeqStore struct {
 	mu        sync.Mutex
 	entries   map[netutil.NATKey]*seqEntry
 	ttl       time.Duration
 	nextSweep time.Time
 }
 
-// NewSeqTracker creates a SeqTracker whose entries expire after ttl if they
+// NewTCPSeqStore creates a TCPSeqStore whose entries expire after ttl if they
 // are never consumed by Wait.
-func NewSeqTracker(ttl time.Duration) *SeqTracker {
-	return &SeqTracker{
+func NewTCPSeqStore(ttl time.Duration) *TCPSeqStore {
+	return &TCPSeqStore{
 		entries: make(map[netutil.NATKey]*seqEntry),
 		ttl:     ttl,
 	}
@@ -53,7 +53,7 @@ func SeqKey(local, remote *net.TCPAddr) netutil.NATKey {
 
 // Put records seq for the connection identified by key and wakes up any
 // pending Wait for it.
-func (t *SeqTracker) Put(key netutil.NATKey, seq SeqAck) {
+func (t *TCPSeqStore) Put(key netutil.NATKey, seq SeqAck) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -77,7 +77,7 @@ func (t *SeqTracker) Put(key netutil.NATKey, seq SeqAck) {
 // Wait returns the sequence numbers recorded for key, waiting up to timeout
 // for Put if they are not recorded yet. The entry is removed once returned.
 // ok is false if nothing was recorded in time or ctx was canceled.
-func (t *SeqTracker) Wait(
+func (t *TCPSeqStore) Wait(
 	ctx context.Context,
 	key netutil.NATKey,
 	timeout time.Duration,
@@ -125,7 +125,7 @@ func (t *SeqTracker) Wait(
 }
 
 // Len returns the number of tracked connections.
-func (t *SeqTracker) Len() int {
+func (t *TCPSeqStore) Len() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -133,7 +133,7 @@ func (t *SeqTracker) Len() int {
 }
 
 // sweepLocked drops expired entries, at most once per ttl.
-func (t *SeqTracker) sweepLocked(now time.Time) {
+func (t *TCPSeqStore) sweepLocked(now time.Time) {
 	if now.Before(t.nextSweep) {
 		return
 	}

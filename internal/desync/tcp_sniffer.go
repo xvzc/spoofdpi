@@ -19,7 +19,7 @@ type TCPSniffer struct {
 	runID string
 
 	hops *HopStore
-	seqs *SeqTracker
+	seqs *TCPSeqStore
 
 	handle capture.Handle
 	// fams is the set of the address families whose SYN/ACKs are captured.
@@ -32,7 +32,7 @@ func NewTCPSniffer(
 	handle capture.Handle,
 	fams netutil.FamilySet,
 	hops *HopStore,
-	seqs *SeqTracker,
+	seqs *TCPSeqStore,
 ) *TCPSniffer {
 	return &TCPSniffer{
 		runID:  runID,

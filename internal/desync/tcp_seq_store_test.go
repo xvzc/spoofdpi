@@ -17,8 +17,8 @@ func testAddrs(localPort int) [2]*net.TCPAddr {
 	}
 }
 
-func TestSeqTracker_PutThenWait(t *testing.T) {
-	tr := NewSeqTracker(time.Minute)
+func TestTCPSeqStore_PutThenWait(t *testing.T) {
+	tr := NewTCPSeqStore(time.Minute)
 	addrs := testAddrs(50000)
 	key := SeqKey(addrs[0], addrs[1])
 
@@ -33,8 +33,8 @@ func TestSeqTracker_PutThenWait(t *testing.T) {
 	assert.False(t, ok, "entry is consumed only once")
 }
 
-func TestSeqTracker_WaitThenPut(t *testing.T) {
-	tr := NewSeqTracker(time.Minute)
+func TestTCPSeqStore_WaitThenPut(t *testing.T) {
+	tr := NewTCPSeqStore(time.Minute)
 	addrs := testAddrs(50000)
 	key := SeqKey(addrs[0], addrs[1])
 
@@ -75,8 +75,8 @@ func TestSeqTracker_WaitThenPut(t *testing.T) {
 	assert.Equal(t, 0, tr.Len())
 }
 
-func TestSeqTracker_WaitTimeout(t *testing.T) {
-	tr := NewSeqTracker(time.Minute)
+func TestTCPSeqStore_WaitTimeout(t *testing.T) {
+	tr := NewTCPSeqStore(time.Minute)
 	addrs := testAddrs(50000)
 
 	_, ok := tr.Wait(
@@ -88,8 +88,8 @@ func TestSeqTracker_WaitTimeout(t *testing.T) {
 	assert.Equal(t, 0, tr.Len(), "placeholder is removed on timeout")
 }
 
-func TestSeqTracker_WaitCanceled(t *testing.T) {
-	tr := NewSeqTracker(time.Minute)
+func TestTCPSeqStore_WaitCanceled(t *testing.T) {
+	tr := NewTCPSeqStore(time.Minute)
 	addrs := testAddrs(50000)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -102,8 +102,8 @@ func TestSeqTracker_WaitCanceled(t *testing.T) {
 	assert.Equal(t, 0, tr.Len())
 }
 
-func TestSeqTracker_KeysAreDistinctPerConnection(t *testing.T) {
-	tr := NewSeqTracker(time.Minute)
+func TestTCPSeqStore_KeysAreDistinctPerConnection(t *testing.T) {
+	tr := NewTCPSeqStore(time.Minute)
 	a := testAddrs(50000)
 	b := testAddrs(50001)
 
@@ -118,7 +118,7 @@ func TestSeqTracker_KeysAreDistinctPerConnection(t *testing.T) {
 	assert.Equal(t, uint32(2), seqB.Seq)
 }
 
-func TestSeqTracker_KeyIgnoresIPv4Form(t *testing.T) {
+func TestTCPSeqStore_KeyIgnoresIPv4Form(t *testing.T) {
 	local4 := &net.TCPAddr{IP: net.IPv4(192, 168, 1, 11).To4(), Port: 50000}
 	local16 := &net.TCPAddr{IP: net.IPv4(192, 168, 1, 11), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
@@ -126,8 +126,8 @@ func TestSeqTracker_KeyIgnoresIPv4Form(t *testing.T) {
 	assert.Equal(t, SeqKey(local4, remote), SeqKey(local16, remote))
 }
 
-func TestSeqTracker_ExpiresUnconsumedEntries(t *testing.T) {
-	tr := NewSeqTracker(10 * time.Millisecond)
+func TestTCPSeqStore_ExpiresUnconsumedEntries(t *testing.T) {
+	tr := NewTCPSeqStore(10 * time.Millisecond)
 	a := testAddrs(50000)
 	b := testAddrs(50001)
 
@@ -142,10 +142,10 @@ func TestSeqTracker_ExpiresUnconsumedEntries(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestSeqTracker_WaitSurvivesSweepWithShortTTL(t *testing.T) {
+func TestTCPSeqStore_WaitSurvivesSweepWithShortTTL(t *testing.T) {
 	// ttl is shorter than the wait: the placeholder must not be swept away
 	// while Wait is parked, or the later Put would wake nobody.
-	tr := NewSeqTracker(5 * time.Millisecond)
+	tr := NewTCPSeqStore(5 * time.Millisecond)
 	a := testAddrs(50000)
 	b := testAddrs(50001)
 	key := SeqKey(a[0], a[1])

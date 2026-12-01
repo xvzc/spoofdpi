@@ -76,7 +76,7 @@ func newTestHopStore() *HopStore {
 	return newHopStore(cache.NewLRUCache[HopKey, HopEntry](1, 16, nil))
 }
 
-func newTestSniffer(seqs *SeqTracker) *TCPSniffer {
+func newTestSniffer(seqs *TCPSeqStore) *TCPSniffer {
 	return &TCPSniffer{
 		logger: zerolog.Nop(),
 		hops:   newTestHopStore(),
@@ -88,7 +88,7 @@ func TestTCPSniffer_RecordsSeqFromSynAck(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
-	seqs := NewSeqTracker(time.Minute)
+	seqs := NewTCPSeqStore(time.Minute)
 	ts := newTestSniffer(seqs)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
@@ -105,7 +105,7 @@ func TestTCPSniffer_IgnoresUnregisteredServer(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
-	seqs := NewSeqTracker(time.Minute)
+	seqs := NewTCPSeqStore(time.Minute)
 	ts := newTestSniffer(seqs)
 
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
@@ -117,7 +117,7 @@ func TestTCPSniffer_DoesNotReinsertEvictedServer(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
-	seqs := NewSeqTracker(time.Minute)
+	seqs := NewTCPSeqStore(time.Minute)
 	ts := newTestSniffer(seqs)
 	entries := evictOnGetCache{cache.NewLRUCache[HopKey, HopEntry](1, 16, nil)}
 	ts.hops = newHopStore(entries)
@@ -133,7 +133,7 @@ func TestTCPSniffer_LearnsFromIPv6SynAck(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("2001:db8::11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("2001:db8:1::1"), Port: 443}
 
-	seqs := NewSeqTracker(time.Minute)
+	seqs := NewTCPSeqStore(time.Minute)
 	ts := newTestSniffer(seqs)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
@@ -176,7 +176,7 @@ func TestTCPSniffer_LearnsFromPrivateServer(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("192.168.1.20"), Port: 443}
 
-	seqs := NewSeqTracker(time.Minute)
+	seqs := NewTCPSeqStore(time.Minute)
 	ts := newTestSniffer(seqs)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
@@ -196,7 +196,7 @@ func TestTCPSniffer_IgnoresPacketToItself(t *testing.T) {
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 	self := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 50000}
 
-	seqs := NewSeqTracker(time.Minute)
+	seqs := NewTCPSeqStore(time.Minute)
 	ts := newTestSniffer(seqs)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 

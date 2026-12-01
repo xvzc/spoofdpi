@@ -450,7 +450,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 
 			hops := newTestHopStore()
-			seqs := NewSeqTracker(time.Minute)
+			seqs := NewTCPSeqStore(time.Minute)
 			sniffer := &TCPSniffer{logger: zerolog.Nop(), hops: hops, seqs: seqs}
 			senders, v4, v6 := testSenders()
 			d := NewTLSDesyncer(
@@ -950,7 +950,7 @@ func TestSendSegments_AdvancesSeq(t *testing.T) {
 
 func TestDesync_UsesLearnedSeqAckWithOffsets(t *testing.T) {
 	w := &recordingWriter{}
-	seqs := NewSeqTracker(time.Minute)
+	seqs := NewTCPSeqStore(time.Minute)
 	d := NewTLSDesyncer(zerolog.Nop(), w, stubHops{}, seqSource(seqs, ipv4Only), nil)
 	conn := newStubConn("203.0.113.1")
 	seqs.Put(
@@ -975,7 +975,7 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 		zerolog.Nop(),
 		w,
 		stubHops{},
-		seqSource(NewSeqTracker(time.Minute), ipv4Only),
+		seqSource(NewTCPSeqStore(time.Minute), ipv4Only),
 		nil,
 	)
 	opts := tlsOpts(1, 100)
@@ -1049,7 +1049,7 @@ func TestDesync_WaitRules(t *testing.T) {
 				zerolog.Nop(),
 				&recordingWriter{},
 				stubHops{hopLearned: tc.hopLearned},
-				seqSource(NewSeqTracker(time.Minute), tc.learns),
+				seqSource(NewTCPSeqStore(time.Minute), tc.learns),
 				nil,
 			)
 			opts := tlsOpts(tc.fakeCount, 100)
