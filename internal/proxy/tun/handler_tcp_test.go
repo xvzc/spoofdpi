@@ -243,7 +243,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 			"tls without a domain match: the address rule",
 			[]*config.Rule{addrRule(), domainRule("other.test", 20)},
 			clientHello,
-			[]string{"addr", "addr"},
+			[]string{"addr"},
 		},
 		{
 			"tls: the domain rule by sni",
@@ -261,19 +261,25 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 			"lower-priority sni domain rule loses to an address rule",
 			[]*config.Rule{addrRule(), domainRule(sni, 5)},
 			clientHello,
-			[]string{"addr", "addr"},
+			[]string{"addr"},
 		},
 		{
 			"address rule wins a priority tie with an sni domain rule",
 			[]*config.Rule{addrRule(), domainRule(sni, 10)},
 			clientHello,
-			[]string{"addr", "addr"},
+			[]string{"addr"},
 		},
 		{
 			"tls: an ip literal sni is not matched as a domain",
 			[]*config.Rule{addrRule(), domainRule(ipLiteral, 20)},
 			ipLiteralHello,
-			[]string{"addr", "addr"},
+			[]string{"addr"},
+		},
+		{
+			"tls: no rule",
+			nil,
+			clientHello,
+			nil,
 		},
 		{
 			"plain tcp: a domain rule does not apply, there is no name",

@@ -218,6 +218,106 @@ func TestRuleSelector_SelectLog(t *testing.T) {
 	}
 }
 
+func TestRuleSelector_Reselect(t *testing.T) {
+	const name = "example.com"
+	addrs := ips("192.0.2.1")
+
+	addrRule := func() *config.Rule {
+		return selectionRule("addr", 10, nil, []string{"192.0.2.0/24"})
+	}
+	domainRule := func(priority uint16) *config.Rule {
+		return selectionRule("domain", priority, []string{name}, nil)
+	}
+
+	tcs := []struct {
+		name  string
+		rules []*config.Rule
+		// wantRule is the rule Reselect selects; wantLog whether it logs it.
+		wantRule string // "" for no rule
+		wantLog  bool
+	}{
+		{"same rule as before is not logged", []*config.Rule{addrRule()}, "addr", false},
+		{
+			"another rule is logged",
+			[]*config.Rule{addrRule(), domainRule(20)},
+			"domain", true,
+		},
+		{
+			"lower-priority name rule keeps the same rule",
+			[]*config.Rule{addrRule(), domainRule(5)},
+			"addr", false,
+		},
+		{
+			"no rule is not logged",
+			[]*config.Rule{selectionRule("other", 5, []string{"other.test"}, nil)},
+			"",
+			false,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := &RuleSelector{
+				Rules: newRuleSet(t, tc.rules...),
+				Base:  &config.RuntimeConfig{},
+			}
+			prev := selector.Select(zerolog.Nop(), "", addrs)
+
+			var buf bytes.Buffer
+			logger := zerolog.New(&buf).Level(zerolog.TraceLevel)
+			got := selector.Reselect(logger, name, addrs, prev)
+
+			if tc.wantRule == "" {
+				assert.Nil(t, got.Rule)
+				assert.Same(t, selector.Base, got.Config)
+			} else if assert.NotNil(t, got.Rule) {
+				assert.Equal(t, tc.wantRule, got.Rule.Name)
+				assert.Same(t, &got.Rule.Config, got.Config)
+			}
+			if tc.wantLog {
+				assert.Equal(t,
+					`{"level":"trace","summary":`+string(got.Rule.JSON())+
+						`,"message":"match"}`+"\n",
+					buf.String())
+			} else {
+				assert.Empty(t, buf.String())
+			}
+		})
+	}
+
+	t.Run("a rule is logged when there was none before", func(t *testing.T) {
+		selector := &RuleSelector{
+			Rules: newRuleSet(t, domainRule(5)),
+			Base:  &config.RuntimeConfig{},
+		}
+		prev := selector.Select(zerolog.Nop(), "", addrs)
+		require.Nil(t, prev.Rule)
+
+		var buf bytes.Buffer
+		logger := zerolog.New(&buf).Level(zerolog.TraceLevel)
+		got := selector.Reselect(logger, name, addrs, prev)
+
+		require.NotNil(t, got.Rule)
+		assert.Contains(t, buf.String(), `"message":"match"`)
+	})
+
+	t.Run("rules that differ only in priority are not the same", func(t *testing.T) {
+		low := selectionRule("domain", 5, []string{name}, nil)
+		high := selectionRule("domain", 20, []string{name}, nil)
+		prev := RuleSelection{Rule: low, Config: &low.Config}
+		selector := &RuleSelector{
+			Rules: newRuleSet(t, high),
+			Base:  &config.RuntimeConfig{},
+		}
+
+		var buf bytes.Buffer
+		logger := zerolog.New(&buf).Level(zerolog.TraceLevel)
+		selector.Reselect(logger, name, nil, prev)
+
+		assert.Contains(t, buf.String(), `"message":"match"`)
+	})
+}
+
 func TestRuleSelector_DNSOptions(t *testing.T) {
 	rs := newRuleSet(t,
 		selectionRule("domain", 10, []string{"example.com"}, nil),

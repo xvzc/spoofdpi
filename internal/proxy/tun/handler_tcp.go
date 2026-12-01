@@ -208,8 +208,9 @@ func (h *TCPHandler) handleTLS(
 	sni := proxy.SNI(tlsMsg)
 	var cfg *config.RuntimeConfig
 	if sni != "" {
-		// The SNI is matched as the domain name.
-		cfg = h.selector.Select(logger, sni, []netip.Addr{dst.Addr()}).Config
+		// The SNI is matched as the domain name. The rule of the address
+		// was logged at Dial, so only another rule is logged.
+		cfg = h.selector.Reselect(logger, sni, []netip.Addr{dst.Addr()}, addrSel).Config
 	} else {
 		// The rule matched by the address was selected and logged at Dial,
 		// and still applies.

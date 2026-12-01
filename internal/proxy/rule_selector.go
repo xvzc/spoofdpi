@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"net/netip"
 
 	"github.com/rs/zerolog"
@@ -41,6 +42,31 @@ func (s *RuleSelector) Select(
 	name string,
 	addrs []netip.Addr,
 ) RuleSelection {
+	sel := s.pick(name, addrs)
+	logMatch(logger, sel.Rule)
+	return sel
+}
+
+// Reselect selects as Select does, for a destination that prev, an earlier
+// selection for it, was made from less of. The selected rule is logged
+// only when it is not the rule of prev, so that a rule is not logged twice
+// for a destination.
+func (s *RuleSelector) Reselect(
+	logger zerolog.Logger,
+	name string,
+	addrs []netip.Addr,
+	prev RuleSelection,
+) RuleSelection {
+	sel := s.pick(name, addrs)
+	// The comparison builds JSON, which only a trace log is worth.
+	if logger.GetLevel() == zerolog.TraceLevel && !sameRule(sel.Rule, prev.Rule) {
+		logMatch(logger, sel.Rule)
+	}
+	return sel
+}
+
+// pick selects the rule as Select does, without logging.
+func (s *RuleSelector) pick(name string, addrs []netip.Addr) RuleSelection {
 	if ip, err := netip.ParseAddr(name); err == nil && ip.Zone() == "" {
 		if len(addrs) == 0 {
 			addrs = []netip.Addr{ip.Unmap()}
@@ -53,11 +79,26 @@ func (s *RuleSelector) Select(
 		return RuleSelection{Config: s.Base}
 	}
 
-	if logger.GetLevel() == zerolog.TraceLevel {
-		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
-	}
-
 	return RuleSelection{Rule: matched, Config: &matched.Config}
+}
+
+// logMatch logs the selected rule at trace level; nothing for a nil rule.
+func logMatch(logger zerolog.Logger, r *config.Rule) {
+	if r != nil && logger.GetLevel() == zerolog.TraceLevel {
+		logger.Trace().RawJSON("summary", r.JSON()).Msg("match")
+	}
+}
+
+// sameRule reports whether a and b are the same rule of the rule set. The
+// set returns a clone per match and names are optional and not unique, so
+// the rules are compared by their JSON summaries: the set rejects two
+// rules of the same priority that share a pattern, so distinct rules
+// differ in their summaries.
+func sameRule(a, b *config.Rule) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return bytes.Equal(a.JSON(), b.JSON())
 }
 
 // DNSOptions returns the DNS options to look name, a domain name, up
