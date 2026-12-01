@@ -38,7 +38,7 @@ type stackOpeners struct {
 }
 
 var osStackOpeners = stackOpeners{
-	sender: desync.OpenSender,
+	sender: inject.Open,
 	tcp:    desync.OpenTCPStack,
 	udp:    desync.OpenUDPStack,
 }
@@ -174,7 +174,7 @@ func familyNames(fams netutil.FamilySet) []string {
 }
 
 // openSenderFunc opens the sender of the fake packets of fam, as
-// desync.OpenSender does.
+// inject.Open does.
 type openSenderFunc func(fam netutil.Family, opts inject.Options) (inject.Sender, error)
 
 // senderOptionsFunc returns the options of the sender of the fake packets
