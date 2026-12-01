@@ -301,7 +301,10 @@ func (s *Proxy) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 	// the dial and of the handler share it.
 	traceID := logging.NewTraceID()
 	dst := endpointDst(id)
-	rConn, err := s.tcpHandler.Dial(logging.ContextWithTraceID(s.serveCtx, traceID), dst)
+	rConn, addrSel, err := s.tcpHandler.Dial(
+		logging.ContextWithTraceID(s.serveCtx, traceID),
+		dst,
+	)
 	if err != nil {
 		r.Complete(true)
 		return
@@ -349,7 +352,13 @@ func (s *Proxy) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 		s.serveCtx,
 		connPair{Conn: lConn, upstream: rConn},
 		func(ctx context.Context) {
-			s.tcpHandler.Handle(logging.ContextWithTraceID(ctx, traceID), lConn, rConn, dst)
+			s.tcpHandler.Handle(
+				logging.ContextWithTraceID(ctx, traceID),
+				lConn,
+				rConn,
+				dst,
+				addrSel,
+			)
 		},
 	)
 }

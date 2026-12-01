@@ -27,9 +27,8 @@ import (
 // name and no addresses, only the name is matched, so the config's DNS
 // options are the ones to resolve the name with.
 //
-// Outside RuleSelector.Select, only the TUN handlers call it. TODO: fold
-// it into RuleSelector.Select once they select their rules with
-// RuleSelector.
+// Only RuleSelector.Select calls it. TODO: fold it into
+// RuleSelector.Select.
 func SelectRule(
 	rules *rule.RuleSet,
 	base *config.RuntimeConfig,

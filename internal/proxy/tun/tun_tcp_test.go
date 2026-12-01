@@ -53,8 +53,7 @@ func listenTCPForwarder(t *testing.T, rs *rule.RuleSet) (*Proxy, *fakeDialer) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		rs,
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 		noBind,
 	)
 	dialer := newFakeDialer(t)
@@ -225,8 +224,7 @@ func TestProxy_TCPDialSharesTraceID(t *testing.T) {
 		zerolog.New(io.Discard).Level(zerolog.TraceLevel).Hook(recorder),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		rs,
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 		noBind,
 	)
 	dialer := newFakeDialer(t)

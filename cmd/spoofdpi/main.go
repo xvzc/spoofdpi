@@ -393,8 +393,9 @@ func createProxy(
 		udpCaps,
 	)
 
+	selector := &proxy.RuleSelector{Rules: ruleSet, Base: &cfg.RuntimeConfig}
 	hosts := &proxy.HostResolver{
-		Selector:   &proxy.RuleSelector{Rules: ruleSet, Base: &cfg.RuntimeConfig},
+		Selector:   selector,
 		Names:      resolver,
 		Translator: translator,
 	}
@@ -460,15 +461,13 @@ func createProxy(
 				logger,
 				tlsDesyncer,
 				tlsAlerts,
-				ruleSet,
-				&cfg.RuntimeConfig,
+				selector,
 				binder.BindDialer,
 			),
 			tun.NewUDPHandler(
 				logger,
 				udpDesyncer,
-				ruleSet,
-				&cfg.RuntimeConfig,
+				selector,
 				binder.BindDialer,
 			),
 			nat64Prefixes,

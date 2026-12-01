@@ -20,6 +20,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
+	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
@@ -60,8 +61,7 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 			h := NewUDPHandler(
 				zerolog.New(&logs).Level(zerolog.TraceLevel),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-				rs,
-				&config.RuntimeConfig{},
+				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 				dialer.BindDialer,
 			)
 
@@ -122,8 +122,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 					desync.NewHopStore(),
 					desync.NewStaticGate(nil, nil),
 				),
-				rule.NewRuleSet(),
-				&cfg,
+				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
 				noBind,
 			)
 			lConn, peer := net.Pipe()

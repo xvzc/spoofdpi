@@ -5,19 +5,16 @@ import (
 	"net"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proxy"
-	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
 type UDPHandler struct {
 	logger   zerolog.Logger
 	desyncer *desync.UDPDesyncer
-	ruleSet  *rule.RuleSet
-	cfg      *config.RuntimeConfig
+	selector *proxy.RuleSelector
 	// bind pins each dial to the physical egress, so it does not loop
 	// back into the TUN.
 	bind netutil.BindFunc
@@ -26,15 +23,13 @@ type UDPHandler struct {
 func NewUDPHandler(
 	logger zerolog.Logger,
 	desyncer *desync.UDPDesyncer,
-	ruleSet *rule.RuleSet,
-	cfg *config.RuntimeConfig,
+	selector *proxy.RuleSelector,
 	bind netutil.BindFunc,
 ) *UDPHandler {
 	return &UDPHandler{
 		logger:   logger,
 		desyncer: desyncer,
-		ruleSet:  ruleSet,
-		cfg:      cfg,
+		selector: selector,
 		bind:     bind,
 	}
 }
@@ -49,15 +44,7 @@ func (h *UDPHandler) Handle(
 	logger := logging.WithLocalScope(ctx, h.logger, "udp")
 
 	// Addr-based rule matching; no name is given.
-	matched, cfg := proxy.SelectRule(
-		h.ruleSet,
-		h.cfg,
-		"",
-		dst.Addrs,
-	)
-	if matched != nil {
-		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
-	}
+	cfg := h.selector.Select(logger, "", dst.Addrs).Config
 
 	// Register destination for TTL learning when fakes will be sent.
 	h.desyncer.PrepareHopTrack(dst.Addrs, &cfg.UDP)

@@ -87,8 +87,7 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		rule.NewRuleSet(),
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		binder.BindDialer,
 	)
 	lConn, peer := net.Pipe()
@@ -99,11 +98,11 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 		Port:  addr.Port,
 	}
 
-	rConn, err := h.Dial(context.Background(), dst)
+	rConn, addrSel, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, rConn, dst)
+		h.Handle(context.Background(), lConn, rConn, dst, addrSel)
 		close(done)
 	}()
 	go func() { _, _ = peer.Write([]byte("ping")) }()
@@ -133,8 +132,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	h := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		rule.NewRuleSet(),
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		binder.BindDialer,
 	)
 	lConn, peer := net.Pipe()

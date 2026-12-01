@@ -390,8 +390,7 @@ func TestProxy_IPv4UDPIsHandled(t *testing.T) {
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		rule.NewRuleSet(),
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		dialer.BindDialer,
 	)
 	s := stackOnlyProxy(t, nil, udpHandler, nil)
@@ -471,8 +470,7 @@ func TestProxy_IPv6ForwardingUDPReachesHandler(t *testing.T) {
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		rule.NewRuleSet(),
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		dialer.BindDialer,
 	)
 	s := stackOnlyProxy(t, nil, udpHandler, nil)
@@ -515,8 +513,7 @@ func TestProxy_NAT64UDPReachesHandler(t *testing.T) {
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-				rule.NewRuleSet(),
-				&config.RuntimeConfig{},
+				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 				dialer.BindDialer,
 			)
 			s := stackOnlyProxy(t, nil, udpHandler, tc.nat64)
@@ -650,16 +647,14 @@ func TestProxy_DropsNonGlobalIPv6(t *testing.T) {
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-				rule.NewRuleSet(),
-				&config.RuntimeConfig{},
+				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 				dialer.BindDialer,
 			)
 			tcpHandler := NewTCPHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				rule.NewRuleSet(),
-				&config.RuntimeConfig{},
+				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 				noBind,
 			)
 			tcpDialer := newFakeDialer(t)

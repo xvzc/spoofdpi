@@ -127,12 +127,15 @@ func newFakeDialer(t *testing.T) *fakeDialer {
 }
 
 // handleFirstData runs h.Handle on a client that sends firstData and on
-// rConn, and reports whether anything of it reached upstream, the server
-// end of rConn. It ends the connection and waits for Handle to return.
+// rConn, with addrSel, the selection Dial returned with rConn, and reports
+// whether anything of it reached upstream, the server end of rConn. It ends
+// the connection and waits for Handle to return.
 func handleFirstData(
 	t *testing.T,
 	h *TCPHandler,
-	rConn, upstream net.Conn,
+	rConn net.Conn,
+	addrSel proxy.RuleSelection,
+	upstream net.Conn,
 	firstData []byte,
 ) (forwarded bool) {
 	t.Helper()
@@ -145,7 +148,7 @@ func handleFirstData(
 
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, rConn, dst)
+		h.Handle(context.Background(), lConn, rConn, dst, addrSel)
 		close(done)
 	}()
 	go func() { _, _ = peer.Write(firstData) }()
@@ -293,8 +296,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				rs,
-				&config.RuntimeConfig{},
+				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 				noBind,
 			)
 			dialer := newFakeDialer(t)
@@ -304,13 +306,16 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 				Port:  443,
 			}
 
-			rConn, err := h.Dial(context.Background(), dst)
+			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			require.Len(t, dialer.dials(), 1)
 
 			// handleFirstData waits for Handle to return, so logs is
 			// complete.
-			assert.True(t, handleFirstData(t, h, rConn, dialer.upstream(t, 0), tc.firstData))
+			assert.True(
+				t,
+				handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), tc.firstData),
+			)
 			assert.Equal(t, tc.wantRules, matchedRules(t, logs.String()))
 		})
 	}
@@ -434,8 +439,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				rs,
-				&config.RuntimeConfig{},
+				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 				noBind,
 			)
 			dialer := newFakeDialer(t)
@@ -445,13 +449,16 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 				Port:  443,
 			}
 
-			rConn, err := h.Dial(context.Background(), dst)
+			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			require.Len(t, dialer.opts, 1)
 			assert.Equal(t, tc.wantTimeout, dialer.opts[0].Timeout)
 			assert.NotNil(t, dialer.opts[0].Control, "the dial turns the flow label off")
 
-			assert.True(t, handleFirstData(t, h, rConn, dialer.upstream(t, 0), tc.firstData))
+			assert.True(
+				t,
+				handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), tc.firstData),
+			)
 		})
 	}
 }
@@ -477,8 +484,7 @@ func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		rs,
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 		noBind,
 	)
 	dialer := newFakeDialer(t)
@@ -490,13 +496,16 @@ func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
 		Port:  443,
 	}
 
-	rConn, err := h.Dial(context.Background(), dst)
+	rConn, addrSel, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	assert.Equal(t, 1, registeredAtDial, "dst is registered before the dial")
 	assert.Equal(t, [][]netip.Addr{dst.Addrs}, hops.registered)
 
 	clientHello := []byte(config.FakeClientHello)
-	assert.True(t, handleFirstData(t, h, rConn, dialer.upstream(t, 0), clientHello))
+	assert.True(
+		t,
+		handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), clientHello),
+	)
 	assert.Equal(t, 1, hops.registrations(), "the sni does not register dst again")
 }
 
@@ -559,8 +568,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 					desync.NewStaticGate(nil, nil),
 				),
 				proxy.NewTLSAlertWatcher(),
-				rule.NewRuleSet(),
-				&cfg,
+				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
 				noBind,
 			)
 			dialer := newFakeDialer(t)
@@ -581,13 +589,16 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 				Port:  remote.Port,
 			}
 
-			rConn, err := h.Dial(context.Background(), dst)
+			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			_, _, registered := hops.Learn(desync.ProtoTCP, remote.IP, 12)
 			require.True(t, registered, "Dial registers the server for hop learning")
 
 			clientHello := []byte(config.FakeClientHello)
-			assert.True(t, handleFirstData(t, h, rConn, dialer.upstream(t, 0), clientHello))
+			assert.True(
+				t,
+				handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), clientHello),
+			)
 
 			used, unused := v4, v6
 			if remote.IP.To4() == nil {
@@ -619,8 +630,7 @@ func TestTCPHandler_DialFails(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		rule.NewRuleSet(),
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		noBind,
 	)
 	dialer := newFakeDialer(t)
@@ -631,7 +641,7 @@ func TestTCPHandler_DialFails(t *testing.T) {
 		Port:  443,
 	}
 
-	_, err := h.Dial(context.Background(), dst)
+	_, _, err := h.Dial(context.Background(), dst)
 	assert.ErrorIs(t, err, dialer.err)
 	assert.Equal(t, []string{"tcp 203.0.113.7:443"}, dialer.dials())
 }
@@ -693,8 +703,7 @@ func testServerSpeaksFirst(t *testing.T, wrap func(net.Conn) net.Conn) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		rule.NewRuleSet(),
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		noBind,
 	)
 	h.firstByteWait = 50 * time.Millisecond
@@ -706,12 +715,12 @@ func testServerSpeaksFirst(t *testing.T, wrap func(net.Conn) net.Conn) {
 		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
 		Port:  addr.Port,
 	}
-	rConn, err := h.Dial(context.Background(), dst)
+	rConn, addrSel, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), wrap(lConn), rConn, dst)
+		h.Handle(context.Background(), wrap(lConn), rConn, dst, addrSel)
 		close(done)
 	}()
 
@@ -801,8 +810,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				rs,
-				&config.RuntimeConfig{},
+				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 				noBind,
 			)
 			dialer := newFakeDialer(t)
@@ -811,7 +819,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 				Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
 				Port:  443,
 			}
-			rConn, err := h.Dial(context.Background(), dst)
+			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			upstream := dialer.upstream(t, 0)
 			require.NoError(t, upstream.SetDeadline(time.Now().Add(5*time.Second)))
@@ -820,7 +828,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 			require.NoError(t, peer.SetDeadline(time.Now().Add(5*time.Second)))
 			done := make(chan struct{})
 			go func() {
-				h.Handle(context.Background(), lConn, rConn, dst)
+				h.Handle(context.Background(), lConn, rConn, dst, addrSel)
 				close(done)
 			}()
 			go func() { _, _ = peer.Write(tc.firstData) }()
@@ -863,8 +871,7 @@ func newHandleHarness(
 		logger,
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		rs,
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 		noBind,
 	)
 	dialer := newFakeDialer(t)
@@ -874,7 +881,7 @@ func newHandleHarness(
 		Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
 		Port:  443,
 	}
-	dialed, err := h.Dial(context.Background(), dst)
+	dialed, addrSel, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	// The alert inspector needs the TCP address of the upstream.
 	rConn := addrConn{
@@ -890,7 +897,7 @@ func newHandleHarness(
 	t.Cleanup(func() { _ = peer.Close() })
 	done = make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, rConn, dst)
+		h.Handle(context.Background(), lConn, rConn, dst, addrSel)
 		close(done)
 	}()
 	return peer, upstream, done
@@ -1051,8 +1058,7 @@ func TestTCPHandler_Handle_ClosedBeforeData(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		rule.NewRuleSet(),
-		&config.RuntimeConfig{},
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		noBind,
 	)
 	lConn, peer := net.Pipe()
@@ -1066,7 +1072,8 @@ func TestTCPHandler_Handle_ClosedBeforeData(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, rConn, dst)
+		// The client sends nothing, so no rule is applied.
+		h.Handle(context.Background(), lConn, rConn, dst, proxy.RuleSelection{})
 		close(done)
 	}()
 	select {

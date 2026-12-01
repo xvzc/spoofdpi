@@ -15,13 +15,11 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
-	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
 type TCPHandler struct {
 	logger   zerolog.Logger
-	ruleSet  *rule.RuleSet
-	cfg      *config.RuntimeConfig
+	selector *proxy.RuleSelector
 	desyncer *desync.TLSDesyncer
 	alerts   *proxy.TLSAlertWatcher
 	// bind pins each dial to the physical egress, so it does not loop
@@ -49,14 +47,12 @@ func NewTCPHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
 	alerts *proxy.TLSAlertWatcher,
-	ruleSet *rule.RuleSet,
-	cfg *config.RuntimeConfig,
+	selector *proxy.RuleSelector,
 	bind netutil.BindFunc,
 ) *TCPHandler {
 	return &TCPHandler{
 		logger:   logger,
-		ruleSet:  ruleSet,
-		cfg:      cfg,
+		selector: selector,
 		desyncer: desyncer,
 		alerts:   alerts,
 		bind:     bind,
@@ -69,14 +65,15 @@ func NewTCPHandler(
 // Dial connects to dst before the client's connection is accepted, so a
 // destination that cannot be reached is refused to the client. Only the
 // address of dst is known then, so the rule matched by the address alone
-// gives the timeout of the dial.
+// gives the timeout of the dial. It returns that selection, which Handle
+// is given with the connection.
 func (h *TCPHandler) Dial(
 	ctx context.Context,
 	dst *netutil.Destination,
-) (net.Conn, error) {
+) (net.Conn, proxy.RuleSelection, error) {
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
 
-	cfg := h.selectRule(logger, "", dst)
+	addrSel := h.selector.Select(logger, "", dst.Addrs)
 
 	// The sniffer learns the hop count and sequence numbers of a connection
 	// from its SYN/ACK only for a registered destination, and the SNI, whose
@@ -85,16 +82,16 @@ func (h *TCPHandler) Dial(
 	h.desyncer.RegisterHopTrack(dst.Addrs)
 
 	rConn, err := h.dial(ctx, dst, "tcp", netutil.DialOptions{
-		Timeout: cfg.Conn.TCPTimeout,
+		Timeout: addrSel.Config.Conn.TCPTimeout,
 		Bind:    h.bind,
 		Control: netutil.NoAutoFlowLabelControl(logger),
 	})
 	if err != nil {
 		logger.WithLevel(dialFailureLevel(ctx, err)).Msgf("failed to dial %v", err)
-		return nil, err
+		return nil, proxy.RuleSelection{}, err
 	}
 
-	return rConn, nil
+	return rConn, addrSel, nil
 }
 
 // dialFailureLevel returns the log level of the dial failure err: debug
@@ -117,14 +114,16 @@ func dialFailureLevel(ctx context.Context, err error) zerolog.Level {
 }
 
 // Handle relays lConn, the client's connection, to rConn, the connection
-// Dial made to dst, and closes both when it returns. A TLS ClientHello is
-// desynced with the rule selected by its SNI, or by the address of dst if
-// it has none. Other data is relayed as it is.
+// Dial made to dst, and closes both when it returns. addrSel is the
+// selection Dial returned with rConn. A TLS ClientHello is desynced with
+// the rule selected by its SNI, or with addrSel if it has none. Other data
+// is relayed as it is.
 func (h *TCPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
 	rConn net.Conn,
 	dst *netutil.Destination,
+	addrSel proxy.RuleSelection,
 ) {
 	defer netutil.CloseConns(lConn, rConn)
 
@@ -158,6 +157,7 @@ func (h *TCPHandler) Handle(
 			lBufferedConn,
 			rConn,
 			dst,
+			addrSel,
 		); err != nil {
 			logger.Debug().Err(err).Msg("tls handler failed")
 		}
@@ -182,6 +182,7 @@ func (h *TCPHandler) handleTLS(
 	lConn net.Conn,
 	rConn net.Conn,
 	dst *netutil.Destination,
+	addrSel proxy.RuleSelection,
 ) error {
 	// Read ClientHello
 	tlsMsg, err := proto.ReadTLSMessage(lConn)
@@ -205,12 +206,12 @@ func (h *TCPHandler) handleTLS(
 	var cfg *config.RuntimeConfig
 	if sni != "" {
 		// The SNI is matched as the domain name.
-		cfg = h.selectRule(logger, sni, dst)
+		cfg = h.selector.Select(logger, sni, dst.Addrs).Config
 	} else {
 		// The rule matched by the address was selected and logged at Dial,
-		// and still applies; selecting it again would log it twice.
+		// and still applies.
 		logger.Debug().Msg("no sni in client hello")
-		_, cfg = proxy.SelectRule(h.ruleSet, h.cfg, "", dst.Addrs)
+		cfg = addrSel.Config
 	}
 
 	// Send ClientHello with Desync
@@ -232,24 +233,4 @@ func (h *TCPHandler) handleTLS(
 	return netutil.RelayBidirectional(ctx, logger, lConn, rConn, netutil.RelayOptions{
 		OnFirstReply: inspectReply,
 	})
-}
-
-// selectRule selects the rule for dst, matching name as its domain name
-// when it is not empty, and returns the config to apply.
-func (h *TCPHandler) selectRule(
-	logger zerolog.Logger,
-	name string,
-	dst *netutil.Destination,
-) *config.RuntimeConfig {
-	matched, cfg := proxy.SelectRule(
-		h.ruleSet,
-		h.cfg,
-		name,
-		dst.Addrs,
-	)
-	if matched != nil {
-		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
-	}
-
-	return cfg
 }
