@@ -360,3 +360,111 @@ func TestUdpAssociateHandler_SelectRule_WholeAnswer(t *testing.T) {
 		},
 	)
 }
+
+// The proxy refuses its own address and an unspecified address before the
+// rule's ipv6 = false filter applies, so a destination that is the proxy
+// itself gets a general failure reply with the validation error, not
+// "connection not allowed by ruleset", and the answers that the filter
+// would drop still count.
+func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
+	off := false
+	port, v4, v6 := startDualTCPEcho(t)
+
+	atyp6 := &proto.SOCKS5Request{
+		Cmd:  proto.SOCKS5CmdConnect,
+		ATYP: proto.SOCKS5AddrTypeIPv6,
+		IP:   net.ParseIP("::1"),
+		Port: port,
+	}
+	byName := func(name string) *proto.SOCKS5Request {
+		return &proto.SOCKS5Request{
+			Cmd:  proto.SOCKS5CmdConnect,
+			ATYP: proto.SOCKS5AddrTypeFQDN,
+			FQDN: name,
+			Port: port,
+		}
+	}
+	unspecifiedAndV4 := []netip.Addr{
+		netip.MustParseAddr("::"),
+		netip.MustParseAddr("127.0.0.1"),
+	}
+
+	tcs := []struct {
+		name       string
+		rule       *config.Rule
+		req        *proto.SOCKS5Request
+		answer     []netip.Addr
+		listenPort int
+	}{
+		{
+			"set off refuses the proxy's own ATYP 4 as self",
+			ipv6Rule(loopback6Match, &off),
+			atyp6,
+			nil,
+			port,
+		},
+		{
+			"set off refuses the proxy's own IPv6 literal name as self",
+			ipv6Rule(loopback6Match, &off),
+			byName("::1"),
+			nil,
+			port,
+		},
+		{
+			"inherited off refuses the proxy's own ATYP 4 as self",
+			ipv6Rule(loopback6Match, nil),
+			atyp6,
+			nil,
+			port,
+		},
+		{
+			"set off refuses a name answered with :: as unspecified",
+			ipv6Rule(dualNameMatch, &off),
+			byName("dual.test"),
+			unspecifiedAndV4,
+			1,
+		},
+		{
+			"inherited off refuses a name answered with :: as unspecified",
+			ipv6Rule(dualNameMatch, nil),
+			byName("dual.test"),
+			unspecifiedAndV4,
+			1,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			v4Before, v6Before := v4.Load(), v6.Load()
+
+			rs := rule.NewRuleSet()
+			require.NoError(t, rs.Add(tc.rule))
+			base := &config.RuntimeConfig{}
+			base.Conn.TCPTimeout = 2 * time.Second
+			h := NewConnectHandler(
+				zerolog.Nop(),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				proxy.NewTLSAlertWatcher(),
+				&proxy.Destinations{
+					Resolver: &multiAddrResolver{addrs: tc.answer},
+					Rules:    rs,
+					Base:     base,
+				},
+				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tc.listenPort},
+			)
+
+			client, done := runConnect(t, h, tc.req)
+
+			assert.Equal(t, byte(proto.SOCKS5RCodeGenFailure), readReply(t, client))
+			// Closing the client ends the tunnel of a request that wrongly went on.
+			_ = client.Close()
+			err := <-done
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, proxy.ErrIPv4Only)
+			assert.Regexp(t, "unspecified addr detected|loopback addr detected", err.Error())
+
+			assert.Equal(t, int32(0), v4.Load()-v4Before, "IPv4 connections")
+			assert.Equal(t, int32(0), v6.Load()-v6Before, "IPv6 connections")
+		})
+	}
+}

@@ -211,3 +211,95 @@ func TestVerifyDestination_RuleIPv6OffZoned(t *testing.T) {
 	)
 	assert.Equal(t, destinationIPv4Only, got)
 }
+
+// The proxy refuses its own address and an unspecified address before the
+// rule's ipv6 = false filter applies, so a destination that is the proxy
+// itself gets a 403 whether or not the rule would also refuse it as
+// IPv4-only, and the answers that the filter would drop still count.
+func TestProxy_HandleNewConnection_SelfBeforeIPv6Off(t *testing.T) {
+	off := false
+	port, v4, v6 := startDualEcho(t)
+
+	loopback6 := config.MatchAttrs{CIDRs: []string{"::1/128"}}
+	byName := config.MatchAttrs{Domains: []string{"dual.test"}}
+	unspecifiedAndV4 := []netip.Addr{
+		netip.MustParseAddr("::"),
+		netip.MustParseAddr("127.0.0.1"),
+	}
+
+	tcs := []struct {
+		name       string
+		rule       *config.Rule
+		host       string
+		answer     []netip.Addr
+		listenPort int
+	}{
+		{
+			"set off refuses the proxy's own IPv6 literal as self",
+			ipv6Rule(loopback6, &off),
+			"::1",
+			nil,
+			port,
+		},
+		{
+			"inherited off refuses the proxy's own IPv6 literal as self",
+			ipv6Rule(loopback6, nil),
+			"::1",
+			nil,
+			port,
+		},
+		{
+			"set off refuses a name answered with :: as unspecified",
+			ipv6Rule(byName, &off),
+			"dual.test",
+			unspecifiedAndV4,
+			1,
+		},
+		{
+			"inherited off refuses a name answered with :: as unspecified",
+			ipv6Rule(byName, nil),
+			"dual.test",
+			unspecifiedAndV4,
+			1,
+		},
+	}
+
+	for _, tc := range tcs {
+		for _, connect := range []bool{false, true} {
+			method := "GET"
+			if connect {
+				method = "CONNECT"
+			}
+			t.Run(method+" "+tc.name, func(t *testing.T) {
+				v4Before, v6Before := v4.Load(), v6.Load()
+
+				rs := rule.NewRuleSet()
+				require.NoError(t, rs.Add(tc.rule))
+				p := newTestProxy(
+					zerolog.Nop(),
+					&fakeResolver{addrs: tc.answer},
+					rs,
+					&config.RuntimeConfig{},
+					net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tc.listenPort},
+				)
+
+				client, done := runConn(t, p)
+				br := bufio.NewReader(client)
+				req := getRequest(tc.host, port, "/")
+				if connect {
+					req = connectRequest(tc.host, port)
+				}
+				_, err := client.Write([]byte(req))
+				require.NoError(t, err)
+
+				assert.Equal(t, "403 Forbidden", readStatus(t, br))
+
+				_ = client.Close()
+				<-done
+
+				assert.Equal(t, int32(0), v4.Load()-v4Before, "IPv4 connections")
+				assert.Equal(t, int32(0), v6.Load()-v6Before, "IPv6 connections")
+			})
+		}
+	}
+}
