@@ -50,6 +50,14 @@ func cidrRule(name string, cidrs ...string) *config.Rule {
 	}
 }
 
+// v4Rule returns the rule "v4" for cidr, whose config differs from the
+// zero config in its split mode, so a test can tell it applies.
+func v4Rule(cidr string) *config.Rule {
+	r := cidrRule("v4", cidr)
+	r.Config.HTTPS.SplitMode = config.HTTPSSplitModeChunk
+	return r
+}
+
 func TestConnectConn_Resolve_NAT64(t *testing.T) {
 	tcs := []struct {
 		name        string
@@ -100,13 +108,14 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 				translator = wellKnownTranslator(t)
 			}
 			base := &config.RuntimeConfig{}
+			v4 := v4Rule("1.2.3.0/24")
 			h := NewConnectHandler(
 				zerolog.Nop(),
 				nil,
 				nil,
 				&proxy.HostResolver{
 					Selector: &proxy.RuleSelector{
-						Rules: nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
+						Rules: nat64RuleSet(t, translator, v4),
 						Base:  base,
 					},
 					Names:      &stubResolver{},
@@ -120,7 +129,11 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 
 			require.Len(t, c.dst.Addrs, 1)
 			assert.Equal(t, tc.wantAddr, c.dst.Addrs[0].String())
-			assert.Equal(t, tc.wantMatched, c.cfg != base, "the v4 rule's config applies")
+			if tc.wantMatched {
+				assert.Equal(t, v4.Config, *c.cfg, "the v4 rule's config applies")
+			} else {
+				assert.Same(t, base, c.cfg, "the base config applies")
+			}
 		})
 	}
 }
@@ -214,15 +227,15 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 
 	t.Run("CONNECT: IPv4 rule matches", func(t *testing.T) {
 		translator := wellKnownTranslator(t)
-		base := &config.RuntimeConfig{}
+		v4 := v4Rule("1.2.3.0/24")
 		h := NewConnectHandler(
 			zerolog.Nop(),
 			nil,
 			nil,
 			&proxy.HostResolver{
 				Selector: &proxy.RuleSelector{
-					Rules: nat64RuleSet(t, translator, cidrRule("v4", "1.2.3.0/24")),
-					Base:  base,
+					Rules: nat64RuleSet(t, translator, v4),
+					Base:  &config.RuntimeConfig{},
 				},
 				Names:      &multiAddrResolver{addrs: answer},
 				Translator: translator,
@@ -235,7 +248,7 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 
 		require.NoError(t, c.resolve(context.Background()))
 
-		assert.NotSame(t, base, c.cfg, "the v4 rule, the only one, applies")
+		assert.Equal(t, v4.Config, *c.cfg, "the v4 rule's config applies")
 		assert.Equal(t, answer[:1], c.dst.Addrs,
 			"the AAAA record is dialed")
 	})

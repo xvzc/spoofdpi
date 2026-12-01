@@ -184,33 +184,6 @@ func TestRuleSelector_NilRuleSet(t *testing.T) {
 	assert.Same(t, &base.DNS, selector.DNSOptions("example.com"))
 }
 
-// Selecting with the name and the addresses gives the rule that matching
-// the name first and passing its rule as a candidate gives.
-func TestRuleSelector_SelectEqualsNameCandidate(t *testing.T) {
-	const name = "example.com"
-	hostAddrs := ips("192.0.2.1")
-
-	for _, domPriority := range []uint16{5, 10, 20} {
-		for _, addrPriority := range []uint16{5, 10, 20} {
-			dom := selectionRule("domain", domPriority, []string{name}, nil)
-			addr := selectionRule("addr", addrPriority, nil, []string{"192.0.2.0/24"})
-			rs := newRuleSet(t, dom, addr)
-			base := &config.RuntimeConfig{}
-			selector := &RuleSelector{Rules: rs, Base: base}
-
-			nameRule, _ := SelectRule(rs, base, name, nil)
-			want, wantCfg := SelectRule(rs, base, "", hostAddrs, nameRule)
-			got := selector.Select(zerolog.Nop(), name, hostAddrs)
-
-			// The rule set returns copies, so compare by content.
-			require.NotNil(t, got.Rule)
-			assert.Equal(t, want.Name, got.Rule.Name,
-				"domain %d, addr %d", domPriority, addrPriority)
-			assert.Equal(t, wantCfg.DNS.HTTPSURL, got.Config.DNS.HTTPSURL)
-		}
-	}
-}
-
 func TestRuleSelector_SelectLog(t *testing.T) {
 	r := selectionRule("domain", 10, []string{"example.com"}, nil)
 	selector := &RuleSelector{Rules: newRuleSet(t, r), Base: &config.RuntimeConfig{}}

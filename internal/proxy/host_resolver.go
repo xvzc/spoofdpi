@@ -111,7 +111,8 @@ const (
 	VerdictAllowed Verdict = iota
 	// VerdictSelf is a host at the proxy's own address, or at an
 	// unspecified one, which the proxy refuses so it doesn't connect to
-	// itself.
+	// itself. It is also the verdict when the local interface addresses
+	// to compare the host with cannot be listed.
 	VerdictSelf
 	// VerdictIPv4Only is a host without an IPv4 address, while its rule
 	// sets ipv6 = false.
@@ -122,8 +123,9 @@ const (
 // proxy listening on listenAddr. It refuses the host as VerdictSelf when
 // any of its addresses is unspecified, or is a loopback or local interface
 // address on the listen port (netutil.Destination.IsValid), with the
-// reason; this comes before the rule's ipv6 = false filter, so all the
-// addresses count. Then it refuses the host as VerdictIPv4Only with
+// reason, or when the local interface addresses cannot be listed to tell,
+// with that error; this comes before the rule's ipv6 = false filter, so all
+// the addresses count. Then it refuses the host as VerdictIPv4Only with
 // ErrIPv4Only when AllowedAddrs leaves none. Else it returns the allowed
 // addresses and VerdictAllowed. It logs nothing.
 func (r *HostResolver) Check(

@@ -41,13 +41,23 @@ func (s *RuleSelector) Select(
 	name string,
 	addrs []netip.Addr,
 ) RuleSelection {
-	matched, cfg := SelectRule(s.Rules, s.Base, name, addrs)
+	if ip, err := netip.ParseAddr(name); err == nil && ip.Zone() == "" {
+		if len(addrs) == 0 {
+			addrs = []netip.Addr{ip.Unmap()}
+		}
+		name = ""
+	}
 
-	if matched != nil && logger.GetLevel() == zerolog.TraceLevel {
+	matched := rule.HigherPriority(s.Rules.MatchAddrs(addrs), s.Rules.MatchName(name))
+	if matched == nil {
+		return RuleSelection{Config: s.Base}
+	}
+
+	if logger.GetLevel() == zerolog.TraceLevel {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}
 
-	return RuleSelection{Rule: matched, Config: cfg}
+	return RuleSelection{Rule: matched, Config: &matched.Config}
 }
 
 // DNSOptions returns the DNS options to look name, a domain name, up
