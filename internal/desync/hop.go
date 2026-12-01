@@ -9,8 +9,8 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-// hopEstimatorCapacity is the number of destinations a HopEstimator keeps. An IP
-// takes one entry per protocol.
+// hopEstimatorCapacity is the number of destinations a HopEstimator keeps.
+// An IP takes one entry per protocol.
 const hopEstimatorCapacity = 16384
 
 // hopWindowSize is the number of recent hop count samples a HopEntry keeps
@@ -166,9 +166,9 @@ func (s *HopEstimator) Register(p Proto, addrs []netip.Addr) {
 
 // Learn adds the hop count estimated from ttlLeft, the TTL or hop limit a
 // packet from ip arrived with (see EstimateHops), as a sample of the hop
-// count to ip over p if that destination is registered, and reports whether it is. prev and cur are its
-// entry before and after. When it is not registered, cur is the zero
-// HopEntry and prev is not to be used.
+// count to ip over p if that destination is registered, and reports
+// whether it is. prev and cur are its entry before and after. When it is
+// not registered, cur is the zero HopEntry and prev is not to be used.
 func (s *HopEstimator) Learn(
 	p Proto,
 	ip net.IP,

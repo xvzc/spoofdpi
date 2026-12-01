@@ -647,15 +647,15 @@ func localLinkWarnings(t *testing.T, log *bytes.Buffer) []string {
 	return dsts
 }
 
-// hopEstimatorWith returns a store that learned hops for each server over p.
+// hopEstimatorWith returns an estimator that learned hops for each server over p.
 func hopEstimatorWith(p Proto, hops uint8, servers ...string) *HopEstimator {
-	store := NewHopEstimator()
+	estimator := NewHopEstimator()
 	for _, s := range servers {
 		ip := net.ParseIP(s)
-		store.Register(p, addrsOf(ip))
-		store.Learn(p, ip, ttlOf(hops))
+		estimator.Register(p, addrsOf(ip))
+		estimator.Learn(p, ip, ttlOf(hops))
 	}
-	return store
+	return estimator
 }
 
 // desyncTLS runs a TLS desync with one fake to server, and returns the

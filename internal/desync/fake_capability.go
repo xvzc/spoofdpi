@@ -104,9 +104,11 @@ func logLinkScoped(logger zerolog.Logger, ip net.IP) {
 // which desyncers set once per destination, and logs at the repeat level
 // otherwise.
 func logLocalLink(logger zerolog.Logger, ip net.IP, first bool, repeat zerolog.Level) {
-	event := logger.WithLevel(repeat)
+	var event *zerolog.Event
 	if first {
 		event = logger.Warn()
+	} else {
+		event = logger.WithLevel(repeat)
 	}
 	event.Str("dst", ip.String()).
 		Msg("server is on the local link, skipping fake packets")

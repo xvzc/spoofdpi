@@ -41,7 +41,7 @@ type SeqAckSource interface {
 // implements it. The interface exists so that a caller can change what the
 // desyncers are told: the probe wraps a HopEstimator so that Lookup reports
 // no hop count, and fakes are sent whatever hop count is learned, while
-// registering still lets the sniffers learn. Tests stand in fixed hop counts.
+// registering still lets the sniffers learn. Tests use stubs with fixed hop counts.
 type HopRegistry interface {
 	// Register registers addrs for hop-count learning over p.
 	Register(p Proto, addrs []netip.Addr)

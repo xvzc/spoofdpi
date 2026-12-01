@@ -48,7 +48,7 @@ type fakeStack interface {
 type openFakesFunc func(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 
 // desyncFakes is the fake stack of spoofdpi's desync package, and the hop
-// store its sniffer learns into.
+// estimator its sniffer learns into.
 type desyncFakes struct {
 	stack *desync.TCPStack
 	hops  *desync.HopEstimator
