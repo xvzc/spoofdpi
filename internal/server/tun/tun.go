@@ -38,10 +38,11 @@ var _ tcpip.NetworkProtocolNumber = ipv4.ProtocolNumber
 
 // NetworkConfigurator handles OS-specific network configuration for TUN mode.
 type NetworkConfigurator interface {
-	TunDevice() tun.Device
 	FIBID() int
 	BindDialer(dialer *net.Dialer, network string, targetIP net.IP) error
-	BuildJobs() ([]server.NetworkJob, error)
+	// BuildJobs builds the jobs that route traffic into the TUN interface
+	// named tunName, which must exist.
+	BuildJobs(tunName string) ([]server.NetworkJob, error)
 	// IPv6Forwarding tells whether the TUN netstack forwards IPv6 instead
 	// of refusing it.
 	IPv6Forwarding() bool
@@ -56,47 +57,104 @@ const ipv6RejectWarning = "IPv6 traffic is routed into the TUN and refused so " 
 	"applications fall back to IPv4; IPv6-only destinations are unreachable " +
 	"in TUN mode"
 
-type TunServer struct {
+// TUNServer forwards the TCP connections and UDP flows of the packets routed
+// into its TUN device. It owns the device: Start creates it, and it is
+// closed when the server shuts down.
+type TUNServer struct {
 	logger zerolog.Logger
 
 	tcpHandler *TCPHandler
 	udpHandler *UDPHandler
 
 	netConfig NetworkConfigurator
+	// openDevice creates the TUN device in Start.
+	openDevice func() (tun.Device, error)
 
 	device   tun.Device
 	netStack *stack.Stack
 	ep       *channel.Endpoint
 	conns    server.ConnTracker
 
-	// serveCtx is the context Serve runs with. Serve sets it before it starts
+	// serveCtx is the context Start runs with. Start sets it before it starts
 	// the packet pump, and the forwarders only see connections once packets
 	// flow, so the forwarder callbacks always read it after it is set.
 	serveCtx context.Context
+	// done is closed once the server started by Start has shut down. It is
+	// nil before Start succeeds.
+	done chan struct{}
 }
 
+// NewTUNServer returns a TUNServer. It does not touch the system: Start
+// creates the TUN device.
 func NewTUNServer(
 	logger zerolog.Logger,
 	tcpHandler *TCPHandler,
 	udpHandler *UDPHandler,
 	netConfig NetworkConfigurator,
-) server.Server {
-	return &TunServer{
+) *TUNServer {
+	return &TUNServer{
 		logger:     logger,
 		tcpHandler: tcpHandler,
 		udpHandler: udpHandler,
 		netConfig:  netConfig,
+		openDevice: createTunDevice,
 	}
 }
 
-func (s *TunServer) Listen(ctx context.Context) error {
+// Start creates the TUN device and the network stack, and pumps packets
+// between them in the background until ctx is cancelled. It returns without
+// blocking, and closes the device again if it fails. Once ctx is cancelled
+// the server closes the device, waits for open connections to end, and
+// destroys the network stack, waiting at most server.ShutdownSafetyTimeout
+// for each of the last two steps; Wait returns after that.
+func (s *TUNServer) Start(ctx context.Context) error {
 	logger := logging.WithLocalScope(ctx, s.logger, "tun")
 
-	tunDevice := s.netConfig.TunDevice()
+	tunDevice, err := s.openDevice()
+	if err != nil {
+		return fmt.Errorf("failed to create tun device: %w", err)
+	}
 	if tunDevice == nil {
 		return fmt.Errorf("tun device not available")
 	}
 
+	stk, ep, err := s.newNetStack(logger)
+	if err != nil {
+		_ = tunDevice.Close()
+		return err
+	}
+
+	s.device = tunDevice
+	s.netStack = stk
+	s.ep = ep
+	s.serveCtx = ctx
+	s.done = make(chan struct{})
+
+	go func() {
+		defer close(s.done)
+		s.serve(ctx, logger)
+	}()
+
+	return nil
+}
+
+// Wait blocks until the server started by Start has shut down, and returns
+// nil on a normal stop. It returns at once if Start was not called or
+// failed.
+func (s *TUNServer) Wait() error {
+	if s.done == nil {
+		return nil
+	}
+	<-s.done
+
+	return nil
+}
+
+// newNetStack builds the gVisor network stack and its channel endpoint, with
+// the forwarders that hand the stack's connections to the handlers.
+func (s *TUNServer) newNetStack(
+	logger zerolog.Logger,
+) (*stack.Stack, *channel.Endpoint, error) {
 	// 1. Create gVisor stack
 	stk := stack.New(stack.Options{
 		NetworkProtocols: []stack.NetworkProtocolFactory{
@@ -125,7 +183,8 @@ func (s *TunServer) Listen(ctx context.Context) error {
 
 	const nicID = 1
 	if err := stk.CreateNIC(nicID, ep); err != nil {
-		return fmt.Errorf("failed to create NIC: %v", err)
+		stk.Destroy()
+		return nil, nil, fmt.Errorf("failed to create NIC: %v", err)
 	}
 	stk.EnableNIC(nicID)
 
@@ -193,21 +252,12 @@ func (s *TunServer) Listen(ctx context.Context) error {
 	})
 	stk.SetTransportProtocolHandler(udp.ProtocolNumber, udpFwd.HandlePacket)
 
-	s.device = tunDevice
-	s.netStack = stk
-	s.ep = ep
-
-	return nil
+	return stk, ep, nil
 }
 
-// Serve pumps packets between the TUN device and the network stack until ctx
-// is cancelled. It then closes the TUN device, waits for open connections to
-// end, and destroys the network stack, waiting at most
-// server.ShutdownSafetyTimeout for each of the last two steps.
-func (s *TunServer) Serve(ctx context.Context) error {
-	logger := logging.WithLocalScope(ctx, s.logger, "tun")
-	s.serveCtx = ctx
-
+// serve pumps packets between the TUN device and the network stack until ctx
+// is cancelled, then shuts the server down as Start describes.
+func (s *TUNServer) serve(ctx context.Context, logger zerolog.Logger) {
 	// 6. Start packet pump
 	go func() {
 		go s.tunToStack(ctx, logger, s.ep, s.device)
@@ -234,8 +284,6 @@ func (s *TunServer) Serve(ctx context.Context) error {
 	case <-time.After(server.ShutdownSafetyTimeout):
 		s.logger.Warn().Msg("network stack still stopping at shutdown")
 	}
-
-	return nil
 }
 
 // forwardTCP handles the connection request r. It connects to the
@@ -244,7 +292,7 @@ func (s *TunServer) Serve(ctx context.Context) error {
 // and never a SYN/ACK, so the client sees a refused connection and, if it
 // can, tries another address. The forwarder ignores the client's SYN
 // retransmits while r is pending, so each request dials once.
-func (s *TunServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
+func (s *TUNServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 	id := r.ID()
 	if s.refuses(id) {
 		logger.Debug().
@@ -265,7 +313,7 @@ func (s *TunServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 		r.Complete(true)
 		return
 	}
-	// A dial that ends as Serve shuts down must not start a handshake on
+	// A dial that ends as the server shuts down must not start a handshake on
 	// the stack being destroyed.
 	if s.serveCtx.Err() != nil {
 		_ = rConn.Close()
@@ -274,7 +322,7 @@ func (s *TunServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 	}
 
 	// The handshake waits for the client, so the upstream is closed at once
-	// if Serve shuts down meanwhile.
+	// if the server shuts down meanwhile.
 	closeOnShutdown := context.AfterFunc(s.serveCtx, func() { _ = rConn.Close() })
 	var wq waiter.Queue
 	ep, tcpErr := r.CreateEndpoint(&wq)
@@ -343,7 +391,7 @@ func endpointDst(id stack.TransportEndpointID) *netutil.Destination {
 // system network forwards it: TCP then gets a RST and UDP an ICMPv6 port
 // unreachable, so dual-stack clients fall back to IPv4, which goes through
 // the desync path.
-func (s *TunServer) refuses(id stack.TransportEndpointID) bool {
+func (s *TUNServer) refuses(id stack.TransportEndpointID) bool {
 	return id.LocalAddress.Len() == header.IPv6AddressSize &&
 		!s.netConfig.IPv6Forwarding()
 }
@@ -409,8 +457,8 @@ func connToDst(conn net.Conn) (*netutil.Destination, error) {
 	}, nil
 }
 
-func (s *TunServer) Addr() string {
-	if dev := s.netConfig.TunDevice(); dev != nil {
+func (s *TUNServer) Addr() string {
+	if dev := s.device; dev != nil {
 		if name, err := dev.Name(); err == nil {
 			return name
 		}
@@ -418,11 +466,11 @@ func (s *TunServer) Addr() string {
 	return "tun"
 }
 
-func (s *TunServer) ActiveConns() int64 {
+func (s *TUNServer) ActiveConns() int64 {
 	return s.conns.Active()
 }
 
-func (s *TunServer) tunToStack(
+func (s *TUNServer) tunToStack(
 	appctx context.Context,
 	logger zerolog.Logger,
 	ep *channel.Endpoint,
@@ -516,7 +564,7 @@ func (n *notifier) WriteNotify() {
 	}
 }
 
-func (s *TunServer) stackToTun(
+func (s *TUNServer) stackToTun(
 	appctx context.Context,
 	logger zerolog.Logger,
 	ep *channel.Endpoint,
@@ -581,6 +629,15 @@ func (s *TunServer) stackToTun(
 	}
 }
 
-func (s *TunServer) SetupNetworkJobs(_ context.Context) ([]server.NetworkJob, error) {
-	return s.netConfig.BuildJobs()
+// SetupNetworkJobs builds the jobs that route traffic into the TUN device.
+// It needs the device, so it works only after Start.
+func (s *TUNServer) SetupNetworkJobs(_ context.Context) ([]server.NetworkJob, error) {
+	if s.device == nil {
+		return nil, errors.New("tun device not created")
+	}
+	tunName, err := s.device.Name()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get tunName: %w", err)
+	}
+	return s.netConfig.BuildJobs(tunName)
 }

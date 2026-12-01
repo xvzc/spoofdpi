@@ -13,7 +13,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 )
 
-func (n *networkConfiguratorStub) BuildJobs() ([]server.NetworkJob, error) {
+func (n *networkConfiguratorStub) BuildJobs(string) ([]server.NetworkJob, error) {
 	return nil, nil
 }
 
@@ -35,10 +35,6 @@ func NewNetworkConfigurator(
 	fibID int,
 ) (NetworkConfigurator, error) {
 	return &networkConfiguratorStub{logger: logger}, nil
-}
-
-func (n *networkConfiguratorStub) TunDevice() tun.Device {
-	return nil
 }
 
 func (n *networkConfiguratorStub) IPv6Forwarding() bool {

@@ -45,9 +45,9 @@ var tcpFamilies = []tcpFamily{
 	},
 }
 
-// listenTCPForwarder starts a TunServer that forwards IPv6, with a TCP
+// listenTCPForwarder starts a TUNServer that forwards IPv6, with a TCP
 // handler that applies rs and dials with the returned fakeDialer.
-func listenTCPForwarder(t *testing.T, rs *rule.RuleSet) (*TunServer, *fakeDialer) {
+func listenTCPForwarder(t *testing.T, rs *rule.RuleSet) (*TUNServer, *fakeDialer) {
 	t.Helper()
 	h := NewTCPHandler(
 		zerolog.Nop(),
@@ -58,11 +58,11 @@ func listenTCPForwarder(t *testing.T, rs *rule.RuleSet) (*TunServer, *fakeDialer
 	)
 	dialer := newFakeDialer(t)
 	h.dial = dialer.dial
-	return listenTunServer(t, h, nil, &ipv6ForwardingSysNet{}), dialer
+	return stackOnlyTUNServer(t, h, nil, &ipv6ForwardingSysNet{}), dialer
 }
 
 // injectTCP feeds a TCP segment from the client of family f to the stack.
-func injectTCP(t *testing.T, s *TunServer, f tcpFamily, seg *layers.TCP) {
+func injectTCP(t *testing.T, s *TUNServer, f tcpFamily, seg *layers.TCP) {
 	t.Helper()
 	injectPackets(t, s, serializeIP(t, f.header(), seg, nil))
 }
@@ -73,7 +73,7 @@ func clientSYN() *layers.TCP {
 
 // readTCP returns the next TCP segment the stack writes towards the TUN,
 // or nil if none arrives within timeout.
-func readTCP(t *testing.T, s *TunServer, timeout time.Duration) *layers.TCP {
+func readTCP(t *testing.T, s *TUNServer, timeout time.Duration) *layers.TCP {
 	t.Helper()
 	pkt := readPacket(t, s, timeout)
 	if pkt == nil {
@@ -88,7 +88,7 @@ func readTCP(t *testing.T, s *TunServer, timeout time.Duration) *layers.TCP {
 // client gets no SYN/ACK while the dial is pending, a SYN it retransmits
 // then makes no second dial, and the handshake completes once, after the
 // dial, handing the connection to the handler.
-func TestTunServer_TCPDialsBeforeHandshake(t *testing.T) {
+func TestTUNServer_TCPDialsBeforeHandshake(t *testing.T) {
 	for _, f := range tcpFamilies {
 		t.Run(f.name, func(t *testing.T) {
 			s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
@@ -139,7 +139,7 @@ func TestTunServer_TCPDialsBeforeHandshake(t *testing.T) {
 
 // A destination that cannot be dialed gets a RST and never a SYN/ACK, so
 // the client sees a refused connection.
-func TestTunServer_TCPRefusedWithoutHandshake(t *testing.T) {
+func TestTUNServer_TCPRefusedWithoutHandshake(t *testing.T) {
 	for _, f := range tcpFamilies {
 		t.Run(f.name, func(t *testing.T) {
 			s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
@@ -161,7 +161,7 @@ func TestTunServer_TCPRefusedWithoutHandshake(t *testing.T) {
 
 // Shutting down while a dial is pending ends the dial and refuses the
 // connection.
-func TestTunServer_TCPShutdownDuringDial(t *testing.T) {
+func TestTUNServer_TCPShutdownDuringDial(t *testing.T) {
 	s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
 	dialer.hold = make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -210,7 +210,7 @@ func (r *traceRecorder) trace(msg string) (string, bool) {
 
 // The logs of the dial and of the handler of a connection carry the same
 // trace ID.
-func TestTunServer_TCPDialSharesTraceID(t *testing.T) {
+func TestTUNServer_TCPDialSharesTraceID(t *testing.T) {
 	rs := rule.NewRuleSet()
 	require.NoError(t, rs.Add(&config.Rule{
 		Name:     "addr",
@@ -227,7 +227,7 @@ func TestTunServer_TCPDialSharesTraceID(t *testing.T) {
 	)
 	dialer := newFakeDialer(t)
 	h.dial = dialer.dial
-	s := listenTunServer(t, h, nil, &ipv6ForwardingSysNet{})
+	s := stackOnlyTUNServer(t, h, nil, &ipv6ForwardingSysNet{})
 
 	f := tcpFamilies[0]
 	injectTCP(t, s, f, clientSYN())
@@ -256,7 +256,7 @@ func TestTunServer_TCPDialSharesTraceID(t *testing.T) {
 
 // Shutting down while the handshake waits for the client closes the
 // connection to the server at once.
-func TestTunServer_TCPShutdownDuringHandshake(t *testing.T) {
+func TestTUNServer_TCPShutdownDuringHandshake(t *testing.T) {
 	s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -63,10 +63,14 @@ func (d *blockingDevice) Close() error {
 
 type deviceSysNet struct {
 	NetworkConfigurator
-	device tun.Device
+	// builtFor is the TUN name of the last BuildJobs.
+	builtFor string
 }
 
-func (s *deviceSysNet) TunDevice() tun.Device { return s.device }
+func (s *deviceSysNet) BuildJobs(tunName string) ([]server.NetworkJob, error) {
+	s.builtFor = tunName
+	return nil, nil
+}
 
 // IPv6Forwarding is that of the embedded system network, and false without
 // one.
@@ -83,22 +87,30 @@ func (s *deviceSysNet) NAT64Prefixes() []netip.Prefix {
 	return s.NetworkConfigurator.NAT64Prefixes()
 }
 
-func TestTunServer_ServeStopsAndReleasesStack(t *testing.T) {
+// newDeviceTUNServer returns a TUNServer whose Start opens device.
+func newDeviceTUNServer(netConfig NetworkConfigurator, device tun.Device) *TUNServer {
+	s := NewTUNServer(zerolog.Nop(), nil, nil, netConfig)
+	s.openDevice = func() (tun.Device, error) { return device, nil }
+	return s
+}
+
+func TestTUNServer_StopsAndReleasesStack(t *testing.T) {
 	device := newBlockingDevice()
-	s := NewTUNServer(
-		zerolog.Nop(),
-		nil,
-		nil,
-		&deviceSysNet{device: device},
-	).(*TunServer)
+	s := newDeviceTUNServer(&deviceSysNet{}, device)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	require.NoError(t, s.Listen(ctx))
+	require.NoError(t, s.Start(ctx))
 	require.Len(t, s.netStack.NICInfo(), 1)
 
 	served := make(chan error, 1)
-	go func() { served <- s.Serve(ctx) }()
+	go func() { served <- s.Wait() }()
+
+	select {
+	case <-served:
+		t.Fatal("Wait returned before ctx was cancelled")
+	case <-time.After(20 * time.Millisecond):
+	}
 
 	start := time.Now()
 	cancel()
@@ -108,21 +120,57 @@ func TestTunServer_ServeStopsAndReleasesStack(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Less(t, time.Since(start), 2*time.Second)
 	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not return after ctx was cancelled")
+		t.Fatal("Wait did not return after ctx was cancelled")
 	}
 
 	select {
 	case <-device.closed:
 	default:
-		t.Fatal("Serve did not close the tun device")
+		t.Fatal("the server did not close the tun device")
 	}
-	assert.Empty(t, s.netStack.NICInfo(), "Serve must destroy the network stack")
+	assert.Empty(t, s.netStack.NICInfo(), "the server must destroy the network stack")
 }
 
-func TestTunServer_ListenWithoutDevice(t *testing.T) {
+func TestTUNServer_StartWithoutDevice(t *testing.T) {
+	s := newDeviceTUNServer(&deviceSysNet{}, nil)
+
+	assert.Error(t, s.Start(context.Background()))
+	assert.NoError(t, s.Wait(), "Wait returns at once after a failed Start")
+}
+
+func TestTUNServer_StartDeviceError(t *testing.T) {
+	errOpen := errors.New("open failed")
+	s := NewTUNServer(zerolog.Nop(), nil, nil, &deviceSysNet{})
+	s.openDevice = func() (tun.Device, error) { return nil, errOpen }
+
+	assert.ErrorIs(t, s.Start(context.Background()), errOpen)
+	assert.NoError(t, s.Wait(), "Wait returns at once after a failed Start")
+}
+
+func TestTUNServer_WaitWithoutStart(t *testing.T) {
 	s := NewTUNServer(zerolog.Nop(), nil, nil, &deviceSysNet{})
 
-	assert.Error(t, s.Listen(context.Background()))
+	assert.NoError(t, s.Wait())
+}
+
+func TestTUNServer_SetupNetworkJobsUsesDevice(t *testing.T) {
+	netConfig := &deviceSysNet{}
+	s := newDeviceTUNServer(netConfig, newBlockingDevice())
+
+	_, err := s.SetupNetworkJobs(context.Background())
+	require.Error(t, err, "there is no device before Start")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	require.NoError(t, s.Start(ctx))
+	defer func() {
+		cancel()
+		assert.NoError(t, s.Wait())
+	}()
+
+	_, err = s.SetupNetworkJobs(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "test0", netConfig.builtFor)
+	assert.Equal(t, "test0", s.Addr())
 }
 
 // packetDevice is a tun.Device whose Read returns one queued packet per
@@ -141,22 +189,24 @@ func (d *packetDevice) Read(bufs [][]byte, sizes []int, offset int) (int, error)
 	return 1, nil
 }
 
-// listenTunServer starts a TunServer's network stack, with its connection
-// context set as Serve would set it, and stops it when the test ends.
-func listenTunServer(
+// stackOnlyTUNServer builds a TUNServer's network stack, with its connection
+// context set as Start would set it but without the packet pump, so the
+// test reads and writes the stack's endpoint itself. It stops the stack
+// when the test ends.
+func stackOnlyTUNServer(
 	t *testing.T,
 	tcpHandler *TCPHandler,
 	udpHandler *UDPHandler,
 	netConfig NetworkConfigurator,
-) *TunServer {
+) *TUNServer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	s := NewTUNServer(zerolog.Nop(), tcpHandler, udpHandler, &deviceSysNet{
 		NetworkConfigurator: netConfig,
-		device:              newBlockingDevice(),
-	}).(*TunServer)
-	require.NoError(t, s.Listen(ctx))
-	s.serveCtx = ctx
+	})
+	stk, ep, err := s.newNetStack(zerolog.Nop())
+	require.NoError(t, err)
+	s.netStack, s.ep, s.serveCtx = stk, ep, ctx
 	t.Cleanup(func() {
 		cancel()
 		s.conns.Wait(2 * time.Second)
@@ -167,7 +217,7 @@ func listenTunServer(
 
 // injectPackets feeds packets to the server's stack through the TUN read
 // path.
-func injectPackets(t *testing.T, s *TunServer, packets ...[]byte) {
+func injectPackets(t *testing.T, s *TUNServer, packets ...[]byte) {
 	t.Helper()
 	dev := &packetDevice{blockingDevice: newBlockingDevice(), packets: packets}
 	s.tunToStack(context.Background(), zerolog.Nop(), s.ep, dev)
@@ -175,7 +225,7 @@ func injectPackets(t *testing.T, s *TunServer, packets ...[]byte) {
 
 // readPacket returns the next packet the stack writes towards the TUN, or
 // nil if none arrives within timeout.
-func readPacket(t *testing.T, s *TunServer, timeout time.Duration) gopacket.Packet {
+func readPacket(t *testing.T, s *TUNServer, timeout time.Duration) gopacket.Packet {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -247,8 +297,8 @@ func ipv4Header(proto layers.IPProtocol) *layers.IPv4 {
 	}
 }
 
-func TestTunServer_IPv6TCPGetsReset(t *testing.T) {
-	s := listenTunServer(t, nil, nil, nil)
+func TestTUNServer_IPv6TCPGetsReset(t *testing.T) {
+	s := stackOnlyTUNServer(t, nil, nil, nil)
 
 	syn := &layers.TCP{SrcPort: 40000, DstPort: 443, Seq: 1000, SYN: true, Window: 65535}
 	injectPackets(t, s, serializeIP(t, ipv6Header(layers.IPProtocolTCP), syn, nil))
@@ -270,8 +320,8 @@ func TestTunServer_IPv6TCPGetsReset(t *testing.T) {
 	assert.Equal(t, uint32(1001), tcpLayer.Ack)
 }
 
-func TestTunServer_IPv6UDPGetsPortUnreachable(t *testing.T) {
-	s := listenTunServer(t, nil, nil, nil)
+func TestTUNServer_IPv6UDPGetsPortUnreachable(t *testing.T) {
+	s := stackOnlyTUNServer(t, nil, nil, nil)
 
 	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 	injectPackets(
@@ -302,8 +352,8 @@ func TestTunServer_IPv6UDPGetsPortUnreachable(t *testing.T) {
 
 // gVisor answers an echo request to any address itself, so a ping to a
 // refused IPv6 destination still gets a reply.
-func TestTunServer_IPv6EchoIsAnsweredByStack(t *testing.T) {
-	s := listenTunServer(t, nil, nil, nil)
+func TestTUNServer_IPv6EchoIsAnsweredByStack(t *testing.T) {
+	s := stackOnlyTUNServer(t, nil, nil, nil)
 
 	echo := &layers.ICMPv6{
 		TypeCode: layers.CreateICMPv6TypeCode(layers.ICMPv6TypeEchoRequest, 0),
@@ -336,7 +386,7 @@ func TestTunServer_IPv6EchoIsAnsweredByStack(t *testing.T) {
 	assert.Equal(t, uint8(layers.ICMPv6TypeEchoReply), icmp.TypeCode.Type())
 }
 
-func TestTunServer_IPv4UDPIsHandled(t *testing.T) {
+func TestTUNServer_IPv4UDPIsHandled(t *testing.T) {
 	netConfig := &dialCountingSysNet{}
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
@@ -344,7 +394,7 @@ func TestTunServer_IPv4UDPIsHandled(t *testing.T) {
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
 	)
-	s := listenTunServer(t, nil, udpHandler, netConfig)
+	s := stackOnlyTUNServer(t, nil, udpHandler, netConfig)
 
 	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 	injectPackets(
@@ -423,7 +473,7 @@ func ipv6HeaderTo(next layers.IPProtocol, dst net.IP) *layers.IPv6 {
 	return ip
 }
 
-func TestTunServer_IPv6ForwardingUDPReachesHandler(t *testing.T) {
+func TestTUNServer_IPv6ForwardingUDPReachesHandler(t *testing.T) {
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
@@ -431,7 +481,7 @@ func TestTunServer_IPv6ForwardingUDPReachesHandler(t *testing.T) {
 		&config.RuntimeConfig{},
 	)
 	netConfig := &ipv6ForwardingSysNet{}
-	s := listenTunServer(t, nil, udpHandler, netConfig)
+	s := stackOnlyTUNServer(t, nil, udpHandler, netConfig)
 
 	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 	injectPackets(t, s, serializeIP(
@@ -450,7 +500,7 @@ func TestTunServer_IPv6ForwardingUDPReachesHandler(t *testing.T) {
 
 // A datagram to an address of the captured NAT64 prefix is forwarded to
 // that address as it is, and dropped when the prefix is not captured.
-func TestTunServer_NAT64UDPReachesHandler(t *testing.T) {
+func TestTUNServer_NAT64UDPReachesHandler(t *testing.T) {
 	nat64Dst := net.ParseIP("64:ff9b::c000:221")
 	tcs := []struct {
 		name  string
@@ -473,7 +523,7 @@ func TestTunServer_NAT64UDPReachesHandler(t *testing.T) {
 				&config.RuntimeConfig{},
 			)
 			netConfig := &ipv6ForwardingSysNet{nat64: tc.nat64}
-			s := listenTunServer(t, nil, udpHandler, netConfig)
+			s := stackOnlyTUNServer(t, nil, udpHandler, netConfig)
 
 			udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 			injectPackets(t, s, serializeIP(
@@ -520,7 +570,7 @@ func icmpv6Packet(t *testing.T, src, dst net.IP, typ uint8, body []byte) []byte 
 // Packets the host sends on its own on the TUN link, and any IPv6 packet
 // not to a global unicast address, never reach the stack, so the stack
 // answers none of them even while it forwards IPv6.
-func TestTunServer_DropsNonGlobalIPv6(t *testing.T) {
+func TestTUNServer_DropsNonGlobalIPv6(t *testing.T) {
 	linkLocal := net.ParseIP("fe80::1")
 	syn := func() *layers.TCP {
 		return &layers.TCP{
@@ -615,7 +665,7 @@ func TestTunServer_DropsNonGlobalIPv6(t *testing.T) {
 			)
 			tcpDialer := newFakeDialer(t)
 			tcpHandler.dial = tcpDialer.dial
-			s := listenTunServer(t, tcpHandler, udpHandler, netConfig)
+			s := stackOnlyTUNServer(t, tcpHandler, udpHandler, netConfig)
 
 			injectPackets(t, s, tc.packet)
 
@@ -628,8 +678,8 @@ func TestTunServer_DropsNonGlobalIPv6(t *testing.T) {
 
 // An idle stack with IPv6 enabled writes nothing towards the TUN: it sends
 // no MLD report, router solicitation or DAD probe of its own.
-func TestTunServer_IdleStackWritesNothing(t *testing.T) {
-	s := listenTunServer(t, nil, nil, &ipv6ForwardingSysNet{})
+func TestTUNServer_IdleStackWritesNothing(t *testing.T) {
+	s := stackOnlyTUNServer(t, nil, nil, &ipv6ForwardingSysNet{})
 
 	// Router solicitations wait up to a second before the first one, and
 	// MLD reports go out within a second of the NIC coming up.

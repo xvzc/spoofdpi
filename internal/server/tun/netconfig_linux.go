@@ -69,11 +69,8 @@ func createTunDevice() (tun.Device, error) {
 
 func collectNetworkInfo(
 	netConfig *networkConfiguratorLinux,
+	tunName string,
 ) (*tunNetworkInfoLinux, error) {
-	tunName, err := netConfig.TunDevice().Name()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get tunName: %w", err)
-	}
 	tunIface, err := net.InterfaceByName(tunName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up interface %s: %w", tunName, err)
@@ -394,7 +391,9 @@ func warnRulesAhead(logger zerolog.Logger, family string, ahead []tables.Rule) {
 			"they are placed before these rules", family)
 }
 
-func (n *networkConfiguratorLinux) BuildJobs() ([]server.NetworkJob, error) {
+func (n *networkConfiguratorLinux) BuildJobs(
+	tunName string,
+) ([]server.NetworkJob, error) {
 	err := checkRuleProtocol(
 		func() ([]tables.Rule, error) { return tables.Rules(netutil.FamilyV4) },
 		tables.RuleProtocolSupported,
@@ -403,7 +402,7 @@ func (n *networkConfiguratorLinux) BuildJobs() ([]server.NetworkJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	info, err := collectNetworkInfo(n)
+	info, err := collectNetworkInfo(n, tunName)
 	if err != nil {
 		return nil, err
 	}
@@ -761,9 +760,8 @@ func routeJob(description string, e tables.RouteEntry, dev string) server.Networ
 
 // networkConfiguratorLinux implements NetworkConfigurator for Linux
 type networkConfiguratorLinux struct {
-	logger    zerolog.Logger
-	tunDevice tun.Device
-	egress4   *route.Egress
+	logger  zerolog.Logger
+	egress4 *route.Egress
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Egress
 	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
@@ -782,22 +780,12 @@ func NewNetworkConfigurator(
 	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (NetworkConfigurator, error) {
-	dev, err := createTunDevice()
-	if err != nil {
-		return nil, err
-	}
-
 	return &networkConfiguratorLinux{
-		logger:    logger,
-		tunDevice: dev,
-		egress4:   egress4,
-		egress6:   egress6,
-		nat64:     nat64Prefixes,
+		logger:  logger,
+		egress4: egress4,
+		egress6: egress6,
+		nat64:   nat64Prefixes,
 	}, nil
-}
-
-func (n *networkConfiguratorLinux) TunDevice() tun.Device {
-	return n.tunDevice
 }
 
 func (n *networkConfiguratorLinux) IPv6Forwarding() bool {

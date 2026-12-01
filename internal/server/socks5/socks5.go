@@ -36,7 +36,7 @@ func NewSOCKS5Proxy(
 	udpAssociateHandler *UdpAssociateHandler,
 	listenAddr net.TCPAddr,
 	requestTimeout time.Duration,
-) server.Server {
+) *SOCKS5Proxy {
 	return &SOCKS5Proxy{
 		TCPServer:           server.NewTCPServer(logger, listenAddr),
 		connectHandler:      connectHandler,
@@ -46,12 +46,10 @@ func NewSOCKS5Proxy(
 	}
 }
 
-func (p *SOCKS5Proxy) Listen(_ context.Context) error {
-	return p.TCPServer.Listen()
-}
-
-func (p *SOCKS5Proxy) Serve(ctx context.Context) error {
-	return p.TCPServer.Serve(ctx, p.handleConnection)
+// Start binds the listening socket and handles connections in the
+// background until ctx is cancelled; Wait returns once they are done.
+func (p *SOCKS5Proxy) Start(ctx context.Context) error {
+	return p.TCPServer.Start(ctx, p.handleConnection)
 }
 
 func (p *SOCKS5Proxy) SetupNetworkJobs(

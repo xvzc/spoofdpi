@@ -40,7 +40,7 @@ func discoverNAT64(
 }
 
 // nat64Discovery gives the NAT64 prefixes of the network to the NAT64
-// translator and TUN mode, which createServer sets up one after the
+// translator and TUN mode, which createProxy sets up one after the
 // other. It looks them up once, at the first call of prefixes, and logs
 // each prefix that a consumer uses once.
 type nat64Discovery struct {

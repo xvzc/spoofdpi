@@ -32,19 +32,18 @@ func checkLeftoversAfterReset(logger zerolog.Logger, mode config.AppModeType) {
 // fn runs, so a hung reset command cannot keep the server from stopping.
 const shutdownAfterLimit = 5 * time.Second
 
-// shutdownAfter returns a context for the server that ends once ctx is done
-// and fn has returned, or shutdownAfterLimit after ctx is done, so fn runs
-// while the server is still up. It keeps ctx's values. The returned func runs
-// fn now if it has not run yet, and ends the context.
-func shutdownAfter(ctx context.Context, fn func()) (context.Context, func()) {
-	serveCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+// shutdownAfter calls stop, which stops the server, once ctx is done and fn
+// has returned, or shutdownAfterLimit after ctx is done, so fn runs while
+// the server is still up. The returned func runs fn now if it has not run
+// yet, and calls stop.
+func shutdownAfter(ctx context.Context, stop func(), fn func()) func() {
 	runNow := runOnceWhenDone(ctx, func() {
 		limit := time.AfterFunc(shutdownAfterLimit, stop)
 		defer limit.Stop()
 		defer stop()
 		fn()
 	})
-	return serveCtx, func() {
+	return func() {
 		defer stop()
 		runNow()
 	}

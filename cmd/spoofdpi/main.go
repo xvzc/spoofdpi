@@ -113,7 +113,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 
 	logger.Info().Str("mode", cfg.App.Mode.String()).Msgf("app")
 
-	// Clean up what a run that crashed left behind before createServer
+	// Clean up what a run that crashed left behind before createProxy
 	// discovers the routes, so its routes do not obscure the real default
 	// route, and before the TUN's table and rule prefs are chosen. Only what
 	// spoofdpi tagged is removed; anything else is left with a warning.
@@ -121,7 +121,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	tun.CleanLeftovers(logger, tun.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB})
 	server.CleanSystemProxyLeftovers(logger)
 
-	srv, err := createServer(appctx, logger, cfg)
+	srv, err := createProxy(appctx, logger, cfg)
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
 	}
@@ -159,8 +159,12 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			Msgf("udp idle timeout")
 	}
 
-	if err := srv.Listen(appctx); err != nil {
-		return fmt.Errorf("listen: %w", err)
+	// The server runs until stopServer, which shutdown calls only after the
+	// network is restored, so its context does not end with appctx.
+	serveCtx, stopServer := context.WithCancel(context.WithoutCancel(appctx))
+	defer stopServer()
+	if err := srv.Start(serveCtx); err != nil {
+		return fmt.Errorf("start: %w", err)
 	}
 	// shutdownCtx ends once the start of shutdown is logged, so the log
 	// comes before the ones of restoring the network and stopping the server.
@@ -171,7 +175,6 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		endShutdownCtx()
 	})
 	context.AfterFunc(appctx, beginShutdown)
-	serveCtx := shutdownCtx
 	if cfg.App.AutoConfigureNetwork {
 		var applied []server.NetworkJob
 		jobs, acErr := srv.SetupNetworkJobs(appctx)
@@ -185,17 +188,17 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			// Restore the network config as soon as shutdown starts, and
 			// only then shut the server down: closing a TUN device removes
 			// its routes, which would make their reset commands fail.
-			var restore func()
-			serveCtx, restore = shutdownAfter(shutdownCtx, func() {
+			restore := shutdownAfter(shutdownCtx, stopServer, func() {
 				server.ResetJobs(logger, applied)
 				checkLeftoversAfterReset(logger, cfg.App.Mode)
 			})
 			defer restore()
 		case isNetworkSetupFatal(cfg.App.Mode):
 			// ApplyJobs rolled back its own jobs, so there is nothing to
-			// reset. Serve on an ended context only closes the server.
+			// reset. Only the server is stopped.
 			beginShutdown()
-			if sErr := srv.Serve(shutdownCtx); sErr != nil {
+			stopServer()
+			if sErr := srv.Wait(); sErr != nil {
 				logger.Error().Err(sErr).Msg("failed to stop server")
 			}
 			return acErr
@@ -203,7 +206,11 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			// Non-fatal: server is running, just couldn't auto-set
 			// system proxy. Log and continue rather than tearing down.
 			logger.Error().Err(acErr).Msg("failed to configure system network")
+			context.AfterFunc(shutdownCtx, stopServer)
 		}
+	} else {
+		// Without network jobs, the server stops as soon as shutdown starts.
+		context.AfterFunc(shutdownCtx, stopServer)
 	}
 
 	// livetest waits for this message to know that spoofdpi is ready
@@ -213,14 +220,56 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 
 	// Deferred last, so it runs first: before the network is restored.
 	defer beginShutdown()
-	return srv.Serve(serveCtx)
+	return srv.Wait()
 }
 
-func createServer(
+// proxy is the server of one app mode, which handles the traffic that
+// reaches spoofdpi.
+//
+// It is declared here, where it is used, rather than next to the
+// implementations: cmd is its only user, and createProxy picks one of three
+// implementations by mode. The constructors return their concrete types, so
+// tests use them without type assertions. Move it to the package of the
+// implementations if more users need it.
+type proxy interface {
+	// Start acquires what the proxy needs to handle traffic, such as the
+	// listening socket or the TUN device and its network stack, and starts
+	// handling it in the background. On an error it releases what it
+	// acquired. The proxy handles traffic until ctx is cancelled. It then
+	// stops taking new connections, waits at most
+	// server.ShutdownSafetyTimeout for open ones to end, and releases what
+	// Start acquired.
+	Start(ctx context.Context) error
+
+	// Wait blocks until the shutdown that follows the end of Start's ctx has
+	// finished, and returns nil on a normal stop. It returns at once if
+	// Start was not called or failed.
+	Wait() error
+
+	// Addr returns the network address or interface name the proxy is bound
+	// to.
+	Addr() string
+
+	// ActiveConns returns how many connections the proxy is handling now:
+	// each accepted client conn of the HTTP and SOCKS5 proxies, which counts
+	// an HTTP keep-alive conn and a SOCKS5 UDP ASSOCIATE once, and each TCP
+	// conn and UDP flow of the TUN device.
+	ActiveConns() int64
+
+	// SetupNetworkJobs builds the jobs that configure the network for the
+	// proxy, for ApplyJobs. The TUN server has jobs on every platform, and
+	// builds them only after Start, which creates its device. The HTTP and
+	// SOCKS5 proxies have jobs only on darwin, where they also start the
+	// PAC server the system proxy points at, which shuts down when ctx is
+	// cancelled; elsewhere they return none.
+	SetupNetworkJobs(ctx context.Context) ([]server.NetworkJob, error)
+}
+
+func createProxy(
 	appctx context.Context,
 	logger zerolog.Logger,
 	cfg *config.Config,
-) (server.Server, error) {
+) (proxy, error) {
 	// Egress discovery may turn IPv6 off in cfg, so it runs before anything
 	// reads the ipv6 option or the DNS record types.
 	startup, err := discoverEgresses(logger, cfg, osRouteFinder)

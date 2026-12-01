@@ -76,18 +76,17 @@ func TestRunOnceWhenDone_RunNowWaitsForRunningFn(t *testing.T) {
 	assert.True(t, finished.Load())
 }
 
-func TestShutdownAfter_ServeCtxEndsAfterFn(t *testing.T) {
-	type key struct{}
-	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), key{}, "v"))
+func TestShutdownAfter_StopsAfterFn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	serveCtx, stop := context.WithCancel(context.Background())
 	started := make(chan struct{})
 	release := make(chan struct{})
 
-	serveCtx, restore := shutdownAfter(ctx, func() {
+	restore := shutdownAfter(ctx, stop, func() {
 		close(started)
 		<-release
 	})
 	defer restore()
-	assert.Equal(t, "v", serveCtx.Value(key{}), "the server keeps ctx's values")
 
 	cancel()
 	<-started
@@ -110,11 +109,12 @@ func TestShutdownAfter_RestoreBeforeCtxIsDone(t *testing.T) {
 	defer cancel()
 	var runs atomic.Int32
 
-	serveCtx, restore := shutdownAfter(ctx, func() { runs.Add(1) })
+	serveCtx, stop := context.WithCancel(context.Background())
+	restore := shutdownAfter(ctx, stop, func() { runs.Add(1) })
 
 	restore()
 	assert.EqualValues(t, 1, runs.Load())
-	assert.Error(t, serveCtx.Err(), "restore ends the server context")
+	assert.Error(t, serveCtx.Err(), "restore stops the server")
 
 	cancel()
 	time.Sleep(20 * time.Millisecond)
@@ -123,7 +123,7 @@ func TestShutdownAfter_RestoreBeforeCtxIsDone(t *testing.T) {
 
 func TestShutdownAfter_RestoreTwice(t *testing.T) {
 	var runs atomic.Int32
-	_, restore := shutdownAfter(context.Background(), func() { runs.Add(1) })
+	restore := shutdownAfter(context.Background(), func() {}, func() { runs.Add(1) })
 
 	restore()
 	restore()

@@ -30,7 +30,7 @@ func NewHTTPProxy(
 	httpsHandler *HTTPSHandler,
 	listenAddr net.TCPAddr,
 	requestTimeout time.Duration,
-) server.Server {
+) *HTTPProxy {
 	return &HTTPProxy{
 		TCPServer:      server.NewTCPServer(logger, listenAddr),
 		httpHandler:    httpHandler,
@@ -39,12 +39,10 @@ func NewHTTPProxy(
 	}
 }
 
-func (p *HTTPProxy) Listen(_ context.Context) error {
-	return p.TCPServer.Listen()
-}
-
-func (p *HTTPProxy) Serve(ctx context.Context) error {
-	return p.TCPServer.Serve(ctx, p.handleNewConnection)
+// Start binds the listening socket and handles connections in the
+// background until ctx is cancelled; Wait returns once they are done.
+func (p *HTTPProxy) Start(ctx context.Context) error {
+	return p.TCPServer.Start(ctx, p.handleNewConnection)
 }
 
 func (p *HTTPProxy) SetupNetworkJobs(ctx context.Context) ([]server.NetworkJob, error) {

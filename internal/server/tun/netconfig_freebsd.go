@@ -72,11 +72,8 @@ func createTunDevice() (tun.Device, error) {
 
 func collectNetworkInfo(
 	netConfig *networkConfiguratorFreeBSD,
+	tunName string,
 ) (*tunNetworkInfoFreeBSD, error) {
-	tunName, err := netConfig.TunDevice().Name()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get tunName: %w", err)
-	}
 	tunIface, err := net.InterfaceByName(tunName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get TUN interface %s: %w", tunName, err)
@@ -421,8 +418,10 @@ func hasKernelSubnetRoute(
 	})
 }
 
-func (n *networkConfiguratorFreeBSD) BuildJobs() ([]server.NetworkJob, error) {
-	info, err := collectNetworkInfo(n)
+func (n *networkConfiguratorFreeBSD) BuildJobs(
+	tunName string,
+) ([]server.NetworkJob, error) {
+	info, err := collectNetworkInfo(n, tunName)
 	if err != nil {
 		return nil, err
 	}
@@ -758,9 +757,8 @@ func needsFIBSubnetRoute(physIfaceP2P bool, gateway netip.Addr) bool {
 }
 
 type networkConfiguratorFreeBSD struct {
-	logger    zerolog.Logger
-	tunDevice tun.Device
-	egress4   *route.Egress
+	logger  zerolog.Logger
+	egress4 *route.Egress
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Egress
 	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
@@ -792,18 +790,12 @@ func NewNetworkConfigurator(
 		return nil, err
 	}
 
-	dev, err := createTunDevice()
-	if err != nil {
-		return nil, err
-	}
-
 	return &networkConfiguratorFreeBSD{
-		logger:    logger,
-		tunDevice: dev,
-		egress4:   egress4,
-		egress6:   egress6,
-		nat64:     nat64Prefixes,
-		fibID:     fibID,
+		logger:  logger,
+		egress4: egress4,
+		egress6: egress6,
+		nat64:   nat64Prefixes,
+		fibID:   fibID,
 	}, nil
 }
 
@@ -831,10 +823,6 @@ func checkFIBNumber(fib, fibs int, vnetJail bool) error {
 		)
 	}
 	return err
-}
-
-func (n *networkConfiguratorFreeBSD) TunDevice() tun.Device {
-	return n.tunDevice
 }
 
 func (n *networkConfiguratorFreeBSD) IPv6Forwarding() bool {

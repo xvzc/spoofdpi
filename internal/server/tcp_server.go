@@ -18,6 +18,9 @@ type TCPServer struct {
 
 	listener *net.TCPListener
 	conns    ConnTracker
+	// done is closed once the server started by Start has shut down. It is
+	// nil before Start succeeds.
+	done chan struct{}
 }
 
 // NewTCPServer returns a TCPServer that will listen on listenAddr.
@@ -25,8 +28,15 @@ func NewTCPServer(logger zerolog.Logger, listenAddr net.TCPAddr) *TCPServer {
 	return &TCPServer{logger: logger, listenAddr: listenAddr}
 }
 
-// Listen binds the listening socket and returns without blocking.
-func (s *TCPServer) Listen() error {
+// Start binds the listening socket, then accepts connections in the
+// background and runs handle for each in a tracked goroutine until ctx is
+// cancelled. It returns without blocking. Once ctx is cancelled the server
+// stops accepting and waits at most ShutdownSafetyTimeout for open
+// connections to end; Wait returns after that.
+func (s *TCPServer) Start(
+	ctx context.Context,
+	handle func(ctx context.Context, conn net.Conn),
+) error {
 	listener, err := net.ListenTCP("tcp", &s.listenAddr)
 	if err != nil {
 		return fmt.Errorf(
@@ -36,17 +46,34 @@ func (s *TCPServer) Listen() error {
 		)
 	}
 	s.listener = listener
+	s.done = make(chan struct{})
+
+	go func() {
+		defer close(s.done)
+		s.serve(ctx, handle)
+	}()
 
 	return nil
 }
 
-// Serve accepts connections and runs handle for each in a tracked goroutine
-// until ctx is cancelled. It then waits at most ShutdownSafetyTimeout for
-// open connections to end. It returns nil on a normal stop.
-func (s *TCPServer) Serve(
+// Wait blocks until the server started by Start has shut down, and returns
+// nil on a normal stop. It returns at once if Start was not called or
+// failed.
+func (s *TCPServer) Wait() error {
+	if s.done == nil {
+		return nil
+	}
+	<-s.done
+
+	return nil
+}
+
+// serve runs the accept loop of Start until ctx is cancelled, then waits at
+// most ShutdownSafetyTimeout for open connections to end.
+func (s *TCPServer) serve(
 	ctx context.Context,
 	handle func(ctx context.Context, conn net.Conn),
-) error {
+) {
 	// Closing the listener when ctx ends makes Accept return net.ErrClosed.
 	stop := context.AfterFunc(ctx, func() { _ = s.listener.Close() })
 	defer stop()
@@ -76,8 +103,6 @@ func (s *TCPServer) Serve(
 			Int64("count", s.conns.Active()).
 			Msg("connections still open at shutdown")
 	}
-
-	return nil
 }
 
 // Addr returns the address the server was configured to listen on.
@@ -96,7 +121,7 @@ func (s *TCPServer) ListenAddr() net.TCPAddr {
 }
 
 // BoundAddr returns the address of the listening socket, which differs from
-// ListenAddr when the configured port is 0. It returns nil before Listen.
+// ListenAddr when the configured port is 0. It returns nil before Start.
 func (s *TCPServer) BoundAddr() net.Addr {
 	if s.listener == nil {
 		return nil

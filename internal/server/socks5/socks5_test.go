@@ -103,7 +103,7 @@ func socks5Request(t *testing.T, client net.Conn, cmd byte) *net.TCPAddr {
 	}
 }
 
-func TestSOCKS5Proxy_ServeStopsWithOpenConnection(t *testing.T) {
+func TestSOCKS5Proxy_StopsWithOpenConnection(t *testing.T) {
 	tcs := []struct {
 		name string
 		// open brings the client's connection to the state where its
@@ -175,10 +175,10 @@ func TestSOCKS5Proxy_ServeStopsWithOpenConnection(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			require.NoError(t, p.Listen(ctx))
+			require.NoError(t, p.Start(ctx))
 
 			served := make(chan error, 1)
-			go func() { served <- p.Serve(ctx) }()
+			go func() { served <- p.Wait() }()
 
 			client, err := net.Dial("tcp", p.BoundAddr().String())
 			require.NoError(t, err)
@@ -195,7 +195,7 @@ func TestSOCKS5Proxy_ServeStopsWithOpenConnection(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Less(t, time.Since(start), 2*time.Second)
 			case <-time.After(5 * time.Second):
-				t.Fatal("Serve did not return after ctx was cancelled")
+				t.Fatal("Wait did not return after ctx was cancelled")
 			}
 
 			require.NoError(t, client.SetReadDeadline(time.Now().Add(time.Second)))
@@ -207,14 +207,14 @@ func TestSOCKS5Proxy_ServeStopsWithOpenConnection(t *testing.T) {
 			}
 
 			assert.NoError(t, released(), "the handler's own socket must be closed")
-			// Serve has returned, so every handler has finished logging.
+			// Wait has returned, so every handler has finished logging.
 			assert.NotContains(t, logs.String(), `"level":"warn"`,
 				"closing a conn at shutdown logs no warning")
 		})
 	}
 }
 
-func TestSOCKS5Proxy_ListenAddressInUse(t *testing.T) {
+func TestSOCKS5Proxy_StartAddressInUse(t *testing.T) {
 	taken, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 	defer func() { _ = taken.Close() }()
@@ -224,7 +224,8 @@ func TestSOCKS5Proxy_ListenAddressInUse(t *testing.T) {
 		TCPServer: server.NewTCPServer(zerolog.Nop(), listenAddr),
 	}
 
-	assert.Error(t, p.Listen(context.Background()))
+	assert.Error(t, p.Start(context.Background()))
+	assert.NoError(t, p.Wait(), "Wait returns at once after a failed Start")
 }
 
 // A client that sends no greeting or request in time is closed.

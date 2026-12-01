@@ -26,7 +26,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
-func TestHTTPProxy_ServeStopsWithIdleConnection(t *testing.T) {
+func TestHTTPProxy_StopsWithIdleConnection(t *testing.T) {
 	var logs bytes.Buffer
 	logger := zerolog.New(zerolog.SyncWriter(&logs))
 	listenAddr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
@@ -35,10 +35,10 @@ func TestHTTPProxy_ServeStopsWithIdleConnection(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	require.NoError(t, p.Listen(ctx))
+	require.NoError(t, p.Start(ctx))
 
 	served := make(chan error, 1)
-	go func() { served <- p.Serve(ctx) }()
+	go func() { served <- p.Wait() }()
 
 	// The client sends nothing, so its handler waits in the request read.
 	client, err := net.Dial("tcp", p.BoundAddr().String())
@@ -55,7 +55,7 @@ func TestHTTPProxy_ServeStopsWithIdleConnection(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Less(t, time.Since(start), 2*time.Second)
 	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not return after ctx was cancelled")
+		t.Fatal("Wait did not return after ctx was cancelled")
 	}
 
 	require.NoError(t, client.SetReadDeadline(time.Now().Add(time.Second)))
@@ -66,11 +66,11 @@ func TestHTTPProxy_ServeStopsWithIdleConnection(t *testing.T) {
 		assert.False(t, netErr.Timeout(), "the client must see the conn closed")
 	}
 
-	// Serve has returned, so every handler has finished logging.
+	// Wait has returned, so every handler has finished logging.
 	assert.Empty(t, logs.String(), "closing an idle conn at shutdown logs nothing")
 }
 
-func TestHTTPProxy_ListenAddressInUse(t *testing.T) {
+func TestHTTPProxy_StartAddressInUse(t *testing.T) {
 	taken, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 	defer func() { _ = taken.Close() }()
@@ -80,7 +80,8 @@ func TestHTTPProxy_ListenAddressInUse(t *testing.T) {
 		TCPServer: server.NewTCPServer(zerolog.Nop(), listenAddr),
 	}
 
-	assert.Error(t, p.Listen(context.Background()))
+	assert.Error(t, p.Start(context.Background()))
+	assert.NoError(t, p.Wait(), "Wait returns at once after a failed Start")
 }
 
 // fakeResolver answers every lookup with addrs and err, and records the
@@ -124,7 +125,7 @@ func newTestProxy(
 		),
 		listenAddr,
 		0,
-	).(*HTTPProxy)
+	)
 }
 
 // runConn runs p.handleNewConnection on one end of a pipe and returns the
