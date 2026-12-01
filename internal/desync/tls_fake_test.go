@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
@@ -98,9 +99,10 @@ func TestPreflight_EmptyFakeSendsNothing(t *testing.T) {
 // event is a packet put on the wire: a crafted fake, or a real write.
 type event struct {
 	fake    bool
-	seq     SeqAck // fakes only
-	md5     bool   // fakes only
-	ttl     uint8  // fakes only
+	seq     SeqAck                        // fakes only
+	md5     bool                          // fakes only
+	digest  *[inject.MD5SigDigestLen]byte // fakes with md5 only
+	ttl     uint8                         // fakes only
 	payload []byte
 }
 
@@ -115,25 +117,22 @@ type eventWriter struct {
 	sent   *int
 }
 
-func (w eventWriter) WriteCraftedPacket(
-	context.Context, net.Addr, net.Addr, uint8, []byte,
-) (int, error) {
-	panic("fake TCP packets must carry explicit sequence numbers")
-}
-
-func (w eventWriter) WriteCraftedPacketWithSeq(
-	_ context.Context, _, _ net.Addr, ttl uint8, payload []byte, fake TCPFake,
-) (int, error) {
+func (w eventWriter) WriteTCP(seg inject.TCPSegment) error {
 	if w.failAt > 0 {
 		*w.sent++
 		if *w.sent == w.failAt {
-			return 0, errors.New("injected writer failure")
+			return errors.New("injected writer failure")
 		}
 	}
 	w.log.events = append(w.log.events, event{
-		fake: true, seq: fake.SeqAck, md5: fake.BadMD5Sig, ttl: ttl, payload: payload,
+		fake:    true,
+		seq:     SeqAck{Seq: seg.Seq, Ack: seg.Ack},
+		md5:     seg.MD5Sig != nil,
+		digest:  seg.MD5Sig,
+		ttl:     seg.HopLimit,
+		payload: seg.Payload,
 	})
-	return len(payload), nil
+	return nil
 }
 
 type eventConn struct {
@@ -623,9 +622,27 @@ func TestFakeSender_BadMD5Sig(t *testing.T) {
 		}
 	})
 
+	t.Run("each piece gets a new digest", func(t *testing.T) {
+		log := &eventLog{}
+		f := newFakeSender(
+			eventWriter{log: log},
+			newStubConn("203.0.113.1"),
+			8,
+			minFakeMSS,
+			true,
+		)
+		_, err := f.write(
+			context.Background(), make([]byte, 2*minFakeMSS), SeqAck{Seq: 1, Ack: 2})
+		require.NoError(t, err)
+		require.Len(t, log.events, 2)
+		require.NotNil(t, log.events[0].digest)
+		require.NotNil(t, log.events[1].digest)
+		assert.NotEqual(t, *log.events[0].digest, *log.events[1].digest)
+	})
+
 	t.Run("pieces leave room for the option", func(t *testing.T) {
 		assert.Equal(t, fallbackMSS, fakeMSS(newStubConn("203.0.113.1"), false))
-		assert.Equal(t, fallbackMSS-MD5SigOptionLen,
+		assert.Equal(t, fallbackMSS-inject.MD5SigOptionLen,
 			fakeMSS(newStubConn("203.0.113.1"), true))
 	})
 }

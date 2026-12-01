@@ -374,7 +374,7 @@ func (p *Prober) fakeTry(
 	switch {
 	case sent != matched:
 		return localOutcome("seq not verified"), true
-	case log.first.SeqAck != fakeSeqAck(real, a.variant):
+	case log.first != fakeSeqAck(real, a.variant):
 		// The desyncer falls back to random sequence numbers when it does
 		// not learn them, and the sniffer may hand it those of an earlier
 		// connection from the same port.

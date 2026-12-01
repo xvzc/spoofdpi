@@ -3,6 +3,7 @@ package desync
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
@@ -16,6 +17,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
@@ -572,20 +574,14 @@ type recordingWriter struct {
 	packets []writtenPacket
 }
 
-func (w *recordingWriter) WriteCraftedPacket(
-	_ context.Context, _, _ net.Addr, _ uint8, payload []byte,
-) (int, error) {
-	panic("fake TCP packets must carry explicit sequence numbers")
-}
-
-func (w *recordingWriter) WriteCraftedPacketWithSeq(
-	_ context.Context, _, _ net.Addr, ttl uint8, payload []byte, fake TCPFake,
-) (int, error) {
-	w.packets = append(
-		w.packets,
-		writtenPacket{ttl: ttl, payload: payload, seq: fake.SeqAck, md5: fake.BadMD5Sig},
-	)
-	return len(payload), nil
+func (w *recordingWriter) WriteTCP(seg inject.TCPSegment) error {
+	w.packets = append(w.packets, writtenPacket{
+		ttl:     seg.HopLimit,
+		payload: seg.Payload,
+		seq:     SeqAck{Seq: seg.Seq, Ack: seg.Ack},
+		md5:     seg.MD5Sig != nil,
+	})
+	return nil
 }
 
 // stubHops is a hop reader that has every server registered, with hops
@@ -664,17 +660,15 @@ func seqSource(seqs *TCPSeqStore, learns netutil.FamilySet) *TCPStack {
 // udpWriter records crafted UDP packets.
 type udpWriter struct {
 	n        int
-	src, dst net.Addr
+	src, dst netip.AddrPort
 	ttl      uint8
 }
 
-func (w *udpWriter) WriteCraftedPacket(
-	_ context.Context, src, dst net.Addr, ttl uint8, payload []byte,
-) (int, error) {
+func (w *udpWriter) WriteUDP(d inject.UDPDatagram) error {
 	w.n++
-	w.src, w.dst = src, dst
-	w.ttl = ttl
-	return len(payload), nil
+	w.src, w.dst = d.Src, d.Dst
+	w.ttl = d.HopLimit
+	return nil
 }
 
 type udpConn struct {
@@ -685,3 +679,39 @@ type udpConn struct {
 func (c udpConn) LocalAddr() net.Addr { return c.local }
 
 func (c udpConn) RemoteAddr() net.Addr { return c.remote }
+
+// testSenders returns Senders with a recording sender for each family.
+func testSenders() (Senders, *injecttest.Sender, *injecttest.Sender) {
+	v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
+	return Senders{V4: v4, V6: v6}, v4, v6
+}
+
+// sentPacket returns the one packet that v4 or v6 was given.
+func sentPacket(t *testing.T, v4, v6 *injecttest.Sender) inject.Packet {
+	t.Helper()
+	sent := append(v4.Packets(), v6.Packets()...)
+	require.Len(t, sent, 1)
+	return sent[0]
+}
+
+// l4ChecksumValid reports whether the transport checksum of p is valid
+// over its IPv4 or IPv6 pseudo-header.
+func l4ChecksumValid(p inject.Packet) bool {
+	var sum uint32
+	add := func(b []byte) {
+		for i := 0; i+1 < len(b); i += 2 {
+			sum += uint32(binary.BigEndian.Uint16(b[i:]))
+		}
+		if len(b)%2 == 1 {
+			sum += uint32(b[len(b)-1]) << 8
+		}
+	}
+	add(p.Src.AsSlice())
+	add(p.Dst.AsSlice())
+	sum += uint32(p.Proto) + uint32(len(p.L4))
+	add(p.L4)
+	for sum>>16 != 0 {
+		sum = sum&0xffff + sum>>16
+	}
+	return sum == 0xffff
+}

@@ -361,11 +361,11 @@ func createProxy(
 	// checks.
 	var (
 		tcpHops   desync.HopReader
-		tcpWriter desync.TCPSeqWriter
+		tcpWriter desync.TCPFakeWriter
 		seqs      desync.SeqSource
 		tcpCaps   desync.FakeCapability
 		udpHops   desync.HopReader
-		udpWriter desync.Writer
+		udpWriter desync.UDPFakeWriter
 		udpCaps   desync.FakeCapability
 	)
 	fakeCaps := desync.NewFakeCapability(fakesV4, fakesV6)

@@ -60,7 +60,7 @@ func TestUDPDesync_FakesPerFamily(t *testing.T) {
 			senders, v4, v6 := testSenders()
 			d := NewUDPDesyncer(
 				zerolog.Nop(),
-				NewUDPWriter(zerolog.Nop(), senders),
+				senders,
 				hops,
 				NewFakeCapability(nil, nil),
 			)
@@ -186,6 +186,7 @@ func TestUDPDesync_UsesTheFlowAddresses(t *testing.T) {
 		baseConnOpts(),
 	)
 	require.NoError(t, err)
-	assert.Equal(t, conn.local, w.src, "fakes come from the real flow's local address")
-	assert.Equal(t, conn.remote, w.dst)
+	assert.Equal(t, netip.MustParseAddrPort("192.168.1.11:50000"), w.src,
+		"fakes come from the real flow's local address")
+	assert.Equal(t, netip.MustParseAddrPort("203.0.113.1:443"), w.dst)
 }

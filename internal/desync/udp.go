@@ -8,11 +8,12 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 type UDPDesyncer struct {
 	logger zerolog.Logger
-	writer Writer
+	writer UDPFakeWriter
 	hops   HopReader
 	caps   FakeCapability
 }
@@ -21,7 +22,7 @@ type UDPDesyncer struct {
 // to the destinations caps allows; the zero caps allows every destination.
 func NewUDPDesyncer(
 	logger zerolog.Logger,
-	writer Writer,
+	writer UDPFakeWriter,
 	hops HopReader,
 	caps FakeCapability,
 ) *UDPDesyncer {
@@ -80,19 +81,12 @@ func (d *UDPDesyncer) Desync(
 
 	var totalSent int
 	for range opts.FakePreflight {
-		n, err := d.writer.WriteCraftedPacket(
-			ctx,
-			// Same 5-tuple as the real flow, so DPI tracks the fakes with it.
-			rConn.LocalAddr(),
-			rConn.RemoteAddr(),
-			oTTL,
-			opts.FakePacket,
-		)
+		err := d.writeFake(rConn, oTTL, opts.FakePacket)
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to send fake packet")
 			continue
 		}
-		totalSent += n
+		totalSent += len(opts.FakePacket)
 	}
 
 	if totalSent > 0 {
@@ -106,4 +100,20 @@ func (d *UDPDesyncer) Desync(
 	}
 
 	return totalSent, nil
+}
+
+// writeFake sends payload as a fake datagram with hop limit ttl on the
+// flow of rConn.
+func (d *UDPDesyncer) writeFake(rConn net.Conn, ttl uint8, payload []byte) error {
+	// Same 5-tuple as the real flow, so DPI tracks the fakes with it.
+	src, dst, err := udpEndpoints(rConn.LocalAddr(), rConn.RemoteAddr(), ttl)
+	if err != nil {
+		return err
+	}
+	return d.writer.WriteUDP(inject.UDPDatagram{
+		Src:      src,
+		Dst:      dst,
+		HopLimit: ttl,
+		Payload:  payload,
+	})
 }

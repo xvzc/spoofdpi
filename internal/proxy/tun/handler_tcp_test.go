@@ -557,7 +557,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(
 					zerolog.Nop(),
-					desync.NewTCPWriter(zerolog.Nop(), desync.Senders{V4: v4, V6: v6}),
+					desync.Senders{V4: v4, V6: v6},
 					hops,
 					seqs,
 					desync.NewFakeCapability(nil, nil),

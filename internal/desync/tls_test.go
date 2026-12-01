@@ -550,7 +550,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			senders, v4, v6 := testSenders()
 			d := NewTLSDesyncer(
 				zerolog.Nop(),
-				NewTCPWriter(zerolog.Nop(), senders),
+				senders,
 				hops,
 				seqSource(seqs, bothFams),
 				NewFakeCapability(nil, nil),

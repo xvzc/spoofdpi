@@ -1,7 +1,6 @@
 package desync
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -11,43 +10,19 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
-type Writer interface {
-	WriteCraftedPacket(
-		ctx context.Context,
-		src net.Addr,
-		dst net.Addr,
-		ttl uint8,
-		payload []byte,
-	) (int, error)
+// TCPFakeWriter sends the fake TCP segments desyncers build.
+type TCPFakeWriter interface {
+	WriteTCP(seg inject.TCPSegment) error
 }
 
-// TCPSeqWriter is a Writer that can also craft TCP packets carrying the
-// given sequence numbers instead of random ones.
-type TCPSeqWriter interface {
-	Writer
-	WriteCraftedPacketWithSeq(
-		ctx context.Context,
-		src net.Addr,
-		dst net.Addr,
-		ttl uint8,
-		payload []byte,
-		fake TCPFake,
-	) (int, error)
+// UDPFakeWriter sends the fake UDP datagrams desyncers build.
+type UDPFakeWriter interface {
+	WriteUDP(d inject.UDPDatagram) error
 }
 
-// TCPFake sets the TCP header of a crafted fake packet.
-type TCPFake struct {
-	SeqAck
-
-	// BadMD5Sig adds a TCP MD5 signature option (RFC 2385) with a random
-	// digest. A server that has no MD5 key for the connection drops the
-	// packet, while DPI usually ignores the option.
-	BadMD5Sig bool
-}
-
-// MD5SigOptionLen is the number of bytes the MD5 signature option adds to
-// the TCP header. See inject.MD5SigOptionLen.
-const MD5SigOptionLen = inject.MD5SigOptionLen
+// errHopLimitZero refuses a packet with hop limit 0, as inject.Packet
+// requires.
+var errHopLimitZero = errors.New("hop limit 0")
 
 // Senders are the senders that crafted packets leave through, one per
 // address family. A nil one means packets of its family cannot be sent.
@@ -55,8 +30,13 @@ type Senders struct {
 	V4, V6 inject.Sender
 }
 
+var (
+	_ TCPFakeWriter = Senders{}
+	_ UDPFakeWriter = Senders{}
+)
+
 // WriteTCP builds seg and sends it through the sender of its destination's
-// family. A HopLimit of 0 is refused, as inject.Packet requires.
+// family. A HopLimit of 0 is refused.
 func (s Senders) WriteTCP(seg inject.TCPSegment) error {
 	sender, err := s.senderFor(seg.HopLimit, seg.Src.Addr(), seg.Dst.Addr())
 	if err != nil {
@@ -70,7 +50,7 @@ func (s Senders) WriteTCP(seg inject.TCPSegment) error {
 }
 
 // WriteUDP builds d and sends it through the sender of its destination's
-// family. A HopLimit of 0 is refused, as inject.Packet requires.
+// family. A HopLimit of 0 is refused.
 func (s Senders) WriteUDP(d inject.UDPDatagram) error {
 	sender, err := s.senderFor(d.HopLimit, d.Src.Addr(), d.Dst.Addr())
 	if err != nil {
@@ -87,7 +67,7 @@ func (s Senders) WriteUDP(d inject.UDPDatagram) error {
 // limit ttl leaves through: the one of dst's family.
 func (s Senders) senderFor(ttl uint8, src, dst netip.Addr) (inject.Sender, error) {
 	if ttl == 0 {
-		return nil, errors.New("hop limit 0")
+		return nil, errHopLimitZero
 	}
 	if src.Is4() != dst.Is4() {
 		return nil, fmt.Errorf("addresses %v -> %v differ in family", src, dst)
@@ -149,7 +129,7 @@ func endpoints(
 	ttl uint8,
 ) (netip.AddrPort, netip.AddrPort, error) {
 	if ttl == 0 {
-		return netip.AddrPort{}, netip.AddrPort{}, errors.New("hop limit 0")
+		return netip.AddrPort{}, netip.AddrPort{}, errHopLimitZero
 	}
 	srcAddr, srcOK := netip.AddrFromSlice(srcIP)
 	dstAddr, dstOK := netip.AddrFromSlice(dstIP)

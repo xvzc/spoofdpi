@@ -370,7 +370,7 @@ func (s scriptedSender) Desync(
 		s.log.err = s.f.sendErr
 	} else {
 		s.log.sent = 1
-		s.log.first = desync.TCPFake{SeqAck: fake, BadMD5Sig: opts.FakeBadMD5Sig}
+		s.log.first = fake
 		s.f.flows.keep(seg(fake, len(config.FakeClientHello)))
 	}
 	n, err := conn.Write(msg.Raw())

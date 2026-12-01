@@ -45,7 +45,7 @@ type TCPStack struct {
 	// Sniffers are the sniffers of the interfaces whose capture handles
 	// work, one per interface.
 	Sniffers []*TCPSniffer
-	Writer   *TCPWriter
+	Writer   Senders
 	// Seqs holds the sequence numbers the sniffers learn, or is nil when
 	// no sniffer runs.
 	Seqs *TCPSeqStore
@@ -87,7 +87,7 @@ func OpenTCPStack(
 	hops *HopStore,
 ) (*TCPStack, error) {
 	seqs := NewTCPSeqStore(seqEntryTTL)
-	stack := &TCPStack{Writer: NewTCPWriter(logger, senders)}
+	stack := &TCPStack{Writer: senders}
 	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *TCPSniffer {
 		return NewTCPSniffer(runID, logger, h, fams, hops, seqs)
 	}

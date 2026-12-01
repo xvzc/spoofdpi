@@ -20,6 +20,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
@@ -677,14 +678,9 @@ type countingFakeWriter struct {
 	writes atomic.Int32
 }
 
-func (w *countingFakeWriter) WriteCraftedPacket(
-	_ context.Context,
-	_, _ net.Addr,
-	_ uint8,
-	payload []byte,
-) (int, error) {
+func (w *countingFakeWriter) WriteUDP(inject.UDPDatagram) error {
 	w.writes.Add(1)
-	return len(payload), nil
+	return nil
 }
 
 // unlearnedHops knows no hop counts, so fakes use the default TTL.

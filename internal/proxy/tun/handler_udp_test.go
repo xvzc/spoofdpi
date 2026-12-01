@@ -114,7 +114,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(
 					zerolog.Nop(),
-					desync.NewUDPWriter(zerolog.Nop(), desync.Senders{V4: v4, V6: v6}),
+					desync.Senders{V4: v4, V6: v6},
 					desync.NewHopStore(),
 					desync.NewFakeCapability(nil, nil),
 				),

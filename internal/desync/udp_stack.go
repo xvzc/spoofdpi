@@ -12,7 +12,7 @@ type UDPStack struct {
 	// Sniffers are the sniffers of the interfaces whose capture handles
 	// work, one per interface.
 	Sniffers []*UDPSniffer
-	Writer   *UDPWriter
+	Writer   Senders
 }
 
 // OpenUDPStack opens a capture handle on each of ifaces for a sniffer of
@@ -47,7 +47,7 @@ func OpenUDPStack(
 	senders Senders,
 	hops *HopStore,
 ) (*UDPStack, error) {
-	stack := &UDPStack{Writer: NewUDPWriter(logger, senders)}
+	stack := &UDPStack{Writer: senders}
 	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *UDPSniffer {
 		return NewUDPSniffer(runID, logger, h, fams, hops)
 	}

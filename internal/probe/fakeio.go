@@ -22,8 +22,8 @@ var errFakeCapture = errors.New("open capture")
 type fakeLog struct {
 	// sent is the number of fake packets sent.
 	sent int
-	// first is the header of the first one sent.
-	first desync.TCPFake
+	// first is the sequence numbers of the first one sent.
+	first desync.SeqAck
 	// pieces are the sequence numbers and payload lengths of those sent.
 	pieces []fakePiece
 	// err is the first error a fake packet failed with.
@@ -59,8 +59,8 @@ func (f desyncFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
 	return desync.NewTLSDesyncer(
 		zerolog.Nop(),
 		recordingWriter{
-			TCPSeqWriter: fixedTTLWriter{TCPSeqWriter: f.stack.Writer, ttl: ttl},
-			log:          log,
+			TCPFakeWriter: fixedTTLWriter{TCPFakeWriter: f.stack.Writer, ttl: ttl},
+			log:           log,
 		},
 		unlearnedHops{HopReader: f.hops},
 		f.stack,
@@ -120,50 +120,37 @@ func (unlearnedHops) Lookup(desync.Proto, net.IP) desync.HopEstimate {
 // the probe chose from the actual hop count, rather than the one the
 // desyncer computed from the sniffer's hop count.
 type fixedTTLWriter struct {
-	desync.TCPSeqWriter
+	desync.TCPFakeWriter
 	ttl uint8
 }
 
-func (w fixedTTLWriter) WriteCraftedPacketWithSeq(
-	ctx context.Context,
-	src net.Addr,
-	dst net.Addr,
-	_ uint8,
-	payload []byte,
-	fake desync.TCPFake,
-) (int, error) {
-	return w.TCPSeqWriter.WriteCraftedPacketWithSeq(ctx, src, dst, w.ttl, payload, fake)
+func (w fixedTTLWriter) WriteTCP(seg inject.TCPSegment) error {
+	seg.HopLimit = w.ttl
+	return w.TCPFakeWriter.WriteTCP(seg)
 }
 
 // recordingWriter is a writer that records the fake packets it sends in
 // log: the desyncer goes on with the real ClientHello when they fail.
 type recordingWriter struct {
-	desync.TCPSeqWriter
+	desync.TCPFakeWriter
 	log *fakeLog
 }
 
-func (w recordingWriter) WriteCraftedPacketWithSeq(
-	ctx context.Context,
-	src net.Addr,
-	dst net.Addr,
-	ttl uint8,
-	payload []byte,
-	fake desync.TCPFake,
-) (int, error) {
-	n, err := w.TCPSeqWriter.WriteCraftedPacketWithSeq(ctx, src, dst, ttl, payload, fake)
-	if err != nil {
+func (w recordingWriter) WriteTCP(seg inject.TCPSegment) error {
+	if err := w.TCPFakeWriter.WriteTCP(seg); err != nil {
 		if w.log.err == nil {
 			w.log.err = err
 		}
-		return n, err
+		return err
 	}
+	seq := desync.SeqAck{Seq: seg.Seq, Ack: seg.Ack}
 	if w.log.sent == 0 {
-		w.log.first = fake
+		w.log.first = seq
 	}
 	w.log.sent++
 	w.log.pieces = append(
 		w.log.pieces,
-		fakePiece{SeqAck: fake.SeqAck, length: len(payload)},
+		fakePiece{SeqAck: seq, length: len(seg.Payload)},
 	)
-	return n, nil
+	return nil
 }

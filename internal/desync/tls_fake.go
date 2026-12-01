@@ -13,7 +13,7 @@ import (
 // numbers it is given: with the fake TTL, split to fit the path MTU, and
 // with a bad MD5 signature if asked for.
 type fakeSender struct {
-	writer TCPSeqWriter
+	writer TCPFakeWriter
 	conn   net.Conn
 	ttl    uint8
 
@@ -40,7 +40,7 @@ const minFakeMSS = 64
 func fakeMSS(conn net.Conn, badMD5Sig bool) int {
 	mss := connMSS(conn)
 	if badMD5Sig {
-		mss -= MD5SigOptionLen
+		mss -= inject.MD5SigOptionLen
 	}
 	// Real kernels report MSS values far above this, but write must always
 	// make progress.
@@ -67,7 +67,7 @@ func md5Digest() *[inject.MD5SigDigestLen]byte {
 }
 
 func newFakeSender(
-	writer TCPSeqWriter,
+	writer TCPFakeWriter,
 	conn net.Conn,
 	ttl uint8,
 	mss int,
@@ -92,23 +92,35 @@ func (f *fakeSender) write(
 	var total int
 	for len(payload) > 0 {
 		piece := payload[:min(len(payload), f.mss)]
-		n, err := f.writer.WriteCraftedPacketWithSeq(
-			ctx,
-			f.conn.LocalAddr(),
-			f.conn.RemoteAddr(),
-			f.ttl,
-			piece,
-			TCPFake{SeqAck: seq, BadMD5Sig: f.badMD5Sig},
-		)
-		total += n
-		if err != nil {
+		if err := f.writePiece(piece, seq); err != nil {
 			return total, err
 		}
+		total += len(piece)
 		seq.Seq += uint32(len(piece))
 		payload = payload[len(piece):]
 	}
 
 	return total, nil
+}
+
+// writePiece sends piece as one fake packet at seq.
+func (f *fakeSender) writePiece(piece []byte, seq SeqAck) error {
+	src, dst, err := tcpEndpoints(f.conn.LocalAddr(), f.conn.RemoteAddr(), f.ttl)
+	if err != nil {
+		return err
+	}
+	seg := inject.TCPSegment{
+		Src:      src,
+		Dst:      dst,
+		Seq:      seq.Seq,
+		Ack:      seq.Ack,
+		HopLimit: f.ttl,
+		Payload:  piece,
+	}
+	if f.badMD5Sig {
+		seg.MD5Sig = md5Digest()
+	}
+	return f.writer.WriteTCP(seg)
 }
 
 // writeChunks writes chunks one after another from seq, advancing it by

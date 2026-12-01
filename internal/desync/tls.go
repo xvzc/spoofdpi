@@ -29,7 +29,7 @@ type Segment struct {
 // disorders packets by manipulating TTL.
 type TLSDesyncer struct {
 	logger zerolog.Logger
-	writer TCPSeqWriter
+	writer TCPFakeWriter
 	hops   HopReader
 	seqs   SeqSource
 	caps   FakeCapability
@@ -43,7 +43,7 @@ type TLSDesyncer struct {
 // to the destinations caps allows; the zero caps allows every destination.
 func NewTLSDesyncer(
 	logger zerolog.Logger,
-	writer TCPSeqWriter,
+	writer TCPFakeWriter,
 	hops HopReader,
 	seqs SeqSource,
 	caps FakeCapability,
