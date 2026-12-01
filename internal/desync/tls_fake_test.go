@@ -181,7 +181,7 @@ func stutterRunWith(
 		logger,
 		eventWriter{log: log, failAt: failAt, sent: &sent},
 		stubHops{hopLearned: true, hops: 10},
-		seqSource(seqs, ipv4Only),
+		seqAckSource(seqs, ipv4Only),
 		FakeCapability{},
 	)
 	d.realPosition = realPosition

@@ -552,7 +552,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 				zerolog.Nop(),
 				senders,
 				hops,
-				seqSource(seqs, bothFams),
+				seqAckSource(seqs, bothFams),
 				NewFakeCapability(nil, nil),
 			)
 			opts := tlsOpts(1, 100)
@@ -1056,7 +1056,7 @@ func TestDesync_UsesLearnedSeqAckWithOffsets(t *testing.T) {
 		zerolog.Nop(),
 		w,
 		stubHops{},
-		seqSource(seqs, ipv4Only),
+		seqAckSource(seqs, ipv4Only),
 		FakeCapability{},
 	)
 	conn := newStubConn("203.0.113.1")
@@ -1082,7 +1082,7 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 		zerolog.Nop(),
 		w,
 		stubHops{},
-		seqSource(NewTCPSeqStore(time.Minute), ipv4Only),
+		seqAckSource(NewTCPSeqStore(time.Minute), ipv4Only),
 		FakeCapability{},
 	)
 	opts := tlsOpts(1, 100)
@@ -1156,7 +1156,7 @@ func TestDesync_WaitRules(t *testing.T) {
 				zerolog.Nop(),
 				&recordingWriter{},
 				stubHops{hopLearned: tc.hopLearned},
-				seqSource(NewTCPSeqStore(time.Minute), tc.learns),
+				seqAckSource(NewTCPSeqStore(time.Minute), tc.learns),
 				FakeCapability{},
 			)
 			opts := tlsOpts(tc.fakeCount, 100)

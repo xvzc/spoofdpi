@@ -25,7 +25,7 @@ type EgressIface struct {
 	Fams  netutil.FamilySet
 }
 
-var _ SeqSource = (*TCPStack)(nil)
+var _ SeqAckSource = (*TCPStack)(nil)
 
 // TCPStack is what fake TCP packets are sent with: SYN/ACK sniffers that
 // learn hop counts and sequence numbers, and a writer that sends crafted

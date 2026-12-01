@@ -25,12 +25,12 @@ type Segment struct {
 	Lazy   bool
 }
 
-// SeqSource gives the sequence numbers learned from the SYN/ACKs of TCP
+// SeqAckSource gives the sequence numbers learned from the SYN/ACKs of TCP
 // connections. *TCPStack implements it in production. The interface exists
 // so that tests outside desync, which cannot make a TCPStack learn without
 // opening a capture handle, can give the desyncer a *TCPSeqStore that they
 // fill themselves, or a stub.
-type SeqSource interface {
+type SeqAckSource interface {
 	// Wait returns the sequence numbers learned for key, as
 	// TCPSeqStore.Wait does. ok is false when none are learned; a source
 	// that does not learn them for the destination of key returns at once.
@@ -43,7 +43,7 @@ type TLSDesyncer struct {
 	logger zerolog.Logger
 	writer TCPFakeWriter
 	hops   HopReader
-	seqs   SeqSource
+	seqs   SeqAckSource
 	caps   FakeCapability
 
 	// realPosition returns where, among the n sends of a stuttered
@@ -57,7 +57,7 @@ func NewTLSDesyncer(
 	logger zerolog.Logger,
 	writer TCPFakeWriter,
 	hops HopReader,
-	seqs SeqSource,
+	seqs SeqAckSource,
 	caps FakeCapability,
 ) *TLSDesyncer {
 	return &TLSDesyncer{
@@ -194,7 +194,7 @@ func (d *TLSDesyncer) Desync(
 // once for the connection, so that the segments of each fake still line up.
 //
 // It waits up to opts.SynAckTimeout for the sniffer to process the
-// SYN/ACK, or not at all when the seq source does not learn the sequence
+// SYN/ACK, or not at all when the SeqAckSource does not learn the sequence
 // numbers of the server.
 func (d *TLSDesyncer) learnSeqAck(
 	ctx context.Context,

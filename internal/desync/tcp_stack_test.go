@@ -233,7 +233,7 @@ func TestTCPStack_Wait(t *testing.T) {
 	t.Run("a learned family gets the sequence numbers", func(t *testing.T) {
 		seqs := NewTCPSeqStore(time.Minute)
 		seqs.Put(SeqKey(local, v4), want)
-		s := seqSource(seqs, ipv4Only)
+		s := seqAckSource(seqs, ipv4Only)
 
 		got, ok := s.Wait(context.Background(), SeqKey(local, v4), time.Second)
 
@@ -244,7 +244,7 @@ func TestTCPStack_Wait(t *testing.T) {
 	t.Run("another family fails at once", func(t *testing.T) {
 		seqs := NewTCPSeqStore(time.Minute)
 		seqs.Put(SeqKey(local, v6), want)
-		s := seqSource(seqs, ipv4Only)
+		s := seqAckSource(seqs, ipv4Only)
 
 		start := time.Now()
 		_, ok := s.Wait(context.Background(), SeqKey(local, v6), time.Minute)
