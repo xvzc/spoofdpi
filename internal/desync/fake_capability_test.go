@@ -13,7 +13,7 @@ func TestFakesOffError_Error(t *testing.T) {
 	assert.Equal(t, "fake packets are off for ipv6: not supported yet", err.Error())
 }
 
-func TestStaticGate_CanFake(t *testing.T) {
+func TestFakeCapability_CanFake(t *testing.T) {
 	off4 := &FakesOffError{Family: netutil.FamilyV4, Reason: "v4 off"}
 	off6 := &FakesOffError{Family: netutil.FamilyV6, Reason: "v6 off"}
 
@@ -34,14 +34,27 @@ func TestStaticGate_CanFake(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, NewStaticGate(tc.v4, tc.v6).CanFake(tc.ip))
+			assert.Equal(t, tc.want, NewFakeCapability(tc.v4, tc.v6).CanFake(tc.ip))
 		})
 	}
 
 	t.Run("nil dst", func(t *testing.T) {
-		assert.Error(t, NewStaticGate(nil, nil).CanFake(nil))
+		assert.Error(t, NewFakeCapability(nil, nil).CanFake(nil))
 	})
 	t.Run("invalid dst", func(t *testing.T) {
-		assert.Error(t, NewStaticGate(nil, nil).CanFake(net.IP{1, 2, 3}))
+		assert.Error(t, NewFakeCapability(nil, nil).CanFake(net.IP{1, 2, 3}))
 	})
+}
+
+func TestFakeCapability_ZeroValue(t *testing.T) {
+	for name, ip := range map[string]net.IP{
+		"ipv4":    net.ParseIP("203.0.113.1"),
+		"ipv6":    net.ParseIP("2001:db8::1"),
+		"nil":     nil,
+		"invalid": {1, 2, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.NoError(t, FakeCapability{}.CanFake(ip))
+		})
+	}
 }

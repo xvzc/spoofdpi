@@ -391,7 +391,7 @@ func TestProxy_IPv4UDPIsHandled(t *testing.T) {
 	dialer := &dialCounter{}
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
-		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, desync.FakeCapability{}),
 		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		dialer.BindDialer,
 	)
@@ -471,7 +471,7 @@ func TestProxy_IPv6ForwardingUDPReachesHandler(t *testing.T) {
 	dialer := &dialRecorder{}
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
-		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, desync.FakeCapability{}),
 		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		dialer.BindDialer,
 	)
@@ -514,7 +514,7 @@ func TestProxy_NAT64UDPReachesHandler(t *testing.T) {
 			dialer := &dialRecorder{}
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
-				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, desync.FakeCapability{}),
 				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 				dialer.BindDialer,
 			)
@@ -648,13 +648,13 @@ func TestProxy_DropsNonGlobalIPv6(t *testing.T) {
 			dialer := &dialRecorder{}
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
-				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, desync.FakeCapability{}),
 				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 				dialer.BindDialer,
 			)
 			tcpHandler := NewTCPHandler(
 				zerolog.Nop(),
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 				noBind,
@@ -763,7 +763,7 @@ func listenTCPForwarder(t *testing.T, rs *rule.RuleSet) (*Proxy, *fakeDialer) {
 	t.Helper()
 	h := NewTCPHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 		noBind,
@@ -934,7 +934,7 @@ func TestProxy_TCPDialSharesTraceID(t *testing.T) {
 	recorder := &traceRecorder{traces: map[string]string{}}
 	h := NewTCPHandler(
 		zerolog.New(io.Discard).Level(zerolog.TraceLevel).Hook(recorder),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 		noBind,

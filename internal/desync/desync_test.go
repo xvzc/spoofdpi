@@ -20,9 +20,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
-// testGate allows fakes to IPv4 servers only, as main wires it when IPv6
+// testCaps allows fakes to IPv4 servers only, as main wires it when IPv6
 // fakes are off.
-var testGate = NewStaticGate(
+var testCaps = NewFakeCapability(
 	nil,
 	&FakesOffError{
 		Family: netutil.FamilyV6,
@@ -123,7 +123,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 
 	t.Run("tls", func(t *testing.T) {
 		w := &recordingWriter{}
-		d := NewTLSDesyncer(zerolog.Nop(), w, NewHopStore(), nil, nil)
+		d := NewTLSDesyncer(zerolog.Nop(), w, NewHopStore(), nil, FakeCapability{})
 		opts := tlsOpts(1, 100)
 		opts.SynAckTimeout = 0
 
@@ -147,7 +147,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 			remote: &net.UDPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443},
 		}
 		w := &udpWriter{}
-		d := NewUDPDesyncer(zerolog.Nop(), w, NewHopStore(), nil)
+		d := NewUDPDesyncer(zerolog.Nop(), w, NewHopStore(), FakeCapability{})
 
 		_, err := d.Desync(
 			context.Background(),
@@ -175,7 +175,7 @@ func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 
 	t.Run("tls", func(t *testing.T) {
 		w := &recordingWriter{}
-		d := NewTLSDesyncer(zerolog.Nop(), w, hops, nil, nil)
+		d := NewTLSDesyncer(zerolog.Nop(), w, hops, nil, FakeCapability{})
 		opts := tlsOpts(1, 100)
 		opts.SynAckTimeout = 0
 
@@ -196,7 +196,7 @@ func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 			remote: &net.UDPAddr{IP: net.ParseIP("192.168.1.20"), Port: 443},
 		}
 		w := &udpWriter{}
-		d := NewUDPDesyncer(zerolog.Nop(), w, hops, nil)
+		d := NewUDPDesyncer(zerolog.Nop(), w, hops, FakeCapability{})
 
 		_, err := d.Desync(
 			context.Background(),

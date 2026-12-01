@@ -547,9 +547,9 @@ func TestFakesOffV4(t *testing.T) {
 	assert.Equal(t, desync.FakesOffIPv4Unavailable, off.Kind)
 	assert.Equal(t, "off: no IPv4 route (IPv6-only network)", fakesState(err))
 
-	gate := desync.NewStaticGate(err, nil)
-	assert.ErrorIs(t, gate.CanFake(net.ParseIP("192.0.2.1")), err)
-	assert.NoError(t, gate.CanFake(net.ParseIP("2001:db8::1")))
+	caps := desync.NewFakeCapability(err, nil)
+	assert.ErrorIs(t, caps.CanFake(net.ParseIP("192.0.2.1")), err)
+	assert.NoError(t, caps.CanFake(net.ParseIP("2001:db8::1")))
 }
 
 func TestLogFakePackets(t *testing.T) {

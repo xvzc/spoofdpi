@@ -236,7 +236,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 			var logs bytes.Buffer
 			h := NewConnectHandler(
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.HostResolver{
 					Selector: &proxy.RuleSelector{Rules: rs, Base: base},
@@ -292,7 +292,7 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 
 	h := NewConnectHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rs, Base: base},
@@ -320,7 +320,7 @@ func TestConnectHandler_Handle_EmptyName(t *testing.T) {
 	resolver := &stubResolver{}
 	h := NewConnectHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{
@@ -360,7 +360,7 @@ func TestConnectHandler_Handle_SingleCharName(t *testing.T) {
 
 	h := NewConnectHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
@@ -403,7 +403,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	var logs bytes.Buffer
 	h := NewConnectHandler(
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rs, Base: base},
@@ -463,7 +463,7 @@ func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 			}
 			h := NewConnectHandler(
 				zerolog.Nop(),
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.HostResolver{
 					Selector: &proxy.RuleSelector{
@@ -510,7 +510,7 @@ func TestConnectHandler_Handle_LinkLocalNameWithZone(t *testing.T) {
 	base.Conn.TCPTimeout = 2 * time.Second
 	h := NewConnectHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
@@ -565,7 +565,7 @@ func TestConnectHandler_Handle_Unspecified(t *testing.T) {
 			t.Run(req.IP.String()+" on "+l.name, func(t *testing.T) {
 				h := NewConnectHandler(
 					zerolog.Nop(),
-					desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+					desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 					proxy.NewTLSAlertWatcher(),
 					&proxy.HostResolver{
 						Selector: &proxy.RuleSelector{
@@ -594,7 +594,7 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 
 	h := NewConnectHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
@@ -686,7 +686,7 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 	base.HTTPS.Skip = true
 	h := NewConnectHandler(
 		zerolog.New(&logs),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
@@ -748,7 +748,7 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 	base.Conn.TCPTimeout = 2 * time.Second
 	h := NewConnectHandler(
 		zerolog.New(&logs),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
@@ -844,7 +844,7 @@ func TestConnectHandler_Handle_RelayDirections(t *testing.T) {
 	base.Conn.TCPTimeout = 2 * time.Second
 	h := NewConnectHandler(
 		zerolog.New(zerolog.SyncWriter(&logs)),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
@@ -1021,7 +1021,7 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 			base.Conn.TCPTimeout = 2 * time.Second
 			h := NewConnectHandler(
 				zerolog.Nop(),
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.HostResolver{
 					Selector: &proxy.RuleSelector{Rules: rs, Base: base},
@@ -1135,7 +1135,7 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 			base.Conn.TCPTimeout = 2 * time.Second
 			h := NewConnectHandler(
 				zerolog.Nop(),
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.HostResolver{
 					Selector: &proxy.RuleSelector{Rules: rs, Base: base},
@@ -1197,7 +1197,7 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 			logger := zerolog.New(&logs)
 			h := NewConnectHandler(
 				logger,
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.HostResolver{
 					Selector: &proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},

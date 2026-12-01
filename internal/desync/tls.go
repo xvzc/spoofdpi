@@ -40,7 +40,7 @@ type TLSDesyncer struct {
 }
 
 // NewTLSDesyncer returns a desyncer that sends fake packets with writer,
-// to the destinations caps allows; a nil caps allows every destination.
+// to the destinations caps allows; the zero caps allows every destination.
 func NewTLSDesyncer(
 	logger zerolog.Logger,
 	writer TCPSeqWriter,
@@ -119,7 +119,7 @@ func (d *TLSDesyncer) Desync(
 			logLinkScoped(logger, dstIP)
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
 		}
-		if err := checkFake(d.caps, dstIP); err != nil {
+		if err := d.caps.CanFake(dstIP); err != nil {
 			logCannotFake(logger, dstIP, err)
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
 		}
@@ -236,15 +236,6 @@ func warnLocalLink(logger zerolog.Logger, ip net.IP) {
 // cannotFakeWarned holds the keys of the causes desyncers have already
 // warned about when skipping fake packets. See cannotFakeKey.
 var cannotFakeWarned sync.Map
-
-// checkFake returns why fake packets cannot be sent to dst, or nil when
-// they can. A nil caps lets them be sent anywhere.
-func checkFake(caps FakeCapability, dst net.IP) error {
-	if caps == nil {
-		return nil
-	}
-	return caps.CanFake(dst)
-}
 
 // logCannotFake logs that the fake packets to the server at ip are skipped
 // for the reason in err. Desyncers warn the first time per cause in the

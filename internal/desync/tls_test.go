@@ -218,7 +218,7 @@ func TestTLSDesyncer_RegisterHopTrack(t *testing.T) {
 
 	t.Run("registers whatever the config", func(t *testing.T) {
 		hops := &registeringHops{}
-		d := NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil)
+		d := NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, FakeCapability{})
 
 		d.RegisterHopTrack(addrs)
 
@@ -227,7 +227,7 @@ func TestTLSDesyncer_RegisterHopTrack(t *testing.T) {
 	})
 
 	t.Run("no hop store", func(t *testing.T) {
-		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, FakeCapability{})
 		assert.NotPanics(t, func() { d.RegisterHopTrack(addrs) })
 	})
 
@@ -235,21 +235,6 @@ func TestTLSDesyncer_RegisterHopTrack(t *testing.T) {
 		var d *TLSDesyncer
 		assert.NotPanics(t, func() { d.RegisterHopTrack(addrs) })
 	})
-}
-
-// serverNamingGate denies fakes to every IPv4 server with a reason that
-// names the server, and defers to testGate otherwise.
-type serverNamingGate struct{}
-
-func (serverNamingGate) CanFake(dst net.IP) error {
-	if dst.To4() == nil {
-		return testGate.CanFake(dst)
-	}
-	return &FakesOffError{
-		Family: netutil.FamilyV4,
-		Kind:   "test-off",
-		Reason: fmt.Sprintf("fakes to %s are off", dst),
-	}
 }
 
 // writeRecordingConn is a stubConn that records each write.
@@ -279,7 +264,7 @@ func TestDesync_FakeCapability(t *testing.T) {
 			resetCannotFakeWarning(t)
 
 			w := &recordingWriter{}
-			d := NewTLSDesyncer(zerolog.Nop(), w, stubHops{}, nil, testGate)
+			d := NewTLSDesyncer(zerolog.Nop(), w, stubHops{}, nil, testCaps)
 			conn := &writeRecordingConn{stubConn: stubConn{
 				local:  &net.TCPAddr{IP: net.ParseIP(tc.local), Port: 50000},
 				remote: &net.TCPAddr{IP: net.ParseIP(tc.remote), Port: 443},
@@ -338,9 +323,9 @@ func TestDesync_CannotFakeWarnsOncePerProcess(t *testing.T) {
 		&recordingWriter{},
 		stubHops{},
 		nil,
-		testGate,
+		testCaps,
 	)
-	udpD := NewUDPDesyncer(logger, &udpWriter{}, stubHops{}, testGate)
+	udpD := NewUDPDesyncer(logger, &udpWriter{}, stubHops{}, testCaps)
 
 	assert.Zero(t, desyncTLS(t, tlsD, "2001:db8::1"))
 	assert.Zero(t, desyncUDP(t, udpD, "2001:db8::1"))
@@ -356,8 +341,8 @@ func TestDesync_CannotFakeLogsReasons(t *testing.T) {
 
 	var log bytes.Buffer
 	logger := zerolog.New(&log).Level(zerolog.DebugLevel)
-	other := NewStaticGate(nil, errors.New("no route"))
-	udpA := NewUDPDesyncer(logger, &udpWriter{}, stubHops{}, testGate)
+	other := NewFakeCapability(nil, errors.New("no route"))
+	udpA := NewUDPDesyncer(logger, &udpWriter{}, stubHops{}, testCaps)
 	udpB := NewUDPDesyncer(logger, &udpWriter{}, stubHops{}, other)
 
 	assert.Zero(t, desyncUDP(t, udpA, "2001:db8::1"))
@@ -385,26 +370,26 @@ func TestDesync_CannotFakeLogsReasons(t *testing.T) {
 // Skipped fakes to many servers warn once per kind of cause, though each
 // reason names its server, and the warned causes do not grow with the
 // servers.
-func TestDesync_CannotFakeWarnsOncePerKind(t *testing.T) {
+func TestLogCannotFake_WarnsOncePerKind(t *testing.T) {
 	resetCannotFakeWarning(t)
 
 	var log bytes.Buffer
 	logger := zerolog.New(&log).Level(zerolog.DebugLevel)
-	tlsD := NewTLSDesyncer(
-		logger,
-		&recordingWriter{},
-		stubHops{},
-		nil,
-		serverNamingGate{},
-	)
-	udpD := NewUDPDesyncer(logger, &udpWriter{}, stubHops{}, serverNamingGate{})
 
 	const servers = 200
 	for i := range servers {
-		dst := fmt.Sprintf("203.0.%d.%d", i/250, i%250+1)
-		assert.Zero(t, desyncTLS(t, tlsD, dst))
-		assert.Zero(t, desyncUDP(t, udpD, dst))
-		assert.Zero(t, desyncUDP(t, udpD, fmt.Sprintf("2001:db8::%x", i+1)))
+		v4 := net.ParseIP(fmt.Sprintf("203.0.%d.%d", i/250, i%250+1))
+		v6 := net.ParseIP(fmt.Sprintf("2001:db8::%x", i+1))
+		logCannotFake(logger, v4, &FakesOffError{
+			Family: netutil.FamilyV4,
+			Kind:   "test-off",
+			Reason: fmt.Sprintf("fakes to %s are off", v4),
+		})
+		logCannotFake(logger, v6, &FakesOffError{
+			Family: netutil.FamilyV6,
+			Kind:   FakesOffIPv6NoSender,
+			Reason: fmt.Sprintf("fakes to %s are off", v6),
+		})
 	}
 
 	warns := map[string]int{}
@@ -425,7 +410,7 @@ func TestDesync_CannotFakeWarnsOncePerKind(t *testing.T) {
 	}
 	require.NoError(t, lines.Err())
 	assert.Equal(t, map[string]int{"ipv4": 1, "ipv6": 1}, warns)
-	assert.Equal(t, 3*servers-2, debugs)
+	assert.Equal(t, 2*servers-2, debugs)
 
 	var keys []any
 	cannotFakeWarned.Range(func(k, _ any) bool {
@@ -458,7 +443,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 				NewTCPWriter(zerolog.Nop(), senders),
 				hops,
 				seqSource(seqs, bothFams),
-				NewStaticGate(nil, nil),
+				NewFakeCapability(nil, nil),
 			)
 			opts := tlsOpts(1, 100)
 
@@ -519,7 +504,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 			var logs bytes.Buffer
 			w := &recordingWriter{}
 			d := NewTLSDesyncer(
-				zerolog.New(&logs), w, stubHops{}, nil, NewStaticGate(nil, nil),
+				zerolog.New(&logs), w, stubHops{}, nil, NewFakeCapability(nil, nil),
 			)
 			opts := tlsOpts(1, 100)
 			opts.SynAckTimeout = 0
@@ -538,7 +523,12 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 		t.Run("udp/"+tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			w := &udpWriter{}
-			d := NewUDPDesyncer(zerolog.New(&logs), w, stubHops{}, NewStaticGate(nil, nil))
+			d := NewUDPDesyncer(
+				zerolog.New(&logs),
+				w,
+				stubHops{},
+				NewFakeCapability(nil, nil),
+			)
 			conn := udpConn{
 				local:  &net.UDPAddr{IP: net.ParseIP(tc.local), Port: 50000},
 				remote: &net.UDPAddr{IP: net.ParseIP(tc.remote), Port: 443},
@@ -561,7 +551,7 @@ func TestDesync_FakeTTLFromConnOptions(t *testing.T) {
 	for _, tc := range fakeTTLCases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &recordingWriter{}
-			d := NewTLSDesyncer(zerolog.Nop(), w, tc.hops, nil, nil)
+			d := NewTLSDesyncer(zerolog.Nop(), w, tc.hops, nil, FakeCapability{})
 			opts := tlsOpts(1, 100)
 			opts.SynAckTimeout = 0
 
@@ -667,7 +657,7 @@ func TestDesync_WarnsOncePerLocalLinkDestination(t *testing.T) {
 			&recordingWriter{},
 			hopStoreWith(ProtoTCP, 0, serverA, serverB),
 			nil,
-			nil,
+			FakeCapability{},
 		)
 
 		for _, server := range []string{serverA, serverA, serverB, serverA, serverB} {
@@ -682,7 +672,7 @@ func TestDesync_WarnsOncePerLocalLinkDestination(t *testing.T) {
 			zerolog.New(&log),
 			&udpWriter{},
 			hopStoreWith(ProtoUDP, 0, serverA, serverB),
-			nil,
+			FakeCapability{},
 		)
 
 		for _, server := range []string{serverA, serverA, serverB, serverA, serverB} {
@@ -718,7 +708,7 @@ func TestDesync_NoLocalLinkWarningWhenFakesAreSent(t *testing.T) {
 				&recordingWriter{},
 				tc.store(ProtoTCP),
 				nil,
-				nil,
+				FakeCapability{},
 			)
 			assert.NotZero(t, desyncTLS(t, d, server))
 			assert.Empty(t, localLinkWarnings(t, &log))
@@ -730,7 +720,7 @@ func TestDesync_NoLocalLinkWarningWhenFakesAreSent(t *testing.T) {
 				zerolog.New(&log),
 				&udpWriter{},
 				tc.store(ProtoUDP),
-				nil,
+				FakeCapability{},
 			)
 			assert.NotZero(t, desyncUDP(t, d, server))
 			assert.Empty(t, localLinkWarnings(t, &log))
@@ -796,7 +786,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 
 	t.Run("sends the raw message in one write without fakes", func(t *testing.T) {
 		w := &recordingWriter{}
-		d := NewTLSDesyncer(zerolog.Nop(), w, stubHops{}, nil, nil)
+		d := NewTLSDesyncer(zerolog.Nop(), w, stubHops{}, nil, FakeCapability{})
 		conn := &writeRecorder{}
 
 		n, err := d.Desync(
@@ -846,7 +836,7 @@ func TestTLSDesync_LogsCarrySNI(t *testing.T) {
 		&recordingWriter{},
 		hopStoreWith(ProtoTCP, 12, server),
 		nil,
-		nil,
+		FakeCapability{},
 	)
 	require.Positive(t, desyncTLS(t, d, server))
 
@@ -932,7 +922,7 @@ func TestFakeSeqAck(t *testing.T) {
 }
 
 func TestSendSegments_AdvancesSeq(t *testing.T) {
-	d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+	d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, FakeCapability{})
 	seq := &SeqAck{Seq: 1000, Ack: 5000}
 
 	n, err := d.sendSegments(
@@ -951,7 +941,13 @@ func TestSendSegments_AdvancesSeq(t *testing.T) {
 func TestDesync_UsesLearnedSeqAckWithOffsets(t *testing.T) {
 	w := &recordingWriter{}
 	seqs := NewTCPSeqStore(time.Minute)
-	d := NewTLSDesyncer(zerolog.Nop(), w, stubHops{}, seqSource(seqs, ipv4Only), nil)
+	d := NewTLSDesyncer(
+		zerolog.Nop(),
+		w,
+		stubHops{},
+		seqSource(seqs, ipv4Only),
+		FakeCapability{},
+	)
 	conn := newStubConn("203.0.113.1")
 	seqs.Put(
 		SeqKey(conn.local, conn.remote),
@@ -976,7 +972,7 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 		w,
 		stubHops{},
 		seqSource(NewTCPSeqStore(time.Minute), ipv4Only),
-		nil,
+		FakeCapability{},
 	)
 	opts := tlsOpts(1, 100)
 	opts.SynAckTimeout = 0
@@ -1050,7 +1046,7 @@ func TestDesync_WaitRules(t *testing.T) {
 				&recordingWriter{},
 				stubHops{hopLearned: tc.hopLearned},
 				seqSource(NewTCPSeqStore(time.Minute), tc.learns),
-				nil,
+				FakeCapability{},
 			)
 			opts := tlsOpts(tc.fakeCount, 100)
 			opts.SynAckTimeout = tc.timeout
@@ -1085,7 +1081,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &recordingWriter{}
-			d := NewTLSDesyncer(zerolog.Nop(), w, tc.hops, nil, nil)
+			d := NewTLSDesyncer(zerolog.Nop(), w, tc.hops, nil, FakeCapability{})
 			opts := tlsOpts(1, 100)
 			opts.SynAckTimeout = 0
 

@@ -196,7 +196,7 @@ func newRelayingUdpAssociateHandler(
 
 	return NewUdpAssociateHandler(
 		zerolog.Nop(),
-		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, desync.FakeCapability{}),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rs, Base: base},
 			Names:    &stubResolver{},
@@ -423,7 +423,7 @@ func TestUdpAssociateHandler_Handle_NameResolvedOnce(t *testing.T) {
 	base := &config.RuntimeConfig{DNS: dnsOptionsFor(dnsServer)}
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
-		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, desync.FakeCapability{}),
 		&proxy.HostResolver{
 			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
 			Names:    dns.NewClient(zerolog.Nop(), nil),
@@ -793,7 +793,12 @@ func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				h, dst := start(t, domainRule(nameA, long, 2), domainRule(nameB, long, 3))
 				writer := &countingFakeWriter{}
-				h.desyncer = desync.NewUDPDesyncer(zerolog.Nop(), writer, unlearnedHops{}, nil)
+				h.desyncer = desync.NewUDPDesyncer(
+					zerolog.Nop(),
+					writer,
+					unlearnedHops{},
+					desync.FakeCapability{},
+				)
 				a := startUdpAssociation(t, h)
 
 				for _, name := range []string{tc.first, tc.second, tc.first} {
@@ -1211,7 +1216,7 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 	base.UDP.FakePreflight = 1
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
-		desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, nil),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, desync.FakeCapability{}),
 		&proxy.HostResolver{
 			Selector:   &proxy.RuleSelector{Rules: nat64RuleSet(t, translator), Base: base},
 			Names:      &stubResolver{},

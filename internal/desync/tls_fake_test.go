@@ -263,7 +263,7 @@ func stutterRunWith(
 		eventWriter{log: log, failAt: failAt, sent: &sent},
 		stubHops{hopLearned: true, hops: 10},
 		seqSource(seqs, ipv4Only),
-		nil,
+		FakeCapability{},
 	)
 	d.realPosition = realPosition
 	sc := newStubConn("203.0.113.1")
@@ -429,10 +429,15 @@ func TestStutter_Disabled(t *testing.T) {
 		remote string
 		caps   FakeCapability
 	}{
-		{"local link", 0, "203.0.113.1", nil},
-		{"link-scoped destination", 10, "169.254.1.1", nil},
-		{"cannot fake", 10, "203.0.113.1", NewStaticGate(errors.New("no fakes here"), nil)},
-		{"ipv6 fakes off", 10, "2001:db8::1", NewStaticGate(nil, &FakesOffError{
+		{"local link", 0, "203.0.113.1", FakeCapability{}},
+		{"link-scoped destination", 10, "169.254.1.1", FakeCapability{}},
+		{
+			"cannot fake",
+			10,
+			"203.0.113.1",
+			NewFakeCapability(errors.New("no fakes here"), nil),
+		},
+		{"ipv6 fakes off", 10, "2001:db8::1", NewFakeCapability(nil, &FakesOffError{
 			Family: netutil.FamilyV6, Kind: FakesOffIPv6Disabled, Reason: "off for the test",
 		})},
 	}

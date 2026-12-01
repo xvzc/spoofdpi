@@ -298,7 +298,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 			var logs bytes.Buffer
 			h := NewTCPHandler(
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 				noBind,
@@ -438,7 +438,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 
 			h := NewTCPHandler(
 				zerolog.Nop(),
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 				noBind,
@@ -480,7 +480,7 @@ func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
 	// The global config sends no fakes.
 	h := NewTCPHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 		noBind,
@@ -560,7 +560,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 					desync.NewTCPWriter(zerolog.Nop(), desync.Senders{V4: v4, V6: v6}),
 					hops,
 					seqs,
-					desync.NewStaticGate(nil, nil),
+					desync.NewFakeCapability(nil, nil),
 				),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
@@ -621,7 +621,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 func TestTCPHandler_DialFails(t *testing.T) {
 	h := NewTCPHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		noBind,
@@ -691,7 +691,7 @@ func testServerSpeaksFirst(t *testing.T, wrap func(net.Conn) net.Conn) {
 
 	h := NewTCPHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		noBind,
@@ -795,7 +795,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 			var logs bytes.Buffer
 			h := NewTCPHandler(
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
-				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 				noBind,
@@ -851,7 +851,7 @@ func newHandleHarness(
 	t.Helper()
 	h := NewTCPHandler(
 		logger,
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 		noBind,
@@ -1032,7 +1032,7 @@ func TestTCPHandler_Handle_AlertReportSNI(t *testing.T) {
 func TestTCPHandler_Handle_ClosedBeforeData(t *testing.T) {
 	h := NewTCPHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		noBind,

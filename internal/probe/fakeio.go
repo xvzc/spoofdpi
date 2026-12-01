@@ -64,7 +64,7 @@ func (f desyncFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
 		},
 		unlearnedHops{HopReader: f.hops},
 		f.stack,
-		nil,
+		desync.FakeCapability{},
 	), log
 }
 

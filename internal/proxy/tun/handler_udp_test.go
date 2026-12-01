@@ -59,7 +59,7 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 			dialer := &dialCounter{}
 			h := NewUDPHandler(
 				zerolog.New(&logs).Level(zerolog.TraceLevel),
-				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, desync.FakeCapability{}),
 				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
 				dialer.BindDialer,
 			)
@@ -116,7 +116,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 					zerolog.Nop(),
 					desync.NewUDPWriter(zerolog.Nop(), desync.Senders{V4: v4, V6: v6}),
 					desync.NewHopStore(),
-					desync.NewStaticGate(nil, nil),
+					desync.NewFakeCapability(nil, nil),
 				),
 				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
 				noBind,

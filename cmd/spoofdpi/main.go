@@ -368,14 +368,14 @@ func createProxy(
 		udpWriter desync.Writer
 		udpCaps   desync.FakeCapability
 	)
-	fakeGate := desync.NewStaticGate(fakesV4, fakesV6)
+	fakeCaps := desync.NewFakeCapability(fakesV4, fakesV6)
 	if tcpStack != nil {
 		tcpHops, tcpWriter, seqs = hops, tcpStack.Writer, tcpStack
-		tcpCaps = fakeGate
+		tcpCaps = fakeCaps
 	}
 	if udpStack != nil {
 		udpHops, udpWriter = hops, udpStack.Writer
-		udpCaps = fakeGate
+		udpCaps = fakeCaps
 	}
 
 	tlsDesyncer := desync.NewTLSDesyncer(
