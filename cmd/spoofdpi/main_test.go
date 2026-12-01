@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
-	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 func TestCreateProxy_NoPcap(t *testing.T) {
@@ -37,7 +36,7 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 	cfg.HTTPS = config.HTTPSOptions{
 		Disorder:      false,
 		FakePreflight: uint8(0),
-		FakePacket:    proto.NewFakeTLSMessage([]byte{}),
+		FakePacket:    []byte{},
 		SplitMode:     config.HTTPSSplitModeChunk,
 		ChunkSize:     uint8(10),
 		Skip:          false,

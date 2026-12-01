@@ -1,6 +1,7 @@
 package desync
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"net/netip"
@@ -83,15 +84,32 @@ func newStubConn(remoteIP string) *stubConn {
 func tlsOpts(fakeCount, chunkSize uint8) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
 		FakePreflight: fakeCount,
-		FakePacket:    proto.NewFakeTLSMessage([]byte(config.FakeClientHello)),
+		FakePacket:    []byte(config.FakeClientHello),
 		SplitMode:     config.HTTPSSplitModeChunk,
 		ChunkSize:     chunkSize,
 		SynAckTimeout: 100 * time.Millisecond,
 	}
 }
 
+// fakeMsg returns the record config.FakeClientHello starts with, read as a
+// real Client Hello. The bytes after that record are not part of it.
 func fakeMsg() *proto.TLSMessage {
-	return proto.NewFakeTLSMessage([]byte(config.FakeClientHello))
+	return mustReadTLS([]byte(config.FakeClientHello))
+}
+
+// tlsRecord returns a handshake record carrying payload.
+func tlsRecord(payload []byte) []byte {
+	return append([]byte{0x16, 0x03, 0x01, byte(len(payload) >> 8), byte(len(payload))},
+		payload...)
+}
+
+// mustReadTLS returns the TLS record raw, which must be one whole record.
+func mustReadTLS(raw []byte) *proto.TLSMessage {
+	msg, err := proto.ReadTLSMessage(bytes.NewReader(raw))
+	if err != nil {
+		panic(err)
+	}
+	return msg
 }
 
 func TestFakeSenderPreflight_SegmentsAndCopies(t *testing.T) {
@@ -350,7 +368,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(
 				t,
-				len(config.FakeClientHello),
+				fakeMsg().Len(),
 				n,
 				"the real Client Hello is still sent",
 			)

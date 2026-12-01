@@ -15,7 +15,6 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/urfave/cli/v3"
-	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 // DefaultConfig returns a fully-populated Config with default values for
@@ -56,7 +55,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				Disorder:      false,
 				FakePreflight: 0,
 				FakeStutter:   0,
-				FakePacket:    proto.NewFakeTLSMessage([]byte(FakeClientHello)),
+				FakePacket:    []byte(FakeClientHello),
 				FakeSeqOffset: 0,
 				FakeAckOffset: 0,
 				FakeBadMD5Sig: false,
@@ -752,7 +751,7 @@ func tlsFlags(
 			OnlyOnce:  true,
 			Validator: checkHexBytesStr,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
-				pkt := proto.NewFakeTLSMessage(MustParseBytes(v))
+				pkt := MustParseBytes(v)
 				add(prefix+"fake-packet", func(cfg *Config) {
 					cfg.HTTPS.FakePacket = pkt
 				})

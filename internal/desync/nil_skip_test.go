@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 // writeRecorder is a net.Conn that records what is written to it.
@@ -64,14 +63,14 @@ func TestUDPDesyncer_NilReceiver(t *testing.T) {
 func TestTLSDesyncer_NilReceiver(t *testing.T) {
 	var d *TLSDesyncer
 	addrs := []netip.Addr{netip.MustParseAddr("203.0.113.7")}
-	raw := []byte("client hello")
+	raw := tlsRecord([]byte("client hello"))
 	conn := &writeRecorder{}
 
 	assert.NotPanics(t, func() { d.PrepareHopTrack(addrs, &config.HTTPSOptions{}) })
 	n, err := d.Desync(
 		context.Background(),
 		conn,
-		proto.NewFakeTLSMessage(raw),
+		mustReadTLS(raw),
 		&config.HTTPSOptions{},
 		baseConnOpts(),
 	)
@@ -87,14 +86,14 @@ func skipHTTPSOptions() *config.HTTPSOptions {
 		Skip:          true,
 		Disorder:      true,
 		FakePreflight: 2,
-		FakePacket:    proto.NewFakeTLSMessage([]byte(config.FakeClientHello)),
+		FakePacket:    []byte(config.FakeClientHello),
 		SplitMode:     config.HTTPSSplitModeChunk,
 		ChunkSize:     3,
 	}
 }
 
 func TestTLSDesyncer_Skip(t *testing.T) {
-	raw := []byte("client hello bytes")
+	raw := tlsRecord([]byte("client hello bytes"))
 
 	t.Run("sends the raw message in one write without fakes", func(t *testing.T) {
 		w := &recordingWriter{}
@@ -104,7 +103,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 		n, err := d.Desync(
 			context.Background(),
 			conn,
-			proto.NewFakeTLSMessage(raw),
+			mustReadTLS(raw),
 			skipHTTPSOptions(),
 			baseConnOpts(),
 		)
@@ -123,7 +122,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 		n, err := d.Desync(
 			context.Background(),
 			conn,
-			proto.NewFakeTLSMessage(raw),
+			mustReadTLS(raw),
 			skipHTTPSOptions(),
 			baseConnOpts(),
 		)

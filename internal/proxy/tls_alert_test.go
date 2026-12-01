@@ -265,10 +265,11 @@ func TestTLSAlertWatcher_Inspector(t *testing.T) {
 }
 
 func TestSNI(t *testing.T) {
-	msg := proto.NewFakeTLSMessage([]byte(config.FakeClientHello))
-	assert.NotEmpty(t, SNI(msg))
-	assert.Empty(
-		t,
-		SNI(proto.NewFakeTLSMessage([]byte{0x16, 0x03, 0x01, 0x00, 0x01, 0x01})),
-	)
+	read := func(raw []byte) *proto.TLSMessage {
+		msg, err := proto.ReadTLSMessage(bytes.NewReader(raw))
+		require.NoError(t, err)
+		return msg
+	}
+	assert.NotEmpty(t, SNI(read([]byte(config.FakeClientHello))))
+	assert.Empty(t, SNI(read([]byte{0x16, 0x03, 0x01, 0x00, 0x01, 0x01})))
 }

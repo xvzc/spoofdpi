@@ -35,10 +35,10 @@ import (
 // clientHelloSNI returns the server name in config.FakeClientHello.
 func clientHelloSNI(t *testing.T) string {
 	t.Helper()
-	msg := proto.NewFakeTLSMessage([]byte(config.FakeClientHello))
-	start, end, err := msg.ExtractSNIOffset()
+	raw := []byte(config.FakeClientHello)
+	start, end, err := proto.SNIOffset(raw)
 	require.NoError(t, err)
-	return string(msg.Raw()[start:end])
+	return string(raw[start:end])
 }
 
 // fakeDialer stands in for netutil.DialFastest. Each dial records its

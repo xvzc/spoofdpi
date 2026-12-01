@@ -113,7 +113,7 @@ func (f *fakeSender) preflight(
 	logger zerolog.Logger,
 ) (int, error) {
 	var total int
-	segments := split(logger, f.opts.FakePacket, f.opts)
+	segments := split(logger, "fake", f.opts.FakePacket, f.opts)
 
 	for range f.opts.FakePreflight {
 		cur := f.fakeStart
@@ -139,7 +139,7 @@ func (f *fakeSender) stutter(
 	real SeqAck,
 	offset, length int,
 ) (int, error) {
-	payload := fakeRange(f.opts.FakePacket.Raw(), offset, length)
+	payload := fakeRange(f.opts.FakePacket, offset, length)
 	sa := fakeSeqAck(real, f.opts)
 
 	var total int

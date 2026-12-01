@@ -15,11 +15,9 @@ func TestApplySegmentPlans(t *testing.T) {
 
 	fakeRaw := []byte(config.FakeClientHello)
 
-	msg := proto.NewFakeTLSMessage(fakeRaw)
-
 	// We know where SNI is in FakeClientHello.
 	// Let's verify SNI offset first to write correct assertions.
-	sniStart, _, _ := msg.ExtractSNIOffset()
+	sniStart, _, _ := proto.SNIOffset(fakeRaw)
 	t.Run("cut head", func(t *testing.T) {
 		plans := []config.SegmentPlan{
 			{
@@ -28,7 +26,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(msg, plans)
+		chunks, err := applySegmentPlans(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -46,7 +44,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(msg, plans)
+		chunks, err := applySegmentPlans(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -67,7 +65,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(msg, plans)
+		chunks, err := applySegmentPlans(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -88,7 +86,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(msg, plans)
+		chunks, err := applySegmentPlans(fakeRaw, plans)
 		assert.NoError(t, err)
 
 		// Should be [0...sniStart], [sniStart...]
@@ -111,7 +109,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(msg, plans)
+		chunks, err := applySegmentPlans(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:target], chunks[0].Packet)
@@ -135,7 +133,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(msg, plans)
+		chunks, err := applySegmentPlans(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -157,7 +155,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(msg, plans)
+		chunks, err := applySegmentPlans(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -177,7 +175,7 @@ func TestApplySegmentPlans(t *testing.T) {
 		}
 
 		for i := 0; i < 50; i++ {
-			chunks, err := applySegmentPlans(msg, plans)
+			chunks, err := applySegmentPlans(fakeRaw, plans)
 			assert.NoError(t, err)
 			assert.Len(t, chunks, 2)
 			// Split point should be between 10-5=5 and 10+5=15
