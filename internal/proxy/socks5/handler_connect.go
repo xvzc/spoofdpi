@@ -104,7 +104,7 @@ func (c *connectConn) serve(ctx context.Context) error {
 func (c *connectConn) dial(ctx context.Context) error {
 	// The hop count and sequence numbers are learned only for a destination
 	// that fakes may be sent to, so that the others do not evict it from the
-	// hop store.
+	// hop estimator.
 	if https := &c.cfg.HTTPS; !https.Skip && https.UsesFakes() {
 		c.h.desyncer.PreparePassiveLearning(c.addrs)
 	}

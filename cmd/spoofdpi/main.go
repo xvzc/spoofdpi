@@ -338,7 +338,7 @@ func createProxy(
 	var (
 		tcpStack *desync.TCPStack
 		udpStack *desync.UDPStack
-		hops     *desync.HopStore
+		hops     *desync.HopEstimator
 		fakesV6  error
 	)
 	tcpStack, udpStack, hops, fakesV6, err = setupNetworkStack(
@@ -356,15 +356,15 @@ func createProxy(
 		logFakePackets(logger, runtime.GOOS, cfg, defaultRoute, egress6, fakesV4, fakesV6)
 	}
 
-	// A nil stack must leave the interfaces nil: a nil *HopStore stored in
-	// a desync.HopReader would be non-nil and defeat the desyncers' nil
+	// A nil stack must leave the interfaces nil: a nil *HopEstimator stored in
+	// a desync.HopRegistry would be non-nil and defeat the desyncers' nil
 	// checks.
 	var (
-		tcpHops   desync.HopReader
+		tcpHops   desync.HopRegistry
 		tcpWriter desync.TCPFakeWriter
 		seqs      desync.SeqAckSource
 		tcpCaps   desync.FakeCapability
-		udpHops   desync.HopReader
+		udpHops   desync.HopRegistry
 		udpWriter desync.UDPFakeWriter
 		udpCaps   desync.FakeCapability
 	)

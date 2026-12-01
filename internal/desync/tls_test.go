@@ -309,7 +309,7 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 
 // registeringHops records the registrations for hop-count learning.
 type registeringHops struct {
-	HopReader
+	HopRegistry
 	protos []Proto
 	addrs  [][]netip.Addr
 }
@@ -335,7 +335,7 @@ func TestTLSDesyncer_PreparePassiveLearning(t *testing.T) {
 		assert.Equal(t, [][]netip.Addr{addrs}, hops.addrs)
 	})
 
-	t.Run("no hop store", func(t *testing.T) {
+	t.Run("no hop registry", func(t *testing.T) {
 		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, FakeCapability{})
 		assert.NotPanics(t, func() { d.PreparePassiveLearning(addrs) })
 	})
@@ -486,7 +486,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			local := &net.TCPAddr{IP: net.ParseIP(addrs[0]), Port: 50000}
 			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 
-			hops := newTestHopStore()
+			hops := newTestHopEstimator()
 			seqs := NewTCPSeqStore(time.Minute)
 			sniffer := &TCPSniffer{logger: zerolog.Nop(), hops: hops, seqs: seqs}
 			senders, v4, v6 := testSenders()
@@ -647,9 +647,9 @@ func localLinkWarnings(t *testing.T, log *bytes.Buffer) []string {
 	return dsts
 }
 
-// hopStoreWith returns a store that learned hops for each server over p.
-func hopStoreWith(p Proto, hops uint8, servers ...string) *HopStore {
-	store := NewHopStore()
+// hopEstimatorWith returns a store that learned hops for each server over p.
+func hopEstimatorWith(p Proto, hops uint8, servers ...string) *HopEstimator {
+	store := NewHopEstimator()
 	for _, s := range servers {
 		ip := net.ParseIP(s)
 		store.Register(p, addrsOf(ip))
@@ -707,7 +707,7 @@ func TestDesync_WarnsOncePerLocalLinkDestination(t *testing.T) {
 		d := NewTLSDesyncer(
 			zerolog.New(&log),
 			&recordingWriter{},
-			hopStoreWith(ProtoTCP, 0, serverA, serverB),
+			hopEstimatorWith(ProtoTCP, 0, serverA, serverB),
 			nil,
 			FakeCapability{},
 		)
@@ -723,7 +723,7 @@ func TestDesync_WarnsOncePerLocalLinkDestination(t *testing.T) {
 		d := NewUDPDesyncer(
 			zerolog.New(&log),
 			&udpWriter{},
-			hopStoreWith(ProtoUDP, 0, serverA, serverB),
+			hopEstimatorWith(ProtoUDP, 0, serverA, serverB),
 			FakeCapability{},
 		)
 
@@ -739,18 +739,18 @@ func TestDesync_NoLocalLinkWarningWhenFakesAreSent(t *testing.T) {
 
 	for _, tc := range []struct {
 		name  string
-		store func(p Proto) *HopStore
+		store func(p Proto) *HopEstimator
 	}{
-		{"learned one hop away", func(p Proto) *HopStore {
-			return hopStoreWith(p, 1, server)
+		{"learned one hop away", func(p Proto) *HopEstimator {
+			return hopEstimatorWith(p, 1, server)
 		}},
-		{"registered, not learned", func(p Proto) *HopStore {
-			store := NewHopStore()
+		{"registered, not learned", func(p Proto) *HopEstimator {
+			store := NewHopEstimator()
 			store.Register(p, addrsOf(net.ParseIP(server)))
 			return store
 		}},
-		{"not in the store", func(Proto) *HopStore {
-			return NewHopStore()
+		{"not in the store", func(Proto) *HopEstimator {
+			return NewHopEstimator()
 		}},
 	} {
 		t.Run(tc.name+"/tls", func(t *testing.T) {
@@ -886,7 +886,7 @@ func TestTLSDesync_LogsCarrySNI(t *testing.T) {
 	d := NewTLSDesyncer(
 		zerolog.New(&log).Level(zerolog.DebugLevel),
 		&recordingWriter{},
-		hopStoreWith(ProtoTCP, 12, server),
+		hopEstimatorWith(ProtoTCP, 12, server),
 		nil,
 		FakeCapability{},
 	)

@@ -118,14 +118,14 @@ var fakeTTLCases = []struct {
 }
 
 // TestDesync_UnknownServerGetsDefaultTTL checks that a server missing from
-// the hop store, never registered or evicted, gets the fake TTL of an
+// the hop estimator, never registered or evicted, gets the fake TTL of an
 // unlearned one rather than one that reaches it.
 func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 	const want = 7 // baseConnOpts' default hop count minus 1
 
 	t.Run("tls", func(t *testing.T) {
 		w := &recordingWriter{}
-		d := NewTLSDesyncer(zerolog.Nop(), w, NewHopStore(), nil, FakeCapability{})
+		d := NewTLSDesyncer(zerolog.Nop(), w, NewHopEstimator(), nil, FakeCapability{})
 		opts := tlsOpts(1, 100)
 		opts.SynAckTimeout = 0
 
@@ -149,7 +149,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 			remote: &net.UDPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443},
 		}
 		w := &udpWriter{}
-		d := NewUDPDesyncer(zerolog.Nop(), w, NewHopStore(), FakeCapability{})
+		d := NewUDPDesyncer(zerolog.Nop(), w, NewHopEstimator(), FakeCapability{})
 
 		_, err := d.Desync(
 			context.Background(),
@@ -334,7 +334,7 @@ var stackCases = []stackCase{
 			ifaces []EgressIface,
 			required netutil.Family,
 		) (int, func(net.IP) bool, error) {
-			s, err := OpenTCPStack("", logger, ifaces, required, Senders{}, NewHopStore())
+			s, err := OpenTCPStack("", logger, ifaces, required, Senders{}, NewHopEstimator())
 			if err != nil {
 				return 0, nil, err
 			}
@@ -351,7 +351,7 @@ var stackCases = []stackCase{
 			ifaces []EgressIface,
 			required netutil.Family,
 		) (int, func(net.IP) bool, error) {
-			s, err := OpenUDPStack("", logger, ifaces, required, Senders{}, NewHopStore())
+			s, err := OpenUDPStack("", logger, ifaces, required, Senders{}, NewHopEstimator())
 			if err != nil {
 				return 0, nil, err
 			}
@@ -584,7 +584,7 @@ func (w *recordingWriter) WriteTCP(seg inject.TCPSegment) error {
 	return nil
 }
 
-// stubHops is a hop reader that has every server registered, with hops
+// stubHops is a hop registry that has every server registered, with hops
 // learned if hopLearned is set.
 type stubHops struct {
 	hopLearned bool

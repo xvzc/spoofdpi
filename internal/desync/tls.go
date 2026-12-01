@@ -36,12 +36,28 @@ type SeqAckSource interface {
 	Wait(ctx context.Context, key netutil.NATKey, timeout time.Duration) (SeqAck, bool)
 }
 
+// HopRegistry is where the desyncers register the destinations whose hop
+// count is to be learned, and get the hop counts learned. *HopEstimator
+// implements it. The interface exists so that a caller can change what the
+// desyncers are told: the probe wraps a HopEstimator so that Lookup reports
+// no hop count, and fakes are sent whatever hop count is learned, while
+// registering still lets the sniffers learn. Tests stand in fixed hop counts.
+type HopRegistry interface {
+	// Register registers addrs for hop-count learning over p.
+	Register(p Proto, addrs []netip.Addr)
+	// Lookup returns the hop count to ip over p.
+	Lookup(p Proto, ip net.IP) HopEstimate
+	// MarkWarned marks the destination ip over p as warned about, and
+	// reports whether it was not yet.
+	MarkWarned(p Proto, ip net.IP) bool
+}
+
 // TLSDesyncer splits the data into chunks and optionally
 // disorders packets by manipulating TTL.
 type TLSDesyncer struct {
 	logger zerolog.Logger
 	writer TCPFakeWriter
-	hops   HopReader
+	hops   HopRegistry
 	seqs   SeqAckSource
 	caps   FakeCapability
 
@@ -55,7 +71,7 @@ type TLSDesyncer struct {
 func NewTLSDesyncer(
 	logger zerolog.Logger,
 	writer TCPFakeWriter,
-	hops HopReader,
+	hops HopRegistry,
 	seqs SeqAckSource,
 	caps FakeCapability,
 ) *TLSDesyncer {
@@ -74,7 +90,7 @@ func NewTLSDesyncer(
 // about to dial, so that the sniffers learn the hop count and the sequence
 // numbers of the connection from its SYN/ACK; they learn nothing for an
 // address that is not registered. The caller decides whether the
-// connection may send fakes. It does nothing when d or its hop store is
+// connection may send fakes. It does nothing when d or its hop registry is
 // nil.
 func (d *TLSDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 	if d == nil || d.hops == nil {

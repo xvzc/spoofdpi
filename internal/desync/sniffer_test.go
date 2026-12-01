@@ -94,7 +94,7 @@ func TestSniffer_StartCapturing(t *testing.T) {
 					zerolog.Nop(),
 					h,
 					netutil.NewFamilySet(netutil.FamilyV4),
-					newTestHopStore(),
+					newTestHopEstimator(),
 					nil,
 				).StartCapturing()
 			},
@@ -108,7 +108,7 @@ func TestSniffer_StartCapturing(t *testing.T) {
 					zerolog.Nop(),
 					h,
 					netutil.NewFamilySet(netutil.FamilyV4),
-					newTestHopStore(),
+					newTestHopEstimator(),
 				).StartCapturing()
 			},
 			mustFilter(t, capture.UDPFilter),
@@ -224,7 +224,7 @@ func TestSniffer_CaptureLogsCarryRunID(t *testing.T) {
 	const runID = "0123456789abcdef"
 	server := net.ParseIP("203.0.113.1")
 	client := net.ParseIP("192.168.1.11")
-	hops := newTestHopStore()
+	hops := newTestHopEstimator()
 	ipv4 := netutil.NewFamilySet(netutil.FamilyV4)
 
 	tcs := []struct {

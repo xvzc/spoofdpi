@@ -651,7 +651,7 @@ func fakeStackOpeners(
 			got []desync.EgressIface,
 			fam netutil.Family,
 			_ desync.Senders,
-			_ *desync.HopStore,
+			_ *desync.HopEstimator,
 		) (*desync.TCPStack, error) {
 			*ifaces = got
 			record(fam)
@@ -666,7 +666,7 @@ func fakeStackOpeners(
 			got []desync.EgressIface,
 			fam netutil.Family,
 			_ desync.Senders,
-			_ *desync.HopStore,
+			_ *desync.HopEstimator,
 		) (*desync.UDPStack, error) {
 			*ifaces = got
 			record(fam)

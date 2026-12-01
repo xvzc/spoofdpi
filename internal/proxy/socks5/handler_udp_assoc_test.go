@@ -1207,7 +1207,7 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 	p, err := nat64.ParsePrefix("::/96")
 	require.NoError(t, err)
 	translator := nat64.NewTranslator([]nat64.Prefix{p})
-	hops := desync.NewHopStore()
+	hops := desync.NewHopEstimator()
 	base := &config.RuntimeConfig{}
 	base.UDP.FakePreflight = 1
 	h := NewUdpAssociateHandler(

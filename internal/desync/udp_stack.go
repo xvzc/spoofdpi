@@ -45,7 +45,7 @@ func OpenUDPStack(
 	ifaces []EgressIface,
 	required netutil.Family,
 	senders Senders,
-	hops *HopStore,
+	hops *HopEstimator,
 ) (*UDPStack, error) {
 	stack := &UDPStack{Writer: senders}
 	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *UDPSniffer {

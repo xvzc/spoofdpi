@@ -17,7 +17,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
-// stubHops is a hop reader that has learned a hop count of 0 for every
+// stubHops is a hop registry that has learned a hop count of 0 for every
 // server, which makes spoofdpi's desyncer skip the fakes.
 type stubHops struct {
 	registered []netip.Addr
@@ -53,7 +53,7 @@ func (w *stubWriter) WriteTCP(seg inject.TCPSegment) error {
 
 func TestUnlearnedHops(t *testing.T) {
 	inner := &stubHops{}
-	h := unlearnedHops{HopReader: inner}
+	h := unlearnedHops{HopRegistry: inner}
 	est := h.Lookup(desync.ProtoTCP, net.IPv4(203, 0, 113, 1))
 	assert.Equal(
 		t,
@@ -140,7 +140,7 @@ func TestFakeDesyncer(t *testing.T) {
 					TCPFakeWriter: fixedTTLWriter{TCPFakeWriter: w, ttl: 7},
 					log:           log,
 				},
-				unlearnedHops{HopReader: &stubHops{}},
+				unlearnedHops{HopRegistry: &stubHops{}},
 				seqs,
 				desync.FakeCapability{},
 			)

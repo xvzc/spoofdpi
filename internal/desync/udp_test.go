@@ -55,7 +55,7 @@ func TestUDPDesync_FakesPerFamily(t *testing.T) {
 			local := &net.UDPAddr{IP: net.ParseIP(addrs[0]), Port: 50000}
 			remote := &net.UDPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 
-			hops := newTestHopStore()
+			hops := newTestHopEstimator()
 			sniffer := &UDPSniffer{logger: zerolog.Nop(), hops: hops}
 			senders, v4, v6 := testSenders()
 			d := NewUDPDesyncer(

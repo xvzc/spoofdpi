@@ -73,7 +73,7 @@ func OpenTCPStack(
 	ifaces []EgressIface,
 	required netutil.Family,
 	senders Senders,
-	hops *HopStore,
+	hops *HopEstimator,
 ) (*TCPStack, error) {
 	seqs := NewTCPSeqStore(seqEntryTTL)
 	stack := &TCPStack{Writer: senders}

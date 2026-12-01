@@ -324,7 +324,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 
 // hopRegistrar records the addresses registered for hop-count learning.
 type hopRegistrar struct {
-	desync.HopReader
+	desync.HopRegistry
 	mu         sync.Mutex
 	registered [][]netip.Addr
 }
@@ -547,7 +547,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			local := &net.TCPAddr{IP: net.ParseIP(addrs[0]), Port: 50000}
 			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 			v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
-			hops := desync.NewHopStore()
+			hops := desync.NewHopEstimator()
 			seqs := &seqStub{seq: desync.SeqAck{Seq: 1001, Ack: 7001}}
 			cfg := config.DefaultConfig().RuntimeConfig
 			cfg.HTTPS.FakePreflight = 1

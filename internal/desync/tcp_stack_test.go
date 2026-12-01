@@ -28,7 +28,7 @@ func TestOpenTCPStack(t *testing.T) {
 		senders := Senders{V4: &injecttest.Sender{}}
 
 		stack, err := OpenTCPStack(
-			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopEstimator(),
 		)
 
 		require.NoError(t, err)
@@ -54,7 +54,7 @@ func TestOpenTCPStack(t *testing.T) {
 		senders := Senders{V4: &injecttest.Sender{}}
 
 		stack, err := OpenTCPStack(
-			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopEstimator(),
 		)
 
 		require.NoError(t, err)
@@ -88,7 +88,7 @@ func TestOpenTCPStack(t *testing.T) {
 			iface,
 			ipv4Required,
 			Senders{},
-			NewHopStore(),
+			NewHopEstimator(),
 		)
 
 		require.ErrorIs(t, err, rejected)
@@ -107,7 +107,7 @@ func TestOpenTCPStack(t *testing.T) {
 			iface,
 			ipv4Required,
 			Senders{},
-			NewHopStore(),
+			NewHopEstimator(),
 		)
 
 		require.ErrorIs(t, err, rejected)
@@ -134,7 +134,7 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 			zerolog.Nop(),
 			append(egress("en0", ipv4Only), egress("gif0", ipv6Only)...),
 			ipv4Required, Senders{},
-			NewHopStore(),
+			NewHopEstimator(),
 		)
 
 		require.NoError(t, err)
@@ -160,7 +160,7 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 			egress("en0", bothFams),
 			ipv4Required,
 			Senders{},
-			NewHopStore(),
+			NewHopEstimator(),
 		)
 
 		require.NoError(t, err)
@@ -184,7 +184,7 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 			zerolog.New(&logs),
 			append(egress("en0", ipv4Only), egress("sll0", ipv6Only)...),
 			ipv4Required, Senders{},
-			NewHopStore(),
+			NewHopEstimator(),
 		)
 
 		require.NoError(t, err)

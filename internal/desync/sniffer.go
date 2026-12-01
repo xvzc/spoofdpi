@@ -17,7 +17,7 @@ func joinAddrPort(ip net.IP, port uint16) string {
 }
 
 // Sniffer captures packets in the background and records the hop counts
-// they reveal in a HopStore.
+// they reveal in a HopEstimator.
 type Sniffer interface {
 	// StartCapturing installs the sniffer's capture filter and starts
 	// reading packets. It fails, without reading, if the filter cannot be

@@ -18,7 +18,7 @@ type UDPSniffer struct {
 	// runID is the trace ID of the logs of the capture goroutine.
 	runID string
 
-	hops *HopStore
+	hops *HopEstimator
 
 	handle capture.Handle
 	// fams is the set of the address families whose UDP packets are
@@ -31,7 +31,7 @@ func NewUDPSniffer(
 	logger zerolog.Logger,
 	handle capture.Handle,
 	fams netutil.FamilySet,
-	hops *HopStore,
+	hops *HopEstimator,
 ) *UDPSniffer {
 	return &UDPSniffer{
 		runID:  runID,

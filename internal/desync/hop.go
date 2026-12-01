@@ -9,9 +9,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-// hopStoreCapacity is the number of destinations a HopStore keeps. An IP
+// hopEstimatorCapacity is the number of destinations a HopEstimator keeps. An IP
 // takes one entry per protocol.
-const hopStoreCapacity = 16384
+const hopEstimatorCapacity = 16384
 
 // hopWindowSize is the number of recent hop count samples a HopEntry keeps
 // in its window. The hop count measured to one IP varies between
@@ -47,7 +47,7 @@ func (p Proto) other() Proto {
 	return ProtoUDP
 }
 
-// HopKey is the key of a destination in a HopStore.
+// HopKey is the key of a destination in a HopEstimator.
 type HopKey struct {
 	Proto Proto
 	IP    netutil.IPKey
@@ -57,7 +57,7 @@ type HopKey struct {
 // a cache shard.
 func (k HopKey) Bytes() []byte { return k.IP.Bytes() }
 
-// HopEntry is a HopStore entry.
+// HopEntry is a HopEstimator entry.
 type HopEntry struct {
 	Hops    uint8 // the least sample in the window; 0 until Learned
 	Learned bool  // learned from a captured packet, not only registered
@@ -125,22 +125,15 @@ func (e HopEstimate) Learned() bool {
 	return e.Source == HopSourceLearned || e.Source == HopSourceLearnedOther
 }
 
-// HopReader is what the desyncers need from a HopStore.
-type HopReader interface {
-	// Register registers addrs for hop-count learning over p.
-	Register(p Proto, addrs []netip.Addr)
-	// Lookup returns the hop count to ip over p.
-	Lookup(p Proto, ip net.IP) HopEstimate
-	// MarkWarned marks the destination ip over p as warned about, and
-	// reports whether it was not yet.
-	MarkWarned(p Proto, ip net.IP) bool
-}
+var _ HopRegistry = (*HopEstimator)(nil)
 
-var _ HopReader = (*HopStore)(nil)
-
-// HopStore keeps the hop counts learned per destination, a protocol and an
-// IP, in an LRU cache. Only registered destinations are learned.
-type HopStore struct {
+// HopEstimator estimates the hop count to each destination, a protocol and
+// an IP, from the TTLs of the packets the sniffers capture from it, and keeps
+// the estimates in an LRU cache. Only registered destinations are learned.
+// The estimate is the least hop count of the recent packets (see
+// hopWindowSize), and a destination not learned over one protocol gets the
+// one learned over the other (see Lookup).
+type HopEstimator struct {
 	entries cache.Cache[HopKey, HopEntry]
 	// mu makes each read-modify-write of an entry atomic, so that Learn
 	// and MarkWarned do not lose each other's fields. Register only
@@ -148,18 +141,20 @@ type HopStore struct {
 	mu sync.Mutex
 }
 
-// NewHopStore returns an empty HopStore.
-func NewHopStore() *HopStore {
-	return newHopStore(cache.NewLRUCache[HopKey, HopEntry](16, hopStoreCapacity, nil))
+// NewHopEstimator returns an empty HopEstimator.
+func NewHopEstimator() *HopEstimator {
+	return newHopEstimator(
+		cache.NewLRUCache[HopKey, HopEntry](16, hopEstimatorCapacity, nil),
+	)
 }
 
-func newHopStore(entries cache.Cache[HopKey, HopEntry]) *HopStore {
-	return &HopStore{entries: entries}
+func newHopEstimator(entries cache.Cache[HopKey, HopEntry]) *HopEstimator {
+	return &HopEstimator{entries: entries}
 }
 
 // Register registers addrs for hop-count learning over p. Destinations
 // that are already registered keep their entry.
-func (s *HopStore) Register(p Proto, addrs []netip.Addr) {
+func (s *HopEstimator) Register(p Proto, addrs []netip.Addr) {
 	for _, addr := range addrs {
 		s.entries.Set(
 			HopKey{Proto: p, IP: netutil.IPKeyFromAddr(addr)},
@@ -174,7 +169,7 @@ func (s *HopStore) Register(p Proto, addrs []netip.Addr) {
 // count to ip over p if that destination is registered, and reports whether it is. prev and cur are its
 // entry before and after. When it is not registered, cur is the zero
 // HopEntry and prev is not to be used.
-func (s *HopStore) Learn(
+func (s *HopEstimator) Learn(
 	p Proto,
 	ip net.IP,
 	ttlLeft uint8,
@@ -200,7 +195,7 @@ func (s *HopStore) Learn(
 // Lookup returns the hop count to ip over p, the least sample in its
 // window: the one learned over p, or else the one learned over the other
 // protocol, or else HopSourceDefault, whether ip is in the store or not.
-func (s *HopStore) Lookup(p Proto, ip net.IP) HopEstimate {
+func (s *HopEstimator) Lookup(p Proto, ip net.IP) HopEstimate {
 	ipKey := netutil.NewIPKey(ip)
 	if own, _ := s.entries.Get(HopKey{Proto: p, IP: ipKey}); own.Learned {
 		return HopEstimate{Hops: own.Hops, Source: HopSourceLearned}
@@ -215,7 +210,7 @@ func (s *HopStore) Lookup(p Proto, ip net.IP) HopEstimate {
 // whether it was not yet. A destination missing from the store, never
 // registered or evicted, keeps no mark, so it is always reported as not
 // warned about.
-func (s *HopStore) MarkWarned(p Proto, ip net.IP) bool {
+func (s *HopEstimator) MarkWarned(p Proto, ip net.IP) bool {
 	key := HopKey{Proto: p, IP: netutil.NewIPKey(ip)}
 	s.mu.Lock()
 	defer s.mu.Unlock()

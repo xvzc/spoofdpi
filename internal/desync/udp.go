@@ -14,7 +14,7 @@ import (
 type UDPDesyncer struct {
 	logger zerolog.Logger
 	writer UDPFakeWriter
-	hops   HopReader
+	hops   HopRegistry
 	caps   FakeCapability
 }
 
@@ -23,7 +23,7 @@ type UDPDesyncer struct {
 func NewUDPDesyncer(
 	logger zerolog.Logger,
 	writer UDPFakeWriter,
-	hops HopReader,
+	hops HopRegistry,
 	caps FakeCapability,
 ) *UDPDesyncer {
 	return &UDPDesyncer{logger: logger, writer: writer, hops: hops, caps: caps}
@@ -33,7 +33,7 @@ func NewUDPDesyncer(
 // send to, so that the sniffers learn their hop count from the replies;
 // they learn nothing for an address that is not registered. The caller
 // decides whether the flow may send fakes. It does nothing when d or its
-// hop store is nil.
+// hop registry is nil.
 func (d *UDPDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 	if d == nil || d.hops == nil {
 		return

@@ -13,10 +13,10 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-func TestHopStore_LookupPerProtocol(t *testing.T) {
+func TestHopEstimator_LookupPerProtocol(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
-	s := newTestHopStore()
+	s := newTestHopEstimator()
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoTCP, server),
 		"a server not in the store gets the default, like an unlearned one")
 
@@ -42,10 +42,10 @@ func TestHopStore_LookupPerProtocol(t *testing.T) {
 	assert.Equal(t, uint8(12), prev.Hops)
 }
 
-func TestHopStore_LearnKeepsMinOfWindow(t *testing.T) {
+func TestHopEstimator_LearnKeepsMinOfWindow(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
-	s := newTestHopStore()
+	s := newTestHopEstimator()
 	s.Register(ProtoTCP, addrsOf(server))
 
 	learn := func(hops uint8) uint8 {
@@ -73,10 +73,10 @@ func TestHopStore_LearnKeepsMinOfWindow(t *testing.T) {
 	assert.Equal(t, uint8(9), learn(9))
 }
 
-func TestHopStore_ProtocolsDoNotOverwriteEachOther(t *testing.T) {
+func TestHopEstimator_ProtocolsDoNotOverwriteEachOther(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
-	s := newTestHopStore()
+	s := newTestHopEstimator()
 	s.Register(ProtoTCP, addrsOf(server))
 	s.Register(ProtoUDP, addrsOf(server))
 	_, _, registered := s.Learn(ProtoTCP, server, ttlOf(12))
@@ -90,12 +90,12 @@ func TestHopStore_ProtocolsDoNotOverwriteEachOther(t *testing.T) {
 		s.Lookup(ProtoUDP, server))
 }
 
-func TestHopStore_FallsBackToOtherProtocol(t *testing.T) {
+func TestHopEstimator_FallsBackToOtherProtocol(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
 	for _, p := range []Proto{ProtoTCP, ProtoUDP} {
 		t.Run(p.String(), func(t *testing.T) {
-			s := newTestHopStore()
+			s := newTestHopEstimator()
 			s.Register(p, addrsOf(server))
 			s.Register(p.other(), addrsOf(server))
 			s.Learn(p.other(), server, ttlOf(9))
@@ -110,7 +110,7 @@ func TestHopStore_FallsBackToOtherProtocol(t *testing.T) {
 	}
 
 	t.Run("not registered over the protocol", func(t *testing.T) {
-		s := newTestHopStore()
+		s := newTestHopEstimator()
 		s.Register(ProtoTCP, addrsOf(server))
 		s.Learn(ProtoTCP, server, ttlOf(9))
 
@@ -119,10 +119,10 @@ func TestHopStore_FallsBackToOtherProtocol(t *testing.T) {
 	})
 }
 
-func TestHopStore_LearnIgnoresUnregistered(t *testing.T) {
+func TestHopEstimator_LearnIgnoresUnregistered(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
-	s := newTestHopStore()
+	s := newTestHopEstimator()
 	_, _, registered := s.Learn(ProtoTCP, server, ttlOf(12))
 	assert.False(t, registered)
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoTCP, server))
@@ -134,12 +134,12 @@ func TestHopStore_LearnIgnoresUnregistered(t *testing.T) {
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoUDP, server))
 }
 
-func TestHopStore_LearnDoesNotReinsertEvicted(t *testing.T) {
+func TestHopEstimator_LearnDoesNotReinsertEvicted(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 	key := HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(server)}
 
 	entries := evictOnGetCache{cache.NewLRUCache[HopKey, HopEntry](1, 16, nil)}
-	s := newHopStore(entries)
+	s := newHopEstimator(entries)
 	s.Register(ProtoTCP, addrsOf(server))
 
 	_, _, registered := s.Learn(ProtoTCP, server, ttlOf(12))
@@ -160,10 +160,10 @@ func TestHopSource_String(t *testing.T) {
 	assert.Equal(t, "default", HopSourceDefault.String())
 }
 
-func TestHopStore_MarkWarned(t *testing.T) {
+func TestHopEstimator_MarkWarned(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
-	s := newTestHopStore()
+	s := newTestHopEstimator()
 	s.Register(ProtoTCP, addrsOf(server))
 	s.Register(ProtoUDP, addrsOf(server))
 	s.Learn(ProtoTCP, server, ttlOf(0))
@@ -187,10 +187,10 @@ func TestHopStore_MarkWarned(t *testing.T) {
 		"marking does not insert")
 }
 
-func TestHopStore_MarkWarnedOnceConcurrently(t *testing.T) {
+func TestHopEstimator_MarkWarnedOnceConcurrently(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
-	s := newTestHopStore()
+	s := newTestHopEstimator()
 	s.Register(ProtoTCP, addrsOf(server))
 
 	var firsts atomic.Int32
@@ -214,13 +214,13 @@ func TestHopStore_MarkWarnedOnceConcurrently(t *testing.T) {
 	assert.False(t, s.MarkWarned(ProtoTCP, server), "no Learn dropped the mark")
 }
 
-func TestHopStore_RegisterAddrKeyMatchesLearnedIP(t *testing.T) {
+func TestHopEstimator_RegisterAddrKeyMatchesLearnedIP(t *testing.T) {
 	for name, ip := range map[string]net.IP{
 		"4-byte":  net.IPv4(203, 0, 113, 1).To4(),
 		"16-byte": net.IPv4(203, 0, 113, 1).To16(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newTestHopStore()
+			s := newTestHopEstimator()
 			s.Register(ProtoTCP, []netip.Addr{netip.MustParseAddr("203.0.113.1")})
 
 			_, _, registered := s.Learn(ProtoTCP, ip, ttlOf(9))

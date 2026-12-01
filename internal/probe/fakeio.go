@@ -51,7 +51,7 @@ type openFakesFunc func(ctx context.Context, servers []netip.Addr) (fakeStack, e
 // store its sniffer learns into.
 type desyncFakes struct {
 	stack *desync.TCPStack
-	hops  *desync.HopStore
+	hops  *desync.HopEstimator
 }
 
 func (f desyncFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
@@ -62,7 +62,7 @@ func (f desyncFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
 			TCPFakeWriter: fixedTTLWriter{TCPFakeWriter: f.stack.Writer, ttl: ttl},
 			log:           log,
 		},
-		unlearnedHops{HopReader: f.hops},
+		unlearnedHops{HopRegistry: f.hops},
 		f.stack,
 		desync.FakeCapability{},
 	), log
@@ -85,7 +85,7 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 	if err != nil {
 		return nil, err
 	}
-	hops := desync.NewHopStore()
+	hops := desync.NewHopEstimator()
 	stack, err := desync.OpenTCPStack(
 		"",
 		zerolog.Nop(),
@@ -105,11 +105,11 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 	return desyncFakes{stack: stack, hops: hops}, nil
 }
 
-// unlearnedHops is a hop reader that reports no learned hop count for any
+// unlearnedHops is a hop registry that reports no learned hop count for any
 // server, so that the desyncer sends the fake packets to a server whatever
 // hop count the sniffer learned, even one on the local link.
 type unlearnedHops struct {
-	desync.HopReader
+	desync.HopRegistry
 }
 
 func (unlearnedHops) Lookup(desync.Proto, net.IP) desync.HopEstimate {

@@ -18,7 +18,7 @@ type TCPSniffer struct {
 	// runID is the trace ID of the logs of the capture goroutine.
 	runID string
 
-	hops *HopStore
+	hops *HopEstimator
 	seqs *TCPSeqStore
 
 	handle capture.Handle
@@ -31,7 +31,7 @@ func NewTCPSniffer(
 	logger zerolog.Logger,
 	handle capture.Handle,
 	fams netutil.FamilySet,
-	hops *HopStore,
+	hops *HopEstimator,
 	seqs *TCPSeqStore,
 ) *TCPSniffer {
 	return &TCPSniffer{

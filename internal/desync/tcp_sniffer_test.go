@@ -71,15 +71,15 @@ func synAck(
 	return gopacket.NewPacket(buf.Bytes(), layers.LayerTypeEthernet, gopacket.Default)
 }
 
-// newTestHopStore returns a HopStore small enough for tests.
-func newTestHopStore() *HopStore {
-	return newHopStore(cache.NewLRUCache[HopKey, HopEntry](1, 16, nil))
+// newTestHopEstimator returns a HopEstimator small enough for tests.
+func newTestHopEstimator() *HopEstimator {
+	return newHopEstimator(cache.NewLRUCache[HopKey, HopEntry](1, 16, nil))
 }
 
 func newTestSniffer(seqs *TCPSeqStore) *TCPSniffer {
 	return &TCPSniffer{
 		logger: zerolog.Nop(),
-		hops:   newTestHopStore(),
+		hops:   newTestHopEstimator(),
 		seqs:   seqs,
 	}
 }
@@ -120,7 +120,7 @@ func TestTCPSniffer_DoesNotReinsertEvictedServer(t *testing.T) {
 	seqs := NewTCPSeqStore(time.Minute)
 	ts := newTestSniffer(seqs)
 	entries := evictOnGetCache{cache.NewLRUCache[HopKey, HopEntry](1, 16, nil)}
-	ts.hops = newHopStore(entries)
+	ts.hops = newHopEstimator(entries)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
@@ -149,7 +149,7 @@ func TestTCPSniffer_LearnsFromIPv6SynAck(t *testing.T) {
 
 // learnedHops returns the hop count s learned for ip over p, and whether
 // it learned one.
-func learnedHops(s *HopStore, p Proto, ip net.IP) (uint8, bool) {
+func learnedHops(s *HopEstimator, p Proto, ip net.IP) (uint8, bool) {
 	e, ok := s.entries.Get(HopKey{Proto: p, IP: netutil.NewIPKey(ip)})
 	if !ok || !e.Learned {
 		return 0, false

@@ -25,7 +25,7 @@ type stackOpeners struct {
 		ifaces []desync.EgressIface,
 		required netutil.Family,
 		senders desync.Senders,
-		hops *desync.HopStore,
+		hops *desync.HopEstimator,
 	) (*desync.TCPStack, error)
 	udp func(
 		runID string,
@@ -33,7 +33,7 @@ type stackOpeners struct {
 		ifaces []desync.EgressIface,
 		required netutil.Family,
 		senders desync.Senders,
-		hops *desync.HopStore,
+		hops *desync.HopEstimator,
 	) (*desync.UDPStack, error)
 }
 
@@ -57,7 +57,7 @@ func setupNetworkStack(
 ) (
 	tcpStack *desync.TCPStack,
 	udpStack *desync.UDPStack,
-	hops *desync.HopStore,
+	hops *desync.HopEstimator,
 	fakesV6 error,
 	err error,
 ) {
@@ -66,7 +66,7 @@ func setupNetworkStack(
 	}
 
 	runID, _ := logging.TraceIDFromContext(ctx)
-	hops = desync.NewHopStore()
+	hops = desync.NewHopEstimator()
 
 	senders, fakesV6, err := openFakeSenders(
 		logger,

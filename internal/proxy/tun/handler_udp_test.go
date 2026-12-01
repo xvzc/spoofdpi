@@ -115,7 +115,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 				desync.NewUDPDesyncer(
 					zerolog.Nop(),
 					desync.Senders{V4: v4, V6: v6},
-					desync.NewHopStore(),
+					desync.NewHopEstimator(),
 					desync.NewFakeCapability(nil, nil),
 				),
 				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
