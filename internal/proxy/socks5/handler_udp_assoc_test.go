@@ -418,7 +418,7 @@ func TestUdpAssociateHandler_Handle_NameResolvedOnce(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 		&proxy.Destinations{
-			Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+			Resolver: dns.NewClient(zerolog.Nop(), nil),
 			Rules:    rule.NewRuleSet(),
 			Base:     base,
 		},

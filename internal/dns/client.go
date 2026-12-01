@@ -79,31 +79,18 @@ type Client struct {
 	systemTTL time.Duration
 }
 
-// NewClient creates a Client. opts is only used for the startup log; each
-// lookup uses the options passed to Resolve. translator, nil on a network
+// NewClient creates a Client. Each lookup uses the options passed to
+// Resolve. translator, nil on a network
 // with IPv4, makes the DNS servers reachable through NAT64 on an IPv6-only
 // network. The answers are returned as the servers give them; the callers
 // turn them into the addresses to dial (proxy.NAT64Answer).
 func NewClient(
 	logger zerolog.Logger,
-	opts *config.DNSOptions,
 	translator *nat64.Translator,
 ) *Client {
 	https := newHTTPSResolver(logger, translator)
 	udp := newUDPResolver(logger, translator)
 	system := newSystemResolver(logger)
-
-	logger.Info().Msg("dns info")
-	logger.Info().Msgf(" query type '%s'", opts.QType.String())
-	logger.Info().Msgf(" resolvers")
-	for _, info := range []struct{ name, dst string }{
-		{"udp", opts.Addr.String()},
-		{"https", opts.HTTPSURL},
-		{"system", "builtin"},
-		{"cache", "dynamic"},
-	} {
-		logger.Info().Str("dst", info.dst).Msgf("  %s", info.name)
-	}
 
 	return &Client{
 		logger: logger,

@@ -332,11 +332,8 @@ func createProxy(
 	}
 
 	// --- DNS resolver ---
-	resolver := dns.NewClient(
-		logger,
-		&cfg.DNS,
-		translator,
-	)
+	resolver := dns.NewClient(logger, translator)
+	logDNSInfo(logger, &cfg.DNS)
 
 	var (
 		tcpStack *desync.TCPStack

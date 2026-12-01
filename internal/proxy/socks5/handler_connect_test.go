@@ -236,7 +236,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.Destinations{
-					Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+					Resolver: dns.NewClient(zerolog.Nop(), nil),
 					Rules:    rs,
 					Base:     base,
 				},
@@ -293,7 +293,7 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.Destinations{
-			Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+			Resolver: dns.NewClient(zerolog.Nop(), nil),
 			Rules:    rs,
 			Base:     base,
 		},
@@ -400,7 +400,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.Destinations{
-			Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+			Resolver: dns.NewClient(zerolog.Nop(), nil),
 			Rules:    rs,
 			Base:     base,
 		},
