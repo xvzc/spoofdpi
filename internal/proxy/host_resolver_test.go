@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -419,6 +420,137 @@ func TestHostResolver_AllowedAddrs(t *testing.T) {
 
 			assert.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestHostResolver_Check(t *testing.T) {
+	off := false
+	ipv4Only := &config.Rule{IPv6: &off}
+	const listenPort = 8080
+	listenAddr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listenPort}
+
+	tcs := []struct {
+		name        string
+		rule        *config.Rule
+		translator  bool
+		addrs       []netip.Addr
+		port        int
+		want        []netip.Addr
+		wantVerdict Verdict
+		wantErr     string // "" for no error
+	}{
+		{
+			name:        "no rule: all addresses",
+			addrs:       ips("2001:db8::1", "192.0.2.1"),
+			port:        443,
+			want:        ips("2001:db8::1", "192.0.2.1"),
+			wantVerdict: VerdictAllowed,
+		},
+		{
+			name:        "ipv6 = false drops the IPv6 addresses",
+			rule:        ipv4Only,
+			addrs:       ips("2001:db8::1", "192.0.2.1"),
+			port:        443,
+			want:        ips("192.0.2.1"),
+			wantVerdict: VerdictAllowed,
+		},
+		{
+			name:        "loopback off the listen port",
+			addrs:       ips("127.0.0.1"),
+			port:        443,
+			want:        ips("127.0.0.1"),
+			wantVerdict: VerdictAllowed,
+		},
+		{
+			name:        "loopback on the listen port is self",
+			addrs:       ips("127.0.0.1"),
+			port:        listenPort,
+			wantVerdict: VerdictSelf,
+			wantErr:     "loopback addr detected 127.0.0.1",
+		},
+		{
+			name:        "unspecified on any port is self",
+			addrs:       ips("192.0.2.1", "::"),
+			port:        443,
+			wantVerdict: VerdictSelf,
+			wantErr:     "unspecified addr detected ::",
+		},
+		{
+			name:        "ipv6 = false: own IPv6 literal is self, not IPv4-only",
+			rule:        ipv4Only,
+			addrs:       ips("::1"),
+			port:        listenPort,
+			wantVerdict: VerdictSelf,
+			wantErr:     "loopback addr detected ::1",
+		},
+		{
+			name:        "ipv6 = false: an unspecified AAAA that the filter drops is self",
+			rule:        ipv4Only,
+			addrs:       ips("::", "192.0.2.1"),
+			port:        443,
+			wantVerdict: VerdictSelf,
+			wantErr:     "unspecified addr detected ::",
+		},
+		{
+			name:        "ipv6 = false without IPv4",
+			rule:        ipv4Only,
+			addrs:       ips("2001:db8::1"),
+			port:        443,
+			wantVerdict: VerdictIPv4Only,
+			wantErr:     ErrIPv4Only.Error(),
+		},
+		{
+			// A zoned link-local literal is an IPv6 address like any other.
+			name:        "ipv6 = false refuses a zoned link-local literal",
+			rule:        ipv4Only,
+			addrs:       []netip.Addr{netip.MustParseAddr("fe80::1%lo0")},
+			port:        443,
+			wantVerdict: VerdictIPv4Only,
+			wantErr:     ErrIPv4Only.Error(),
+		},
+		{
+			// The NAT64 addresses of a name stand for IPv4 addresses.
+			name:        "ipv6 = false keeps a NAT64 address",
+			rule:        ipv4Only,
+			translator:  true,
+			addrs:       ips("2001:db8::1", "64:ff9b::102:304"),
+			port:        443,
+			want:        ips("64:ff9b::102:304"),
+			wantVerdict: VerdictAllowed,
+		},
+		{
+			name:        "ipv6 = false without a translator: a NAT64 address is IPv6",
+			rule:        ipv4Only,
+			addrs:       ips("2001:db8::1", "64:ff9b::102:304"),
+			port:        443,
+			wantVerdict: VerdictIPv4Only,
+			wantErr:     ErrIPv4Only.Error(),
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			hosts := &HostResolver{}
+			if tc.translator {
+				hosts.Translator = wellKnownTranslator(t)
+			}
+			resolved := ResolvedHost{
+				RuleSelection: RuleSelection{Rule: tc.rule},
+				Addrs:         tc.addrs,
+			}
+
+			got, verdict, err := hosts.Check(resolved, tc.port, listenAddr)
+
+			assert.Equal(t, tc.wantVerdict, verdict)
+			assert.Equal(t, tc.want, got)
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.EqualError(t, err, tc.wantErr)
+			}
+			if tc.wantVerdict == VerdictIPv4Only {
+				assert.Same(t, ErrIPv4Only, err, "ErrIPv4Only is not wrapped")
+			}
 		})
 	}
 }

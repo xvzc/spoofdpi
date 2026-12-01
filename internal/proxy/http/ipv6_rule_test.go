@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
@@ -189,27 +188,6 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 			})
 		}
 	}
-}
-
-// A zoned link-local literal is an IPv6 address like any other: a rule that
-// sets ipv6 = false refuses it.
-func TestVerifyDestination_RuleIPv6OffZoned(t *testing.T) {
-	off := false
-	dst := &netutil.Destination{
-		Host:  "fe80::1%lo0",
-		Addrs: []netip.Addr{netip.MustParseAddr("fe80::1%lo0")},
-		Port:  443,
-	}
-	matched := ipv6Rule(config.MatchAttrs{CIDRs: []string{"fe80::/10"}}, &off)
-
-	got := verifyDestination(
-		zerolog.Nop(),
-		dst,
-		matched,
-		&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		nil,
-	)
-	assert.Equal(t, destinationIPv4Only, got)
 }
 
 // The proxy refuses its own address and an unspecified address before the

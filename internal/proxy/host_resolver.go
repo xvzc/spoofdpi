@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 
 	"github.com/rs/zerolog"
@@ -88,4 +89,45 @@ func (r *HostResolver) Resolve(
 // It returns ErrIPv4Only when the rule leaves no address.
 func (r *HostResolver) AllowedAddrs(resolved ResolvedHost) ([]netip.Addr, error) {
 	return allowedAddrs(resolved.Rule, resolved.Addrs, r.Translator)
+}
+
+// Verdict is what HostResolver.Check decides about a resolved host.
+type Verdict int
+
+const (
+	// VerdictAllowed is a host that a connection may go on to.
+	VerdictAllowed Verdict = iota
+	// VerdictSelf is a host at the proxy's own address, or at an
+	// unspecified one, which the proxy refuses so it doesn't connect to
+	// itself.
+	VerdictSelf
+	// VerdictIPv4Only is a host without an IPv4 address, while its rule
+	// sets ipv6 = false.
+	VerdictIPv4Only
+)
+
+// Check decides whether a connection may go on to resolved on port, for a
+// proxy listening on listenAddr. It refuses the host as VerdictSelf when
+// any of its addresses is unspecified, or is a loopback or local interface
+// address on the listen port (netutil.Destination.IsValid), with the
+// reason; this comes before the rule's ipv6 = false filter, so all the
+// addresses count. Then it refuses the host as VerdictIPv4Only with
+// ErrIPv4Only when AllowedAddrs leaves none. Else it returns the allowed
+// addresses and VerdictAllowed. It logs nothing.
+func (r *HostResolver) Check(
+	resolved ResolvedHost,
+	port int,
+	listenAddr *net.TCPAddr,
+) ([]netip.Addr, Verdict, error) {
+	dst := netutil.Destination{Addrs: resolved.Addrs, Port: port}
+	if ok, err := dst.IsValid(listenAddr); !ok {
+		return nil, VerdictSelf, err
+	}
+
+	allowed, err := r.AllowedAddrs(resolved)
+	if err != nil {
+		return nil, VerdictIPv4Only, err
+	}
+
+	return allowed, VerdictAllowed, nil
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"net"
-	"net/netip"
 	"strings"
 	"testing"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
@@ -72,35 +70,4 @@ func TestSelectDestination_Literal(t *testing.T) {
 			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 		})
 	}
-}
-
-// Under a rule that sets ipv6 = false, the NAT64 addresses of a name stay,
-// as they stand for IPv4 addresses.
-func TestVerifyDestination_NAT64IPv4Only(t *testing.T) {
-	off := false
-	matched := ipv6Rule(config.MatchAttrs{Domains: []string{"v4.test"}}, &off)
-	dst := func() *netutil.Destination {
-		return &netutil.Destination{
-			Host: "v4.test",
-			Addrs: []netip.Addr{
-				netip.MustParseAddr("2001:db8::1"),
-				netip.MustParseAddr("64:ff9b::102:304"),
-			},
-			Port: 443,
-		}
-	}
-
-	d := dst()
-	got := verifyDestination(
-		zerolog.Nop(), d, matched, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		wellKnownTranslator(t),
-	)
-	assert.Equal(t, destinationAllowed, got)
-	assert.Equal(t, []netip.Addr{netip.MustParseAddr("64:ff9b::102:304")}, d.Addrs)
-
-	d = dst()
-	got = verifyDestination(
-		zerolog.Nop(), d, matched, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}, nil,
-	)
-	assert.Equal(t, destinationIPv4Only, got, "without a translator both are IPv6")
 }
