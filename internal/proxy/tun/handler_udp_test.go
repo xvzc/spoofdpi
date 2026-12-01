@@ -18,7 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
@@ -68,10 +67,7 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 			lConn, peer := net.Pipe()
 			defer func() { _ = peer.Close() }()
 
-			dst := &netutil.Destination{
-				Addrs: []netip.Addr{netip.MustParseAddr(tc.dstIP)},
-				Port:  443,
-			}
+			dst := netip.AddrPortFrom(netip.MustParseAddr(tc.dstIP), 443)
 
 			done := make(chan struct{})
 			go func() {
@@ -127,10 +123,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 			)
 			lConn, peer := net.Pipe()
 			t.Cleanup(func() { _ = peer.Close() })
-			dst := &netutil.Destination{
-				Addrs: []netip.Addr{srvAddr.AddrPort().Addr().Unmap()},
-				Port:  srvAddr.Port,
-			}
+			dst := netip.AddrPortFrom(srvAddr.AddrPort().Addr().Unmap(), uint16(srvAddr.Port))
 
 			done := make(chan struct{})
 			go func() {

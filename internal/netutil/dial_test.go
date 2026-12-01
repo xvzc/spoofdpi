@@ -110,12 +110,15 @@ func (f *fakeDialer) requireLosersClosed(
 	}
 }
 
-func testDestination(ips ...string) *Destination {
-	d := &Destination{Host: "example.com", Port: 443}
+// testPort is the port that the tests dial.
+const testPort = 443
+
+func testAddrs(ips ...string) []netip.Addr {
+	var addrs []netip.Addr
 	for _, ip := range ips {
-		d.Addrs = append(d.Addrs, netip.MustParseAddr(ip))
+		addrs = append(addrs, netip.MustParseAddr(ip))
 	}
-	return d
+	return addrs
 }
 
 func TestDialFastest_TwoSimultaneousSuccesses(t *testing.T) {
@@ -132,8 +135,9 @@ func TestDialFastest_TwoSimultaneousSuccesses(t *testing.T) {
 
 	conn, err := DialFastest(
 		context.Background(),
-		testDestination("192.0.2.1", "192.0.2.2"),
 		"tcp",
+		testAddrs("192.0.2.1", "192.0.2.2"),
+		testPort,
 		DialOptions{AttemptDelay: time.Nanosecond},
 	)
 	require.NoError(t, err)
@@ -158,8 +162,9 @@ func TestDialFastest_SuccessAfterCancel(t *testing.T) {
 
 	conn, err := DialFastest(
 		context.Background(),
-		testDestination("192.0.2.1", "192.0.2.2"),
 		"tcp",
+		testAddrs("192.0.2.1", "192.0.2.2"),
+		testPort,
 		DialOptions{AttemptDelay: time.Nanosecond},
 	)
 	require.NoError(t, err)
@@ -185,8 +190,9 @@ func TestDialFastest_ParentCancelledWhileDialing(t *testing.T) {
 	go func() {
 		conn, err := DialFastest(
 			ctx,
-			testDestination("192.0.2.1", "192.0.2.2"),
 			"tcp",
+			testAddrs("192.0.2.1", "192.0.2.2"),
+			testPort,
 			DialOptions{AttemptDelay: time.Nanosecond},
 		)
 		assert.Nil(t, conn)
@@ -211,8 +217,9 @@ func TestDialFastest_AllAttemptsFail(t *testing.T) {
 
 	conn, err := DialFastest(
 		context.Background(),
-		testDestination("192.0.2.1", "192.0.2.2", "192.0.2.3"),
 		"tcp",
+		testAddrs("192.0.2.1", "192.0.2.2", "192.0.2.3"),
+		testPort,
 		DialOptions{},
 	)
 	require.ErrorIs(t, err, refused)
@@ -229,8 +236,9 @@ func TestDialFastest_BindFailure(t *testing.T) {
 
 	conn, err := DialFastest(
 		context.Background(),
-		testDestination("192.0.2.1"),
 		"tcp",
+		testAddrs("192.0.2.1"),
+		testPort,
 		DialOptions{
 			Bind: func(*net.Dialer, string, net.IP) error { return bindErr },
 		},
@@ -252,8 +260,9 @@ func TestDialFastest_BindTargetIP(t *testing.T) {
 
 	_, err := DialFastest(
 		context.Background(),
-		testDestination("192.0.2.1", "fe80::1%en0"),
 		"tcp",
+		testAddrs("192.0.2.1", "fe80::1%en0"),
+		testPort,
 		DialOptions{
 			Bind: func(_ *net.Dialer, _ string, ip net.IP) error {
 				mu.Lock()
@@ -277,8 +286,9 @@ func TestDialFastest_OneAddress(t *testing.T) {
 
 	conn, err := DialFastest(
 		context.Background(),
-		testDestination("2001:db8::1"),
 		"tcp",
+		testAddrs("2001:db8::1"),
+		testPort,
 		DialOptions{},
 	)
 	require.NoError(t, err)
@@ -287,7 +297,13 @@ func TestDialFastest_OneAddress(t *testing.T) {
 }
 
 func TestDialFastest_NoAddresses(t *testing.T) {
-	_, err := DialFastest(context.Background(), testDestination(), "tcp", DialOptions{})
+	_, err := DialFastest(
+		context.Background(),
+		"tcp",
+		testAddrs(),
+		testPort,
+		DialOptions{},
+	)
 	require.Error(t, err)
 }
 
@@ -340,7 +356,7 @@ func TestInterleaveFamilies(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []string
-			for _, ip := range interleaveFamilies(testDestination(tc.addrs...).Addrs) {
+			for _, ip := range interleaveFamilies(testAddrs(tc.addrs...)) {
 				got = append(got, ip.String())
 			}
 			assert.Equal(t, tc.want, got)
@@ -367,8 +383,9 @@ func TestDialFastest_FailureStartsNextAttempt(t *testing.T) {
 	defer cancel()
 	conn, err := DialFastest(
 		ctx,
-		testDestination("2001:db8::1", "2001:db8::2", "192.0.2.1", "192.0.2.2"),
 		"tcp",
+		testAddrs("2001:db8::1", "2001:db8::2", "192.0.2.1", "192.0.2.2"),
+		testPort,
 		DialOptions{AttemptDelay: time.Hour},
 	)
 	require.NoError(t, err)
@@ -396,8 +413,9 @@ func TestDialFastest_AllAttemptsFailInterleaved(t *testing.T) {
 	defer cancel()
 	conn, err := DialFastest(
 		ctx,
-		testDestination("192.0.2.1", "192.0.2.2", "2001:db8::1"),
 		"tcp",
+		testAddrs("192.0.2.1", "192.0.2.2", "2001:db8::1"),
+		testPort,
 		DialOptions{AttemptDelay: time.Hour},
 	)
 	require.ErrorIs(t, err, refused)
@@ -425,8 +443,9 @@ func TestDialFastest_PendingAttemptHoldsBackNext(t *testing.T) {
 
 	conn, err := DialFastest(
 		context.Background(),
-		testDestination("2001:db8::1", "192.0.2.1"),
 		"tcp",
+		testAddrs("2001:db8::1", "192.0.2.1"),
+		testPort,
 		DialOptions{AttemptDelay: time.Hour},
 	)
 	require.NoError(t, err)
@@ -463,8 +482,9 @@ func TestDialFastest_AttemptDelay(t *testing.T) {
 	start := time.Now()
 	conn, err := DialFastest(
 		context.Background(),
-		testDestination("2001:db8::1", "192.0.2.1"),
 		"tcp",
+		testAddrs("2001:db8::1", "192.0.2.1"),
+		testPort,
 		DialOptions{AttemptDelay: delay},
 	)
 	require.NoError(t, err)
@@ -490,11 +510,11 @@ func TestDialFastest_LinkLocalZone(t *testing.T) {
 		return errors.New("connection refused")
 	})
 
-	dst := testDestination("fe80::1%en0", "2001:db8::1%en0")
 	_, err := DialFastest(
 		context.Background(),
-		dst,
 		"tcp",
+		testAddrs("fe80::1%en0", "2001:db8::1%en0"),
+		testPort,
 		DialOptions{AttemptDelay: time.Hour},
 	)
 	require.Error(t, err)
@@ -514,8 +534,9 @@ func TestDialFastest_LinkLocalLoopback(t *testing.T) {
 	addr := ln.Addr().(*net.TCPAddr)
 	conn, err := DialFastest(
 		context.Background(),
-		&Destination{Addrs: []netip.Addr{addr.AddrPort().Addr()}, Port: addr.Port},
 		"tcp",
+		[]netip.Addr{addr.AddrPort().Addr()},
+		addr.Port,
 		DialOptions{Timeout: 5 * time.Second},
 	)
 	require.NoError(t, err)

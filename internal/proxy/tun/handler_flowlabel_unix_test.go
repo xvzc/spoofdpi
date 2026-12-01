@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
 	"golang.org/x/sys/unix"
@@ -93,10 +92,7 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	lConn, peer := net.Pipe()
 	t.Cleanup(func() { _ = peer.Close() })
 	addr := ln.Addr().(*net.TCPAddr)
-	dst := &netutil.Destination{
-		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
-		Port:  addr.Port,
-	}
+	dst := netip.AddrPortFrom(addr.AddrPort().Addr().Unmap(), uint16(addr.Port))
 
 	rConn, addrSel, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
@@ -138,10 +134,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	lConn, peer := net.Pipe()
 	t.Cleanup(func() { _ = peer.Close() })
 	addr := pc.LocalAddr().(*net.UDPAddr)
-	dst := &netutil.Destination{
-		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
-		Port:  addr.Port,
-	}
+	dst := netip.AddrPortFrom(addr.AddrPort().Addr().Unmap(), uint16(addr.Port))
 
 	done := make(chan struct{})
 	go func() {

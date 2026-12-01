@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/netip"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -51,7 +52,8 @@ type httpConn struct {
 	req    *proto.HTTPRequest
 	logger zerolog.Logger
 
-	dst   *netutil.Destination
+	addrs []netip.Addr
+	port  int
 	cfg   *config.RuntimeConfig
 	rConn net.Conn
 }
@@ -60,7 +62,7 @@ func (c *httpConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "http")
 
 	var ok bool
-	c.dst, c.cfg, ok = resolveRequest(
+	c.addrs, c.port, c.cfg, ok = resolveRequest(
 		ctx, c.logger, c.conn, c.req, c.h.hosts, &c.h.listenAddr,
 	)
 	if !ok {
@@ -87,7 +89,7 @@ func (c *httpConn) serve(ctx context.Context) error {
 // dial connects to the destination, and writes a 502 when it can't.
 func (c *httpConn) dial(ctx context.Context) error {
 	rConn, err := netutil.DialFastest(
-		ctx, c.dst, "tcp", netutil.DialOptions{
+		ctx, "tcp", c.addrs, c.port, netutil.DialOptions{
 			Timeout: c.cfg.Conn.TCPTimeout,
 			Control: netutil.NoAutoFlowLabelControl(c.logger),
 		},

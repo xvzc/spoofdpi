@@ -61,8 +61,9 @@ type fakeDialer struct {
 
 func (d *fakeDialer) dial(
 	ctx context.Context,
-	dst *netutil.Destination,
 	network string,
+	addrs []netip.Addr,
+	port int,
 	o netutil.DialOptions,
 ) (net.Conn, error) {
 	d.active.Add(1)
@@ -72,7 +73,7 @@ func (d *fakeDialer) dial(
 	}
 
 	d.mu.Lock()
-	addr := net.JoinHostPort(dst.Addrs[0].String(), strconv.Itoa(dst.Port))
+	addr := net.JoinHostPort(addrs[0].String(), strconv.Itoa(port))
 	d.dsts = append(d.dsts, network+" "+addr)
 	d.opts = append(d.opts, o)
 	d.mu.Unlock()
@@ -141,10 +142,7 @@ func handleFirstData(
 	t.Helper()
 	lConn, peer := net.Pipe()
 	defer func() { _ = peer.Close() }()
-	dst := &netutil.Destination{
-		Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
-		Port:  443,
-	}
+	dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 
 	done := make(chan struct{})
 	go func() {
@@ -301,10 +299,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
-			dst := &netutil.Destination{
-				Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
-				Port:  443,
-			}
+			dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 
 			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
@@ -444,10 +439,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
-			dst := &netutil.Destination{
-				Addrs: []netip.Addr{netip.MustParseAddr(dstIP)},
-				Port:  443,
-			}
+			dst := netip.AddrPortFrom(netip.MustParseAddr(dstIP), 443)
 
 			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
@@ -491,15 +483,12 @@ func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
 	var registeredAtDial int
 	dialer.beforeDial = func() { registeredAtDial = hops.registrations() }
 	h.dial = dialer.dial
-	dst := &netutil.Destination{
-		Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
-		Port:  443,
-	}
+	dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 
 	rConn, addrSel, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	assert.Equal(t, 1, registeredAtDial, "dst is registered before the dial")
-	assert.Equal(t, [][]netip.Addr{dst.Addrs}, hops.registered)
+	assert.Equal(t, [][]netip.Addr{{dst.Addr()}}, hops.registered)
 
 	clientHello := []byte(config.FakeClientHello)
 	assert.True(
@@ -574,20 +563,18 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			dialer := newFakeDialer(t)
 			h.dial = func(
 				ctx context.Context,
-				dst *netutil.Destination,
 				network string,
+				addrs []netip.Addr,
+				port int,
 				o netutil.DialOptions,
 			) (net.Conn, error) {
-				conn, err := dialer.dial(ctx, dst, network, o)
+				conn, err := dialer.dial(ctx, network, addrs, port, o)
 				if err != nil {
 					return nil, err
 				}
 				return addrConn{Conn: conn, local: local, remote: remote}, nil
 			}
-			dst := &netutil.Destination{
-				Addrs: []netip.Addr{remote.AddrPort().Addr().Unmap()},
-				Port:  remote.Port,
-			}
+			dst := netip.AddrPortFrom(remote.AddrPort().Addr().Unmap(), uint16(remote.Port))
 
 			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
@@ -636,10 +623,7 @@ func TestTCPHandler_DialFails(t *testing.T) {
 	dialer := newFakeDialer(t)
 	dialer.err = errors.New("connection refused")
 	h.dial = dialer.dial
-	dst := &netutil.Destination{
-		Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
-		Port:  443,
-	}
+	dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 
 	_, _, err := h.Dial(context.Background(), dst)
 	assert.ErrorIs(t, err, dialer.err)
@@ -711,10 +695,7 @@ func testServerSpeaksFirst(t *testing.T, wrap func(net.Conn) net.Conn) {
 	lConn, peer := net.Pipe()
 	require.NoError(t, peer.SetDeadline(time.Now().Add(5*time.Second)))
 	addr := ln.Addr().(*net.TCPAddr)
-	dst := &netutil.Destination{
-		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
-		Port:  addr.Port,
-	}
+	dst := netip.AddrPortFrom(addr.AddrPort().Addr().Unmap(), uint16(addr.Port))
 	rConn, addrSel, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 
@@ -815,10 +796,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
-			dst := &netutil.Destination{
-				Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
-				Port:  443,
-			}
+			dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			upstream := dialer.upstream(t, 0)
@@ -858,13 +836,11 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 
 // newHandleHarness returns a handler on rs and base, and starts Handle on a
 // connection that Dial made to a fake upstream. It returns the client end,
-// the upstream, and a channel that closes when Handle returns. dstHost is
-// the Host of the destination, the address as the TUN sets it.
+// the upstream, and a channel that closes when Handle returns.
 func newHandleHarness(
 	t *testing.T,
 	logger zerolog.Logger,
 	rs *rule.RuleSet,
-	dstHost string,
 ) (peer, upstream net.Conn, done chan struct{}) {
 	t.Helper()
 	h := NewTCPHandler(
@@ -876,18 +852,14 @@ func newHandleHarness(
 	)
 	dialer := newFakeDialer(t)
 	h.dial = dialer.dial
-	dst := &netutil.Destination{
-		Host:  dstHost,
-		Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
-		Port:  443,
-	}
+	dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 	dialed, addrSel, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	// The alert inspector needs the TCP address of the upstream.
 	rConn := addrConn{
 		Conn:   dialed,
 		local:  &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 40000},
-		remote: net.TCPAddrFromAddrPort(netip.AddrPortFrom(dst.Addrs[0], uint16(dst.Port))),
+		remote: net.TCPAddrFromAddrPort(dst),
 	}
 	upstream = dialer.upstream(t, 0)
 	require.NoError(t, upstream.SetDeadline(time.Now().Add(5*time.Second)))
@@ -941,7 +913,7 @@ func TestTCPHandler_Handle_NoSNIAppliesAddressRule(t *testing.T) {
 			for _, r := range tc.rules {
 				require.NoError(t, rs.Add(r))
 			}
-			peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rs, "203.0.113.7")
+			peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rs)
 			go func() { _, _ = peer.Write(hello) }()
 
 			first := make([]byte, len(hello))
@@ -968,7 +940,7 @@ func TestTCPHandler_Handle_FirstRecord(t *testing.T) {
 
 	t.Run("bytes after the first record are not lost", func(t *testing.T) {
 		const extra = "extra-bytes"
-		peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rule.NewRuleSet(), "")
+		peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rule.NewRuleSet())
 		go func() { _, _ = peer.Write(append(append([]byte{}, hello...), extra...)) }()
 
 		got := make([]byte, len(hello)+len(extra))
@@ -982,7 +954,7 @@ func TestTCPHandler_Handle_FirstRecord(t *testing.T) {
 	})
 
 	t.Run("a truncated first record closes both connections", func(t *testing.T) {
-		peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rule.NewRuleSet(), "")
+		peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rule.NewRuleSet())
 		go func() {
 			_, _ = peer.Write(hello[:len(hello)/2])
 			_ = peer.Close()
@@ -995,8 +967,7 @@ func TestTCPHandler_Handle_FirstRecord(t *testing.T) {
 }
 
 // The TLS alert report names the SNI of the ClientHello, and no SNI is
-// reported when there is none, though the Host of the destination is the
-// address.
+// reported when there is none, though the destination is an address.
 func TestTCPHandler_Handle_AlertReportSNI(t *testing.T) {
 	const dstHost = "203.0.113.7"
 	// A fatal handshake_failure alert.
@@ -1017,7 +988,6 @@ func TestTCPHandler_Handle_AlertReportSNI(t *testing.T) {
 				t,
 				zerolog.New(zerolog.SyncWriter(&logs)),
 				rule.NewRuleSet(),
-				dstHost,
 			)
 			go func() { _, _ = peer.Write(tc.hello) }()
 			_, err := io.ReadFull(upstream, make([]byte, len(tc.hello)))
@@ -1066,10 +1036,7 @@ func TestTCPHandler_Handle_ClosedBeforeData(t *testing.T) {
 	rConn, upstream := net.Pipe()
 	t.Cleanup(func() { _ = upstream.Close() })
 
-	dst := &netutil.Destination{
-		Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
-		Port:  22,
-	}
+	dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 22)
 	done := make(chan struct{})
 	go func() {
 		// The client sends nothing, so no rule is applied.

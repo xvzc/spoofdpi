@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"slices"
 
 	"github.com/rs/zerolog"
@@ -59,7 +60,8 @@ type httpsConn struct {
 	req    *proto.HTTPRequest
 	logger zerolog.Logger
 
-	dst   *netutil.Destination
+	addrs []netip.Addr
+	port  int
 	cfg   *config.RuntimeConfig
 	rConn net.Conn
 	sni   string
@@ -69,14 +71,14 @@ func (c *httpsConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "https")
 
 	var ok bool
-	c.dst, c.cfg, ok = resolveRequest(
+	c.addrs, c.port, c.cfg, ok = resolveRequest(
 		ctx, c.logger, c.conn, c.req, c.h.hosts, &c.h.listenAddr,
 	)
 	if !ok {
 		return nil
 	}
 
-	c.h.desyncer.PrepareHopTrack(c.dst.Addrs, &c.cfg.HTTPS)
+	c.h.desyncer.PrepareHopTrack(c.addrs, &c.cfg.HTTPS)
 
 	proceed, err := c.reply()
 	if err != nil || !proceed {
@@ -118,7 +120,7 @@ func (c *httpsConn) reply() (bool, error) {
 
 func (c *httpsConn) dial(ctx context.Context) error {
 	rConn, err := netutil.DialFastest(
-		ctx, c.dst, "tcp", netutil.DialOptions{
+		ctx, "tcp", c.addrs, c.port, netutil.DialOptions{
 			Timeout: c.cfg.Conn.TCPTimeout,
 			Control: netutil.NoAutoFlowLabelControl(c.logger),
 		},

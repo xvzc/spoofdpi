@@ -127,8 +127,8 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 
 			require.NoError(t, c.resolve(context.Background()))
 
-			require.Len(t, c.dst.Addrs, 1)
-			assert.Equal(t, tc.wantAddr, c.dst.Addrs[0].String())
+			require.Len(t, c.addrs, 1)
+			assert.Equal(t, tc.wantAddr, c.addrs[0].String())
 			if tc.wantMatched {
 				assert.Equal(t, v4.Config, *c.cfg, "the v4 rule's config applies")
 			} else {
@@ -249,7 +249,7 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 		require.NoError(t, c.resolve(context.Background()))
 
 		assert.Equal(t, v4.Config, *c.cfg, "the v4 rule's config applies")
-		assert.Equal(t, answer[:1], c.dst.Addrs,
+		assert.Equal(t, answer[:1], c.addrs,
 			"the AAAA record is dialed")
 	})
 

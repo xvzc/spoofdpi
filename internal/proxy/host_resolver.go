@@ -39,8 +39,11 @@ type HostResolver struct {
 
 // ResolvedHost is a destination host as HostResolver.Resolve resolves it.
 type ResolvedHost struct {
-	// RuleSelection is the rule selected for the host.
-	RuleSelection
+	// Rule is the rule selected for the host, nil when none matches.
+	Rule *config.Rule
+	// Config is the config to apply: Rule's, or the selector's Base when
+	// no rule matches.
+	Config *config.RuntimeConfig
 	// Addrs are the addresses to dial, unmapped; only the address of an
 	// IPv6 link-local literal host has a zone, the zone of the host.
 	Addrs []netip.Addr
@@ -71,9 +74,11 @@ func (r *HostResolver) Resolve(
 		addrs := []netip.Addr{
 			literalDialAddr(logger, r.Translator, netutil.NormalizeAddr(ip)),
 		}
+		selection := r.Selector.Select(logger, "", addrs)
 		return ResolvedHost{
-			RuleSelection: r.Selector.Select(logger, "", addrs),
-			Addrs:         addrs,
+			Rule:   selection.Rule,
+			Config: selection.Config,
+			Addrs:  addrs,
 		}, nil
 	}
 
@@ -92,7 +97,12 @@ func (r *HostResolver) Resolve(
 		return ResolvedHost{}, err
 	}
 
-	return ResolvedHost{RuleSelection: selection, Addrs: dialed, IsName: true}, nil
+	return ResolvedHost{
+		Rule:   selection.Rule,
+		Config: selection.Config,
+		Addrs:  dialed,
+		IsName: true,
+	}, nil
 }
 
 // AllowedAddrs returns the addresses of resolved that a connection under

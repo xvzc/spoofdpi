@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"syscall"
 	"time"
 
@@ -31,8 +32,9 @@ type TCPHandler struct {
 	// dial connects to the destination; it is netutil.DialFastest.
 	dial func(
 		ctx context.Context,
-		dst *netutil.Destination,
 		network string,
+		addrs []netip.Addr,
+		port int,
 		o netutil.DialOptions,
 	) (net.Conn, error)
 }
@@ -69,19 +71,20 @@ func NewTCPHandler(
 // is given with the connection.
 func (h *TCPHandler) Dial(
 	ctx context.Context,
-	dst *netutil.Destination,
+	dst netip.AddrPort,
 ) (net.Conn, proxy.RuleSelection, error) {
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
 
-	addrSel := h.selector.Select(logger, "", dst.Addrs)
+	addrs := []netip.Addr{dst.Addr()}
+	addrSel := h.selector.Select(logger, "", addrs)
 
 	// The sniffer learns the hop count and sequence numbers of a connection
 	// from its SYN/ACK only for a registered destination, and the SNI, whose
 	// rule may send fakes, comes after it: dst is registered whatever the
 	// rule.
-	h.desyncer.RegisterHopTrack(dst.Addrs)
+	h.desyncer.RegisterHopTrack(addrs)
 
-	rConn, err := h.dial(ctx, dst, "tcp", netutil.DialOptions{
+	rConn, err := h.dial(ctx, "tcp", addrs, int(dst.Port()), netutil.DialOptions{
 		Timeout: addrSel.Config.Conn.TCPTimeout,
 		Bind:    h.bind,
 		Control: netutil.NoAutoFlowLabelControl(logger),
@@ -122,7 +125,7 @@ func (h *TCPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
 	rConn net.Conn,
-	dst *netutil.Destination,
+	dst netip.AddrPort,
 	addrSel proxy.RuleSelection,
 ) {
 	defer netutil.CloseConns(lConn, rConn)
@@ -181,7 +184,7 @@ func (h *TCPHandler) handleTLS(
 	logger zerolog.Logger,
 	lConn net.Conn,
 	rConn net.Conn,
-	dst *netutil.Destination,
+	dst netip.AddrPort,
 	addrSel proxy.RuleSelection,
 ) error {
 	// Read ClientHello
@@ -206,7 +209,7 @@ func (h *TCPHandler) handleTLS(
 	var cfg *config.RuntimeConfig
 	if sni != "" {
 		// The SNI is matched as the domain name.
-		cfg = h.selector.Select(logger, sni, dst.Addrs).Config
+		cfg = h.selector.Select(logger, sni, []netip.Addr{dst.Addr()}).Config
 	} else {
 		// The rule matched by the address was selected and logged at Dial,
 		// and still applies.
@@ -226,9 +229,9 @@ func (h *TCPHandler) handleTLS(
 	}
 
 	// Tunnel rest
-	// dst.Host is the destination address here, not a name, so the report
-	// drops it as an IP literal when there is no SNI.
-	inspectReply := h.alerts.Inspector(logger, rConn, sni, dst.Host)
+	// The destination address is passed as the host, not a name, so the
+	// report drops it as an IP literal when there is no SNI.
+	inspectReply := h.alerts.Inspector(logger, rConn, sni, dst.Addr().String())
 
 	return netutil.RelayBidirectional(ctx, logger, lConn, rConn, netutil.RelayOptions{
 		OnFirstReply: inspectReply,

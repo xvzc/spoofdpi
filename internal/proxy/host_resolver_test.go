@@ -413,8 +413,8 @@ func TestHostResolver_AllowedAddrs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hosts := &HostResolver{Translator: tc.translator}
 			resolved := ResolvedHost{
-				RuleSelection: RuleSelection{Rule: tc.rule},
-				Addrs:         tc.addrs,
+				Rule:  tc.rule,
+				Addrs: tc.addrs,
 			}
 
 			got, err := hosts.AllowedAddrs(resolved)
@@ -536,8 +536,8 @@ func TestHostResolver_Check(t *testing.T) {
 				hosts.Translator = wellKnownTranslator(t)
 			}
 			resolved := ResolvedHost{
-				RuleSelection: RuleSelection{Rule: tc.rule},
-				Addrs:         tc.addrs,
+				Rule:  tc.rule,
+				Addrs: tc.addrs,
 			}
 
 			got, verdict, err := hosts.Check(resolved, tc.port, listenAddr)

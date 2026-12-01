@@ -3,6 +3,7 @@ package tun
 import (
 	"context"
 	"net"
+	"net/netip"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/desync"
@@ -37,21 +38,22 @@ func NewUDPHandler(
 func (h *UDPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
-	dst *netutil.Destination,
+	dst netip.AddrPort,
 ) {
 	defer netutil.CloseConns(lConn)
 
 	logger := logging.WithLocalScope(ctx, h.logger, "udp")
 
 	// Addr-based rule matching; no name is given.
-	cfg := h.selector.Select(logger, "", dst.Addrs).Config
+	addrs := []netip.Addr{dst.Addr()}
+	cfg := h.selector.Select(logger, "", addrs).Config
 
 	// Register destination for TTL learning when fakes will be sent.
-	h.desyncer.PrepareHopTrack(dst.Addrs, &cfg.UDP)
+	h.desyncer.PrepareHopTrack(addrs, &cfg.UDP)
 
 	// Dial remote connection
 	rawConn, err := netutil.DialFastest(
-		ctx, dst, "udp", netutil.DialOptions{
+		ctx, "udp", addrs, int(dst.Port()), netutil.DialOptions{
 			Bind:    h.bind,
 			Control: netutil.NoAutoFlowLabelControl(logger),
 		},

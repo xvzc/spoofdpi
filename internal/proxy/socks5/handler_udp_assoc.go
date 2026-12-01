@@ -360,17 +360,20 @@ func (c *udpAssociateConn) openFlow(
 	peerAddr *net.UDPAddr,
 	cfg *config.RuntimeConfig,
 ) (*udpFlow, error) {
-	pktDst := &netutil.Destination{
-		Addrs: []netip.Addr{dstAddr.AddrPort().Addr().Unmap()},
-		Port:  dstAddr.Port,
-	}
+	dstAddrs := []netip.Addr{dstAddr.AddrPort().Addr().Unmap()}
 
 	// Register destination for TTL learning when fakes will be sent.
-	c.h.desyncer.PrepareHopTrack(pktDst.Addrs, &cfg.UDP)
+	c.h.desyncer.PrepareHopTrack(dstAddrs, &cfg.UDP)
 
-	rRawConn, err := netutil.DialFastest(ctx, pktDst, "udp", netutil.DialOptions{
-		Control: netutil.NoAutoFlowLabelControl(c.logger),
-	})
+	rRawConn, err := netutil.DialFastest(
+		ctx,
+		"udp",
+		dstAddrs,
+		dstAddr.Port,
+		netutil.DialOptions{
+			Control: netutil.NoAutoFlowLabelControl(c.logger),
+		},
+	)
 	if err != nil {
 		return nil, err
 	}

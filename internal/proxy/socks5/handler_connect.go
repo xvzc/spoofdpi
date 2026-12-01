@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -58,7 +59,9 @@ type connectConn struct {
 	req    *proto.SOCKS5Request
 	logger zerolog.Logger
 
-	dst   *netutil.Destination
+	// addrs are the addresses to dial, and cfg the config to apply; both
+	// are set, and cfg is not nil, once resolve has found a destination.
+	addrs []netip.Addr
 	cfg   *config.RuntimeConfig
 	rConn net.Conn
 	// inspectReply checks the server's first reply for a TLS alert. It is
@@ -69,7 +72,7 @@ type connectConn struct {
 func (c *connectConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "connect")
 
-	if err := c.resolve(ctx); err != nil || c.dst == nil {
+	if err := c.resolve(ctx); err != nil || c.cfg == nil {
 		return err
 	}
 
@@ -99,10 +102,10 @@ func (c *connectConn) serve(ctx context.Context) error {
 // dial connects to the destination, and writes the failure reply when it
 // can't.
 func (c *connectConn) dial(ctx context.Context) error {
-	c.h.desyncer.PrepareHopTrack(c.dst.Addrs, &c.cfg.HTTPS)
+	c.h.desyncer.PrepareHopTrack(c.addrs, &c.cfg.HTTPS)
 
 	rConn, err := netutil.DialFastest(
-		ctx, c.dst, "tcp", netutil.DialOptions{
+		ctx, "tcp", c.addrs, c.req.Port, netutil.DialOptions{
 			Timeout: c.cfg.Conn.TCPTimeout,
 			Control: netutil.NoAutoFlowLabelControl(c.logger),
 		},
@@ -190,11 +193,10 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 
 // resolve resolves the request's destination, selects its rule and
 // checks the destination. An IP address, sent as such or as a name, is not
-// looked up, and a domain name is. It sets the destination, with the
-// addresses its rule allows, and the config to apply. It leaves the
-// destination nil, without an error, when the request names no address to
-// connect to. An empty domain name is malformed: it gets the failure
-// reply, and the destination stays nil.
+// looked up, and a domain name is. It sets the addresses its rule allows,
+// and the config to apply. It leaves the config nil, without an error, when
+// the request names no address to connect to. An empty domain name is
+// malformed: it gets the failure reply, and the config stays nil.
 //
 // It refuses a destination that is the proxy itself, that has no IPv4
 // address while the selected rule sets ipv6 = false, or that is a
@@ -231,11 +233,6 @@ func (c *connectConn) resolve(ctx context.Context) error {
 		return err
 	}
 
-	dst := &netutil.Destination{
-		Host:  req.FQDN,
-		Addrs: resolved.Addrs,
-		Port:  req.Port,
-	}
 	addrs, verdict, err := h.hosts.Check(resolved, req.Port, &h.listenAddr)
 	switch verdict {
 	case proxy.VerdictSelf:
@@ -244,22 +241,21 @@ func (c *connectConn) resolve(ctx context.Context) error {
 		return err
 	case proxy.VerdictIPv4Only:
 		logger.Info().
-			Str("dst", dst.String()).
+			Str("dst", net.JoinHostPort(req.FQDN, strconv.Itoa(req.Port))).
 			Err(err).
 			Msg("request is refused by policy")
 		_ = proto.SOCKS5NotAllowedResponse().Write(c.conn)
 		return err
 	}
-	dst.Addrs = addrs
 
 	// A link-local address is reachable only through the interface its zone
 	// names, and a SOCKS5 address has no zone; only a literal sent as a
 	// name can carry one.
 	if len(addrs) == 1 && ipv6.NeedsZone(addrs[0]) && addrs[0].Zone() == "" {
 		_ = proto.SOCKS5AddrNotSupportedResponse().Write(c.conn)
-		return fmt.Errorf("link-local address %s has no zone", dst.Addrs[0])
+		return fmt.Errorf("link-local address %s has no zone", addrs[0])
 	}
 
-	c.dst, c.cfg = dst, resolved.Config
+	c.addrs, c.cfg = addrs, resolved.Config
 	return nil
 }

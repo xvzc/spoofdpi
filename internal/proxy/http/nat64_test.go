@@ -60,16 +60,15 @@ func TestResolveRequest_Literal(t *testing.T) {
 			)))
 			require.NoError(t, err)
 
-			dst, _, ok := resolveRequest(
+			addrs, port, _, ok := resolveRequest(
 				context.Background(), zerolog.Nop(), nil, req, hosts,
 				&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 
 			require.True(t, ok)
-			assert.Equal(t, tc.host, dst.Host)
-			assert.Equal(t, 443, dst.Port)
-			require.Len(t, dst.Addrs, 1)
-			assert.Equal(t, tc.wantAddr, dst.Addrs[0].String())
+			assert.Equal(t, 443, port)
+			require.Len(t, addrs, 1)
+			assert.Equal(t, tc.wantAddr, addrs[0].String())
 			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 		})
 	}

@@ -18,7 +18,6 @@ import (
 	"github.com/rs/zerolog"
 	spoofipv6 "github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -375,17 +374,13 @@ func (p connPair) Close() error {
 	return errors.Join(p.Conn.Close(), p.upstream.Close())
 }
 
-// endpointDst builds a Destination from the local address of id, the
+// endpointDst builds the destination from the local address of id, the
 // original packet destination.
-func endpointDst(id stack.TransportEndpointID) *netutil.Destination {
+func endpointDst(id stack.TransportEndpointID) netip.AddrPort {
 	// The stack gives the address as 4 or 16 bytes, always valid.
 	a, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
 	a = a.Unmap()
-	return &netutil.Destination{
-		Host:  a.String(),
-		Port:  int(id.LocalPort),
-		Addrs: []netip.Addr{a},
-	}
+	return netip.AddrPortFrom(a, id.LocalPort)
 }
 
 // refuses reports whether the server refuses the connection id, whose local
@@ -433,30 +428,30 @@ func networkProtocol(packet []byte) (tcpip.NetworkProtocolNumber, bool) {
 	}
 }
 
-// connToDst builds a Destination from the connection's local address.
+// connToDst builds the destination from the connection's local address.
 // In TUN mode, LocalAddr is always the original packet destination IP.
-func connToDst(conn net.Conn) (*netutil.Destination, error) {
+func connToDst(conn net.Conn) (netip.AddrPort, error) {
 	host, portStr, err := net.SplitHostPort(conn.LocalAddr().String())
 	if err != nil {
-		return nil, fmt.Errorf("invalid local addr %q: %w", conn.LocalAddr(), err)
+		return netip.AddrPort{}, fmt.Errorf(
+			"invalid local addr %q: %w",
+			conn.LocalAddr(),
+			err,
+		)
 	}
 	ip, err := netip.ParseAddr(host)
 	if err != nil {
-		return nil, fmt.Errorf("non-ip destination %q", host)
+		return netip.AddrPort{}, fmt.Errorf("non-ip destination %q", host)
 	}
-	port, err := strconv.Atoi(portStr)
+	port, err := strconv.ParseUint(portStr, 10, 16)
 	if err != nil {
-		return nil, fmt.Errorf(
+		return netip.AddrPort{}, fmt.Errorf(
 			"non-numeric port %q in local addr %q",
 			portStr,
 			conn.LocalAddr(),
 		)
 	}
-	return &netutil.Destination{
-		Host:  host,
-		Port:  port,
-		Addrs: []netip.Addr{ip.Unmap()},
-	}, nil
+	return netip.AddrPortFrom(ip.Unmap(), uint16(port)), nil
 }
 
 func (s *Proxy) Addr() string {
