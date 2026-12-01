@@ -66,7 +66,7 @@ func TestUDPDesync_FakesPerFamily(t *testing.T) {
 			)
 			opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
 
-			d.PrepareHopTrack(addrsOf(remote.IP), opts)
+			d.PreparePassiveLearning(addrsOf(remote.IP))
 			sniffer.processPacket(
 				context.Background(),
 				udpPacket(t, remote.IP, local.IP, 52),
@@ -139,7 +139,7 @@ func TestUDPDesyncer_NilReceiver(t *testing.T) {
 	addrs := []netip.Addr{netip.MustParseAddr("203.0.113.7")}
 	opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
 
-	assert.NotPanics(t, func() { d.PrepareHopTrack(addrs, opts) })
+	assert.NotPanics(t, func() { d.PreparePassiveLearning(addrs) })
 	n, err := d.Desync(context.Background(), nil, opts, baseConnOpts())
 	require.NoError(t, err)
 	assert.Zero(t, n)

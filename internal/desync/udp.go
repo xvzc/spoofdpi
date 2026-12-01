@@ -29,11 +29,13 @@ func NewUDPDesyncer(
 	return &UDPDesyncer{logger: logger, writer: writer, hops: hops, caps: caps}
 }
 
-// PrepareHopTrack registers addrs for UDP hop-count learning, guarded by
-// the config so the LRU isn't touched when fakes won't be sent. It does
-// nothing when d or its hop store is nil.
-func (d *UDPDesyncer) PrepareHopTrack(addrs []netip.Addr, cfg *config.UDPOptions) {
-	if d == nil || d.hops == nil || cfg.FakePreflight == 0 {
+// PreparePassiveLearning registers addrs, the addresses a flow is about to
+// send to, so that the sniffers learn their hop count from the replies;
+// they learn nothing for an address that is not registered. The caller
+// decides whether the flow may send fakes. It does nothing when d or its
+// hop store is nil.
+func (d *UDPDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
+	if d == nil || d.hops == nil {
 		return
 	}
 	d.hops.Register(ProtoUDP, addrs)

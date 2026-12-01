@@ -362,8 +362,11 @@ func (c *udpAssociateConn) openFlow(
 ) (*udpFlow, error) {
 	dstAddrs := []netip.Addr{dstAddr.AddrPort().Addr().Unmap()}
 
-	// Register destination for TTL learning when fakes will be sent.
-	c.h.desyncer.PrepareHopTrack(dstAddrs, &cfg.UDP)
+	// The hop count is learned only for a destination that fakes may be sent
+	// to, so that the others do not evict it from the hop store.
+	if cfg.UDP.FakePreflight > 0 {
+		c.h.desyncer.PreparePassiveLearning(dstAddrs)
+	}
 
 	rRawConn, err := netutil.DialFastest(
 		ctx,

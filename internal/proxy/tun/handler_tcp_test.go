@@ -465,7 +465,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 // before it dials, whatever the rule of the address, so the SYN/ACK of the
 // first connection is learned even when only the rule of the SNI, known
 // after it, sends fakes. The SNI does not register it again.
-func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
+func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	sni := clientHelloSNI(t)
 	domainRule := &config.Rule{
 		Name:     "domain",

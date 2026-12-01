@@ -320,17 +320,17 @@ func (h *registeringHops) Register(p Proto, addrs []netip.Addr) {
 	h.addrs = append(h.addrs, addrs)
 }
 
-func TestTLSDesyncer_RegisterHopTrack(t *testing.T) {
+func TestTLSDesyncer_PreparePassiveLearning(t *testing.T) {
 	addrs := []netip.Addr{
 		netip.MustParseAddr("203.0.113.7"),
 		netip.MustParseAddr("2001:db8::1"),
 	}
 
-	t.Run("registers whatever the config", func(t *testing.T) {
+	t.Run("registers the addresses for tcp", func(t *testing.T) {
 		hops := &registeringHops{}
 		d := NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, FakeCapability{})
 
-		d.RegisterHopTrack(addrs)
+		d.PreparePassiveLearning(addrs)
 
 		assert.Equal(t, []Proto{ProtoTCP}, hops.protos)
 		assert.Equal(t, [][]netip.Addr{addrs}, hops.addrs)
@@ -338,12 +338,12 @@ func TestTLSDesyncer_RegisterHopTrack(t *testing.T) {
 
 	t.Run("no hop store", func(t *testing.T) {
 		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, FakeCapability{})
-		assert.NotPanics(t, func() { d.RegisterHopTrack(addrs) })
+		assert.NotPanics(t, func() { d.PreparePassiveLearning(addrs) })
 	})
 
 	t.Run("nil desyncer", func(t *testing.T) {
 		var d *TLSDesyncer
-		assert.NotPanics(t, func() { d.RegisterHopTrack(addrs) })
+		assert.NotPanics(t, func() { d.PreparePassiveLearning(addrs) })
 	})
 }
 
@@ -557,7 +557,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			)
 			opts := tlsOpts(1, 100)
 
-			d.PrepareHopTrack(addrsOf(remote.IP), opts)
+			d.PreparePassiveLearning(addrsOf(remote.IP))
 			sniffer.processPacket(
 				context.Background(),
 				synAck(t, remote, local, 52, 7000, 1001),
@@ -865,7 +865,7 @@ func TestTLSDesyncer_NilReceiver(t *testing.T) {
 	raw := tlsRecord([]byte("client hello"))
 	conn := &writeRecorder{}
 
-	assert.NotPanics(t, func() { d.PrepareHopTrack(addrs, &config.HTTPSOptions{}) })
+	assert.NotPanics(t, func() { d.PreparePassiveLearning(addrs) })
 	n, err := d.Desync(
 		context.Background(),
 		conn,

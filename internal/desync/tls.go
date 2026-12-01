@@ -73,20 +73,13 @@ func NewTLSDesyncer(
 	}
 }
 
-// PrepareHopTrack registers addrs for TCP hop-count learning, guarded by
-// the config so the LRU isn't touched when fakes won't be sent. It does
-// nothing when d or its hop store is nil.
-func (d *TLSDesyncer) PrepareHopTrack(addrs []netip.Addr, cfg *config.HTTPSOptions) {
-	if d == nil || d.hops == nil || cfg.Skip || !cfg.UsesFakes() {
-		return
-	}
-	d.hops.Register(ProtoTCP, addrs)
-}
-
-// RegisterHopTrack registers addrs for TCP hop-count and sequence-number
-// learning whatever the config, for a caller that dials before it knows
-// the config that applies. It does nothing when d or its hop store is nil.
-func (d *TLSDesyncer) RegisterHopTrack(addrs []netip.Addr) {
+// PreparePassiveLearning registers addrs, the addresses a connection is
+// about to dial, so that the sniffers learn the hop count and the sequence
+// numbers of the connection from its SYN/ACK; they learn nothing for an
+// address that is not registered. The caller decides whether the
+// connection may send fakes. It does nothing when d or its hop store is
+// nil.
+func (d *TLSDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 	if d == nil || d.hops == nil {
 		return
 	}
