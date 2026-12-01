@@ -22,4 +22,5 @@ Read the document for a task before you start it, and follow it.
 | `docs/developer-guide/documentation.md` | MkDocs setup, when the docs must change | change behaviour, options or logs |
 | `docs/user-guide/` | User-facing behaviour, one page per area | change what users see |
 
-Do not change `docs/developer-guide/` unless the user asks for it.
+Do not change `docs/developer-guide/` unless the user asks for it. When you think it
+needs a change, ask the user first.
