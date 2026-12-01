@@ -357,7 +357,7 @@ func TestRuleSelector_NAT64Literal(t *testing.T) {
 	rs.SetTranslator(translator)
 	selector := &RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}}
 
-	dialed := literalDialAddr(zerolog.Nop(), translator, netip.MustParseAddr("1.2.3.4"))
+	dialed := nat64LiteralAddr(zerolog.Nop(), translator, netip.MustParseAddr("1.2.3.4"))
 	got := selector.Select(zerolog.Nop(), "", []netip.Addr{dialed})
 
 	require.NotNil(t, got.Rule)

@@ -46,13 +46,15 @@ func resolveRequest(
 		return nil, 0, nil, false
 	}
 
-	allowed, verdict, err := hosts.Check(resolved, port, listenAddr)
-	switch verdict {
-	case proxy.VerdictSelf:
+	err = proxy.ValidateRecursiveDestinations(resolved.Addrs, port, listenAddr)
+	if err != nil {
 		logger.Debug().Err(err).Msg("error validating dst addrs")
 		_ = proto.HTTPForbiddenResponse().Write(conn)
 		return nil, 0, nil, false
-	case proxy.VerdictIPv4Only:
+	}
+
+	allowed, err := hosts.FilterIPv6Destinations(resolved)
+	if err != nil {
 		logger.Info().Str("host", host).Err(err).Msg("request is refused by policy")
 		_ = proto.HTTPBadGatewayResponse().Write(conn)
 		return nil, 0, nil, false

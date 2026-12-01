@@ -3,9 +3,8 @@ package proxy
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net"
 	"net/netip"
+	"slices"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -72,7 +71,7 @@ func (r *HostResolver) Resolve(
 ) (ResolvedHost, error) {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		addrs := []netip.Addr{
-			literalDialAddr(logger, r.Translator, netutil.NormalizeAddr(ip)),
+			nat64LiteralAddr(logger, r.Translator, netutil.NormalizeAddr(ip)),
 		}
 		selection := r.Selector.Select(logger, "", addrs)
 		return ResolvedHost{
@@ -92,7 +91,7 @@ func (r *HostResolver) Resolve(
 	}
 	selection := r.Selector.Select(logger, host, answer)
 
-	dialed, err := answerDialAddrs(logger, selection.Rule, host, answer, r.Translator)
+	dialed, err := nat64AnswerAddrs(logger, selection.Rule, host, answer, r.Translator)
 	if err != nil {
 		return ResolvedHost{}, err
 	}
@@ -105,94 +104,70 @@ func (r *HostResolver) Resolve(
 	}, nil
 }
 
-// AllowedAddrs returns the addresses of resolved that a connection under
-// its rule may use: only the IPv4 ones when the rule sets ipv6 = false
-// itself, else all of them, in the same order. An IPv4-mapped IPv6
-// address counts as IPv4, and so does a NAT64 address of the translator.
-// It returns ErrIPv4Only when the rule leaves no address.
-func (r *HostResolver) AllowedAddrs(resolved ResolvedHost) ([]netip.Addr, error) {
-	return allowedAddrs(resolved.Rule, resolved.Addrs, r.Translator)
+// nat64LiteralAddr returns the address to dial for ip, a destination that a
+// client gave as an IP literal: its NAT64 address when translator
+// translates it (nat64.Translator.DialAddr), else ip. It logs the
+// translation at debug level.
+func nat64LiteralAddr(
+	logger zerolog.Logger,
+	translator *nat64.Translator,
+	ip netip.Addr,
+) netip.Addr {
+	dialed := translator.DialAddr(ip)
+	if dialed != ip {
+		logger.Debug().
+			Stringer("dst", ip.Unmap()).
+			Stringer("via", dialed).
+			Msg("dial via nat64")
+	}
+	return dialed
 }
 
-// Verdict is what HostResolver.Check decides about a resolved host.
-type Verdict int
-
-const (
-	// VerdictAllowed is a host that a connection may go on to.
-	VerdictAllowed Verdict = iota
-	// VerdictSelf is a host at the proxy's own address, or at an
-	// unspecified one, which the proxy refuses so it doesn't connect to
-	// itself. It is also the verdict when the local interface addresses
-	// to compare the host with cannot be listed.
-	VerdictSelf
-	// VerdictIPv4Only is a host without an IPv4 address, while its rule
-	// sets ipv6 = false.
-	VerdictIPv4Only
+// ErrNoNAT64Address is the error of a DNS answer that, on an IPv6-only
+// network, has no IPv6 address and no IPv4 address that NAT64 reaches,
+// such as one with private IPv4 addresses only.
+var ErrNoNAT64Address = errors.New(
+	"record not found: no IPv6 address, and no IPv4 address that NAT64 reaches",
 )
 
-// Check decides whether a connection may go on to resolved on port, for a
-// proxy listening on listenAddr. It refuses the host as VerdictSelf when
-// any of its addresses is unspecified, or is a loopback or local interface
-// address on the listen port (checkSelf), with the reason, or when the
-// local interface addresses cannot be listed to tell, with that error; this
-// comes before the rule's ipv6 = false filter, so all the addresses count. Then it refuses the host as VerdictIPv4Only with
-// ErrIPv4Only when AllowedAddrs leaves none. Else it returns the allowed
-// addresses and VerdictAllowed. It logs nothing.
-func (r *HostResolver) Check(
-	resolved ResolvedHost,
-	port int,
-	listenAddr *net.TCPAddr,
-) ([]netip.Addr, Verdict, error) {
-	if ok, err := checkSelf(resolved.Addrs, port, listenAddr); !ok {
-		return nil, VerdictSelf, err
+// nat64AnswerAddrs returns the addresses to dial for addrs, the unmapped DNS
+// answer of a name, under the selected rule matched (nil when none
+// matches): on an IPv6-only network, the answer as translator synthesizes
+// it, as DNS64 would (nat64.Translator.SynthesizeAnswers), from the
+// addresses that count as IPv4 alone when the rule sets ipv6 = false and
+// the answer has any; else addrs itself. Rules are matched with the whole
+// answer instead (rule.RuleSet.SetTranslator). It fails with
+// ErrNoNAT64Address when nothing is left to dial. When it synthesizes
+// NAT64 addresses for name, it logs the first one at debug level.
+func nat64AnswerAddrs(
+	logger zerolog.Logger,
+	matched *config.Rule,
+	name string,
+	addrs []netip.Addr,
+	translator *nat64.Translator,
+) ([]netip.Addr, error) {
+	if !translator.Active() {
+		return addrs, nil
 	}
-
-	allowed, err := r.AllowedAddrs(resolved)
-	if err != nil {
-		return nil, VerdictIPv4Only, err
-	}
-
-	return allowed, VerdictAllowed, nil
-}
-
-// checkSelf reports whether addrs on port may be dialed by a proxy
-// listening on listenAddr. It refuses an unspecified address (0.0.0.0, ::)
-// on any port, as Go dials it as the local host, and a loopback or local
-// interface address on the listen port, which is the proxy itself.
-func checkSelf(addrs []netip.Addr, port int, listenAddr *net.TCPAddr) (bool, error) {
-	for _, ip := range addrs {
-		ip = ip.Unmap()
-		if ip.IsUnspecified() {
-			return false, fmt.Errorf("unspecified addr detected %v", ip.String())
+	if matched.IPv4Only() {
+		// HostResolver.FilterIPv6Destinations refuses the answer later
+		// when it has no IPv4 address.
+		if v4 := slices.DeleteFunc(slices.Clone(addrs), func(a netip.Addr) bool {
+			return !translator.CountsAsIPv4(a)
+		}); len(v4) > 0 {
+			addrs = v4
 		}
 	}
-
-	if port != listenAddr.Port {
-		return true, nil
+	dial := translator.SynthesizeAnswers(addrs)
+	if len(dial) == 0 {
+		return nil, ErrNoNAT64Address
 	}
-
-	ifAddrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false, err
+	// An address that the answer does not hold is a synthesized one; a
+	// DNS64 answer is dialed as it is.
+	if i := slices.IndexFunc(dial, func(a netip.Addr) bool {
+		return !slices.Contains(addrs, a)
+	}); i >= 0 {
+		logger.Debug().Str("name", name).Stringer("via", dial[i]).Msg("dial via nat64")
 	}
-
-	for _, ip := range addrs {
-		ip = ip.Unmap()
-		if ip.IsLoopback() {
-			return false, fmt.Errorf("loopback addr detected %v", ip.String())
-		}
-
-		for _, addr := range ifAddrs {
-			ipnet, ok := addr.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ifaceAddr, ok := netip.AddrFromSlice(ipnet.IP)
-			if ok && ifaceAddr.Unmap() == ip.WithZone("") {
-				return false, fmt.Errorf("interface addr detected %v", ipnet.String())
-			}
-		}
-	}
-
-	return true, nil
+	return dial, nil
 }

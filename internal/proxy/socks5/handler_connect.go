@@ -233,13 +233,19 @@ func (c *connectConn) resolve(ctx context.Context) error {
 		return err
 	}
 
-	addrs, verdict, err := h.hosts.Check(resolved, req.Port, &h.listenAddr)
-	switch verdict {
-	case proxy.VerdictSelf:
+	err = proxy.ValidateRecursiveDestinations(
+		resolved.Addrs,
+		req.Port,
+		&h.listenAddr,
+	)
+	if err != nil {
 		logger.Debug().Err(err).Msg("error determining if valid destination")
 		_ = proto.SOCKS5FailureResponse().Write(c.conn)
 		return err
-	case proxy.VerdictIPv4Only:
+	}
+
+	addrs, err := h.hosts.FilterIPv6Destinations(resolved)
+	if err != nil {
 		logger.Info().
 			Str("dst", net.JoinHostPort(host, strconv.Itoa(req.Port))).
 			Err(err).

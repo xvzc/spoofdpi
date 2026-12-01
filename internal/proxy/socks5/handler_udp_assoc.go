@@ -313,7 +313,7 @@ func (c *udpAssociateConn) selectRule(
 			Msg("failed to resolve udp target")
 		return nil, nil, nil, false
 	}
-	allowed, err := c.h.hosts.AllowedAddrs(resolved)
+	allowed, err := c.h.hosts.FilterIPv6Destinations(resolved)
 	if err != nil {
 		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
 		return nil, nil, nil, false

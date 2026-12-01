@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
@@ -375,264 +373,119 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 	}
 }
 
-// The addresses of a host that an IPv4-only rule matches are its IPv4
-// ones, NAT64 addresses of the translator included.
-func TestHostResolver_AllowedAddrs(t *testing.T) {
-	off := false
-	ipv4Only := &config.Rule{IPv6: &off}
-	addrs := ips("2001:db8::1", "64:ff9b::102:304", "192.0.2.1")
-
+func TestNAT64LiteralAddr(t *testing.T) {
+	translator := wellKnownTranslator(t)
 	tcs := []struct {
-		name       string
-		rule       *config.Rule
-		translator *nat64.Translator
-		addrs      []netip.Addr
-		want       []netip.Addr
-		wantErr    error
+		name    string
+		in      string
+		want    string
+		wantLog bool
 	}{
-		{"no rule: all", nil, nil, addrs, addrs, nil},
-		{
-			"ipv6 = false with a translator",
-			ipv4Only,
-			wellKnownTranslator(t),
-			addrs,
-			ips("64:ff9b::102:304", "192.0.2.1"),
-			nil,
-		},
-		{
-			"ipv6 = false without a translator",
-			ipv4Only,
-			nil,
-			addrs,
-			ips("192.0.2.1"),
-			nil,
-		},
-		{"ipv6 = false without IPv4", ipv4Only, nil, ips("2001:db8::1"), nil, ErrIPv4Only},
+		{"global IPv4", "1.2.3.4", "64:ff9b::102:304", true},
+		{"private IPv4 kept", "10.0.0.1", "10.0.0.1", false},
+		{"loopback kept", "127.0.0.1", "127.0.0.1", false},
+		{"IPv6 kept", "2001:db8::1", "2001:db8::1", false},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			hosts := &HostResolver{Translator: tc.translator}
-			resolved := ResolvedHost{
-				Rule:  tc.rule,
-				Addrs: tc.addrs,
-			}
+			var buf bytes.Buffer
+			logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
 
-			got, err := hosts.AllowedAddrs(resolved)
+			got := nat64LiteralAddr(logger, translator, netip.MustParseAddr(tc.in))
+
+			assert.Equal(t, tc.want, got.String())
+			if tc.wantLog {
+				assert.Contains(t, buf.String(),
+					`"dst":"`+tc.in+`","via":"`+tc.want+`","message":"dial via nat64"`)
+			} else {
+				assert.Empty(t, buf.String())
+			}
+		})
+	}
+
+	t.Run("nil translator", func(t *testing.T) {
+		ip := netip.MustParseAddr("1.2.3.4")
+		assert.Equal(t, ip, nat64LiteralAddr(zerolog.Nop(), nil, ip))
+	})
+}
+
+func TestNAT64AnswerAddrs(t *testing.T) {
+	off := false
+	ipv4Only := &config.Rule{IPv6: &off}
+	translator := wellKnownTranslator(t)
+	tcs := []struct {
+		name    string
+		matched *config.Rule
+		in      []netip.Addr
+		want    []netip.Addr
+		wantErr error
+		// wantVia is the address the debug line names, "" for no line.
+		wantVia string
+	}{
+		{
+			name: "A and AAAA: AAAA dialed",
+			in:   ips("2001:db8::5", "1.2.3.5"),
+			want: ips("2001:db8::5"),
+		},
+		{
+			name:    "A only: synthesized",
+			in:      ips("1.2.3.5", "1.2.3.6"),
+			want:    ips("64:ff9b::102:305", "64:ff9b::102:306"),
+			wantVia: "64:ff9b::102:305",
+		},
+		{
+			name: "DNS64 answer: NAT64 address dialed",
+			in:   ips("64:ff9b::102:305", "1.2.3.5"),
+			want: ips("64:ff9b::102:305"),
+		},
+		{
+			name:    "ipv6 = false, A and AAAA: NAT64 form of the A record",
+			matched: ipv4Only,
+			in:      ips("2001:db8::5", "1.2.3.5"),
+			want:    ips("64:ff9b::102:305"),
+			wantVia: "64:ff9b::102:305",
+		},
+		{
+			name:    "ipv6 = false, AAAA only: left to FilterIPv6Destinations",
+			matched: ipv4Only,
+			in:      ips("2001:db8::5"),
+			want:    ips("2001:db8::5"),
+		},
+		{
+			name:    "private A only: not found",
+			in:      ips("10.0.0.1"),
+			wantErr: ErrNoNAT64Address,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
+
+			got, err := nat64AnswerAddrs(logger, tc.matched, "example.com", tc.in, translator)
 
 			assert.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(t, tc.want, got)
+			if tc.wantVia == "" {
+				assert.Empty(t, buf.String())
+				return
+			}
+			assert.Equal(t,
+				`{"level":"debug","name":"example.com","via":"`+tc.wantVia+
+					`","message":"dial via nat64"}`+"\n",
+				buf.String())
 		})
 	}
-}
 
-func TestHostResolver_Check(t *testing.T) {
-	off := false
-	ipv4Only := &config.Rule{IPv6: &off}
-	const listenPort = 8080
-	listenAddr := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listenPort}
+	t.Run("nil translator: unchanged", func(t *testing.T) {
+		var buf bytes.Buffer
+		logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
+		in := ips("2001:db8::5", "1.2.3.5", "10.0.0.1")
 
-	tcs := []struct {
-		name        string
-		rule        *config.Rule
-		translator  bool
-		addrs       []netip.Addr
-		port        int
-		want        []netip.Addr
-		wantVerdict Verdict
-		wantErr     string // "" for no error
-	}{
-		{
-			name:        "no rule: all addresses",
-			addrs:       ips("2001:db8::1", "192.0.2.1"),
-			port:        443,
-			want:        ips("2001:db8::1", "192.0.2.1"),
-			wantVerdict: VerdictAllowed,
-		},
-		{
-			name:        "ipv6 = false drops the IPv6 addresses",
-			rule:        ipv4Only,
-			addrs:       ips("2001:db8::1", "192.0.2.1"),
-			port:        443,
-			want:        ips("192.0.2.1"),
-			wantVerdict: VerdictAllowed,
-		},
-		{
-			name:        "loopback off the listen port",
-			addrs:       ips("127.0.0.1"),
-			port:        443,
-			want:        ips("127.0.0.1"),
-			wantVerdict: VerdictAllowed,
-		},
-		{
-			name:        "loopback on the listen port is self",
-			addrs:       ips("127.0.0.1"),
-			port:        listenPort,
-			wantVerdict: VerdictSelf,
-			wantErr:     "loopback addr detected 127.0.0.1",
-		},
-		{
-			name:        "unspecified on any port is self",
-			addrs:       ips("192.0.2.1", "::"),
-			port:        443,
-			wantVerdict: VerdictSelf,
-			wantErr:     "unspecified addr detected ::",
-		},
-		{
-			name:        "ipv6 = false: own IPv6 literal is self, not IPv4-only",
-			rule:        ipv4Only,
-			addrs:       ips("::1"),
-			port:        listenPort,
-			wantVerdict: VerdictSelf,
-			wantErr:     "loopback addr detected ::1",
-		},
-		{
-			name:        "ipv6 = false: an unspecified AAAA that the filter drops is self",
-			rule:        ipv4Only,
-			addrs:       ips("::", "192.0.2.1"),
-			port:        443,
-			wantVerdict: VerdictSelf,
-			wantErr:     "unspecified addr detected ::",
-		},
-		{
-			name:        "ipv6 = false without IPv4",
-			rule:        ipv4Only,
-			addrs:       ips("2001:db8::1"),
-			port:        443,
-			wantVerdict: VerdictIPv4Only,
-			wantErr:     ErrIPv4Only.Error(),
-		},
-		{
-			// A zoned link-local literal is an IPv6 address like any other.
-			name:        "ipv6 = false refuses a zoned link-local literal",
-			rule:        ipv4Only,
-			addrs:       []netip.Addr{netip.MustParseAddr("fe80::1%lo0")},
-			port:        443,
-			wantVerdict: VerdictIPv4Only,
-			wantErr:     ErrIPv4Only.Error(),
-		},
-		{
-			// The NAT64 addresses of a name stand for IPv4 addresses.
-			name:        "ipv6 = false keeps a NAT64 address",
-			rule:        ipv4Only,
-			translator:  true,
-			addrs:       ips("2001:db8::1", "64:ff9b::102:304"),
-			port:        443,
-			want:        ips("64:ff9b::102:304"),
-			wantVerdict: VerdictAllowed,
-		},
-		{
-			name:        "ipv6 = false without a translator: a NAT64 address is IPv6",
-			rule:        ipv4Only,
-			addrs:       ips("2001:db8::1", "64:ff9b::102:304"),
-			port:        443,
-			wantVerdict: VerdictIPv4Only,
-			wantErr:     ErrIPv4Only.Error(),
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			hosts := &HostResolver{}
-			if tc.translator {
-				hosts.Translator = wellKnownTranslator(t)
-			}
-			resolved := ResolvedHost{
-				Rule:  tc.rule,
-				Addrs: tc.addrs,
-			}
+		got, err := nat64AnswerAddrs(logger, ipv4Only, "example.com", in, nil)
 
-			got, verdict, err := hosts.Check(resolved, tc.port, listenAddr)
-
-			assert.Equal(t, tc.wantVerdict, verdict)
-			assert.Equal(t, tc.want, got)
-			if tc.wantErr == "" {
-				assert.NoError(t, err)
-			} else {
-				assert.EqualError(t, err, tc.wantErr)
-			}
-			if tc.wantVerdict == VerdictIPv4Only {
-				assert.Same(t, ErrIPv4Only, err, "ErrIPv4Only is not wrapped")
-			}
-		})
-	}
-}
-
-func TestCheckSelf(t *testing.T) {
-	const listenPort = 8080
-	listen := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listenPort}
-
-	tcs := []struct {
-		name  string
-		addrs []string
-		port  int
-		want  bool
-	}{
-		{"ipv4 unspecified on the listen port", []string{"0.0.0.0"}, listenPort, false},
-		{"ipv4 unspecified on another port", []string{"0.0.0.0"}, 443, false},
-		{"ipv6 unspecified on the listen port", []string{"::"}, listenPort, false},
-		{"ipv6 unspecified on another port", []string{"::"}, 443, false},
-		{"ipv4-mapped unspecified", []string{"::ffff:0.0.0.0"}, 443, false},
-		{"unspecified among others", []string{"192.0.2.1", "::"}, 443, false},
-		{"loopback on the listen port", []string{"127.0.0.1"}, listenPort, false},
-		{
-			"ipv4-mapped loopback on the listen port",
-			[]string{"::ffff:127.0.0.1"},
-			listenPort,
-			false,
-		},
-		{"ipv6 loopback on the listen port", []string{"::1"}, listenPort, false},
-		{"loopback on another port", []string{"127.0.0.1"}, 443, true},
-		{"public address on the listen port", []string{"192.0.2.1"}, listenPort, true},
-		{"public address on another port", []string{"2001:db8::1"}, 443, true},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			var addrs []netip.Addr
-			for _, a := range tc.addrs {
-				addrs = append(addrs, netip.MustParseAddr(a))
-			}
-
-			ok, err := checkSelf(addrs, tc.port, listen)
-			assert.Equal(t, tc.want, ok)
-			if tc.want {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-			}
-		})
-	}
-}
-
-func TestCheckSelf_InterfaceAddr(t *testing.T) {
-	const listenPort = 8080
-	listen := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listenPort}
-
-	ifAddrs, err := net.InterfaceAddrs()
-	require.NoError(t, err)
-
-	var ifaceAddr netip.Addr
-	for _, addr := range ifAddrs {
-		ipnet, ok := addr.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		a, ok := netip.AddrFromSlice(ipnet.IP)
-		if ok && !a.Unmap().IsLoopback() {
-			ifaceAddr = a.Unmap()
-			break
-		}
-	}
-	if !ifaceAddr.IsValid() {
-		t.Skip("no non-loopback interface address")
-	}
-
-	// A zone on the destination does not hide the interface address.
-	dstAddr := netutil.NormalizeAddr(ifaceAddr.WithZone("lo0"))
-
-	ok, err := checkSelf([]netip.Addr{dstAddr}, listenPort, listen)
-	assert.False(t, ok)
-	require.ErrorContains(t, err, "interface addr detected")
-
-	ok, err = checkSelf([]netip.Addr{dstAddr}, 443, listen)
-	assert.True(t, ok)
-	require.NoError(t, err)
+		require.NoError(t, err)
+		assert.Equal(t, in, got)
+		assert.Empty(t, buf.String())
+	})
 }
