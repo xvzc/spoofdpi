@@ -9,8 +9,8 @@ import (
 )
 
 // fakeSender sends the fake packets of one connection: the copies of the
-// fake Client Hello sent before the real one (preflight), and the fake
-// segments sent before each real segment (stutter).
+// fake Client Hello sent before the real one (preflight), and the copies
+// of each real segment sent around it (stutter).
 //
 // Every fake carries the real sequence numbers of the bytes it covers,
 // plus fake-seq-offset and fake-ack-offset.
@@ -158,20 +158,19 @@ func cutLike(fake []byte, segments []Segment) [][]byte {
 	return pieces
 }
 
-// stutter sends opts.FakeStutter fake segments covering the same bytes as
-// the real segment that starts at real and spans [offset, offset+length)
-// of the Client Hello. Their content is the fake Client Hello's bytes at
-// that range, padded with zeros past its end.
+// stutter sends count fake copies of payload, the bytes of the real
+// segment that starts at real, at that segment's sequence numbers plus
+// fake-seq-offset and fake-ack-offset.
 func (f *fakeSender) stutter(
 	ctx context.Context,
+	payload []byte,
 	real SeqAck,
-	offset, length int,
+	count int,
 ) (int, error) {
-	payload := fakeRange(f.opts.FakePacket, offset, length)
 	sa := fakeSeqAck(real, f.opts)
 
 	var total int
-	for range f.opts.FakeStutter {
+	for range count {
 		n, err := f.write(ctx, payload, sa)
 		if err != nil {
 			return total, err
@@ -180,14 +179,4 @@ func (f *fakeSender) stutter(
 	}
 
 	return total, nil
-}
-
-// fakeRange returns length bytes of fake starting at offset, padded with
-// zeros where fake is shorter.
-func fakeRange(fake []byte, offset, length int) []byte {
-	out := make([]byte, length)
-	if offset < len(fake) {
-		copy(out, fake[offset:min(offset+length, len(fake))])
-	}
-	return out
 }

@@ -114,13 +114,13 @@ fake-preflight = 7
 
 ### Description
 
-Specifies the number of fake segments to be sent before each segment of the Client Hello. `(default: 0)`
+Specifies the number of fake copies of each segment of the Client Hello to send with it. `(default: 0)`
 
-Each fake segment covers the same bytes as the real segment that follows it: it has the same length and sequence number, and its content is the [`fake-packet`](#fake-packet) bytes at the same position, padded with zeros past its end. So DPI that reassembles the stream sees a fake at every position before the real data. Fake segments use the same TTL as other fake packets and can be combined with [`fake-preflight`](#fake-preflight).
+For each real segment, as split by [`split-mode`](#split-mode), spoofdpi sends N copies of its exact bytes as fake packets, and the real segment at a random position among the N + 1 packets, chosen anew for each segment. A copy and the real segment carry the same data, so DPI cannot tell which of them is the real one by its content. Copies use the same TTL as other fake packets, so that they expire before the server, and can be combined with [`fake-preflight`](#fake-preflight). [`fake-packet`](#fake-packet) is not used for them. [`disorder`](#disorder) applies to the real segments only.
 
-[`fake-seq-offset`](#fake-seq-offset) and [`fake-ack-offset`](#fake-ack-offset) apply to fake segments too. Keep `fake-seq-offset` at the default `0`, so that each fake covers exactly the position of its real segment; any other value moves the fakes away from it. To keep fakes that reach the server (for example when the hop count is wrong) from breaking the connection, adjust `fake-ack-offset` instead, such as `fake-ack-offset = -1073741824`: the server drops such fakes, while their position is unchanged. [`fake-bad-md5sig`](#fake-bad-md5sig) is an alternative that leaves the numbers unchanged; see its caveats.
+[`fake-seq-offset`](#fake-seq-offset), [`fake-ack-offset`](#fake-ack-offset) and [`fake-bad-md5sig`](#fake-bad-md5sig) apply to the copies as to other fake packets. With the default `fake-seq-offset` of `0`, a copy carries the same bytes at the same position as its real segment, so a server that it reaches (for example when the hop count is wrong) takes it as the real data or drops it as a duplicate. A non-zero `fake-seq-offset` moves each copy to another position in the stream, which is safe only in the cases described in [`fake-seq-offset`](#fake-seq-offset). `fake-ack-offset` and `fake-bad-md5sig` keep each copy at its position and make a server that it reaches drop it; with this option, they matter only with a non-zero `fake-seq-offset`, or as an extra safeguard.
 
-A fake segment longer than the connection's MSS is sent in MSS-sized pieces, as the kernel sends the real data, so no fake exceeds the path MTU. With [`fake-bad-md5sig`](#fake-bad-md5sig), the pieces are 20 bytes smaller to leave room for the option.
+A copy longer than the connection's MSS is sent in MSS-sized pieces, as the kernel sends the real data, so no fake exceeds the path MTU. With [`fake-bad-md5sig`](#fake-bad-md5sig), the pieces are 20 bytes smaller to leave room for the option.
 
 The number of packets grows to the number of segments times (N + 1), so a [`split-mode`](#split-mode) that makes many segments, such as a small `chunk:N`, sends many packets.
 
@@ -146,7 +146,7 @@ fake-stutter = 1
 
 ### Description
 
-Customizes the content of the fake packets used by [`fake-preflight`](#fake-preflight) and [`fake-stutter`](#fake-stutter). `(default: built-in fake packet)`
+Customizes the content of the fake packets used by [`fake-preflight`](#fake-preflight). [`fake-stutter`](#fake-stutter) does not use it: its fakes are copies of the real segments. `(default: built-in fake packet)`
 
 The value should be a sequence of bytes representing a valid (or semi-valid) TLS Client Hello or other protocol data.
 
@@ -177,14 +177,13 @@ fake-packet = [0x16, 0x03, 0x01, 0x00]
 
 Adds an offset (mod 2^32) to the connection's real TCP sequence number in fake packets, both [`fake-preflight`](#fake-preflight) and [`fake-stutter`](#fake-stutter). It may be negative; its absolute value must be less than 2^32. `(default: 0)`
 
-With the default `0`, each fake overlaps the real Client Hello, which works against DPI that tracks the TCP window. If a fake outlives its TTL and reaches the server, though, the server accepts it as data and the connection breaks.
+With the default `0`, each [`fake-preflight`](#fake-preflight) fake overlaps the real Client Hello, which works against DPI that tracks the TCP window. If such a fake outlives its TTL and reaches the server, though, the server accepts it as data and the connection breaks.
 
-The server drops a fake that reaches it only if the fake lies entirely before the data it has already received, that is, when the offset is at most minus the length of the [`fake-packet`](#fake-packet). For example, `-10000`. A negative offset smaller than that is not safe: the end of each fake still overlaps the real data. spoofdpi does not check this.
+The server drops a [`fake-preflight`](#fake-preflight) fake that reaches it only if the fake lies entirely before the data it has already received, that is, when the offset is at most minus the length of the [`fake-packet`](#fake-packet). For example, `-10000`. A negative offset smaller than that is not safe: the end of each fake still overlaps the real data. spoofdpi does not check this.
 
 DPI that checks the TCP window strictly may ignore such fakes too. Which offsets a DPI accepts varies by network, so test them on yours. To make fakes safe for the server while keeping the sequence number DPI expects, see [`fake-ack-offset`](#fake-ack-offset).
 
-!!! note
-    With [`fake-stutter`](#fake-stutter), keep this at `0` and adjust [`fake-ack-offset`](#fake-ack-offset) instead. Stutter fakes are meant to cover the same position as the real segments, and any other offset moves them away.
+With [`fake-stutter`](#fake-stutter), keep the default `0` unless the DPI needs otherwise: a copy at `0` carries the same bytes at the same position as the real segment, so a server that it reaches takes it as the real data or drops it as a duplicate. Any other offset puts the real bytes at another position, and the server takes them as data and the connection breaks, unless the offset is at most minus the length of the whole Client Hello (for example, `-10000`). A smaller negative offset is not safe even with [`disorder`](#disorder), since the server may still be waiting for an earlier segment. spoofdpi does not check this.
 
 If the real number cannot be learned (see [`syn-ack-timeout`](#syn-ack-timeout)), a random number chosen once per connection is used in its place.
 
@@ -210,7 +209,7 @@ fake-seq-offset = -10000
 
 ### Description
 
-Adds an offset (mod 2^32) to the connection's real TCP acknowledgment number in fake packets, both [`fake-preflight`](#fake-preflight) and [`fake-stutter`](#fake-stutter), with the same range as [`fake-seq-offset`](#fake-seq-offset). This is one way to make [`fake-stutter`](#fake-stutter) fakes safe for the server; [`fake-bad-md5sig`](#fake-bad-md5sig) is another. `(default: 0)`
+Adds an offset (mod 2^32) to the connection's real TCP acknowledgment number in fake packets, both [`fake-preflight`](#fake-preflight) and [`fake-stutter`](#fake-stutter), with the same range as [`fake-seq-offset`](#fake-seq-offset). This is one way to make fakes safe for the server while they keep their position in the stream; [`fake-bad-md5sig`](#fake-bad-md5sig) is another. For [`fake-stutter`](#fake-stutter), whose copies are safe at the default [`fake-seq-offset`](#fake-seq-offset), it matters only with a non-zero `fake-seq-offset`, or as an extra safeguard. `(default: 0)`
 
 Changing only the acknowledgment number keeps the sequence number DPI expects, while a server that receives the fake should drop it if the number is out of range. Following [RFC 793](https://www.rfc-editor.org/rfc/rfc793) and [RFC 5961](https://www.rfc-editor.org/rfc/rfc5961), as Linux does, a server drops a segment whose acknowledgment number:
 

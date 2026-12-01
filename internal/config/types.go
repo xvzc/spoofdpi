@@ -532,7 +532,7 @@ type HTTPSOptions struct {
 }
 
 // UsesFakes reports whether fake packets are sent: before the Client
-// Hello (FakePreflight) or before each of its segments (FakeStutter).
+// Hello (FakePreflight) or as copies of each of its segments (FakeStutter).
 func (o HTTPSOptions) UsesFakes() bool {
 	return o.FakePreflight > 0 || o.FakeStutter > 0
 }
