@@ -1237,9 +1237,9 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 
 	assert.True(t, (<-from).IP.Equal(net.IPv6loopback), "dialed at the NAT64 address")
 	assert.True(t, a.hasFlow(requested), "flow keyed by the requested address")
-	_, _, registered := hops.Learn(desync.ProtoUDP, net.IPv6loopback, 5)
+	_, _, registered := hops.Learn(desync.ProtoUDP, net.IPv6loopback, 64-5)
 	assert.True(t, registered, "the NAT64 address is registered for hop counts")
-	_, _, registered = hops.Learn(desync.ProtoUDP, requested.IP, 5)
+	_, _, registered = hops.Learn(desync.ProtoUDP, requested.IP, 64-5)
 	assert.False(t, registered, "the requested address is not")
 }
 

@@ -82,7 +82,6 @@ func TestParseSynAck(t *testing.T) {
 		assert.Equal(t, uint32(1000), sa.Seq)
 		assert.Equal(t, uint32(2000), sa.Ack)
 		assert.Equal(t, uint8(50), sa.TTLLeft)
-		assert.Equal(t, uint8(14), sa.Hops)
 	})
 
 	t.Run("ipv6", func(t *testing.T) {
@@ -93,7 +92,6 @@ func TestParseSynAck(t *testing.T) {
 		assert.Equal(t, uint16(443), sa.SrcPort)
 		assert.Equal(t, uint16(50000), sa.DstPort)
 		assert.Equal(t, uint8(120), sa.TTLLeft)
-		assert.Equal(t, uint8(8), sa.Hops)
 	})
 
 	// A PPP frame travels with or without the HDLC address and control
@@ -117,7 +115,6 @@ func TestParseSynAck(t *testing.T) {
 			assert.Equal(t, uint32(1000), sa.Seq)
 			assert.Equal(t, uint32(2000), sa.Ack)
 			assert.Equal(t, uint8(50), sa.TTLLeft)
-			assert.Equal(t, uint8(14), sa.Hops)
 		}
 	})
 
@@ -160,24 +157,6 @@ func TestParseSynAck(t *testing.T) {
 		_, ok := ParseSynAck(p)
 		assert.False(t, ok)
 	})
-}
-
-func TestEstimateHops(t *testing.T) {
-	tcs := []struct {
-		ttlLeft uint8
-		want    uint8
-	}{
-		{0, 64},
-		{1, 63},
-		{64, 0},
-		{65, 63},
-		{128, 0},
-		{129, 126},
-		{255, 0},
-	}
-	for _, tc := range tcs {
-		assert.Equal(t, tc.want, EstimateHops(tc.ttlLeft), "ttlLeft=%d", tc.ttlLeft)
-	}
 }
 
 func TestSynAckFilter(t *testing.T) {

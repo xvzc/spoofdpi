@@ -653,7 +653,7 @@ func hopStoreWith(p Proto, hops uint8, servers ...string) *HopStore {
 	for _, s := range servers {
 		ip := net.ParseIP(s)
 		store.Register(p, addrsOf(ip))
-		store.Learn(p, ip, hops)
+		store.Learn(p, ip, ttlOf(hops))
 	}
 	return store
 }

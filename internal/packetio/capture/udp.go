@@ -12,9 +12,8 @@ import (
 type UDPPacket struct {
 	Src, Dst         net.IP
 	SrcPort, DstPort uint16
-	// TTLLeft is the IPv4 TTL or IPv6 hop limit the packet arrived with,
-	// and Hops the hop count estimated from it (see EstimateHops).
-	TTLLeft, Hops uint8
+	// TTLLeft is the IPv4 TTL or IPv6 hop limit the packet arrived with.
+	TTLLeft uint8
 }
 
 // ParseUDP returns the UDP packet carried by p. ok is false if p is not an
@@ -55,7 +54,6 @@ func ParseUDP(p gopacket.Packet) (u UDPPacket, ok bool) {
 		SrcPort: uint16(udp.SrcPort),
 		DstPort: uint16(udp.DstPort),
 		TTLLeft: ttlLeft,
-		Hops:    EstimateHops(ttlLeft),
 	}, true
 }
 

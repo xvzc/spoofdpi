@@ -26,7 +26,7 @@ func TestHopStore_LookupPerProtocol(t *testing.T) {
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoUDP, server),
 		"not learned over either protocol")
 
-	prev, _, registered := s.Learn(ProtoTCP, server, 12)
+	prev, _, registered := s.Learn(ProtoTCP, server, ttlOf(12))
 	assert.True(t, registered)
 	assert.Equal(t, HopEntry{}, prev)
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
@@ -36,7 +36,7 @@ func TestHopStore_LookupPerProtocol(t *testing.T) {
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
 		s.Lookup(ProtoTCP, server), "registering again keeps the learned value")
 
-	prev, _, registered = s.Learn(ProtoTCP, server, 13)
+	prev, _, registered = s.Learn(ProtoTCP, server, ttlOf(13))
 	assert.True(t, registered)
 	assert.True(t, prev.Learned)
 	assert.Equal(t, uint8(12), prev.Hops)
@@ -50,7 +50,7 @@ func TestHopStore_LearnKeepsMinOfWindow(t *testing.T) {
 
 	learn := func(hops uint8) uint8 {
 		t.Helper()
-		_, cur, registered := s.Learn(ProtoTCP, server, hops)
+		_, cur, registered := s.Learn(ProtoTCP, server, ttlOf(hops))
 		require.True(t, registered)
 		got := s.Lookup(ProtoTCP, server)
 		assert.Equal(t, HopSourceLearned, got.Source)
@@ -79,9 +79,9 @@ func TestHopStore_ProtocolsDoNotOverwriteEachOther(t *testing.T) {
 	s := newTestHopStore()
 	s.Register(ProtoTCP, addrsOf(server))
 	s.Register(ProtoUDP, addrsOf(server))
-	_, _, registered := s.Learn(ProtoTCP, server, 12)
+	_, _, registered := s.Learn(ProtoTCP, server, ttlOf(12))
 	assert.True(t, registered)
-	_, _, registered = s.Learn(ProtoUDP, server, 5)
+	_, _, registered = s.Learn(ProtoUDP, server, ttlOf(5))
 	assert.True(t, registered)
 
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
@@ -98,12 +98,12 @@ func TestHopStore_FallsBackToOtherProtocol(t *testing.T) {
 			s := newTestHopStore()
 			s.Register(p, addrsOf(server))
 			s.Register(p.other(), addrsOf(server))
-			s.Learn(p.other(), server, 9)
+			s.Learn(p.other(), server, ttlOf(9))
 
 			assert.Equal(t, HopEstimate{Hops: 9, Source: HopSourceLearnedOther},
 				s.Lookup(p, server), "registered over p, learned over the other")
 
-			s.Learn(p, server, 11)
+			s.Learn(p, server, ttlOf(11))
 			assert.Equal(t, HopEstimate{Hops: 11, Source: HopSourceLearned},
 				s.Lookup(p, server), "a hop count learned over p wins")
 		})
@@ -112,7 +112,7 @@ func TestHopStore_FallsBackToOtherProtocol(t *testing.T) {
 	t.Run("not registered over the protocol", func(t *testing.T) {
 		s := newTestHopStore()
 		s.Register(ProtoTCP, addrsOf(server))
-		s.Learn(ProtoTCP, server, 9)
+		s.Learn(ProtoTCP, server, ttlOf(9))
 
 		assert.Equal(t, HopEstimate{Hops: 9, Source: HopSourceLearnedOther},
 			s.Lookup(ProtoUDP, server))
@@ -123,12 +123,12 @@ func TestHopStore_LearnIgnoresUnregistered(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
 	s := newTestHopStore()
-	_, _, registered := s.Learn(ProtoTCP, server, 12)
+	_, _, registered := s.Learn(ProtoTCP, server, ttlOf(12))
 	assert.False(t, registered)
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoTCP, server))
 
 	s.Register(ProtoUDP, addrsOf(server))
-	_, _, registered = s.Learn(ProtoTCP, server, 12)
+	_, _, registered = s.Learn(ProtoTCP, server, ttlOf(12))
 	assert.False(t, registered, "registered over the other protocol only")
 	assert.False(t, s.entries.Has(HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(server)}))
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoUDP, server))
@@ -142,7 +142,7 @@ func TestHopStore_LearnDoesNotReinsertEvicted(t *testing.T) {
 	s := newHopStore(entries)
 	s.Register(ProtoTCP, addrsOf(server))
 
-	_, _, registered := s.Learn(ProtoTCP, server, 12)
+	_, _, registered := s.Learn(ProtoTCP, server, ttlOf(12))
 	assert.False(t, registered)
 	assert.False(t, entries.Has(key))
 }
@@ -166,12 +166,12 @@ func TestHopStore_MarkWarned(t *testing.T) {
 	s := newTestHopStore()
 	s.Register(ProtoTCP, addrsOf(server))
 	s.Register(ProtoUDP, addrsOf(server))
-	s.Learn(ProtoTCP, server, 0)
+	s.Learn(ProtoTCP, server, ttlOf(0))
 
 	assert.True(t, s.MarkWarned(ProtoTCP, server), "first warning")
 	assert.False(t, s.MarkWarned(ProtoTCP, server), "already warned")
 
-	s.Learn(ProtoTCP, server, 0)
+	s.Learn(ProtoTCP, server, ttlOf(0))
 	s.Register(ProtoTCP, addrsOf(server))
 	assert.False(t, s.MarkWarned(ProtoTCP, server),
 		"learning and registering again keep the mark")
@@ -205,7 +205,7 @@ func TestHopStore_MarkWarnedOnceConcurrently(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			s.Learn(ProtoTCP, server, uint8(i))
+			s.Learn(ProtoTCP, server, ttlOf(uint8(i)))
 		}()
 	}
 	wg.Wait()
@@ -223,7 +223,7 @@ func TestHopStore_RegisterAddrKeyMatchesLearnedIP(t *testing.T) {
 			s := newTestHopStore()
 			s.Register(ProtoTCP, []netip.Addr{netip.MustParseAddr("203.0.113.1")})
 
-			_, _, registered := s.Learn(ProtoTCP, ip, 9)
+			_, _, registered := s.Learn(ProtoTCP, ip, ttlOf(9))
 
 			assert.True(t, registered)
 			assert.Equal(t, HopEstimate{Hops: 9, Source: HopSourceLearned},
@@ -397,4 +397,37 @@ func TestHopPolicyHops(t *testing.T) {
 		p.Hops(HopEstimate{Hops: 16, Source: HopSourceLearnedOther}),
 	)
 	assert.Equal(t, uint8(8), p.Hops(HopEstimate{}))
+}
+
+func TestEstimateHops(t *testing.T) {
+	tcs := []struct {
+		ttlLeft uint8
+		want    uint8
+	}{
+		{0, 64},
+		{1, 63},
+		{64, 0},
+		{65, 63},
+		{128, 0},
+		{129, 126},
+		{255, 0},
+	}
+	for _, tc := range tcs {
+		assert.Equal(t, tc.want, EstimateHops(tc.ttlLeft), "ttlLeft=%d", tc.ttlLeft)
+	}
+}
+
+// ttlOf returns the TTL that a packet sent with an initial TTL of 64
+// arrives with after hops hops, for hops below 64.
+func ttlOf(hops uint8) uint8 { return 64 - hops }
+
+func TestHopEntry_Latest(t *testing.T) {
+	var e HopEntry
+	assert.Zero(t, e.Latest(), "no sample")
+
+	for i := range uint8(hopWindowSize + 3) {
+		e = e.withSample(20 + i)
+		assert.Equal(t, 20+i, e.Latest())
+	}
+	assert.Equal(t, uint8(23), e.Hops, "the least sample in the window")
 }

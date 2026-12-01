@@ -71,7 +71,6 @@ func TestParseUDP(t *testing.T) {
 		assert.Equal(t, uint16(443), u.SrcPort)
 		assert.Equal(t, uint16(50000), u.DstPort)
 		assert.Equal(t, uint8(50), u.TTLLeft)
-		assert.Equal(t, uint8(14), u.Hops)
 	})
 
 	t.Run("ipv6", func(t *testing.T) {
@@ -82,7 +81,6 @@ func TestParseUDP(t *testing.T) {
 		assert.Equal(t, uint16(443), u.SrcPort)
 		assert.Equal(t, uint16(50000), u.DstPort)
 		assert.Equal(t, uint8(120), u.TTLLeft)
-		assert.Equal(t, uint8(8), u.Hops)
 	})
 
 	t.Run("rejects self-addressed ipv4", func(t *testing.T) {

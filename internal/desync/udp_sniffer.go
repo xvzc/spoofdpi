@@ -84,9 +84,7 @@ func (us *UDPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
 		return
 	}
 
-	nhops := u.Hops
-
-	prev, cur, registered := us.hops.Learn(ProtoUDP, u.Src, nhops)
+	prev, cur, registered := us.hops.Learn(ProtoUDP, u.Src, u.TTLLeft)
 	if !registered {
 		return
 	}
@@ -94,7 +92,7 @@ func (us *UDPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
 		logger.Trace().
 			Str("src", joinAddrPort(u.Src, u.SrcPort)).
 			Str("dst", joinAddrPort(u.Dst, u.DstPort)).
-			Uint8("nhops", nhops).
+			Uint8("nhops", cur.Latest()).
 			Uint8("ttlLeft", u.TTLLeft).
 			Uint8("minHops", cur.Hops).
 			Msgf("ttl(udp) update")

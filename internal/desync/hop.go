@@ -68,6 +68,14 @@ type HopEntry struct {
 	next   uint8                // index in window the next sample goes to
 }
 
+// Latest returns the newest sample of e, 0 if it has none.
+func (e HopEntry) Latest() uint8 {
+	if e.count == 0 {
+		return 0
+	}
+	return e.window[(e.next+hopWindowSize-1)%hopWindowSize]
+}
+
 // withSample returns e with hops added as its newest sample, replacing the
 // oldest one when full, and Hops set to the least sample.
 func (e HopEntry) withSample(hops uint8) HopEntry {
@@ -161,14 +169,15 @@ func (s *HopStore) Register(p Proto, addrs []netip.Addr) {
 	}
 }
 
-// Learn adds hops as a sample of the hop count to ip over p if that
-// destination is registered, and reports whether it is. prev and cur are its
+// Learn adds the hop count estimated from ttlLeft, the TTL or hop limit a
+// packet from ip arrived with (see EstimateHops), as a sample of the hop
+// count to ip over p if that destination is registered, and reports whether it is. prev and cur are its
 // entry before and after. When it is not registered, cur is the zero
 // HopEntry and prev is not to be used.
 func (s *HopStore) Learn(
 	p Proto,
 	ip net.IP,
-	hops uint8,
+	ttlLeft uint8,
 ) (prev, cur HopEntry, registered bool) {
 	key := HopKey{Proto: p, IP: netutil.NewIPKey(ip)}
 	s.mu.Lock()
@@ -176,7 +185,7 @@ func (s *HopStore) Learn(
 	// The update-only Set decides whether key is registered, so a key
 	// evicted after this Get is not re-inserted.
 	prev, _ = s.entries.Get(key)
-	cur = prev.withSample(hops)
+	cur = prev.withSample(EstimateHops(ttlLeft))
 	registered = s.entries.Set(
 		key,
 		cur,
@@ -253,4 +262,22 @@ func (p HopPolicy) TTL(est HopEstimate) uint8 {
 	hops := min(max(int(p.Hops(est)), int(p.Min)), upper)
 
 	return uint8(min(max(hops+int(p.Offset), 1), 255))
+}
+
+// EstimateHops estimates the number of hops a packet took from the TTL or
+// hop limit it arrived with, assuming the sender started from the nearest
+// common initial TTL (64, 128 or 255). This logic is based on the hop
+// counting mechanism from GoodbyeDPI. It returns 0 when the TTL is
+// unchanged, i.e. the sender is on the local link.
+func EstimateHops(ttlLeft uint8) uint8 {
+	var initial uint8
+	switch {
+	case ttlLeft <= 64:
+		initial = 64
+	case ttlLeft <= 128:
+		initial = 128
+	default:
+		initial = 255
+	}
+	return initial - ttlLeft
 }
