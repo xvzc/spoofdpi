@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -16,7 +17,14 @@ import (
 )
 
 type Proxy struct {
-	*proxy.TCPServer
+	logger     zerolog.Logger
+	listenAddr net.TCPAddr
+
+	listener *net.TCPListener
+	conns    proxy.ConnTracker
+	// done is closed once the proxy started by Start has shut down. It is
+	// nil before Start succeeds.
+	done         chan struct{}
 	httpHandler  *HTTPHandler
 	httpsHandler *HTTPSHandler
 	// requestTimeout bounds the wait for the first request of a
@@ -32,7 +40,8 @@ func NewProxy(
 	requestTimeout time.Duration,
 ) *Proxy {
 	return &Proxy{
-		TCPServer:      proxy.NewTCPServer(logger, listenAddr),
+		logger:         logger,
+		listenAddr:     listenAddr,
 		httpHandler:    httpHandler,
 		httpsHandler:   httpsHandler,
 		requestTimeout: requestTimeout,
@@ -42,11 +51,49 @@ func NewProxy(
 // Start binds the listening socket and handles connections in the
 // background until ctx is cancelled; Wait returns once they are done.
 func (p *Proxy) Start(ctx context.Context) error {
-	return p.TCPServer.Start(ctx, p.handleNewConnection)
+	listener, err := net.ListenTCP("tcp", &p.listenAddr)
+	if err != nil {
+		return fmt.Errorf(
+			"error creating listener on %s: %w",
+			p.listenAddr.String(),
+			err,
+		)
+	}
+	p.listener = listener
+	p.done = make(chan struct{})
+
+	go func() {
+		defer close(p.done)
+		proxy.ServeTCP(ctx, p.logger, p.listener, &p.conns, p.handleNewConnection)
+	}()
+
+	return nil
+}
+
+// Wait blocks until the proxy started by Start has shut down, and returns
+// nil on a normal stop. It returns at once if Start was not called or
+// failed.
+func (p *Proxy) Wait() error {
+	if p.done == nil {
+		return nil
+	}
+	<-p.done
+
+	return nil
+}
+
+// Addr returns the address the proxy was configured to listen on.
+func (p *Proxy) Addr() string {
+	return p.listenAddr.String()
+}
+
+// ActiveConns returns how many accepted connections are being handled.
+func (p *Proxy) ActiveConns() int64 {
+	return p.conns.Active()
 }
 
 func (p *Proxy) handleNewConnection(ctx context.Context, conn net.Conn) {
-	logger := logging.WithLocalScope(ctx, p.Logger(), "conn_init")
+	logger := logging.WithLocalScope(ctx, p.logger, "conn_init")
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

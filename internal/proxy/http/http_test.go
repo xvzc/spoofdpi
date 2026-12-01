@@ -31,7 +31,8 @@ func TestProxy_StopsWithIdleConnection(t *testing.T) {
 	logger := zerolog.New(zerolog.SyncWriter(&logs))
 	listenAddr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
 	p := &Proxy{
-		TCPServer: proxy.NewTCPServer(logger, listenAddr),
+		logger:     logger,
+		listenAddr: listenAddr,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -41,7 +42,7 @@ func TestProxy_StopsWithIdleConnection(t *testing.T) {
 	go func() { served <- p.Wait() }()
 
 	// The client sends nothing, so its handler waits in the request read.
-	client, err := net.Dial("tcp", p.BoundAddr().String())
+	client, err := net.Dial("tcp", p.listener.Addr().String())
 	require.NoError(t, err)
 	defer func() { _ = client.Close() }()
 	require.Eventually(t, func() bool { return p.ActiveConns() == 1 },
@@ -77,7 +78,8 @@ func TestProxy_StartAddressInUse(t *testing.T) {
 
 	listenAddr := *taken.Addr().(*net.TCPAddr)
 	p := &Proxy{
-		TCPServer: proxy.NewTCPServer(zerolog.Nop(), listenAddr),
+		logger:     zerolog.Nop(),
+		listenAddr: listenAddr,
 	}
 
 	assert.Error(t, p.Start(context.Background()))

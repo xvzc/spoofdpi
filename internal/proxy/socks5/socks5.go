@@ -20,7 +20,14 @@ import (
 )
 
 type Proxy struct {
-	*proxy.TCPServer
+	logger     zerolog.Logger
+	listenAddr net.TCPAddr
+
+	listener *net.TCPListener
+	conns    proxy.ConnTracker
+	// done is closed once the proxy started by Start has shut down. It is
+	// nil before Start succeeds.
+	done                chan struct{}
 	connectHandler      *ConnectHandler
 	bindHandler         *BindHandler
 	udpAssociateHandler *UdpAssociateHandler
@@ -38,7 +45,8 @@ func NewProxy(
 	requestTimeout time.Duration,
 ) *Proxy {
 	return &Proxy{
-		TCPServer:           proxy.NewTCPServer(logger, listenAddr),
+		logger:              logger,
+		listenAddr:          listenAddr,
 		connectHandler:      connectHandler,
 		bindHandler:         bindHandler,
 		udpAssociateHandler: udpAssociateHandler,
@@ -49,11 +57,49 @@ func NewProxy(
 // Start binds the listening socket and handles connections in the
 // background until ctx is cancelled; Wait returns once they are done.
 func (p *Proxy) Start(ctx context.Context) error {
-	return p.TCPServer.Start(ctx, p.handleConnection)
+	listener, err := net.ListenTCP("tcp", &p.listenAddr)
+	if err != nil {
+		return fmt.Errorf(
+			"error creating listener on %s: %w",
+			p.listenAddr.String(),
+			err,
+		)
+	}
+	p.listener = listener
+	p.done = make(chan struct{})
+
+	go func() {
+		defer close(p.done)
+		proxy.ServeTCP(ctx, p.logger, p.listener, &p.conns, p.handleConnection)
+	}()
+
+	return nil
+}
+
+// Wait blocks until the proxy started by Start has shut down, and returns
+// nil on a normal stop. It returns at once if Start was not called or
+// failed.
+func (p *Proxy) Wait() error {
+	if p.done == nil {
+		return nil
+	}
+	<-p.done
+
+	return nil
+}
+
+// Addr returns the address the proxy was configured to listen on.
+func (p *Proxy) Addr() string {
+	return p.listenAddr.String()
+}
+
+// ActiveConns returns how many accepted connections are being handled.
+func (p *Proxy) ActiveConns() int64 {
+	return p.conns.Active()
 }
 
 func (p *Proxy) handleConnection(ctx context.Context, conn net.Conn) {
-	logger := logging.WithLocalScope(ctx, p.Logger(), "socks5")
+	logger := logging.WithLocalScope(ctx, p.logger, "socks5")
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/proxy"
 )
 
 func TestProxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
@@ -25,7 +24,8 @@ func TestProxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
 	for _, name := range []string{"x", "unresolvable.invalid"} {
 		t.Run(name, func(t *testing.T) {
 			p := &Proxy{
-				TCPServer: proxy.NewTCPServer(zerolog.Nop(), net.TCPAddr{}),
+				logger:     zerolog.Nop(),
+				listenAddr: net.TCPAddr{},
 				udpAssociateHandler: newRelayingUdpAssociateHandler(
 					t,
 					&config.RuntimeConfig{},
@@ -166,7 +166,8 @@ func TestProxy_StopsWithOpenConnection(t *testing.T) {
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
 			listenAddr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
 			p := &Proxy{
-				TCPServer:   proxy.NewTCPServer(logger, listenAddr),
+				logger:      logger,
+				listenAddr:  listenAddr,
 				bindHandler: NewBindHandler(logger),
 				udpAssociateHandler: newRelayingUdpAssociateHandler(
 					t,
@@ -180,7 +181,7 @@ func TestProxy_StopsWithOpenConnection(t *testing.T) {
 			served := make(chan error, 1)
 			go func() { served <- p.Wait() }()
 
-			client, err := net.Dial("tcp", p.BoundAddr().String())
+			client, err := net.Dial("tcp", p.listener.Addr().String())
 			require.NoError(t, err)
 			defer func() { _ = client.Close() }()
 			released := tc.open(t, client)
@@ -221,7 +222,8 @@ func TestProxy_StartAddressInUse(t *testing.T) {
 
 	listenAddr := *taken.Addr().(*net.TCPAddr)
 	p := &Proxy{
-		TCPServer: proxy.NewTCPServer(zerolog.Nop(), listenAddr),
+		logger:     zerolog.Nop(),
+		listenAddr: listenAddr,
 	}
 
 	assert.Error(t, p.Start(context.Background()))
@@ -236,7 +238,8 @@ func TestProxy_HandleConnection_RequestTimeout(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &Proxy{
-				TCPServer:      proxy.NewTCPServer(zerolog.Nop(), net.TCPAddr{}),
+				logger:         zerolog.Nop(),
+				listenAddr:     net.TCPAddr{},
 				requestTimeout: 50 * time.Millisecond,
 			}
 			client, srv := net.Pipe()
