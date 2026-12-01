@@ -89,6 +89,21 @@ linters:
               desc: OS adapters must not depend on higher layers
             - pkg: github.com/xvzc/spoofdpi/internal/probe
               desc: OS adapters must not depend on higher layers
+        netconfig:
+          list-mode: lax
+          files:
+            - "**/internal/netconfig/**"
+          deny:
+            - pkg: github.com/xvzc/spoofdpi/internal/server
+              desc: netconfig must not depend on proxies
+        netconfig-users:
+          list-mode: lax
+          files:
+            - "**/internal/**"
+            - "!**/internal/netconfig/**"
+          deny:
+            - pkg: github.com/xvzc/spoofdpi/internal/netconfig
+              desc: only cmd/spoofdpi changes the OS network configuration
     exhaustruct:
       allow-empty: true
       exclude: 

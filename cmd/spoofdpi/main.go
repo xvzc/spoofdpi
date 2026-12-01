@@ -19,6 +19,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"github.com/xvzc/spoofdpi/internal/server/http"
@@ -118,9 +119,12 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	// discovers the routes, so its routes do not obscure the real default
 	// route, and before the TUN's table and rule prefs are chosen. Only what
 	// spoofdpi tagged is removed; anything else is left with a warning.
-	server.WarnLegacyStateFiles(logger)
-	tun.CleanLeftovers(logger, tun.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB})
-	server.CleanSystemProxyLeftovers(logger)
+	netconfig.WarnLegacyStateFiles(logger)
+	netconfig.CleanLeftovers(
+		logger,
+		netconfig.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB},
+	)
+	netconfig.CleanSystemProxyLeftovers(logger)
 
 	srv, netSetup, err := createProxy(appctx, logger, cfg)
 	if err != nil {
@@ -177,11 +181,11 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	})
 	context.AfterFunc(appctx, beginShutdown)
 	if cfg.App.AutoConfigureNetwork {
-		var applied []server.NetworkJob
+		var applied []netconfig.NetworkJob
 		jobs, acErr := netSetup.jobs(appctx)
 		if acErr != nil {
 			acErr = fmt.Errorf("set system network config: %w", acErr)
-		} else if applied, acErr = server.ApplyJobs(logger, jobs); acErr != nil {
+		} else if applied, acErr = netconfig.ApplyJobs(logger, jobs); acErr != nil {
 			acErr = fmt.Errorf("apply network config: %w", acErr)
 		}
 		switch {
@@ -190,7 +194,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			// only then shut the server down: closing a TUN device removes
 			// its routes, which would make their reset commands fail.
 			restore := shutdownAfter(shutdownCtx, stopServer, func() {
-				server.ResetJobs(logger, applied)
+				netconfig.ResetJobs(logger, applied)
 				netSetup.checkLeftovers(logger)
 			})
 			defer restore()
@@ -266,7 +270,7 @@ type networkSetup struct {
 	// proxies have jobs only on darwin, where it also starts the PAC server
 	// the system proxy points at, which shuts down when ctx is cancelled;
 	// elsewhere it returns none. The TUN server has jobs on every platform.
-	jobs func(ctx context.Context) ([]server.NetworkJob, error)
+	jobs func(ctx context.Context) ([]netconfig.NetworkJob, error)
 
 	// fatal tells whether a failure to set up the network config must end
 	// the run. The TUN server has no traffic without its routes, while the
@@ -285,7 +289,7 @@ func systemProxyTarget(mode config.AppModeType, listenAddr net.TCPAddr) string {
 	if mode == config.AppModeSOCKS5 {
 		scheme = "SOCKS5 "
 	}
-	return scheme + server.PACProxyHostPort(listenAddr)
+	return scheme + netconfig.PACProxyHostPort(listenAddr)
 }
 
 // systemProxySetup is the networkSetup of the HTTP and SOCKS5 modes, whose
@@ -297,18 +301,18 @@ func systemProxySetup(
 ) networkSetup {
 	pacTarget := systemProxyTarget(mode, listenAddr)
 	return networkSetup{
-		jobs: func(ctx context.Context) ([]server.NetworkJob, error) {
-			return server.SetupSystemProxy(ctx, logger, pacTarget)
+		jobs: func(ctx context.Context) ([]netconfig.NetworkJob, error) {
+			return netconfig.SetupSystemProxy(ctx, logger, pacTarget)
 		},
-		checkLeftovers: server.CheckSystemProxyLeftoversAfterReset,
+		checkLeftovers: netconfig.CheckSystemProxyLeftoversAfterReset,
 	}
 }
 
 // tunSetup is the networkSetup of the TUN server, whose jobs route traffic
 // into its device.
-func tunSetup(srv *tun.TUNServer, netConfig *tun.NetworkConfig) networkSetup {
+func tunSetup(srv *tun.TUNServer, netConfig *netconfig.NetworkConfig) networkSetup {
 	return networkSetup{
-		jobs: func(context.Context) ([]server.NetworkJob, error) {
+		jobs: func(context.Context) ([]netconfig.NetworkJob, error) {
 			tunName, err := srv.DeviceName()
 			if err != nil {
 				return nil, err
@@ -316,7 +320,7 @@ func tunSetup(srv *tun.TUNServer, netConfig *tun.NetworkConfig) networkSetup {
 			return netConfig.BuildJobs(tunName)
 		},
 		fatal:          true,
-		checkLeftovers: tun.CheckLeftoversAfterReset,
+		checkLeftovers: netconfig.CheckLeftoversAfterReset,
 	}
 }
 
@@ -486,7 +490,7 @@ func createProxy(
 			egress6 != nil && cfg.App.AutoConfigureNetwork,
 			discoverPrefixes,
 		)
-		netConfig, err := tun.NewNetworkConfigurator(
+		netConfig, err := netconfig.NewNetworkConfigurator(
 			logger,
 			defaultRoute,
 			egress6,

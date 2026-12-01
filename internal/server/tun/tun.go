@@ -48,12 +48,6 @@ type NetworkConfigurator interface {
 	NAT64Prefixes() []netip.Prefix
 }
 
-// ipv6RejectWarning is logged once the IPv6 capture route or rule has been
-// added.
-const ipv6RejectWarning = "IPv6 traffic is routed into the TUN and refused so " +
-	"applications fall back to IPv4; IPv6-only destinations are unreachable " +
-	"in TUN mode"
-
 // TUNServer forwards the TCP connections and UDP flows of the packets routed
 // into its TUN device. It owns the device: Start creates it, and it is
 // closed when the server shuts down.

@@ -9,9 +9,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
-	"github.com/xvzc/spoofdpi/internal/server/tun"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
@@ -281,7 +281,7 @@ func fakeSenderOptions(
 		return inject.Options{Logger: logger}
 	}
 	return inject.Options{
-		Control: tun.EgressControl(rt, cfg.App.FreebsdFIB),
+		Control: netconfig.EgressControl(rt, cfg.App.FreebsdFIB),
 		Logger:  logger,
 	}
 }
