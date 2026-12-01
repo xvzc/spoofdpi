@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
@@ -65,7 +64,6 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	context.AfterFunc(appctx, cancel)
 
 	var writer io.Writer
-	// Channel to capture critical TUI execution failures
 	if !cfg.App.NoTUI {
 		if err := startTUI(cancel); err != nil {
 			return fmt.Errorf("failed to start tui: %w", err)
@@ -75,14 +73,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		writer = os.Stdout
 	}
 
-	dw := &DelayedWriter{
-		writer: writer,
-		delay:  29 * time.Millisecond,
-	}
-	sw := &SwitchableWriter{}
-	sw.SetWriter(dw)
-
-	logging.SetGlobalLogger(appctx, cfg.App.LogLevel, sw)
+	logging.SetGlobalLogger(appctx, cfg.App.LogLevel, writer)
 	logger := log.Logger.With().Ctx(appctx).Logger()
 
 	// In TUI mode the alt-screen has already been claimed by startTUI.
@@ -168,7 +159,6 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			Msgf("udp idle timeout")
 	}
 
-	time.Sleep(300 * time.Millisecond)
 	if err := srv.Listen(appctx); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
@@ -220,7 +210,6 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	// (internal/livetest/case.go), so it comes after the network jobs: TUN
 	// mode has no traffic before its routes exist.
 	logger.Info().Msgf("server started on %s", srv.Addr())
-	sw.SetWriter(writer)
 
 	// Deferred last, so it runs first: before the network is restored.
 	defer beginShutdown()
