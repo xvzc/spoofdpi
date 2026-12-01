@@ -471,13 +471,14 @@ func TestStutter_SeqWrapAround(t *testing.T) {
 }
 
 func TestFakeSender_SplitsByMSS(t *testing.T) {
-	newSender := func(log *eventLog, preflight uint8) *fakeSender {
-		opts := tlsOpts(preflight, 100)
-		opts.SplitMode = config.HTTPSSplitModeNone
-		opts.FakePacket = bytes.Repeat([]byte{0xAB}, 120)
-		f := newFakeSender(eventWriter{log: log}, newStubConn("203.0.113.1"), 8, opts)
-		f.mss = 50
-		return f
+	newSender := func(log *eventLog) *fakeSender {
+		return newFakeSender(
+			eventWriter{log: log},
+			newStubConn("203.0.113.1"),
+			8,
+			50,
+			false,
+		)
 	}
 	pieces := func(events []event) (seqs []uint32, lens []int) {
 		for _, e := range events {
@@ -493,7 +494,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 
 	t.Run("write", func(t *testing.T) {
 		log := &eventLog{}
-		n, err := newSender(log, 0).write(
+		n, err := newSender(log).write(
 			context.Background(), segment, SeqAck{Seq: 2000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
@@ -509,7 +510,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 
 	t.Run("writeChunks", func(t *testing.T) {
 		log := &eventLog{}
-		n, err := newSender(log, 1).writeChunks(
+		n, err := newSender(log).writeChunks(
 			context.Background(), [][]byte{segment}, SeqAck{Seq: 1000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
@@ -520,7 +521,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 
 	t.Run("short payloads are one packet", func(t *testing.T) {
 		log := &eventLog{}
-		_, err := newSender(log, 0).write(
+		_, err := newSender(log).write(
 			context.Background(), segment[:50], SeqAck{Seq: 2000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Len(t, log.events, 1)
@@ -536,7 +537,7 @@ func TestFakeSender_WriteChunks(t *testing.T) {
 	newSender := func(log *eventLog, failAt int) *fakeSender {
 		var sent int
 		return newFakeSender(eventWriter{log: log, failAt: failAt, sent: &sent},
-			newStubConn("203.0.113.1"), 8, tlsOpts(0, 100))
+			newStubConn("203.0.113.1"), 8, fallbackMSS, false)
 	}
 
 	t.Run("chunks follow each other from seq", func(t *testing.T) {
@@ -623,10 +624,8 @@ func TestFakeSender_BadMD5Sig(t *testing.T) {
 	})
 
 	t.Run("pieces leave room for the option", func(t *testing.T) {
-		opts := tlsOpts(0, 100)
-		assert.Equal(t, fallbackMSS, fakeMSS(newStubConn("203.0.113.1"), opts))
-		opts.FakeBadMD5Sig = true
+		assert.Equal(t, fallbackMSS, fakeMSS(newStubConn("203.0.113.1"), false))
 		assert.Equal(t, fallbackMSS-MD5SigOptionLen,
-			fakeMSS(newStubConn("203.0.113.1"), opts))
+			fakeMSS(newStubConn("203.0.113.1"), true))
 	})
 }

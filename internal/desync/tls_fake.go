@@ -4,24 +4,26 @@ import (
 	"context"
 	"net"
 
-	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // fakeSender writes the fake packets of one connection, at the sequence
 // numbers it is given: with the fake TTL, split to fit the path MTU, and
-// with the TCP options opts asks for.
+// with a bad MD5 signature if asked for.
 type fakeSender struct {
 	writer TCPSeqWriter
 	conn   net.Conn
 	ttl    uint8
-	opts   *config.HTTPSOptions
 
 	// mss is the largest payload of one fake packet: the connection's MSS,
 	// less the room for the options fakes carry, so that no fake exceeds
 	// the path MTU. Without options, fakes are split where the kernel
-	// splits the real data.
+	// splits the real data. See fakeMSS.
 	mss int
+
+	// badMD5Sig adds a TCP MD5 signature option with a random digest to
+	// every fake.
+	badMD5Sig bool
 }
 
 // fallbackMSS is used when the connection's MSS cannot be read. It is low
@@ -32,10 +34,10 @@ const fallbackMSS = 1200
 const minFakeMSS = 64
 
 // fakeMSS returns the largest payload of one fake packet on conn: its MSS,
-// less the room for the TCP options fakes carry.
-func fakeMSS(conn net.Conn, opts *config.HTTPSOptions) int {
+// less the room for the MD5 signature option if fakes carry one.
+func fakeMSS(conn net.Conn, badMD5Sig bool) int {
 	mss := connMSS(conn)
-	if opts.FakeBadMD5Sig {
+	if badMD5Sig {
 		mss -= MD5SigOptionLen
 	}
 	// Real kernels report MSS values far above this, but write must always
@@ -56,14 +58,15 @@ func newFakeSender(
 	writer TCPSeqWriter,
 	conn net.Conn,
 	ttl uint8,
-	opts *config.HTTPSOptions,
+	mss int,
+	badMD5Sig bool,
 ) *fakeSender {
 	return &fakeSender{
-		writer: writer,
-		conn:   conn,
-		ttl:    ttl,
-		opts:   opts,
-		mss:    fakeMSS(conn, opts),
+		writer:    writer,
+		conn:      conn,
+		ttl:       ttl,
+		mss:       mss,
+		badMD5Sig: badMD5Sig,
 	}
 }
 
@@ -83,7 +86,7 @@ func (f *fakeSender) write(
 			f.conn.RemoteAddr(),
 			f.ttl,
 			piece,
-			TCPFake{SeqAck: seq, BadMD5Sig: f.opts.FakeBadMD5Sig},
+			TCPFake{SeqAck: seq, BadMD5Sig: f.badMD5Sig},
 		)
 		total += n
 		if err != nil {

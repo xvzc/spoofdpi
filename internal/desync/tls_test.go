@@ -284,7 +284,7 @@ func TestCustomCuts(t *testing.T) {
 func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 	w := &recordingWriter{}
 	opts := tlsOpts(2, 100)
-	f := newFakeSender(w, newStubConn("203.0.113.1"), 8, opts)
+	f := newFakeSender(w, newStubConn("203.0.113.1"), 8, fallbackMSS, false)
 	cuts, _ := split(zerolog.Nop(), fakeMsg().Raw(), opts)
 
 	d := &TLSDesyncer{}
@@ -1042,6 +1042,7 @@ func TestSendSegments_AdvancesSeq(t *testing.T) {
 		[]Segment{{Packet: []byte("abc")}, {Packet: []byte("defgh")}},
 		seq,
 		nil,
+		&config.HTTPSOptions{},
 	)
 	require.NoError(t, err)
 	assert.Equal(t, 8, n)

@@ -96,7 +96,15 @@ func (d *TLSDesyncer) Desync(
 
 	if httpsOpts.Skip {
 		logger.Trace().Msg("skip desync for this request")
-		return d.sendSegments(ctx, conn, logger, []Segment{{Packet: msg.Raw()}}, nil, nil)
+		return d.sendSegments(
+			ctx,
+			conn,
+			logger,
+			[]Segment{{Packet: msg.Raw()}},
+			nil,
+			nil,
+			httpsOpts,
+		)
 	}
 
 	// Every desync log of this connection carries the SNI it is sent with.
@@ -117,11 +125,11 @@ func (d *TLSDesyncer) Desync(
 		dstIP := conn.RemoteAddr().(*net.TCPAddr).IP
 		if linkScoped(dstIP) {
 			logLinkScoped(logger, dstIP)
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
 		if err := d.caps.CanFake(dstIP); err != nil {
 			logCannotFake(logger, dstIP, err)
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
 
 		// Wait for the SYN/ACK first: the sniffer learns the hop count from
@@ -134,12 +142,18 @@ func (d *TLSDesyncer) Desync(
 			} else {
 				logger.Debug().Msg("server is on the local link, skipping fake packets")
 			}
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
 		seq = &real
 		policy := hopPolicy(connOpts)
 		oTTL := policy.TTL(est)
-		fakes = newFakeSender(d.writer, conn, oTTL, httpsOpts)
+		fakes = newFakeSender(
+			d.writer,
+			conn,
+			oTTL,
+			fakeMSS(conn, httpsOpts.FakeBadMD5Sig),
+			httpsOpts.FakeBadMD5Sig,
+		)
 		fakeStart := fakeSeqAck(real, httpsOpts)
 		logger.Trace().
 			Uint32("seq", fakeStart.Seq).
@@ -162,7 +176,7 @@ func (d *TLSDesyncer) Desync(
 		}
 	}
 
-	return d.sendSegments(ctx, conn, logger, segments, seq, fakes)
+	return d.sendSegments(ctx, conn, logger, segments, seq, fakes, httpsOpts)
 }
 
 // learnSeqAck returns the connection's next sequence numbers, learned
@@ -294,8 +308,8 @@ func fakeSeqAck(real SeqAck, opts *config.HTTPSOptions) SeqAck {
 // sendSegments sends the segmented Client Hello sequentially. If seq is not
 // nil, it is advanced by every byte written so that it always holds the
 // connection's next sequence number. If fakes is not nil and stutter is
-// enabled, each segment goes out with opts.FakeStutter fake copies of it,
-// at a random position among them.
+// enabled in opts, each segment goes out with opts.FakeStutter fake copies
+// of it, at a random position among them.
 func (d *TLSDesyncer) sendSegments(
 	ctx context.Context,
 	conn net.Conn,
@@ -303,6 +317,7 @@ func (d *TLSDesyncer) sendSegments(
 	segments []Segment,
 	seq *SeqAck,
 	fakes *fakeSender,
+	opts *config.HTTPSOptions,
 ) (int, error) {
 	var isIPv4 bool
 	if tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
@@ -318,7 +333,7 @@ func (d *TLSDesyncer) sendSegments(
 	}
 
 	defaultTTL := getDefaultTTL()
-	stuttering := fakes != nil && seq != nil && fakes.opts.FakeStutter > 0
+	stuttering := fakes != nil && seq != nil && opts.FakeStutter > 0
 
 	total, stuttered := 0, 0
 	var stutterErr error
@@ -329,7 +344,7 @@ func (d *TLSDesyncer) sendSegments(
 		if stutterErr != nil || count == 0 {
 			return
 		}
-		fakeSeq := fakeSeqAck(real, fakes.opts)
+		fakeSeq := fakeSeqAck(real, opts)
 		for range count {
 			n, err := fakes.write(ctx, chunk, fakeSeq)
 			if err != nil {
@@ -342,7 +357,7 @@ func (d *TLSDesyncer) sendSegments(
 	for _, chunk := range segments {
 		var before, after int
 		if stuttering {
-			copies := int(fakes.opts.FakeStutter)
+			copies := int(opts.FakeStutter)
 			before = d.realPosition(copies + 1)
 			after = copies - before
 		}
