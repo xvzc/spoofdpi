@@ -45,14 +45,6 @@ func (p *HTTPProxy) Start(ctx context.Context) error {
 	return p.TCPServer.Start(ctx, p.handleNewConnection)
 }
 
-func (p *HTTPProxy) SetupNetworkJobs(ctx context.Context) ([]server.NetworkJob, error) {
-	return server.SetupSystemProxy(
-		ctx,
-		p.Logger(),
-		"PROXY "+server.PACProxyHostPort(p.ListenAddr()),
-	)
-}
-
 func (p *HTTPProxy) handleNewConnection(ctx context.Context, conn net.Conn) {
 	logger := logging.WithLocalScope(ctx, p.Logger(), "conn_init")
 

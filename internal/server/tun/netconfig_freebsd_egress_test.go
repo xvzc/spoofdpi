@@ -31,7 +31,7 @@ func TestBindDialer_FreeBSD(t *testing.T) {
 	}
 
 	t.Run("ipv6", func(t *testing.T) {
-		n := &networkConfiguratorFreeBSD{egress4: egress4, egress6: egress6, fibID: 2}
+		n := &NetworkConfig{egress4: egress4, egress6: egress6, fibID: 2}
 		var d net.Dialer
 		require.NoError(t, n.BindDialer(&d, "tcp", net.ParseIP("2001:db8::1")))
 		assert.Nil(t, d.LocalAddr, "the kernel picks the source address")
@@ -39,7 +39,7 @@ func TestBindDialer_FreeBSD(t *testing.T) {
 	})
 
 	t.Run("no ipv6 egress", func(t *testing.T) {
-		n := &networkConfiguratorFreeBSD{egress4: egress4, fibID: 2}
+		n := &NetworkConfig{egress4: egress4, fibID: 2}
 		var d net.Dialer
 		err := n.BindDialer(&d, "tcp", net.ParseIP("2001:db8::1"))
 		require.EqualError(t, err, "no ipv6 egress for target 2001:db8::1")

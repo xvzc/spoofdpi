@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"runtime"
@@ -121,7 +122,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	tun.CleanLeftovers(logger, tun.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB})
 	server.CleanSystemProxyLeftovers(logger)
 
-	srv, err := createProxy(appctx, logger, cfg)
+	srv, netSetup, err := createProxy(appctx, logger, cfg)
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
 	}
@@ -177,7 +178,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	context.AfterFunc(appctx, beginShutdown)
 	if cfg.App.AutoConfigureNetwork {
 		var applied []server.NetworkJob
-		jobs, acErr := srv.SetupNetworkJobs(appctx)
+		jobs, acErr := netSetup.jobs(appctx)
 		if acErr != nil {
 			acErr = fmt.Errorf("set system network config: %w", acErr)
 		} else if applied, acErr = server.ApplyJobs(logger, jobs); acErr != nil {
@@ -190,10 +191,10 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			// its routes, which would make their reset commands fail.
 			restore := shutdownAfter(shutdownCtx, stopServer, func() {
 				server.ResetJobs(logger, applied)
-				checkLeftoversAfterReset(logger, cfg.App.Mode)
+				netSetup.checkLeftovers(logger)
 			})
 			defer restore()
-		case isNetworkSetupFatal(cfg.App.Mode):
+		case netSetup.fatal:
 			// ApplyJobs rolled back its own jobs, so there is nothing to
 			// reset. Only the server is stopped.
 			beginShutdown()
@@ -255,26 +256,80 @@ type proxy interface {
 	// an HTTP keep-alive conn and a SOCKS5 UDP ASSOCIATE once, and each TCP
 	// conn and UDP flow of the TUN device.
 	ActiveConns() int64
+}
 
-	// SetupNetworkJobs builds the jobs that configure the network for the
-	// proxy, for ApplyJobs. The TUN server has jobs on every platform, and
-	// builds them only after Start, which creates its device. The HTTP and
-	// SOCKS5 proxies have jobs only on darwin, where they also start the
-	// PAC server the system proxy points at, which shuts down when ctx is
-	// cancelled; elsewhere they return none.
-	SetupNetworkJobs(ctx context.Context) ([]server.NetworkJob, error)
+// networkSetup is how the app configures the network for its mode, once the
+// proxy has started.
+type networkSetup struct {
+	// jobs builds the jobs that configure the network for the proxy, for
+	// ApplyJobs. It works only after the proxy's Start. The HTTP and SOCKS5
+	// proxies have jobs only on darwin, where it also starts the PAC server
+	// the system proxy points at, which shuts down when ctx is cancelled;
+	// elsewhere it returns none. The TUN server has jobs on every platform.
+	jobs func(ctx context.Context) ([]server.NetworkJob, error)
+
+	// fatal tells whether a failure to set up the network config must end
+	// the run. The TUN server has no traffic without its routes, while the
+	// HTTP and SOCKS5 proxies still work when only the system proxy fails.
+	fatal bool
+
+	// checkLeftovers warns about the network configuration of this run that
+	// ResetJobs left in place.
+	checkLeftovers func(logger zerolog.Logger)
+}
+
+// systemProxyTarget is the proxy the system proxy names for the HTTP or SOCKS5
+// mode, which listens on listenAddr.
+func systemProxyTarget(mode config.AppModeType, listenAddr net.TCPAddr) string {
+	scheme := "PROXY "
+	if mode == config.AppModeSOCKS5 {
+		scheme = "SOCKS5 "
+	}
+	return scheme + server.PACProxyHostPort(listenAddr)
+}
+
+// systemProxySetup is the networkSetup of the HTTP and SOCKS5 modes, whose
+// proxies the system proxy points at.
+func systemProxySetup(
+	logger zerolog.Logger,
+	mode config.AppModeType,
+	listenAddr net.TCPAddr,
+) networkSetup {
+	pacTarget := systemProxyTarget(mode, listenAddr)
+	return networkSetup{
+		jobs: func(ctx context.Context) ([]server.NetworkJob, error) {
+			return server.SetupSystemProxy(ctx, logger, pacTarget)
+		},
+		checkLeftovers: server.CheckSystemProxyLeftoversAfterReset,
+	}
+}
+
+// tunSetup is the networkSetup of the TUN server, whose jobs route traffic
+// into its device.
+func tunSetup(srv *tun.TUNServer, netConfig *tun.NetworkConfig) networkSetup {
+	return networkSetup{
+		jobs: func(context.Context) ([]server.NetworkJob, error) {
+			tunName, err := srv.DeviceName()
+			if err != nil {
+				return nil, err
+			}
+			return netConfig.BuildJobs(tunName)
+		},
+		fatal:          true,
+		checkLeftovers: tun.CheckLeftoversAfterReset,
+	}
 }
 
 func createProxy(
 	appctx context.Context,
 	logger zerolog.Logger,
 	cfg *config.Config,
-) (proxy, error) {
+) (proxy, networkSetup, error) {
 	// Egress discovery may turn IPv6 off in cfg, so it runs before anything
 	// reads the ipv6 option or the DNS record types.
 	startup, err := discoverEgresses(logger, cfg, osRouteFinder)
 	if err != nil {
-		return nil, err
+		return nil, networkSetup{}, err
 	}
 	var defaultRoute, egress6 *route.Egress
 	if startup.V4 != nil {
@@ -296,7 +351,7 @@ func createProxy(
 	ruleSet.SetTranslator(translator)
 	for _, r := range cfg.Rules {
 		if err := ruleSet.Add(&r); err != nil {
-			return nil, err
+			return nil, networkSetup{}, err
 		}
 	}
 
@@ -321,7 +376,7 @@ func createProxy(
 		osStackOpeners,
 	)
 	if err != nil {
-		return nil, err
+		return nil, networkSetup{}, err
 	}
 	fakesV4 := fakesOffV4(startup)
 	if cfg.NeedsNetworkStack() {
@@ -374,7 +429,7 @@ func createProxy(
 
 	switch cfg.App.Mode {
 	case config.AppModeHTTP:
-		return http.NewHTTPProxy(
+		proxy := http.NewHTTPProxy(
 			logger,
 			http.NewHTTPHandler(
 				logger,
@@ -390,10 +445,15 @@ func createProxy(
 			),
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
+		)
+		return proxy, systemProxySetup(
+			logger,
+			cfg.App.Mode,
+			cfg.App.ListenAddr,
 		), nil
 
 	case config.AppModeSOCKS5:
-		return socks5.NewSOCKS5Proxy(
+		proxy := socks5.NewSOCKS5Proxy(
 			logger,
 			socks5.NewConnectHandler(
 				logger,
@@ -410,6 +470,11 @@ func createProxy(
 			),
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
+		)
+		return proxy, systemProxySetup(
+			logger,
+			cfg.App.Mode,
+			cfg.App.ListenAddr,
 		), nil
 
 	case config.AppModeTUN:
@@ -429,9 +494,9 @@ func createProxy(
 			cfg.App.FreebsdFIB,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create sysnet: %w", err)
+			return nil, networkSetup{}, fmt.Errorf("failed to create sysnet: %w", err)
 		}
-		return tun.NewTUNServer(
+		proxy := tun.NewTUNServer(
 			logger,
 			tun.NewTCPHandler(
 				logger,
@@ -447,9 +512,10 @@ func createProxy(
 				&cfg.RuntimeConfig,
 			),
 			netConfig,
-		), nil
+		)
+		return proxy, tunSetup(proxy, netConfig), nil
 
 	default:
-		return nil, fmt.Errorf("unknown server mode: %s", cfg.App.Mode)
+		return nil, networkSetup{}, fmt.Errorf("unknown server mode: %s", cfg.App.Mode)
 	}
 }

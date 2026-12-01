@@ -71,7 +71,7 @@ func createTunDevice() (tun.Device, error) {
 }
 
 func collectNetworkInfo(
-	netConfig *networkConfiguratorFreeBSD,
+	netConfig *NetworkConfig,
 	tunName string,
 ) (*tunNetworkInfoFreeBSD, error) {
 	tunIface, err := net.InterfaceByName(tunName)
@@ -198,7 +198,7 @@ type physIfaceInfo struct {
 // collectPhysIfaceInfo collects the physical interface of the IPv4 egress
 // of netConfig, and checks that the FIB of netConfig is free for its IPv4 routes.
 func collectPhysIfaceInfo(
-	netConfig *networkConfiguratorFreeBSD,
+	netConfig *NetworkConfig,
 ) (physIfaceInfo, error) {
 	fibRoutes, err := tables.Routes(netutil.FamilyV4, netConfig.FIBID())
 	if err != nil {
@@ -244,7 +244,7 @@ func collectPhysIfaceInfo(
 // collectIPv6FIBDefault reads what ipv6FIBDefault needs for the FIB of
 // netConfig and returns its result. tunIndex is the TUN's interface index.
 func collectIPv6FIBDefault(
-	netConfig *networkConfiguratorFreeBSD,
+	netConfig *NetworkConfig,
 	tunIndex int,
 ) (tables.Route, error) {
 	addrs, err := interfaceAddrs()
@@ -418,7 +418,9 @@ func hasKernelSubnetRoute(
 	})
 }
 
-func (n *networkConfiguratorFreeBSD) BuildJobs(
+// BuildJobs builds the jobs that route traffic into the TUN interface named
+// tunName, which must exist.
+func (n *NetworkConfig) BuildJobs(
 	tunName string,
 ) ([]server.NetworkJob, error) {
 	info, err := collectNetworkInfo(n, tunName)
@@ -756,7 +758,10 @@ func needsFIBSubnetRoute(physIfaceP2P bool, gateway netip.Addr) bool {
 	return !physIfaceP2P || gateway.IsValid()
 }
 
-type networkConfiguratorFreeBSD struct {
+// NetworkConfig is the network configuration of the TUN mode on FreeBSD. It
+// implements NetworkConfigurator, and builds the jobs that route traffic into
+// the TUN interface.
+type NetworkConfig struct {
 	logger  zerolog.Logger
 	egress4 *route.Egress
 	// egress6 is nil when IPv6 is off.
@@ -767,7 +772,9 @@ type networkConfiguratorFreeBSD struct {
 	ipv6  ipv6Switch
 }
 
-// NewNetworkConfigurator creates a new NetworkConfigurator for TUN mode on
+var _ NetworkConfigurator = (*NetworkConfig)(nil)
+
+// NewNetworkConfigurator returns the NetworkConfig for TUN mode on
 // FreeBSD with the IPv4 and IPv6 egresses, which routes spoofdpi's own
 // traffic through FIB fibID. It fails when the kernel has no such FIB.
 // egress6 is nil when IPv6 is off; IPv6 is routed into the TUN only when
@@ -778,7 +785,7 @@ func NewNetworkConfigurator(
 	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
-) (NetworkConfigurator, error) {
+) (*NetworkConfig, error) {
 	fibs, err := unix.SysctlUint32("net.fibs")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read net.fibs: %w", err)
@@ -790,7 +797,7 @@ func NewNetworkConfigurator(
 		return nil, err
 	}
 
-	return &networkConfiguratorFreeBSD{
+	return &NetworkConfig{
 		logger:  logger,
 		egress4: egress4,
 		egress6: egress6,
@@ -825,15 +832,15 @@ func checkFIBNumber(fib, fibs int, vnetJail bool) error {
 	return err
 }
 
-func (n *networkConfiguratorFreeBSD) IPv6Forwarding() bool {
+func (n *NetworkConfig) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
 }
 
-func (n *networkConfiguratorFreeBSD) NAT64Prefixes() []netip.Prefix {
+func (n *NetworkConfig) NAT64Prefixes() []netip.Prefix {
 	return n.nat64
 }
 
-func (n *networkConfiguratorFreeBSD) FIBID() int {
+func (n *NetworkConfig) FIBID() int {
 	return n.fibID
 }
 
@@ -887,7 +894,7 @@ func setFIBError(fib int, err error) error {
 	return err
 }
 
-func (n *networkConfiguratorFreeBSD) BindDialer(
+func (n *NetworkConfig) BindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,

@@ -63,13 +63,6 @@ func (d *blockingDevice) Close() error {
 
 type deviceSysNet struct {
 	NetworkConfigurator
-	// builtFor is the TUN name of the last BuildJobs.
-	builtFor string
-}
-
-func (s *deviceSysNet) BuildJobs(tunName string) ([]server.NetworkJob, error) {
-	s.builtFor = tunName
-	return nil, nil
 }
 
 // IPv6Forwarding is that of the embedded system network, and false without
@@ -153,11 +146,10 @@ func TestTUNServer_WaitWithoutStart(t *testing.T) {
 	assert.NoError(t, s.Wait())
 }
 
-func TestTUNServer_SetupNetworkJobsUsesDevice(t *testing.T) {
-	netConfig := &deviceSysNet{}
-	s := newDeviceTUNServer(netConfig, newBlockingDevice())
+func TestTUNServer_DeviceName(t *testing.T) {
+	s := newDeviceTUNServer(&deviceSysNet{}, newBlockingDevice())
 
-	_, err := s.SetupNetworkJobs(context.Background())
+	_, err := s.DeviceName()
 	require.Error(t, err, "there is no device before Start")
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -167,9 +159,9 @@ func TestTUNServer_SetupNetworkJobsUsesDevice(t *testing.T) {
 		assert.NoError(t, s.Wait())
 	}()
 
-	_, err = s.SetupNetworkJobs(ctx)
+	name, err := s.DeviceName()
 	require.NoError(t, err)
-	assert.Equal(t, "test0", netConfig.builtFor)
+	assert.Equal(t, "test0", name)
 	assert.Equal(t, "test0", s.Addr())
 }
 

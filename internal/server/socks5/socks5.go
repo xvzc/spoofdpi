@@ -52,16 +52,6 @@ func (p *SOCKS5Proxy) Start(ctx context.Context) error {
 	return p.TCPServer.Start(ctx, p.handleConnection)
 }
 
-func (p *SOCKS5Proxy) SetupNetworkJobs(
-	ctx context.Context,
-) ([]server.NetworkJob, error) {
-	return server.SetupSystemProxy(
-		ctx,
-		p.Logger(),
-		"SOCKS5 "+server.PACProxyHostPort(p.ListenAddr()),
-	)
-}
-
 func (p *SOCKS5Proxy) handleConnection(ctx context.Context, conn net.Conn) {
 	logger := logging.WithLocalScope(ctx, p.Logger(), "socks5")
 

@@ -60,7 +60,7 @@ func createTunDevice() (tun.Device, error) {
 }
 
 func collectNetworkInfo(
-	netConfig *networkConfiguratorDarwin,
+	netConfig *NetworkConfig,
 	tunName string,
 ) (*tunNetworkInfoDarwin, error) {
 	tunIface, err := net.InterfaceByName(tunName)
@@ -126,7 +126,7 @@ type ipv4InfoDarwin struct {
 // collectIPv4InfoDarwin collects the TUN's IPv4 addresses and routes and
 // the physical interface of the IPv4 egress of netConfig.
 func collectIPv4InfoDarwin(
-	netConfig *networkConfiguratorDarwin,
+	netConfig *NetworkConfig,
 ) (ipv4InfoDarwin, error) {
 	cidr, err := route.FindSafeCIDR()
 	if err != nil {
@@ -239,7 +239,9 @@ func systemScopedDefault(routes []tables.Route, index int) *tables.Route {
 	return nil
 }
 
-func (n *networkConfiguratorDarwin) BuildJobs(
+// BuildJobs builds the jobs that route traffic into the TUN interface named
+// tunName, which must exist.
+func (n *NetworkConfig) BuildJobs(
 	tunName string,
 ) ([]server.NetworkJob, error) {
 	info, err := collectNetworkInfo(n, tunName)
@@ -442,8 +444,10 @@ func addedRoutes(jobs []server.NetworkJob) []tables.Route {
 	return routes
 }
 
-// networkConfiguratorDarwin implements NetworkConfigurator for Darwin
-type networkConfiguratorDarwin struct {
+// NetworkConfig is the network configuration of the TUN mode on Darwin. It
+// implements NetworkConfigurator, and builds the jobs that route traffic into
+// the TUN interface.
+type NetworkConfig struct {
 	logger  zerolog.Logger
 	egress4 *route.Egress
 	// egress6 is nil when IPv6 is off.
@@ -453,7 +457,9 @@ type networkConfiguratorDarwin struct {
 	ipv6  ipv6Switch
 }
 
-// NewNetworkConfigurator creates a new NetworkConfigurator for TUN mode on Darwin
+var _ NetworkConfigurator = (*NetworkConfig)(nil)
+
+// NewNetworkConfigurator returns the NetworkConfig for TUN mode on Darwin
 // with the IPv4 and IPv6 egresses. fibID is ignored on Darwin
 // (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is routed into
 // the TUN only when it is not. nat64Prefixes are the NAT64 prefixes of the
@@ -463,8 +469,8 @@ func NewNetworkConfigurator(
 	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
-) (NetworkConfigurator, error) {
-	return &networkConfiguratorDarwin{
+) (*NetworkConfig, error) {
+	return &NetworkConfig{
 		logger:  logger,
 		egress4: egress4,
 		egress6: egress6,
@@ -472,15 +478,15 @@ func NewNetworkConfigurator(
 	}, nil
 }
 
-func (n *networkConfiguratorDarwin) IPv6Forwarding() bool {
+func (n *NetworkConfig) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
 }
 
-func (n *networkConfiguratorDarwin) NAT64Prefixes() []netip.Prefix {
+func (n *NetworkConfig) NAT64Prefixes() []netip.Prefix {
 	return n.nat64
 }
 
-func (n *networkConfiguratorDarwin) FIBID() int {
+func (n *NetworkConfig) FIBID() int {
 	return 1
 }
 
@@ -535,7 +541,7 @@ func socketFamily(network string, fallback netutil.Family) netutil.Family {
 	}
 }
 
-func (n *networkConfiguratorDarwin) BindDialer(
+func (n *NetworkConfig) BindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,

@@ -54,9 +54,12 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 	}
 
 	logger := zerolog.Nop()
-	p, err := createProxy(context.Background(), logger, cfg)
+	p, setup, err := createProxy(context.Background(), logger, cfg)
 	require.NoError(t, err)
 	assert.NotNil(t, p)
+	assert.False(t, setup.fatal)
+	assert.NotNil(t, setup.jobs)
+	assert.NotNil(t, setup.checkLeftovers)
 }
 
 func TestCreateProxy_WithRules(t *testing.T) {
@@ -107,7 +110,10 @@ func TestCreateProxy_WithRules(t *testing.T) {
 	}
 
 	logger := zerolog.Nop()
-	p, err := createProxy(context.Background(), logger, cfg)
+	p, setup, err := createProxy(context.Background(), logger, cfg)
 	require.NoError(t, err)
 	assert.NotNil(t, p)
+	assert.False(t, setup.fatal)
+	assert.NotNil(t, setup.jobs)
+	assert.NotNil(t, setup.checkLeftovers)
 }

@@ -115,13 +115,8 @@ func (s *TCPServer) Logger() zerolog.Logger {
 	return s.logger
 }
 
-// ListenAddr returns the address the server was configured to listen on.
-func (s *TCPServer) ListenAddr() net.TCPAddr {
-	return s.listenAddr
-}
-
 // BoundAddr returns the address of the listening socket, which differs from
-// ListenAddr when the configured port is 0. It returns nil before Start.
+// Addr when the configured port is 0. It returns nil before Start.
 func (s *TCPServer) BoundAddr() net.Addr {
 	if s.listener == nil {
 		return nil

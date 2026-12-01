@@ -40,9 +40,6 @@ var _ tcpip.NetworkProtocolNumber = ipv4.ProtocolNumber
 type NetworkConfigurator interface {
 	FIBID() int
 	BindDialer(dialer *net.Dialer, network string, targetIP net.IP) error
-	// BuildJobs builds the jobs that route traffic into the TUN interface
-	// named tunName, which must exist.
-	BuildJobs(tunName string) ([]server.NetworkJob, error)
 	// IPv6Forwarding tells whether the TUN netstack forwards IPv6 instead
 	// of refusing it.
 	IPv6Forwarding() bool
@@ -629,15 +626,15 @@ func (s *TUNServer) stackToTun(
 	}
 }
 
-// SetupNetworkJobs builds the jobs that route traffic into the TUN device.
-// It needs the device, so it works only after Start.
-func (s *TUNServer) SetupNetworkJobs(_ context.Context) ([]server.NetworkJob, error) {
+// DeviceName returns the name of the TUN device. It works only after Start,
+// which creates the device.
+func (s *TUNServer) DeviceName() (string, error) {
 	if s.device == nil {
-		return nil, errors.New("tun device not created")
+		return "", errors.New("tun device not created")
 	}
 	tunName, err := s.device.Name()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get tunName: %w", err)
+		return "", fmt.Errorf("failed to get tunName: %w", err)
 	}
-	return s.netConfig.BuildJobs(tunName)
+	return tunName, nil
 }

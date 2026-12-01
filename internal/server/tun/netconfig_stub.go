@@ -13,7 +13,8 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 )
 
-func (n *networkConfiguratorStub) BuildJobs(string) ([]server.NetworkJob, error) {
+// BuildJobs builds no jobs: TUN mode is not supported here.
+func (n *NetworkConfig) BuildJobs(string) ([]server.NetworkJob, error) {
 	return nil, nil
 }
 
@@ -21,35 +22,39 @@ func createTunDevice() (tun.Device, error) {
 	return nil, nil
 }
 
-// networkConfiguratorStub implements NetworkConfigurator for unsupported platforms
-type networkConfiguratorStub struct {
+// NetworkConfig is the network configuration of the TUN mode on unsupported
+// platforms. It implements NetworkConfigurator, and builds no jobs since the
+// TUN mode is unsupported there.
+type NetworkConfig struct {
 	logger zerolog.Logger
 	ipv6   ipv6Switch
 }
 
-// NewNetworkConfigurator creates a new NetworkConfigurator for TUN mode on unsupported platforms
+var _ NetworkConfigurator = (*NetworkConfig)(nil)
+
+// NewNetworkConfigurator returns the NetworkConfig for TUN mode on unsupported platforms
 func NewNetworkConfigurator(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
-) (NetworkConfigurator, error) {
-	return &networkConfiguratorStub{logger: logger}, nil
+) (*NetworkConfig, error) {
+	return &NetworkConfig{logger: logger}, nil
 }
 
-func (n *networkConfiguratorStub) IPv6Forwarding() bool {
+func (n *NetworkConfig) IPv6Forwarding() bool {
 	return n.ipv6.on.Load()
 }
 
-func (n *networkConfiguratorStub) NAT64Prefixes() []netip.Prefix {
+func (n *NetworkConfig) NAT64Prefixes() []netip.Prefix {
 	return nil
 }
 
-func (n *networkConfiguratorStub) FIBID() int {
+func (n *NetworkConfig) FIBID() int {
 	return 1
 }
 
-func (n *networkConfiguratorStub) BindDialer(
+func (n *NetworkConfig) BindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,
