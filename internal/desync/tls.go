@@ -145,7 +145,12 @@ func (d *TLSDesyncer) Desync(
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
 		seq = &real
-		policy := newHopPolicy(connOpts)
+		policy := HopPolicy{ //exhaustruct:enforce
+			Default: connOpts.HopCountDefault,
+			Min:     connOpts.HopCountMin,
+			Max:     connOpts.HopCountMax,
+			Offset:  connOpts.HopCountOffset,
+		}
 		oTTL := policy.TTL(est)
 		fakes = newFakeSender(
 			d.writer,

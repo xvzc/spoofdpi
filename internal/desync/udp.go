@@ -76,7 +76,12 @@ func (d *UDPDesyncer) Desync(
 		}
 		return 0, nil
 	}
-	policy := newHopPolicy(connOpts)
+	policy := HopPolicy{ //exhaustruct:enforce
+		Default: connOpts.HopCountDefault,
+		Min:     connOpts.HopCountMin,
+		Max:     connOpts.HopCountMax,
+		Offset:  connOpts.HopCountOffset,
+	}
 	oTTL := policy.TTL(est)
 
 	var totalSent int
