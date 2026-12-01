@@ -399,6 +399,11 @@ func createProxy(
 		Translator: translator,
 		Base:       &cfg.RuntimeConfig,
 	}
+	hosts := &proxy.HostResolver{
+		Selector:   &proxy.RuleSelector{Rules: ruleSet, Base: &cfg.RuntimeConfig},
+		Names:      resolver,
+		Translator: translator,
+	}
 
 	switch cfg.App.Mode {
 	case config.AppModeHTTP:
@@ -406,14 +411,14 @@ func createProxy(
 			logger,
 			http.NewHTTPHandler(
 				logger,
-				dests,
+				hosts,
 				cfg.App.ListenAddr,
 			),
 			http.NewHTTPSHandler(
 				logger,
 				tlsDesyncer,
 				tlsAlerts,
-				dests,
+				hosts,
 				cfg.App.ListenAddr,
 			),
 			cfg.App.ListenAddr,

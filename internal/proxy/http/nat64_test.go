@@ -27,8 +27,8 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 
 // The destination of a request for an IP literal keeps the host and port
 // the client sent, while it is dialed at the address, zone included, that
-// proxy.ResolveDestination gives.
-func TestSelectDestination_Literal(t *testing.T) {
+// proxy.HostResolver.Resolve gives.
+func TestResolveRequest_Literal(t *testing.T) {
 	tcs := []struct {
 		name       string
 		host       string
@@ -46,20 +46,23 @@ func TestSelectDestination_Literal(t *testing.T) {
 				translator = wellKnownTranslator(t)
 			}
 			resolver := &fakeResolver{}
-			d := &proxyDeps{dests: &proxy.Destinations{
-				Resolver:   resolver,
-				Rules:      rule.NewRuleSet(),
+			hosts := &proxy.HostResolver{
+				Selector: &proxy.RuleSelector{
+					Rules: rule.NewRuleSet(),
+					Base:  &config.RuntimeConfig{},
+				},
+				Names:      resolver,
 				Translator: translator,
-				Base:       &config.RuntimeConfig{},
-			}}
+			}
 			target := net.JoinHostPort(strings.ReplaceAll(tc.host, "%", "%25"), "443")
 			req, err := proto.ReadHttpRequest(bufio.NewReader(strings.NewReader(
 				"CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n",
 			)))
 			require.NoError(t, err)
 
-			dst, _, _, ok := d.selectDestination(
-				context.Background(), zerolog.Nop(), nil, req,
+			dst, _, ok := resolveRequest(
+				context.Background(), zerolog.Nop(), nil, req, hosts,
+				&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 
 			require.True(t, ok)

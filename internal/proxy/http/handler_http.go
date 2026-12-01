@@ -14,19 +14,21 @@ import (
 )
 
 type HTTPHandler struct {
-	proxyDeps
+	logger     zerolog.Logger
+	hosts      *proxy.HostResolver
+	listenAddr net.TCPAddr
 }
 
 func NewHTTPHandler(
 	logger zerolog.Logger,
-	dests *proxy.Destinations,
+	hosts *proxy.HostResolver,
 	listenAddr net.TCPAddr,
 ) *HTTPHandler {
-	return &HTTPHandler{proxyDeps{
+	return &HTTPHandler{
 		logger:     logger,
-		dests:      dests,
+		hosts:      hosts,
 		listenAddr: listenAddr,
-	}}
+	}
 }
 
 // Handle serves one plain HTTP request read from lConn.
@@ -49,18 +51,19 @@ type httpConn struct {
 	req    *proto.HTTPRequest
 	logger zerolog.Logger
 
-	dst     *netutil.Destination
-	matched *config.Rule
-	cfg     *config.RuntimeConfig
-	rConn   net.Conn
+	dst   *netutil.Destination
+	cfg   *config.RuntimeConfig
+	rConn net.Conn
 }
 
 func (c *httpConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "http")
 
 	var ok bool
-	c.dst, c.matched, c.cfg, ok = c.h.selectDestination(ctx, c.logger, c.conn, c.req)
-	if !ok || !c.h.checkDestination(c.logger, c.conn, c.dst, c.matched) {
+	c.dst, c.cfg, ok = resolveRequest(
+		ctx, c.logger, c.conn, c.req, c.h.hosts, &c.h.listenAddr,
+	)
+	if !ok {
 		return nil
 	}
 

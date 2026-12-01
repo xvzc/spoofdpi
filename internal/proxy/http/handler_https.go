@@ -18,26 +18,26 @@ import (
 )
 
 type HTTPSHandler struct {
-	proxyDeps
-	desyncer *desync.TLSDesyncer
-	alerts   *proxy.TLSAlertWatcher
+	logger     zerolog.Logger
+	hosts      *proxy.HostResolver
+	listenAddr net.TCPAddr
+	desyncer   *desync.TLSDesyncer
+	alerts     *proxy.TLSAlertWatcher
 }
 
 func NewHTTPSHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
 	alerts *proxy.TLSAlertWatcher,
-	dests *proxy.Destinations,
+	hosts *proxy.HostResolver,
 	listenAddr net.TCPAddr,
 ) *HTTPSHandler {
 	return &HTTPSHandler{
-		proxyDeps: proxyDeps{
-			logger:     logger,
-			dests:      dests,
-			listenAddr: listenAddr,
-		},
-		desyncer: desyncer,
-		alerts:   alerts,
+		logger:     logger,
+		hosts:      hosts,
+		listenAddr: listenAddr,
+		desyncer:   desyncer,
+		alerts:     alerts,
 	}
 }
 
@@ -59,19 +59,20 @@ type httpsConn struct {
 	req    *proto.HTTPRequest
 	logger zerolog.Logger
 
-	dst     *netutil.Destination
-	matched *config.Rule
-	cfg     *config.RuntimeConfig
-	rConn   net.Conn
-	sni     string
+	dst   *netutil.Destination
+	cfg   *config.RuntimeConfig
+	rConn net.Conn
+	sni   string
 }
 
 func (c *httpsConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "https")
 
 	var ok bool
-	c.dst, c.matched, c.cfg, ok = c.h.selectDestination(ctx, c.logger, c.conn, c.req)
-	if !ok || !c.h.checkDestination(c.logger, c.conn, c.dst, c.matched) {
+	c.dst, c.cfg, ok = resolveRequest(
+		ctx, c.logger, c.conn, c.req, c.h.hosts, &c.h.listenAddr,
+	)
+	if !ok {
 		return nil
 	}
 
