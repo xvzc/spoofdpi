@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCheckDomainPattern(t *testing.T) {
@@ -294,4 +295,31 @@ func TestCheckFreeBSDFIBSet(t *testing.T) {
 			assert.ErrorContains(t, err, "/boot/loader.conf")
 		})
 	}
+}
+
+func TestConfig_Validate_rejectsRuleWithoutMatch(t *testing.T) {
+	c := DefaultConfig()
+	c.Rules = []Rule{
+		{
+			Name:  "no-match",
+			Match: nil, // missing match attribute
+		},
+	}
+	err := c.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rules[0]")
+	assert.Contains(t, err.Error(), "match attribute")
+}
+
+func TestConfig_Validate_acceptsValidRule(t *testing.T) {
+	c := DefaultConfig()
+	c.Rules = []Rule{
+		{
+			Name: "ok",
+			Match: &MatchAttrs{
+				Domains: []string{"example.com"},
+			},
+		},
+	}
+	assert.NoError(t, c.Validate())
 }

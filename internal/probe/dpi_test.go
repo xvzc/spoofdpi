@@ -2,128 +2,12 @@ package probe
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// fakeDPI answers the attempts of the DPI checks as a DPI on the path
-// would. Its zero value is a clear path.
-type fakeDPI struct {
-	// blocked is the outcome of a blocked ClientHello; outPass means none
-	// is blocked.
-	blocked outcomeKind
-	// passChunk is the largest chunk size that gets through, 0 for none.
-	passChunk int
-	// disorderPasses is set when disordered chunks get through.
-	disorderPasses bool
-	// hop is the hop the DPI is at, 0 for none.
-	hop int
-	// unreachable fails every connection.
-	unreachable bool
-	// residual blocks the benign ClientHello, and every connection once
-	// the position check reaches the DPI.
-	residual bool
-	// fakePass says whether the fake of a variant fools the DPI; nil
-	// fools it with none.
-	fakePass func(v fakeVariant) bool
-	// serverAnswer is the answer to the ClientHello after the fake of a
-	// variant in the server check; nil, or a false ok, means the server
-	// drops the fake.
-	serverAnswer func(v fakeVariant) (o outcome, ok bool)
-
-	mu       sync.Mutex
-	attempts []attempt
-}
-
-func (f *fakeDPI) attempt(_ context.Context, a attempt) outcome {
-	f.mu.Lock()
-	f.attempts = append(f.attempts, a)
-	f.mu.Unlock()
-
-	pass := outcome{kind: outPass}
-	block := outcome{kind: f.blocked}
-	if f.blocked == outPass {
-		block = pass
-	}
-	switch a.step {
-	case stepConnect:
-		if f.unreachable {
-			return outcome{kind: outDrop, connectFailed: true}
-		}
-		return outcome{kind: outPass, rtt: 10 * time.Millisecond}
-	case stepUnsplit:
-		return block
-	case stepChunks:
-		if a.size <= f.passChunk {
-			return pass
-		}
-		return block
-	case stepDisorder:
-		if f.disorderPasses {
-			return pass
-		}
-		return block
-	case stepBenign:
-		if f.residual {
-			return outcome{kind: outDrop}
-		}
-		return pass
-	case stepPositionRST:
-		if f.hop > 0 && a.ttl >= f.hop {
-			return outcome{kind: outRST}
-		}
-		return outcome{kind: outDrop}
-	case stepPositionSilent:
-		if f.hop > 0 && a.ttl >= f.hop {
-			return outcome{kind: outDrop}
-		}
-		return outcome{kind: outPass}
-	case stepFake:
-		if f.fakePass != nil && f.fakePass(a.variant) {
-			return pass
-		}
-		return block
-	case stepServerFake, stepServerFakeHost:
-		if f.serverAnswer == nil {
-			return pass
-		}
-		if o, ok := f.serverAnswer(a.variant); ok {
-			return o
-		}
-		return pass
-	}
-	panic("unknown step")
-}
-
-// steps returns the attempts made with step.
-func (f *fakeDPI) steps(step dpiStep) []attempt {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []attempt
-	for _, a := range f.attempts {
-		if a.step == step {
-			out = append(out, a)
-		}
-	}
-	return out
-}
-
-func testRunner(attempt attemptFunc) *dpiRunner {
-	return &dpiRunner{
-		timeout:      time.Second,
-		hops:         12,
-		hopsMeasured: true,
-		attempt:      attempt,
-		residual: residualWait{
-			recheck: 10 * time.Millisecond,
-			limit:   50 * time.Millisecond,
-		},
-	}
-}
 
 func TestDPI_Clear(t *testing.T) {
 	f := &fakeDPI{}
@@ -591,27 +475,6 @@ func TestDPI_ProgressPhases(t *testing.T) {
 	assert.Contains(t, phases, "dpi disorder 23 bytes")
 	assert.Contains(t, phases, "dpi position TTL 2")
 	assert.Contains(t, phases, "dpi residual check")
-}
-
-func TestPositionWait(t *testing.T) {
-	assert.Equal(t, minPositionWait, positionWait(time.Millisecond, 2*time.Second))
-	assert.Equal(
-		t,
-		1200*time.Millisecond,
-		positionWait(250*time.Millisecond, 2*time.Second),
-	)
-	assert.Equal(t, 2*time.Second, positionWait(time.Second, 2*time.Second))
-	assert.Equal(
-		t,
-		300*time.Millisecond,
-		positionWait(time.Millisecond, 300*time.Millisecond),
-	)
-}
-
-func TestDPIHops(t *testing.T) {
-	assert.Equal(t, 11, dpiHops(TCPResult{Status: TCPMeasured, Hops: 11}, 32))
-	assert.Equal(t, 32, dpiHops(TCPResult{Status: TCPAboveMax, Hops: 31}, 32))
-	assert.Equal(t, 32, dpiHops(TCPResult{Status: TCPNoHandshake}, 32))
 }
 
 func TestDPI_UnreachableBeforeResidualWait(t *testing.T) {

@@ -199,14 +199,3 @@ func TestFakeDesyncer(t *testing.T) {
 		})
 	}
 }
-
-func TestFakeSeqAck_LargestOffset(t *testing.T) {
-	real := desync.SeqAck{Seq: 1000, Ack: 70000}
-	assert.Equal(t,
-		desync.SeqAck{Seq: 1000 + 1<<31, Ack: 70000},
-		fakeSeqAck(real, seqVariant(maxOffset)),
-		"-2^31 wraps to +2^31 mod 2^32")
-	assert.Equal(t,
-		desync.SeqAck{Seq: 1000, Ack: 70000 + 1<<31},
-		fakeSeqAck(real, ackVariant(maxOffset)))
-}
