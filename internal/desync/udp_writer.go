@@ -2,11 +2,10 @@ package desync
 
 import (
 	"context"
-	"errors"
 	"net"
 
-	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 var _ Writer = (*UDPWriter)(nil)
@@ -35,28 +34,17 @@ func (uw *UDPWriter) WriteCraftedPacket(
 	ttl uint8,
 	payload []byte,
 ) (int, error) {
-	srcUDP, ok := src.(*net.UDPAddr)
-	if !ok {
-		return 0, errors.New("src is not *net.UDPAddr")
+	srcAddr, dstAddr, err := udpEndpoints(src, dst, ttl)
+	if err != nil {
+		return 0, err
 	}
 
-	dstUDP, ok := dst.(*net.UDPAddr)
-	if !ok {
-		return 0, errors.New("dst is not *net.UDPAddr")
-	}
-
-	udpLayer := &layers.UDP{
-		SrcPort: layers.UDPPort(srcUDP.Port),
-		DstPort: layers.UDPPort(dstUDP.Port),
-	}
-	err := uw.senders.send(
-		srcUDP.IP,
-		dstUDP.IP,
-		ttl,
-		layers.IPProtocolUDP,
-		udpLayer,
-		payload,
-	)
+	err = uw.senders.WriteUDP(inject.UDPDatagram{
+		Src:      srcAddr,
+		Dst:      dstAddr,
+		HopLimit: ttl,
+		Payload:  payload,
+	})
 	if err != nil {
 		return 0, err
 	}

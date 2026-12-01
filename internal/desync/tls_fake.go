@@ -2,9 +2,11 @@ package desync
 
 import (
 	"context"
+	"math/rand/v2"
 	"net"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 // fakeSender writes the fake packets of one connection, at the sequence
@@ -52,6 +54,16 @@ func connMSS(conn net.Conn) int {
 		return fallbackMSS
 	}
 	return mss
+}
+
+// md5Digest returns a random digest for the MD5 signature option of one
+// fake packet.
+func md5Digest() *[inject.MD5SigDigestLen]byte {
+	var digest [inject.MD5SigDigestLen]byte
+	for i := range digest {
+		digest[i] = byte(rand.Uint32())
+	}
+	return &digest
 }
 
 func newFakeSender(

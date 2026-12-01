@@ -2,12 +2,11 @@ package desync
 
 import (
 	"context"
-	"errors"
 	"math/rand/v2"
 	"net"
 
-	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 var _ TCPSeqWriter = (*TCPWriter)(nil)
@@ -62,59 +61,25 @@ func (tw *TCPWriter) writeCrafted(
 	payload []byte,
 	fake TCPFake,
 ) (int, error) {
-	srcTCP, ok := src.(*net.TCPAddr)
-	if !ok {
-		return 0, errors.New("src is not *net.TCPAddr")
-	}
-
-	dstTCP, ok := dst.(*net.TCPAddr)
-	if !ok {
-		return 0, errors.New("dst is not *net.TCPAddr")
-	}
-
-	tcpLayer := &layers.TCP{
-		SrcPort: layers.TCPPort(srcTCP.Port),
-		DstPort: layers.TCPPort(dstTCP.Port),
-		Seq:     fake.Seq,
-		PSH:     true, // Push the payload
-		ACK:     true, // Assuming this is part of an established flow
-		Ack:     fake.Ack,
-		Window:  12345,
-		Options: tcpFakeOptions(fake),
-	}
-	err := tw.senders.send(
-		srcTCP.IP,
-		dstTCP.IP,
-		ttl,
-		layers.IPProtocolTCP,
-		tcpLayer,
-		payload,
-	)
+	srcAddr, dstAddr, err := tcpEndpoints(src, dst, ttl)
 	if err != nil {
+		return 0, err
+	}
+
+	seg := inject.TCPSegment{
+		Src:      srcAddr,
+		Dst:      dstAddr,
+		Seq:      fake.Seq,
+		Ack:      fake.Ack,
+		HopLimit: ttl,
+		Payload:  payload,
+	}
+	if fake.BadMD5Sig {
+		seg.MD5Sig = md5Digest()
+	}
+	if err := tw.senders.WriteTCP(seg); err != nil {
 		return 0, err
 	}
 
 	return len(payload), nil
 }
-
-// tcpFakeOptions returns the TCP options of a fake packet.
-func tcpFakeOptions(fake TCPFake) []layers.TCPOption {
-	if !fake.BadMD5Sig {
-		return nil
-	}
-
-	digest := make([]byte, 16)
-	for i := range digest {
-		digest[i] = byte(rand.Uint32())
-	}
-
-	return []layers.TCPOption{
-		{OptionType: layers.TCPOptionKindNop},
-		{OptionType: layers.TCPOptionKindNop},
-		{OptionType: tcpOptionKindMD5Sig, OptionLength: 18, OptionData: digest},
-	}
-}
-
-// tcpOptionKindMD5Sig is the TCP MD5 signature option (RFC 2385), which
-// gopacket does not name.
-const tcpOptionKindMD5Sig layers.TCPOptionKind = 19
