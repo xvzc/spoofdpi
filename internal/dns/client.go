@@ -25,11 +25,11 @@ type internalResolver interface {
 }
 
 // cacheKey identifies a cached answer: the name and the options that
-// decide which answer a lookup gets. Rules can resolve the same name with
-// different DNS options, and must not be served each other's answers, for
-// example a DoH rule an answer obtained over plain UDP, or a rule with
-// ipv6 off the IPv6 addresses of a lookup for a rule with ipv6 on. The
-// qtype follows the ipv6 option (config.DNSOptions.QType).
+// decide which answer a lookup gets. The same name can be looked up with
+// different options, and a lookup must not be served an answer obtained
+// with other options: for example a DoH lookup an answer obtained over
+// plain UDP, or an IPv4-only lookup the IPv6 addresses of a lookup for
+// both families.
 type cacheKey struct {
 	domain string
 	mode   config.DNSModeType
