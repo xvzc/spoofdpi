@@ -25,17 +25,6 @@ type EgressIface struct {
 	Fams  netutil.FamilySet
 }
 
-// SeqSource gives the sequence numbers learned from the SYN/ACKs of TCP
-// connections.
-type SeqSource interface {
-	// LearnsSeq reports whether sequence numbers are learned for the
-	// connections to remote. Waiting for any other would always time out.
-	LearnsSeq(remote net.IP) bool
-	// Wait returns the sequence numbers learned for key, as
-	// TCPSeqStore.Wait does.
-	Wait(ctx context.Context, key netutil.NATKey, timeout time.Duration) (SeqAck, bool)
-}
-
 var _ SeqSource = (*TCPStack)(nil)
 
 // TCPStack is what fake TCP packets are sent with: SYN/ACK sniffers that

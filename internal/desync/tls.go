@@ -25,6 +25,20 @@ type Segment struct {
 	Lazy   bool
 }
 
+// SeqSource gives the sequence numbers learned from the SYN/ACKs of TCP
+// connections. *TCPStack is the only implementation; the interface exists so
+// that tests outside desync, such as the TUN TCP handler tests, can stand in
+// a source that has learned given sequence numbers, which a TCPStack cannot
+// be made to do without opening a capture handle.
+type SeqSource interface {
+	// LearnsSeq reports whether sequence numbers are learned for the
+	// connections to remote. Waiting for any other would always time out.
+	LearnsSeq(remote net.IP) bool
+	// Wait returns the sequence numbers learned for key, as
+	// TCPSeqStore.Wait does.
+	Wait(ctx context.Context, key netutil.NATKey, timeout time.Duration) (SeqAck, bool)
+}
+
 // TLSDesyncer splits the data into chunks and optionally
 // disorders packets by manipulating TTL.
 type TLSDesyncer struct {
