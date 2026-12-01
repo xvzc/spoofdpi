@@ -145,7 +145,7 @@ func (d *TLSDesyncer) Desync(
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
 		seq = &real
-		policy := hopPolicy(connOpts)
+		policy := newHopPolicy(connOpts)
 		oTTL := policy.TTL(est)
 		fakes = newFakeSender(
 			d.writer,
@@ -281,18 +281,6 @@ func cannotFakeKey(err error) string {
 		return off.Family.String() + "/" + off.Kind
 	}
 	return err.Error()
-}
-
-// hopPolicy returns the policy that turns a hop count estimate into the
-// TTL of fake packets, from the hop-count options of the connection, which
-// a matched rule may override.
-func hopPolicy(o *config.ConnOptions) HopPolicy {
-	return HopPolicy{
-		Default: o.HopCountDefault,
-		Min:     o.HopCountMin,
-		Max:     o.HopCountMax,
-		Offset:  o.HopCountOffset,
-	}
 }
 
 // fakeSeqAck adds opts.FakeSeqOffset and opts.FakeAckOffset to the

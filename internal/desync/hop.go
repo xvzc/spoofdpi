@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/xvzc/spoofdpi/internal/cache"
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -228,6 +229,17 @@ type HopPolicy struct {
 	Min     uint8 // lower bound of the hop count
 	Max     uint8 // upper bound of the hop count; 0 means no bound
 	Offset  int8  // added to the bounded hop count, learned or Default
+}
+
+// newHopPolicy returns the HopPolicy of the hop count options of a
+// connection, which a matched rule may override.
+func newHopPolicy(o *config.ConnOptions) HopPolicy {
+	return HopPolicy{
+		Default: o.HopCountDefault,
+		Min:     o.HopCountMin,
+		Max:     o.HopCountMax,
+		Offset:  o.HopCountOffset,
+	}
 }
 
 // Hops returns the hop count that the TTL for est starts from: the learned

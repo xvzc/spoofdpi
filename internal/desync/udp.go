@@ -76,7 +76,7 @@ func (d *UDPDesyncer) Desync(
 		}
 		return 0, nil
 	}
-	policy := hopPolicy(connOpts)
+	policy := newHopPolicy(connOpts)
 	oTTL := policy.TTL(est)
 
 	var totalSent int
