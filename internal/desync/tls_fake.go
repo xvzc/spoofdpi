@@ -8,19 +8,14 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-// fakeSender sends the fake packets of one connection: the copies of the
-// fake Client Hello sent before the real one (preflight), and the copies
-// of each real segment sent around it (stutter).
-//
-// Every fake carries the real sequence numbers of the bytes it covers,
-// plus fake-seq-offset and fake-ack-offset.
+// fakeSender writes the fake packets of one connection, at the sequence
+// numbers it is given: with the fake TTL, split to fit the path MTU, and
+// with the TCP options opts asks for.
 type fakeSender struct {
-	writer    TCPSeqWriter
-	conn      net.Conn
-	ttl       uint8
-	opts      *config.HTTPSOptions
-	realStart SeqAck
-	fakeStart SeqAck
+	writer TCPSeqWriter
+	conn   net.Conn
+	ttl    uint8
+	opts   *config.HTTPSOptions
 
 	// mss is the largest payload of one fake packet: the connection's MSS,
 	// less the room for the options fakes carry, so that no fake exceeds
@@ -62,25 +57,22 @@ func newFakeSender(
 	conn net.Conn,
 	ttl uint8,
 	opts *config.HTTPSOptions,
-	real SeqAck,
 ) *fakeSender {
 	return &fakeSender{
-		writer:    writer,
-		conn:      conn,
-		ttl:       ttl,
-		opts:      opts,
-		realStart: real,
-		fakeStart: fakeSeqAck(real, opts),
-		mss:       fakeMSS(conn, opts),
+		writer: writer,
+		conn:   conn,
+		ttl:    ttl,
+		opts:   opts,
+		mss:    fakeMSS(conn, opts),
 	}
 }
 
-// write sends payload as fake packets starting at sa, split into pieces of
+// write sends payload as fake packets starting at seq, split into pieces of
 // at most f.mss bytes with consecutive sequence numbers.
 func (f *fakeSender) write(
 	ctx context.Context,
 	payload []byte,
-	sa SeqAck,
+	seq SeqAck,
 ) (int, error) {
 	var total int
 	for len(payload) > 0 {
@@ -91,63 +83,35 @@ func (f *fakeSender) write(
 			f.conn.RemoteAddr(),
 			f.ttl,
 			piece,
-			TCPFake{SeqAck: sa, BadMD5Sig: f.opts.FakeBadMD5Sig},
+			TCPFake{SeqAck: seq, BadMD5Sig: f.opts.FakeBadMD5Sig},
 		)
 		total += n
 		if err != nil {
 			return total, err
 		}
-		sa.Seq += uint32(len(piece))
+		seq.Seq += uint32(len(piece))
 		payload = payload[len(piece):]
 	}
 
 	return total, nil
 }
 
-// preflight sends opts.FakePreflight copies of the fake Client Hello, each
-// starting where the real one starts and cut by cuts, the cuts of the real
-// one. The pieces go out in order, whatever opts.Disorder says. Fakes do
-// not consume the connection's sequence space.
-func (f *fakeSender) preflight(
+// writeChunks writes chunks one after another from seq, advancing it by
+// the length of each chunk. It stops at the first chunk that fails, and
+// returns the bytes written until then.
+func (f *fakeSender) writeChunks(
 	ctx context.Context,
-	cuts []cut,
+	chunks [][]byte,
+	seq SeqAck,
 ) (int, error) {
 	var total int
-	pieces := applyCuts(f.opts.FakePacket, cuts)
-
-	for range f.opts.FakePreflight {
-		cur := f.fakeStart
-		for _, piece := range pieces {
-			n, err := f.write(ctx, piece.Packet, cur)
-			total += n
-			if err != nil {
-				return total, err
-			}
-			cur.Seq += uint32(len(piece.Packet))
-		}
-	}
-
-	return total, nil
-}
-
-// stutter sends count fake copies of payload, the bytes of the real
-// segment that starts at real, at that segment's sequence numbers plus
-// fake-seq-offset and fake-ack-offset.
-func (f *fakeSender) stutter(
-	ctx context.Context,
-	payload []byte,
-	real SeqAck,
-	count int,
-) (int, error) {
-	sa := fakeSeqAck(real, f.opts)
-
-	var total int
-	for range count {
-		n, err := f.write(ctx, payload, sa)
+	for _, chunk := range chunks {
+		n, err := f.write(ctx, chunk, seq)
+		total += n
 		if err != nil {
 			return total, err
 		}
-		total += n
+		seq.Seq += uint32(len(chunk))
 	}
 
 	return total, nil

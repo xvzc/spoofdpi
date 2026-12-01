@@ -281,6 +281,33 @@ func TestCustomCuts(t *testing.T) {
 	})
 }
 
+func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
+	w := &recordingWriter{}
+	opts := tlsOpts(2, 100)
+	f := newFakeSender(w, newStubConn("203.0.113.1"), 8, opts)
+	cuts, _ := split(zerolog.Nop(), fakeMsg().Raw(), opts)
+
+	d := &TLSDesyncer{}
+	_, err := d.sendPreflight(
+		context.Background(), f, cuts, SeqAck{Seq: 1000, Ack: 5000}, opts)
+	require.NoError(t, err)
+
+	// The 658-byte fake is cut where the 517-byte real record is cut, and
+	// sent whole: 5 pieces of 100 bytes, then the remaining 158.
+	wantLens := []int{100, 100, 100, 100, 100, 158}
+	require.Len(t, w.packets, 2*len(wantLens))
+	for c := range 2 {
+		want := uint32(1000)
+		for i, wantLen := range wantLens {
+			p := w.packets[c*len(wantLens)+i]
+			assert.Equal(t, want, p.seq.Seq, "copy %d segment %d", c, i)
+			assert.Equal(t, uint32(5000), p.seq.Ack)
+			assert.Len(t, p.payload, wantLen, "copy %d segment %d", c, i)
+			want += uint32(len(p.payload))
+		}
+	}
+}
+
 // registeringHops records the registrations for hop-count learning.
 type registeringHops struct {
 	HopReader

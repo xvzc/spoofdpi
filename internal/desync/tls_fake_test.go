@@ -95,34 +95,6 @@ func TestPreflight_EmptyFakeSendsNothing(t *testing.T) {
 	assert.Equal(t, raw, real)
 }
 
-func TestFakeSenderPreflight_SegmentsAndCopies(t *testing.T) {
-	w := &recordingWriter{}
-	opts := tlsOpts(2, 100)
-	f := newFakeSender(
-		w, newStubConn("203.0.113.1"), 8, opts,
-		SeqAck{Seq: 1000, Ack: 5000},
-	)
-	cuts, _ := split(zerolog.Nop(), fakeMsg().Raw(), opts)
-
-	_, err := f.preflight(context.Background(), cuts)
-	require.NoError(t, err)
-
-	// The 658-byte fake is cut where the 517-byte real record is cut, and
-	// sent whole: 5 pieces of 100 bytes, then the remaining 158.
-	wantLens := []int{100, 100, 100, 100, 100, 158}
-	require.Len(t, w.packets, 2*len(wantLens))
-	for c := range 2 {
-		want := uint32(1000)
-		for i, wantLen := range wantLens {
-			p := w.packets[c*len(wantLens)+i]
-			assert.Equal(t, want, p.seq.Seq, "copy %d segment %d", c, i)
-			assert.Equal(t, uint32(5000), p.seq.Ack)
-			assert.Len(t, p.payload, wantLen, "copy %d segment %d", c, i)
-			want += uint32(len(p.payload))
-		}
-	}
-}
-
 // event is a packet put on the wire: a crafted fake, or a real write.
 type event struct {
 	fake    bool
@@ -503,8 +475,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 		opts := tlsOpts(preflight, 100)
 		opts.SplitMode = config.HTTPSSplitModeNone
 		opts.FakePacket = bytes.Repeat([]byte{0xAB}, 120)
-		f := newFakeSender(eventWriter{log: log}, newStubConn("203.0.113.1"), 8, opts,
-			SeqAck{Seq: 1000, Ack: 5000})
+		f := newFakeSender(eventWriter{log: log}, newStubConn("203.0.113.1"), 8, opts)
 		f.mss = 50
 		return f
 	}
@@ -520,25 +491,26 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 		segment[i] = byte(i)
 	}
 
-	t.Run("stutter", func(t *testing.T) {
+	t.Run("write", func(t *testing.T) {
 		log := &eventLog{}
-		n, err := newSender(log, 0).stutter(
-			context.Background(), segment, SeqAck{Seq: 2000, Ack: 5000}, 2)
+		n, err := newSender(log, 0).write(
+			context.Background(), segment, SeqAck{Seq: 2000, Ack: 5000})
 		require.NoError(t, err)
-		assert.Equal(t, 240, n)
+		assert.Equal(t, 120, n)
 		seqs, lens := pieces(log.events)
-		assert.Equal(t, []uint32{2000, 2050, 2100, 2000, 2050, 2100}, seqs)
-		assert.Equal(t, []int{50, 50, 20, 50, 50, 20}, lens)
+		assert.Equal(t, []uint32{2000, 2050, 2100}, seqs)
+		assert.Equal(t, []int{50, 50, 20}, lens)
 		var copied []byte
-		for _, e := range log.events[:3] {
+		for _, e := range log.events {
 			copied = append(copied, e.payload...)
 		}
-		assert.Equal(t, segment, copied, "the pieces are the real bytes")
+		assert.Equal(t, segment, copied, "the pieces are the payload's bytes")
 	})
 
-	t.Run("preflight", func(t *testing.T) {
+	t.Run("writeChunks", func(t *testing.T) {
 		log := &eventLog{}
-		n, err := newSender(log, 1).preflight(context.Background(), nil)
+		n, err := newSender(log, 1).writeChunks(
+			context.Background(), [][]byte{segment}, SeqAck{Seq: 1000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
 		seqs, lens := pieces(log.events)
@@ -548,10 +520,55 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 
 	t.Run("short payloads are one packet", func(t *testing.T) {
 		log := &eventLog{}
-		_, err := newSender(log, 0).stutter(
-			context.Background(), segment[:50], SeqAck{Seq: 2000, Ack: 5000}, 1)
+		_, err := newSender(log, 0).write(
+			context.Background(), segment[:50], SeqAck{Seq: 2000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Len(t, log.events, 1)
+	})
+}
+
+func TestFakeSender_WriteChunks(t *testing.T) {
+	chunks := [][]byte{
+		bytes.Repeat([]byte{1}, 30),
+		bytes.Repeat([]byte{2}, 10),
+		bytes.Repeat([]byte{3}, 20),
+	}
+	newSender := func(log *eventLog, failAt int) *fakeSender {
+		var sent int
+		return newFakeSender(eventWriter{log: log, failAt: failAt, sent: &sent},
+			newStubConn("203.0.113.1"), 8, tlsOpts(0, 100))
+	}
+
+	t.Run("chunks follow each other from seq", func(t *testing.T) {
+		log := &eventLog{}
+		n, err := newSender(log, 0).writeChunks(
+			context.Background(), chunks, SeqAck{Seq: 0xFFFFFFF0, Ack: 5000})
+		require.NoError(t, err)
+		assert.Equal(t, 60, n)
+		require.Len(t, log.events, 3)
+		for i, want := range []uint32{0xFFFFFFF0, 0x0E, 0x18} {
+			assert.Equal(t, SeqAck{Seq: want, Ack: 5000}, log.events[i].seq, "chunk %d", i)
+			assert.Equal(t, chunks[i], log.events[i].payload, "chunk %d", i)
+		}
+	})
+
+	t.Run("stops at the first failure", func(t *testing.T) {
+		log := &eventLog{}
+		n, err := newSender(log, 2).writeChunks(
+			context.Background(), chunks, SeqAck{Seq: 1000, Ack: 5000})
+		require.Error(t, err)
+		assert.Equal(t, 30, n, "the bytes written before the failure")
+		require.Len(t, log.events, 1, "no chunk after the failing one")
+		assert.Equal(t, chunks[0], log.events[0].payload)
+	})
+
+	t.Run("no chunks", func(t *testing.T) {
+		log := &eventLog{}
+		n, err := newSender(log, 0).writeChunks(
+			context.Background(), nil, SeqAck{Seq: 1000, Ack: 5000})
+		require.NoError(t, err)
+		assert.Zero(t, n)
+		assert.Empty(t, log.events)
 	})
 }
 

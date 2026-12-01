@@ -139,15 +139,16 @@ func (d *TLSDesyncer) Desync(
 		seq = &real
 		policy := hopPolicy(connOpts)
 		oTTL := policy.TTL(est)
-		fakes = newFakeSender(d.writer, conn, oTTL, httpsOpts, real)
+		fakes = newFakeSender(d.writer, conn, oTTL, httpsOpts)
+		fakeStart := fakeSeqAck(real, httpsOpts)
 		logger.Trace().
-			Uint32("seq", fakes.fakeStart.Seq).
-			Uint32("ack", fakes.fakeStart.Ack).
+			Uint32("seq", fakeStart.Seq).
+			Uint32("ack", fakeStart.Ack).
 			Int64("seq_offset", httpsOpts.FakeSeqOffset).
 			Int64("ack_offset", httpsOpts.FakeAckOffset).
 			Msg("fake sequence numbers")
 		if httpsOpts.FakePreflight > 0 {
-			n, err := fakes.preflight(ctx, cuts)
+			n, err := d.sendPreflight(ctx, fakes, cuts, fakeStart, httpsOpts)
 			if err != nil {
 				logger.Warn().Err(err).Msg("failed to send fake packets")
 			} else {
@@ -321,15 +322,22 @@ func (d *TLSDesyncer) sendSegments(
 
 	total, stuttered := 0, 0
 	var stutterErr error
-	// stutter sends count copies of chunk, which starts at real, until a
+	// stutter sends count copies of chunk, which starts at real, at its
+	// sequence numbers plus fake-seq-offset and fake-ack-offset, until a
 	// copy fails; after that, no more copies are sent.
 	stutter := func(chunk []byte, real SeqAck, count int) {
 		if stutterErr != nil || count == 0 {
 			return
 		}
-		n, err := fakes.stutter(ctx, chunk, real, count)
-		stuttered += n
-		stutterErr = err
+		fakeSeq := fakeSeqAck(real, fakes.opts)
+		for range count {
+			n, err := fakes.write(ctx, chunk, fakeSeq)
+			if err != nil {
+				stutterErr = err
+				return
+			}
+			stuttered += n
+		}
 	}
 	for _, chunk := range segments {
 		var before, after int
@@ -371,6 +379,35 @@ func (d *TLSDesyncer) sendSegments(
 			Int("len", stuttered).
 			Int("segments", len(segments)).
 			Msg("sent stutter fakes")
+	}
+
+	return total, nil
+}
+
+// sendPreflight sends opts.FakePreflight copies of the fake Client Hello
+// with fakes, each from seq and cut by cuts, the cuts of the real one. The
+// pieces go out in order, whatever opts.Disorder says. Fakes do not consume
+// the connection's sequence space.
+func (d *TLSDesyncer) sendPreflight(
+	ctx context.Context,
+	fakes *fakeSender,
+	cuts []cut,
+	seq SeqAck,
+	opts *config.HTTPSOptions,
+) (int, error) {
+	segments := applyCuts(opts.FakePacket, cuts)
+	pieces := make([][]byte, 0, len(segments))
+	for _, s := range segments {
+		pieces = append(pieces, s.Packet)
+	}
+
+	var total int
+	for range opts.FakePreflight {
+		n, err := fakes.writeChunks(ctx, pieces, seq)
+		total += n
+		if err != nil {
+			return total, err
+		}
 	}
 
 	return total, nil
