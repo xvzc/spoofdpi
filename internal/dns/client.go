@@ -80,9 +80,8 @@ type Client struct {
 }
 
 // NewClient creates a Client. Each lookup uses the options passed to
-// Resolve. translator, nil on a network
-// with IPv4, makes the DNS servers reachable through NAT64 on an IPv6-only
-// network. The answers are returned as the servers give them; the callers
+// Resolve. translator, nil on a network with IPv4, makes the DNS servers
+// reachable through NAT64 on an IPv6-only network. The answers are returned as the servers give them; the callers
 // turn them into the addresses to dial (proxy.NAT64Answer).
 func NewClient(
 	logger zerolog.Logger,
@@ -108,8 +107,8 @@ func NewClient(
 // Resolve returns the addresses of domain, looked up as opts says, or as
 // cached from an earlier lookup with the same options. An IP literal is
 // returned as is. The addresses of a name are unmapped and stripped of
-// zones, in a slice that the caller owns. The lookup is bounded by opts.Timeout (an unset, zero
-// Timeout leaves it unbounded).
+// zones, in a slice that the caller owns. The lookup is bounded by
+// opts.Timeout (an unset, zero Timeout leaves it unbounded).
 func (c *Client) Resolve(
 	ctx context.Context,
 	opts *config.DNSOptions,

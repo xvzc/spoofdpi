@@ -10,7 +10,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
-// NameResolver looks a domain name up with the given DNS options. *dns.Client implements it.
+// NameResolver looks a domain name up with the given DNS options.
+// *dns.Client implements it. The addresses of a name are unmapped and
+// have no zones, in a slice that the caller owns.
 type NameResolver interface {
 	Resolve(
 		ctx context.Context,
