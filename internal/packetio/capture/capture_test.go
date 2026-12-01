@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"golang.org/x/net/bpf"
 )
 
 // filterFrame is one crafted packet, as the IP packet plus the EtherType
@@ -452,49 +453,6 @@ func filterFrames(t *testing.T) []filterFrame {
 	}
 }
 
-func TestSynAckFilter(t *testing.T) {
-	// Over IPv6, a packet whose first next header is a hop-by-hop,
-	// routing, or destination options header passes without a look at
-	// what follows it, and ParseSynAck drops it unless it is a SYN/ACK.
-	// Fragments and other next headers, such as AH, are rejected.
-	testFamilies(t, SynAckFilter,
-		[]string{"ipv4 tcp syn/ack"},
-		[]string{
-			"ipv6 tcp syn/ack",
-			"ipv6 hop-by-hop tcp syn/ack",
-			"ipv6 hop-by-hop udp",
-			"ipv6 routing tcp syn/ack",
-			"ipv6 routing udp",
-			"ipv6 destination options tcp syn/ack",
-			"ipv6 destination options udp",
-		},
-	)
-}
-
-func TestUDPFilter(t *testing.T) {
-	// UDPFilter is "ip and udp": like tcpdump's, it does not look at the
-	// fragment offset, so a non-first UDP fragment passes and is dropped
-	// by ParseUDP instead. Over IPv6, it likewise accepts any fragment
-	// whose fragment header carries UDP, first or not, and a packet whose
-	// first next header is a hop-by-hop, routing, or destination options
-	// header without a look at what follows it. Other next headers, such
-	// as AH, are rejected.
-	testFamilies(t, UDPFilter,
-		[]string{"ipv4 udp", "ipv4 udp fragment"},
-		[]string{
-			"ipv6 udp",
-			"ipv6 hop-by-hop udp",
-			"ipv6 hop-by-hop tcp syn/ack",
-			"ipv6 routing udp",
-			"ipv6 routing tcp syn/ack",
-			"ipv6 destination options udp",
-			"ipv6 destination options tcp syn/ack",
-			"ipv6 udp fragment",
-			"ipv6 udp non-first fragment",
-		},
-	)
-}
-
 // The parsers decode what follows an IPv6 extension header the filters
 // pass unchecked, and drop a fragment, first or not.
 func TestFilters_IPv6ExtensionHeadersParse(t *testing.T) {
@@ -772,4 +730,20 @@ func TestFilters_PPPProtocol(t *testing.T) {
 				"hdlc=%v proto=%#04x", hdlc, proto)
 		}
 	}
+}
+
+// runFilter runs prog on data and reports whether it accepts it.
+func runFilter(t *testing.T, prog []BPFInstruction, data []byte) bool {
+	t.Helper()
+	raw := make([]bpf.RawInstruction, len(prog))
+	for i, in := range prog {
+		raw[i] = bpf.RawInstruction{Op: in.Op, Jt: in.Jt, Jf: in.Jf, K: in.K}
+	}
+	insns, ok := bpf.Disassemble(raw)
+	require.True(t, ok)
+	vm, err := bpf.NewVM(insns)
+	require.NoError(t, err)
+	n, err := vm.Run(data)
+	require.NoError(t, err)
+	return n > 0
 }

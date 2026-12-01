@@ -108,3 +108,27 @@ func TestParseUDP(t *testing.T) {
 		assert.False(t, ok)
 	})
 }
+
+func TestUDPFilter(t *testing.T) {
+	// UDPFilter is "ip and udp": like tcpdump's, it does not look at the
+	// fragment offset, so a non-first UDP fragment passes and is dropped
+	// by ParseUDP instead. Over IPv6, it likewise accepts any fragment
+	// whose fragment header carries UDP, first or not, and a packet whose
+	// first next header is a hop-by-hop, routing, or destination options
+	// header without a look at what follows it. Other next headers, such
+	// as AH, are rejected.
+	testFamilies(t, UDPFilter,
+		[]string{"ipv4 udp", "ipv4 udp fragment"},
+		[]string{
+			"ipv6 udp",
+			"ipv6 hop-by-hop udp",
+			"ipv6 hop-by-hop tcp syn/ack",
+			"ipv6 routing udp",
+			"ipv6 routing tcp syn/ack",
+			"ipv6 destination options udp",
+			"ipv6 destination options tcp syn/ack",
+			"ipv6 udp fragment",
+			"ipv6 udp non-first fragment",
+		},
+	)
+}

@@ -179,3 +179,22 @@ func TestEstimateHops(t *testing.T) {
 		assert.Equal(t, tc.want, EstimateHops(tc.ttlLeft), "ttlLeft=%d", tc.ttlLeft)
 	}
 }
+
+func TestSynAckFilter(t *testing.T) {
+	// Over IPv6, a packet whose first next header is a hop-by-hop,
+	// routing, or destination options header passes without a look at
+	// what follows it, and ParseSynAck drops it unless it is a SYN/ACK.
+	// Fragments and other next headers, such as AH, are rejected.
+	testFamilies(t, SynAckFilter,
+		[]string{"ipv4 tcp syn/ack"},
+		[]string{
+			"ipv6 tcp syn/ack",
+			"ipv6 hop-by-hop tcp syn/ack",
+			"ipv6 hop-by-hop udp",
+			"ipv6 routing tcp syn/ack",
+			"ipv6 routing udp",
+			"ipv6 destination options tcp syn/ack",
+			"ipv6 destination options udp",
+		},
+	)
+}
