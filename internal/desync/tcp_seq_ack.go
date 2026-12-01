@@ -2,6 +2,7 @@ package desync
 
 import (
 	"context"
+	"math/rand/v2"
 	"net"
 	"sync"
 	"time"
@@ -44,6 +45,12 @@ func NewTCPSeqStore(ttl time.Duration) *TCPSeqStore {
 		entries: make(map[netutil.NATKey]*seqEntry),
 		ttl:     ttl,
 	}
+}
+
+// randomSeqAck returns random sequence numbers, for a connection whose
+// SYN/ACK was not learned.
+func randomSeqAck() SeqAck {
+	return SeqAck{Seq: rand.Uint32(), Ack: rand.Uint32()}
 }
 
 // SeqKey builds the key for a connection from the local host's view.

@@ -220,13 +220,6 @@ func (d *TLSDesyncer) learnSeqAck(
 	return sa
 }
 
-// randomSeqAck returns random sequence numbers for a connection whose
-// SYN/ACK was not learned. They are chosen once for the connection, so that
-// the segments of each fake still line up.
-func randomSeqAck() SeqAck {
-	return SeqAck{Seq: rand.Uint32(), Ack: rand.Uint32()}
-}
-
 // onLocalLink reports whether est puts the server on the local link (a
 // learned 0 hops). No TTL can stop a fake packet before such a server, and
 // no DPI can sit in between, so fakes are pointless and only risk the
