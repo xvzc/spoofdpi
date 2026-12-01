@@ -105,57 +105,29 @@ func (f *fakeSender) write(
 }
 
 // preflight sends opts.FakePreflight copies of the fake Client Hello, each
-// starting where the real one starts and cut where the real segments
-// cut it. The pieces go out in order, whatever opts.Disorder says. Fakes do
+// starting where the real one starts and cut by cuts, the cuts of the real
+// one. The pieces go out in order, whatever opts.Disorder says. Fakes do
 // not consume the connection's sequence space.
 func (f *fakeSender) preflight(
 	ctx context.Context,
-	real []Segment,
+	cuts []cut,
 ) (int, error) {
 	var total int
-	pieces := cutLike(f.opts.FakePacket, real)
+	pieces := applyCuts(f.opts.FakePacket, cuts)
 
 	for range f.opts.FakePreflight {
 		cur := f.fakeStart
 		for _, piece := range pieces {
-			n, err := f.write(ctx, piece, cur)
+			n, err := f.write(ctx, piece.Packet, cur)
 			total += n
 			if err != nil {
 				return total, err
 			}
-			cur.Seq += uint32(len(piece))
+			cur.Seq += uint32(len(piece.Packet))
 		}
 	}
 
 	return total, nil
-}
-
-// cutLike cuts fake at the offsets where segments, laid end to end, cut
-// the data they hold, which fall strictly inside fake. The end of the data
-// is not a cut. An empty fake has no pieces.
-func cutLike(fake []byte, segments []Segment) [][]byte {
-	var total int
-	for _, s := range segments {
-		total += len(s.Packet)
-	}
-
-	var pieces [][]byte
-	start, end := 0, 0
-	for _, s := range segments {
-		end += len(s.Packet)
-		if end >= total || end >= len(fake) {
-			break
-		}
-		if end > start {
-			pieces = append(pieces, fake[start:end])
-			start = end
-		}
-	}
-	if start < len(fake) {
-		pieces = append(pieces, fake[start:])
-	}
-
-	return pieces
 }
 
 // stutter sends count fake copies of payload, the bytes of the real

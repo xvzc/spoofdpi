@@ -18,58 +18,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-func TestCutLike(t *testing.T) {
-	// segmentsOf returns segments of the given lengths.
-	segmentsOf := func(lens ...int) []Segment {
-		var segments []Segment
-		for _, n := range lens {
-			segments = append(segments, Segment{Packet: make([]byte, n)})
-		}
-		return segments
-	}
-	// Real Client Hello of 300 bytes cut at 120 and 135.
-	cutAt120And135 := segmentsOf(120, 15, 165)
-
-	tcs := []struct {
-		name     string
-		fakeLen  int
-		segments []Segment
-		want     [][2]int // [start, end) of each piece
-	}{
-		{"longer fake", 658, cutAt120And135, [][2]int{{0, 120}, {120, 135}, {135, 658}}},
-		{
-			"fake as long as the real", 300, cutAt120And135,
-			[][2]int{{0, 120}, {120, 135}, {135, 300}},
-		},
-		{"shorter fake", 200, cutAt120And135, [][2]int{{0, 120}, {120, 135}, {135, 200}}},
-		{"fake ends at a cut", 135, cutAt120And135, [][2]int{{0, 120}, {120, 135}}},
-		{"fake ends between cuts", 130, cutAt120And135, [][2]int{{0, 120}, {120, 130}}},
-		{"fake before the first cut", 100, cutAt120And135, [][2]int{{0, 100}}},
-		{"1-byte fake", 1, cutAt120And135, [][2]int{{0, 1}}},
-		{"empty fake", 0, cutAt120And135, nil},
-		{"no real cuts", 658, segmentsOf(517), [][2]int{{0, 658}}},
-		{"real end is no cut", 658, segmentsOf(120, 15), [][2]int{{0, 120}, {120, 658}}},
-		{
-			"empty real segments", 658, segmentsOf(0, 120, 0, 15, 0, 165, 0),
-			[][2]int{{0, 120}, {120, 135}, {135, 658}},
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := make([]byte, tc.fakeLen)
-			for i := range fake {
-				fake[i] = byte(i)
-			}
-
-			var want [][]byte
-			for _, r := range tc.want {
-				want = append(want, fake[r[0]:r[1]])
-			}
-			assert.Equal(t, want, cutLike(fake, tc.segments))
-		})
-	}
-}
-
 func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
 	for _, mode := range []config.HTTPSSplitModeType{
 		config.HTTPSSplitModeSNI,
@@ -154,9 +102,9 @@ func TestFakeSenderPreflight_SegmentsAndCopies(t *testing.T) {
 		w, newStubConn("203.0.113.1"), 8, opts,
 		SeqAck{Seq: 1000, Ack: 5000},
 	)
-	real := split(zerolog.Nop(), fakeMsg().Raw(), opts)
+	cuts, _ := split(zerolog.Nop(), fakeMsg().Raw(), opts)
 
-	_, err := f.preflight(context.Background(), real)
+	_, err := f.preflight(context.Background(), cuts)
 	require.NoError(t, err)
 
 	// The 658-byte fake is cut where the 517-byte real record is cut, and
@@ -590,8 +538,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 
 	t.Run("preflight", func(t *testing.T) {
 		log := &eventLog{}
-		n, err := newSender(log, 1).preflight(
-			context.Background(), []Segment{{Packet: fakeMsg().Raw()}})
+		n, err := newSender(log, 1).preflight(context.Background(), nil)
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
 		seqs, lens := pieces(log.events)

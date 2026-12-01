@@ -104,9 +104,9 @@ func (d *TLSDesyncer) Desync(
 		logger = logger.With().Str("sni", string(msg.Raw()[start:end])).Logger()
 	}
 
-	// The fakes sent before the Client Hello are cut where it is, so it is
-	// split once, before them.
-	segments := split(logger, msg.Raw(), httpsOpts)
+	// The fakes sent before the Client Hello are cut where it is, so its
+	// cuts are planned once, before them.
+	cuts, segments := split(logger, msg.Raw(), httpsOpts)
 
 	// seq tracks the connection's next sequence number while segments are
 	// sent; fakes sends the fake packets. Both are nil when no fake packets
@@ -147,7 +147,7 @@ func (d *TLSDesyncer) Desync(
 			Int64("ack_offset", httpsOpts.FakeAckOffset).
 			Msg("fake sequence numbers")
 		if httpsOpts.FakePreflight > 0 {
-			n, err := fakes.preflight(ctx, segments)
+			n, err := fakes.preflight(ctx, cuts)
 			if err != nil {
 				logger.Warn().Err(err).Msg("failed to send fake packets")
 			} else {
@@ -376,37 +376,39 @@ func (d *TLSDesyncer) sendSegments(
 	return total, nil
 }
 
-// split cuts the real Client Hello raw as opts.SplitMode says.
+// cut is where a segment starts in the data a plan of cuts applies to, and
+// whether that segment is lazy. The data before the first cut is a segment
+// that is not lazy. A plan lists its cuts in increasing order of at.
+//
+// A cut flags the segment it starts, not the one it ends, so that the last
+// segment of the data can be lazy too.
+type cut struct {
+	at   int
+	lazy bool
+}
+
+// errUnsupportedSplitMode is returned by planCuts for a split mode it does
+// not know.
+var errUnsupportedSplitMode = errors.New("unsupported split mode")
+
+// split plans the cuts of the real Client Hello raw as opts.SplitMode says,
+// and returns them with the segments they cut raw into. If the cuts cannot
+// be planned, raw is one segment and there are no cuts.
 func split(
 	logger zerolog.Logger,
 	raw []byte,
 	opts *config.HTTPSOptions,
-) []Segment {
+) ([]cut, []Segment) {
 	mode := opts.SplitMode
-	var segments []Segment
-	var err error
-	switch mode {
-	case config.HTTPSSplitModeSNI:
-		var start, end int
-		start, end, err = proto.SNIOffset(raw)
-		if err != nil {
-			break
-		}
-		segments, err = splitSNI(raw, start, end, opts.Disorder)
-	case config.HTTPSSplitModeRandom:
-		mask := genPatternMask()
-		segments, err = splitMask(raw, mask, opts.Disorder)
-	case config.HTTPSSplitModeChunk:
-		segments, err = splitChunks(raw, int(opts.ChunkSize), opts.Disorder)
-	case config.HTTPSSplitModeFirstByte:
-		segments, err = splitFirstByte(raw, opts.Disorder)
-	case config.HTTPSSplitModeCustom:
-		segments, err = applySegmentPlans(raw, opts.CustomSplit)
-	case config.HTTPSSplitModeNone:
-		segments = []Segment{{Packet: raw}}
-	default:
+	cuts, err := planCuts(raw, opts)
+	if errors.Is(err, errUnsupportedSplitMode) {
 		logger.Debug().Msgf("unsupprted split mode '%s'. proceed without split", mode)
-		segments = []Segment{{Packet: raw}}
+		err = nil
+	}
+
+	var segments []Segment
+	if err == nil {
+		segments = applyCuts(raw, cuts)
 	}
 
 	logger.Debug().
@@ -420,16 +422,62 @@ func split(
 		logger.Debug().Err(err).
 			Str("kind", "real").
 			Msgf("error processing split mode '%s', fallback to 'none'", mode)
-		segments = []Segment{{Packet: raw}}
+		return nil, []Segment{{Packet: raw}}
+	}
+
+	return cuts, segments
+}
+
+// planCuts returns where the real Client Hello raw is cut as opts.SplitMode
+// says. The cuts depend on raw only: random choices, such as the mask of
+// the random mode and the noise of the custom one, are drawn here, once.
+func planCuts(raw []byte, opts *config.HTTPSOptions) ([]cut, error) {
+	switch opts.SplitMode {
+	case config.HTTPSSplitModeSNI:
+		start, end, err := proto.SNIOffset(raw)
+		if err != nil {
+			return nil, err
+		}
+		return sniCuts(len(raw), start, end, opts.Disorder)
+	case config.HTTPSSplitModeRandom:
+		return maskCuts(len(raw), genPatternMask(), opts.Disorder)
+	case config.HTTPSSplitModeChunk:
+		return chunkCuts(len(raw), int(opts.ChunkSize), opts.Disorder)
+	case config.HTTPSSplitModeFirstByte:
+		return firstByteCuts(len(raw), opts.Disorder)
+	case config.HTTPSSplitModeCustom:
+		return customCuts(raw, opts.CustomSplit)
+	case config.HTTPSSplitModeNone:
+		return nil, nil
+	default:
+		return nil, errUnsupportedSplitMode
+	}
+}
+
+// applyCuts cuts data into segments at cuts. Cuts at or beyond the end of
+// data are dropped, and empty segments are skipped; data without cuts is
+// one segment, and empty data has none.
+func applyCuts(data []byte, cuts []cut) []Segment {
+	var segments []Segment
+	start, lazy := 0, false
+	for _, c := range cuts {
+		if c.at >= len(data) {
+			break
+		}
+		if c.at > start {
+			segments = append(segments, Segment{Packet: data[start:c.at], Lazy: lazy})
+		}
+		start, lazy = c.at, c.lazy
+	}
+	if start < len(data) {
+		segments = append(segments, Segment{Packet: data[start:], Lazy: lazy})
 	}
 
 	return segments
 }
 
-func splitChunks(raw []byte, size int, disorder bool) ([]Segment, error) {
-	lenRaw := len(raw)
-
-	if lenRaw == 0 {
+func chunkCuts(n, size int, disorder bool) ([]cut, error) {
+	if n == 0 {
 		return nil, fmt.Errorf("empty data")
 	}
 
@@ -437,35 +485,30 @@ func splitChunks(raw []byte, size int, disorder bool) ([]Segment, error) {
 		return nil, fmt.Errorf("size == 0")
 	}
 
-	capacity := (lenRaw + size - 1) / size
-	chunks := make([]Segment, 0, capacity)
+	cuts := make([]cut, 0, (n+size-1)/size)
 
 	curDisorder := true
-	for len(raw) > 0 {
-		n := min(len(raw), size)
-		chunks = append(chunks, Segment{Packet: raw[:n], Lazy: curDisorder && disorder})
-		raw = raw[n:]
+	for at := 0; at < n; at += size {
+		cuts = append(cuts, cut{at: at, lazy: curDisorder && disorder})
 		curDisorder = !curDisorder
 	}
 
-	return chunks, nil
+	return cuts, nil
 }
 
-func splitFirstByte(raw []byte, disorder bool) ([]Segment, error) {
-	if len(raw) < 2 {
+func firstByteCuts(n int, disorder bool) ([]cut, error) {
+	if n < 2 {
 		return nil, fmt.Errorf("len(raw) is less than 2")
 	}
 
-	return []Segment{
-		{Packet: raw[:1], Lazy: disorder && true},
-		{Packet: raw[1:], Lazy: false},
+	return []cut{
+		{at: 0, lazy: disorder && true},
+		{at: 1, lazy: false},
 	}, nil
 }
 
-func splitSNI(raw []byte, start, end int, disorder bool) ([]Segment, error) {
-	lenRaw := len(raw)
-
-	if lenRaw == 0 {
+func sniCuts(n, start, end int, disorder bool) ([]cut, error) {
+	if n == 0 {
 		return nil, fmt.Errorf("empty data")
 	}
 
@@ -473,54 +516,40 @@ func splitSNI(raw []byte, start, end int, disorder bool) ([]Segment, error) {
 		return nil, fmt.Errorf("invalid start, end pos (start > end)")
 	}
 
-	if start < 0 || lenRaw <= start || end < 0 || lenRaw <= end {
+	if start < 0 || n <= start || end < 0 || n <= end {
 		return nil, fmt.Errorf("invalid start, end pos (out of range)")
 	}
 
+	// The data before start is the first segment, which is not lazy.
 	curDisorder := true
-	segments := make([]Segment, 0, lenRaw)
-	segments = append(segments, Segment{Packet: raw[:start]})
+	cuts := make([]cut, 0, end-start+1)
 	for i := range end - start {
-		segments = append(segments, Segment{
-			Packet: []byte{raw[start+i]},
-			Lazy:   curDisorder && disorder,
-		})
+		cuts = append(cuts, cut{at: start + i, lazy: curDisorder && disorder})
 		curDisorder = !curDisorder
 	}
 
-	segments = append(segments, Segment{
-		Packet: raw[end:],
-		Lazy:   curDisorder && disorder,
-	})
+	cuts = append(cuts, cut{at: end, lazy: curDisorder && disorder})
 
-	return segments, nil
+	return cuts, nil
 }
 
-func splitMask(raw []byte, mask uint64, disorder bool) ([]Segment, error) {
-	lenRaw := len(raw)
-
-	if lenRaw == 0 {
+func maskCuts(n int, mask uint64, disorder bool) ([]cut, error) {
+	if n == 0 {
 		return nil, fmt.Errorf("empty data")
 	}
 
 	curDisorder := true
-	segments := make([]Segment, 0, lenRaw)
+	cuts := make([]cut, 0, n)
 	start := 0
 	curBit := uint64(1)
-	for i := range lenRaw {
+	for i := range n {
 		if mask&curBit == curBit {
 			if i > start {
-				segments = append(segments, Segment{
-					Packet: raw[start:i],
-					Lazy:   curDisorder && disorder,
-				})
+				cuts = append(cuts, cut{at: start, lazy: curDisorder && disorder})
 				curDisorder = !curDisorder
 			}
 
-			segments = append(segments, Segment{
-				Packet: raw[i : i+1],
-				Lazy:   curDisorder && disorder,
-			})
+			cuts = append(cuts, cut{at: i, lazy: curDisorder && disorder})
 
 			start = i + 1
 			curDisorder = !curDisorder
@@ -529,24 +558,21 @@ func splitMask(raw []byte, mask uint64, disorder bool) ([]Segment, error) {
 		curBit = bits.RotateLeft64(curBit, 1)
 	}
 
-	if lenRaw > start {
-		segments = append(segments, Segment{
-			Packet: raw[start:lenRaw],
-			Lazy:   curDisorder && disorder,
-		})
+	if n > start {
+		cuts = append(cuts, cut{at: start, lazy: curDisorder && disorder})
 	}
 
-	return segments, nil
+	return cuts, nil
 }
 
 func (d *TLSDesyncer) String() string {
 	return "split"
 }
 
-func applySegmentPlans(
+func customCuts(
 	raw []byte,
 	plans []config.SegmentPlan,
-) ([]Segment, error) {
+) ([]cut, error) {
 	sniStart, _, err := proto.SNIOffset(raw)
 	if err != nil {
 		return nil, err
@@ -577,24 +603,23 @@ func applySegmentPlans(
 		return cmp.Compare(a.at, b.at)
 	})
 
-	var segments []Segment
+	// A split point ends a segment and says whether it is lazy; the
+	// segment after the last point is not.
+	var cuts []cut
 	prvAt := 0
 	for _, p := range points {
 		if p.at == prvAt {
 			continue
 		}
-		segments = append(segments, Segment{
-			Packet: raw[prvAt:p.at],
-			Lazy:   p.lazy,
-		})
+		cuts = append(cuts, cut{at: prvAt, lazy: p.lazy})
 		prvAt = p.at
 	}
 
 	if prvAt < len(raw) {
-		segments = append(segments, Segment{Packet: raw[prvAt:]})
+		cuts = append(cuts, cut{at: prvAt})
 	}
 
-	return segments, nil
+	return cuts, nil
 }
 
 func getDefaultTTL() uint8 {

@@ -22,10 +22,93 @@ import (
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
-func TestApplySegmentPlans(t *testing.T) {
+func TestApplyCuts(t *testing.T) {
+	// Real Client Hello of 300 bytes cut at 120 and 135.
+	cutAt120And135 := []cut{{at: 120}, {at: 135}}
+
+	tcs := []struct {
+		name    string
+		fakeLen int
+		cuts    []cut
+		want    [][2]int // [start, end) of each piece
+	}{
+		{"longer fake", 658, cutAt120And135, [][2]int{{0, 120}, {120, 135}, {135, 658}}},
+		{
+			"fake as long as the real", 300, cutAt120And135,
+			[][2]int{{0, 120}, {120, 135}, {135, 300}},
+		},
+		{"shorter fake", 200, cutAt120And135, [][2]int{{0, 120}, {120, 135}, {135, 200}}},
+		{"fake ends at a cut", 135, cutAt120And135, [][2]int{{0, 120}, {120, 135}}},
+		{"fake ends between cuts", 130, cutAt120And135, [][2]int{{0, 120}, {120, 130}}},
+		{"fake before the first cut", 100, cutAt120And135, [][2]int{{0, 100}}},
+		{"1-byte fake", 1, cutAt120And135, [][2]int{{0, 1}}},
+		{"empty fake", 0, cutAt120And135, nil},
+		{"no real cuts", 658, nil, [][2]int{{0, 658}}},
+		{
+			"real end is no cut", 658, mustChunkCuts(t, 135, 120),
+			[][2]int{{0, 120}, {120, 658}},
+		},
+		{
+			"repeated cuts", 658,
+			[]cut{{at: 0}, {at: 120}, {at: 120}, {at: 135}, {at: 135}},
+			[][2]int{{0, 120}, {120, 135}, {135, 658}},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := make([]byte, tc.fakeLen)
+			for i := range fake {
+				fake[i] = byte(i)
+			}
+
+			var want []Segment
+			for _, r := range tc.want {
+				want = append(want, Segment{Packet: fake[r[0]:r[1]]})
+			}
+			assert.Equal(t, want, applyCuts(fake, tc.cuts))
+		})
+	}
+
+	t.Run("lazy flags the segment a cut starts", func(t *testing.T) {
+		data := make([]byte, 10)
+		got := applyCuts(data, []cut{{at: 0, lazy: true}, {at: 3}, {at: 7, lazy: true}})
+		assert.Equal(t, []Segment{
+			{Packet: data[:3], Lazy: true},
+			{Packet: data[3:7]},
+			{Packet: data[7:], Lazy: true},
+		}, got)
+	})
+
+	t.Run("data before the first cut is not lazy", func(t *testing.T) {
+		data := make([]byte, 10)
+		got := applyCuts(data, []cut{{at: 4, lazy: true}})
+		assert.Equal(t, []Segment{
+			{Packet: data[:4]},
+			{Packet: data[4:], Lazy: true},
+		}, got)
+	})
+}
+
+// mustChunkCuts returns the cuts of n bytes into chunks of size bytes.
+func mustChunkCuts(t *testing.T, n, size int) []cut {
+	t.Helper()
+	cuts, err := chunkCuts(n, size, false)
+	require.NoError(t, err)
+	return cuts
+}
+
+func TestCustomCuts(t *testing.T) {
 	// Using the FakeClientHello from config/types.go
 
 	fakeRaw := []byte(config.FakeClientHello)
+
+	customSegments := func(raw []byte, plans []config.SegmentPlan) ([]Segment, error) {
+		cuts, err := customCuts(raw, plans)
+		if err != nil {
+			return nil, err
+		}
+		return applyCuts(raw, cuts), nil
+	}
 
 	// We know where SNI is in FakeClientHello.
 	// Let's verify SNI offset first to write correct assertions.
@@ -38,7 +121,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(fakeRaw, plans)
+		chunks, err := customSegments(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -56,7 +139,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(fakeRaw, plans)
+		chunks, err := customSegments(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -77,7 +160,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(fakeRaw, plans)
+		chunks, err := customSegments(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -98,7 +181,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(fakeRaw, plans)
+		chunks, err := customSegments(fakeRaw, plans)
 		assert.NoError(t, err)
 
 		// Should be [0...sniStart], [sniStart...]
@@ -121,7 +204,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(fakeRaw, plans)
+		chunks, err := customSegments(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:target], chunks[0].Packet)
@@ -145,7 +228,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(fakeRaw, plans)
+		chunks, err := customSegments(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -167,7 +250,7 @@ func TestApplySegmentPlans(t *testing.T) {
 			},
 		}
 
-		chunks, err := applySegmentPlans(fakeRaw, plans)
+		chunks, err := customSegments(fakeRaw, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -187,7 +270,7 @@ func TestApplySegmentPlans(t *testing.T) {
 		}
 
 		for i := 0; i < 50; i++ {
-			chunks, err := applySegmentPlans(fakeRaw, plans)
+			chunks, err := customSegments(fakeRaw, plans)
 			assert.NoError(t, err)
 			assert.Len(t, chunks, 2)
 			// Split point should be between 10-5=5 and 10+5=15
