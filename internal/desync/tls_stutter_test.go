@@ -328,7 +328,8 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 
 	t.Run("preflight", func(t *testing.T) {
 		log := &eventLog{}
-		n, err := newSender(log, 1, 0).preflight(context.Background(), zerolog.Nop())
+		n, err := newSender(log, 1, 0).preflight(
+			context.Background(), []Segment{{Packet: fakeMsg().Raw()}})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
 		seqs, lens := pieces(log.events)

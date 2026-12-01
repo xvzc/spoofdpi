@@ -80,7 +80,7 @@ Specifies the number of fake packets to be sent before the actual Client Hello. 
     This option was previously named `fake-count` (`--tls-fake-count`). The old name still works but prints a deprecation warning. If both are set in the TOML config, `fake-count` is ignored.
 
 Sending fake packets can trick DPI systems into inspecting invalid traffic, allowing the real Client Hello to pass through.
-Each fake packet is split the same way as the real Client Hello.
+Each fake packet starts at the real Client Hello's sequence number (plus [`fake-seq-offset`](#fake-seq-offset)) and is sent whole, cut at the offsets where the real Client Hello is cut that fall inside it. Its pieces always go out in order: [`disorder`](#disorder) does not apply to them. If [`fake-packet`](#fake-packet) is empty, this option sends nothing.
 
 Fake packets are not sent to a server found to be on the local link (0 hops away), since no TTL can stop them before such a server. spoofdpi logs a warning with the server's address the first time it skips them for a server. They are not sent to a link-local or multicast address either, such as `fe80::/10` or `169.254.0.0/16`, without waiting for a hop count to be learned; spoofdpi logs this at debug level only. To turn fake packets off for other servers, such as those on a LAN or a corporate network, use a [rule](rules.md), for example `tls = { fake-preflight = 0, fake-stutter = 0 }` for their CIDRs.
 

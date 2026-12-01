@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 
-	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
@@ -106,28 +105,57 @@ func (f *fakeSender) write(
 }
 
 // preflight sends opts.FakePreflight copies of the fake Client Hello, each
-// split like the real one and starting where the real one starts. Fakes do
+// starting where the real one starts and cut where the real segments
+// cut it. The pieces go out in order, whatever opts.Disorder says. Fakes do
 // not consume the connection's sequence space.
 func (f *fakeSender) preflight(
 	ctx context.Context,
-	logger zerolog.Logger,
+	real []Segment,
 ) (int, error) {
 	var total int
-	segments := split(logger, "fake", f.opts.FakePacket, f.opts)
+	pieces := cutLike(f.opts.FakePacket, real)
 
 	for range f.opts.FakePreflight {
 		cur := f.fakeStart
-		for _, v := range segments {
-			n, err := f.write(ctx, v.Packet, cur)
+		for _, piece := range pieces {
+			n, err := f.write(ctx, piece, cur)
 			total += n
 			if err != nil {
 				return total, err
 			}
-			cur.Seq += uint32(len(v.Packet))
+			cur.Seq += uint32(len(piece))
 		}
 	}
 
 	return total, nil
+}
+
+// cutLike cuts fake at the offsets where segments, laid end to end, cut
+// the data they hold, which fall strictly inside fake. The end of the data
+// is not a cut. An empty fake has no pieces.
+func cutLike(fake []byte, segments []Segment) [][]byte {
+	var total int
+	for _, s := range segments {
+		total += len(s.Packet)
+	}
+
+	var pieces [][]byte
+	start, end := 0, 0
+	for _, s := range segments {
+		end += len(s.Packet)
+		if end >= total || end >= len(fake) {
+			break
+		}
+		if end > start {
+			pieces = append(pieces, fake[start:end])
+			start = end
+		}
+	}
+	if start < len(fake) {
+		pieces = append(pieces, fake[start:])
+	}
+
+	return pieces
 }
 
 // stutter sends opts.FakeStutter fake segments covering the same bytes as
