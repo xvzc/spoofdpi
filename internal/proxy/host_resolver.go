@@ -1,0 +1,91 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+
+	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
+	"github.com/xvzc/spoofdpi/internal/netutil"
+)
+
+// HostResolver resolves a destination host that a client gave, selects
+// its rule, and chooses the addresses to dial. Translator may be nil; the
+// other fields are required.
+type HostResolver struct {
+	// Selector selects the rule of a destination.
+	Selector *RuleSelector
+	// Names looks up the destinations that clients send as domain names.
+	Names NameResolver
+	// Translator is the NAT64 translator of an IPv6-only network, else
+	// nil.
+	Translator *nat64.Translator
+}
+
+// ResolvedHost is a destination host as HostResolver.Resolve resolves it.
+type ResolvedHost struct {
+	// RuleSelection is the rule selected for the host.
+	RuleSelection
+	// Addrs are the addresses to dial, unmapped; only the address of an
+	// IPv6 link-local literal host has a zone, the zone of the host.
+	Addrs []netip.Addr
+	// IsName reports whether the host is a domain name, not an IP literal.
+	IsName bool
+}
+
+// Resolve resolves host, a domain name or an IP literal that a client gave
+// as its destination, and selects its rule with the selector.
+//
+// An IP literal is not looked up; it is normalized with
+// netutil.NormalizeAddr, so it keeps its zone only when it is link-local,
+// and dialed at the address the translator gives it. A domain name is
+// looked up with the selector's DNS options for it; the rule is selected
+// with the name and the whole answer, which is then dialed as the
+// translator synthesizes it on an IPv6-only network. The selected rule, if
+// any, is logged at trace level before the NAT64 addresses are
+// synthesized.
+//
+// An empty host is an error, and so is a failed lookup or
+// ErrNoNAT64Address.
+func (r *HostResolver) Resolve(
+	ctx context.Context,
+	logger zerolog.Logger,
+	host string,
+) (ResolvedHost, error) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		addrs := []netip.Addr{
+			literalDialAddr(logger, r.Translator, netutil.NormalizeAddr(ip)),
+		}
+		return ResolvedHost{
+			RuleSelection: r.Selector.Select(logger, "", addrs),
+			Addrs:         addrs,
+		}, nil
+	}
+
+	if host == "" {
+		return ResolvedHost{}, errors.New("no host to look up")
+	}
+
+	answer, err := r.Names.Resolve(ctx, r.Selector.DNSOptions(host), host)
+	if err != nil {
+		return ResolvedHost{}, err
+	}
+	selection := r.Selector.Select(logger, host, answer)
+
+	dialed, err := answerDialAddrs(logger, selection.Rule, host, answer, r.Translator)
+	if err != nil {
+		return ResolvedHost{}, err
+	}
+
+	return ResolvedHost{RuleSelection: selection, Addrs: dialed, IsName: true}, nil
+}
+
+// AllowedAddrs returns the addresses of resolved that a connection under
+// its rule may use: only the IPv4 ones when the rule sets ipv6 = false
+// itself, else all of them, in the same order. An IPv4-mapped IPv6
+// address counts as IPv4, and so does a NAT64 address of the translator.
+// It returns ErrIPv4Only when the rule leaves no address.
+func (r *HostResolver) AllowedAddrs(resolved ResolvedHost) ([]netip.Addr, error) {
+	return allowedAddrs(resolved.Rule, resolved.Addrs, r.Translator)
+}

@@ -2,13 +2,11 @@ package proxy
 
 import (
 	"context"
-	"errors"
 	"net/netip"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
@@ -27,18 +25,8 @@ type Resolution struct {
 }
 
 // ResolveDestination resolves host, a domain name or an IP literal that a
-// client gave as its destination, and selects its rule with SelectRule.
-//
-// An IP literal is not looked up; it is normalized with
-// netutil.NormalizeAddr, so it keeps its zone only when it is link-local,
-// and dialed at the address translator gives it (DialLiteral). A domain
-// name is resolved by resolver with the DNS options of the domain rule it
-// matches, else with base's; the rule is selected with the whole answer,
-// which is then dialed as NAT64Answer gives it. The selected rule, if any,
-// is logged at trace level before the NAT64 addresses are synthesized.
-//
-// An empty host is an error, and so is a failed lookup or a NAT64Answer
-// error.
+// client gave as its destination, with HostResolver.Resolve, selecting its
+// rule from rules, else base.
 func ResolveDestination(
 	ctx context.Context,
 	logger zerolog.Logger,
@@ -48,40 +36,19 @@ func ResolveDestination(
 	base *config.RuntimeConfig,
 	host string,
 ) (Resolution, error) {
-	var res Resolution
-	var nameRule *config.Rule
-
-	if ip, err := netip.ParseAddr(host); err == nil {
-		res.Addrs = []netip.Addr{DialLiteral(logger, translator, netutil.NormalizeAddr(ip))}
-	} else {
-		if host == "" {
-			return Resolution{}, errors.New("no host to look up")
-		}
-
-		// Matching the name alone gives the DNS options to resolve it with.
-		var nameCfg *config.RuntimeConfig
-		nameRule, nameCfg = SelectRule(rules, base, host, nil)
-		resolved, err := resolver.Resolve(ctx, &nameCfg.DNS, host)
-		if err != nil {
-			return Resolution{}, err
-		}
-		res.Addrs = resolved
-		res.IsName = true
+	hosts := &HostResolver{
+		Selector:   &RuleSelector{Rules: rules, Base: base},
+		Names:      resolver,
+		Translator: translator,
 	}
-
-	res.Matched, res.Config = SelectRule(rules, base, "", res.Addrs, nameRule)
-
-	if res.Matched != nil && logger.GetLevel() == zerolog.TraceLevel {
-		logger.Trace().RawJSON("summary", res.Matched.JSON()).Msg("match")
+	resolved, err := hosts.Resolve(ctx, logger, host)
+	if err != nil {
+		return Resolution{}, err
 	}
-
-	if res.IsName {
-		dialed, err := NAT64Answer(logger, res.Matched, host, res.Addrs, translator)
-		if err != nil {
-			return Resolution{}, err
-		}
-		res.Addrs = dialed
-	}
-
-	return res, nil
+	return Resolution{
+		Addrs:   resolved.Addrs,
+		Matched: resolved.Rule,
+		Config:  resolved.Config,
+		IsName:  resolved.IsName,
+	}, nil
 }
