@@ -297,7 +297,7 @@ func TestCheckSystemProxyLeftoversAfterReset(t *testing.T) {
 			changes := fakeNetworksetup(t, map[string]string{"Wi-Fi": tt.output})
 
 			var logs bytes.Buffer
-			CheckSystemProxyLeftoversAfterReset(zerolog.New(&logs))
+			checkSystemProxyLeftoversAfterReset(zerolog.New(&logs))
 
 			assert.Empty(t, *changes)
 			if tt.wantWarn {

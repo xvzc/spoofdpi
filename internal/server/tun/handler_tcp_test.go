@@ -295,6 +295,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 				server.NewTLSAlertWatcher(),
 				rs,
 				&config.RuntimeConfig{},
+				noBind,
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
@@ -303,7 +304,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 				Port:  443,
 			}
 
-			rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
+			rConn, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			require.Len(t, dialer.dials(), 1)
 
@@ -435,6 +436,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 				server.NewTLSAlertWatcher(),
 				rs,
 				&config.RuntimeConfig{},
+				noBind,
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
@@ -443,7 +445,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 				Port:  443,
 			}
 
-			rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
+			rConn, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			require.Len(t, dialer.opts, 1)
 			assert.Equal(t, tc.wantTimeout, dialer.opts[0].Timeout)
@@ -477,6 +479,7 @@ func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		rs,
 		&config.RuntimeConfig{},
+		noBind,
 	)
 	dialer := newFakeDialer(t)
 	var registeredAtDial int
@@ -487,7 +490,7 @@ func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
 		Port:  443,
 	}
 
-	rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
+	rConn, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	assert.Equal(t, 1, registeredAtDial, "dst is registered before the dial")
 	assert.Equal(t, [][]netip.Addr{dst.Addrs}, hops.registered)
@@ -558,6 +561,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 				server.NewTLSAlertWatcher(),
 				rule.NewRuleSet(),
 				&cfg,
+				noBind,
 			)
 			dialer := newFakeDialer(t)
 			h.dial = func(
@@ -577,7 +581,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 				Port:  remote.Port,
 			}
 
-			rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
+			rConn, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			_, _, registered := hops.Learn(desync.ProtoTCP, remote.IP, 12)
 			require.True(t, registered, "Dial registers the server for hop learning")
@@ -617,6 +621,7 @@ func TestTCPHandler_DialFails(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
+		noBind,
 	)
 	dialer := newFakeDialer(t)
 	dialer.err = errors.New("connection refused")
@@ -626,15 +631,13 @@ func TestTCPHandler_DialFails(t *testing.T) {
 		Port:  443,
 	}
 
-	_, err := h.Dial(context.Background(), dst, plainSysNet{})
+	_, err := h.Dial(context.Background(), dst)
 	assert.ErrorIs(t, err, dialer.err)
 	assert.Equal(t, []string{"tcp 203.0.113.7:443"}, dialer.dials())
 }
 
-// plainSysNet dials without binding to an interface.
-type plainSysNet struct{ NetworkConfigurator }
-
-func (plainSysNet) BindDialer(*net.Dialer, string, net.IP) error { return nil }
+// noBind dials without binding to an interface.
+func noBind(*net.Dialer, string, net.IP) error { return nil }
 
 // timeoutError is a timeout as gVisor's gonet reports it: a net.Error
 // whose Timeout is true, which is not os.ErrDeadlineExceeded.
@@ -692,6 +695,7 @@ func testServerSpeaksFirst(t *testing.T, wrap func(net.Conn) net.Conn) {
 		server.NewTLSAlertWatcher(),
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
+		noBind,
 	)
 	h.firstByteWait = 50 * time.Millisecond
 
@@ -702,7 +706,7 @@ func testServerSpeaksFirst(t *testing.T, wrap func(net.Conn) net.Conn) {
 		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
 		Port:  addr.Port,
 	}
-	rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
+	rConn, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 
 	done := make(chan struct{})
@@ -799,6 +803,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 				server.NewTLSAlertWatcher(),
 				rs,
 				&config.RuntimeConfig{},
+				noBind,
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
@@ -806,7 +811,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 				Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
 				Port:  443,
 			}
-			rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
+			rConn, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			upstream := dialer.upstream(t, 0)
 			require.NoError(t, upstream.SetDeadline(time.Now().Add(5*time.Second)))
@@ -860,6 +865,7 @@ func newHandleHarness(
 		server.NewTLSAlertWatcher(),
 		rs,
 		&config.RuntimeConfig{},
+		noBind,
 	)
 	dialer := newFakeDialer(t)
 	h.dial = dialer.dial
@@ -868,7 +874,7 @@ func newHandleHarness(
 		Addrs: []netip.Addr{netip.MustParseAddr("203.0.113.7")},
 		Port:  443,
 	}
-	dialed, err := h.Dial(context.Background(), dst, plainSysNet{})
+	dialed, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	// The alert inspector needs the TCP address of the upstream.
 	rConn := addrConn{
@@ -1047,6 +1053,7 @@ func TestTCPHandler_Handle_ClosedBeforeData(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
+		noBind,
 	)
 	lConn, peer := net.Pipe()
 	_ = peer.Close()

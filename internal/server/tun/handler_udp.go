@@ -18,6 +18,9 @@ type UDPHandler struct {
 	desyncer *desync.UDPDesyncer
 	ruleSet  *rule.RuleSet
 	cfg      *config.RuntimeConfig
+	// bind pins each dial to the physical egress, so it does not loop
+	// back into the TUN.
+	bind netutil.BindFunc
 }
 
 func NewUDPHandler(
@@ -25,12 +28,14 @@ func NewUDPHandler(
 	desyncer *desync.UDPDesyncer,
 	ruleSet *rule.RuleSet,
 	cfg *config.RuntimeConfig,
+	bind netutil.BindFunc,
 ) *UDPHandler {
 	return &UDPHandler{
 		logger:   logger,
 		desyncer: desyncer,
 		ruleSet:  ruleSet,
 		cfg:      cfg,
+		bind:     bind,
 	}
 }
 
@@ -38,7 +43,6 @@ func (h *UDPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
 	dst *netutil.Destination,
-	netConfig NetworkConfigurator,
 ) {
 	defer netutil.CloseConns(lConn)
 
@@ -61,7 +65,7 @@ func (h *UDPHandler) Handle(
 	// Dial remote connection
 	rawConn, err := netutil.DialFastest(
 		ctx, dst, "udp", netutil.DialOptions{
-			Bind:    netConfig.BindDialer,
+			Bind:    h.bind,
 			Control: netutil.NoAutoFlowLabelControl(logger),
 		},
 	)

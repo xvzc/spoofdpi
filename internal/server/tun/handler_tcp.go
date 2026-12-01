@@ -24,6 +24,9 @@ type TCPHandler struct {
 	cfg      *config.RuntimeConfig
 	desyncer *desync.TLSDesyncer
 	alerts   *server.TLSAlertWatcher
+	// bind pins each dial to the physical egress, so it does not loop
+	// back into the TUN.
+	bind netutil.BindFunc
 	// firstByteWait is how long Handle waits for the first byte of the
 	// client to tell TLS from other TCP.
 	firstByteWait time.Duration
@@ -48,6 +51,7 @@ func NewTCPHandler(
 	alerts *server.TLSAlertWatcher,
 	ruleSet *rule.RuleSet,
 	cfg *config.RuntimeConfig,
+	bind netutil.BindFunc,
 ) *TCPHandler {
 	return &TCPHandler{
 		logger:   logger,
@@ -55,6 +59,7 @@ func NewTCPHandler(
 		cfg:      cfg,
 		desyncer: desyncer,
 		alerts:   alerts,
+		bind:     bind,
 
 		firstByteWait: firstByteWait,
 		dial:          netutil.DialFastest,
@@ -68,7 +73,6 @@ func NewTCPHandler(
 func (h *TCPHandler) Dial(
 	ctx context.Context,
 	dst *netutil.Destination,
-	netConfig NetworkConfigurator,
 ) (net.Conn, error) {
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
 
@@ -82,7 +86,7 @@ func (h *TCPHandler) Dial(
 
 	rConn, err := h.dial(ctx, dst, "tcp", netutil.DialOptions{
 		Timeout: cfg.Conn.TCPTimeout,
-		Bind:    netConfig.BindDialer,
+		Bind:    h.bind,
 		Control: netutil.NoAutoFlowLabelControl(logger),
 	})
 	if err != nil {

@@ -80,7 +80,7 @@ func TestBuildJobs_Darwin(t *testing.T) {
 			},
 		},
 	}
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	wantIPv6 := ipv6Jobs(zerolog.Nop(), testInfoDarwinIPv6(sw),
 		netip.MustParsePrefix("2000::/3"))
 
@@ -137,7 +137,7 @@ func testInfoDarwinIPv6(sw *ipv6Switch) *tunNetworkInfoDarwin {
 }
 
 func TestBuildJobs_Darwin_ULACheckFailed(t *testing.T) {
-	info := testInfoDarwinIPv6(&ipv6Switch{})
+	info := testInfoDarwinIPv6(newTestIPv6Switch())
 	info.ULACheckErr = errors.New("interfaces unavailable")
 
 	jobs := buildJobs(zerolog.Nop(), info)
@@ -146,7 +146,7 @@ func TestBuildJobs_Darwin_ULACheckFailed(t *testing.T) {
 }
 
 func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	info := testInfoDarwinIPv6(sw)
 
 	jobs := buildJobs(zerolog.Nop(), info)[5:]
@@ -172,7 +172,7 @@ func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
 // The NAT64 prefixes get a route each through the utun after the capture
 // route, in its group, and only with the other IPv6 jobs.
 func TestBuildJobs_Darwin_NAT64(t *testing.T) {
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	info := testInfoDarwinIPv6(sw)
 	info.NAT64Prefixes = []netip.Prefix{
 		netip.MustParsePrefix("64:ff9b::/96"),
@@ -216,7 +216,7 @@ func (a recordAction) Run() error {
 func (recordAction) String() string { return "record" }
 
 func TestApplyJobs_Darwin_FailedAddressSkipsRoute(t *testing.T) {
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	jobs := ipv6Jobs(zerolog.Nop(), testInfoDarwinIPv6(sw),
 		netip.MustParsePrefix("2000::/3"))
 	var routeRuns, addrRuns int
@@ -249,7 +249,7 @@ func TestApplyJobs_Darwin_NAT64Routes(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			sw := &ipv6Switch{}
+			sw := newTestIPv6Switch()
 			info := testInfoDarwinIPv6(sw)
 			info.NAT64Prefixes = []netip.Prefix{
 				netip.MustParsePrefix("64:ff9b::/96"),
@@ -406,7 +406,7 @@ func testInfoDarwinIPv6Only(sw *ipv6Switch) *tunNetworkInfoDarwin {
 // IPv4 job, the utun brought up without an IPv4 address, and that its IPv6
 // jobs, the NAT64 route included, are required.
 func TestBuildJobs_Darwin_IPv6Only(t *testing.T) {
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	info := testInfoDarwinIPv6Only(sw)
 
 	jobs := buildJobs(zerolog.Nop(), info)
@@ -432,7 +432,7 @@ func TestBuildJobs_Darwin_IPv6Only(t *testing.T) {
 func TestApplyJobs_Darwin_IPv6OnlyFailureIsFatal(t *testing.T) {
 	for _, fail := range []int{0, 1, 3, 4} {
 		t.Run(fmt.Sprint(fail), func(t *testing.T) {
-			sw := &ipv6Switch{}
+			sw := newTestIPv6Switch()
 			jobs := buildJobs(zerolog.Nop(), testInfoDarwinIPv6Only(sw))
 			runs := make([]int, len(jobs))
 			resets := make([]int, len(jobs))

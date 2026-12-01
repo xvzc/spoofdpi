@@ -83,7 +83,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		t.Cleanup(func() { _ = tables.DeleteRoute(r) })
 	}
 	var added []tables.Route
-	for _, job := range buildJobs(info, &ipv6Switch{}, zerolog.Nop()) {
+	for _, job := range buildJobs(info, newTestIPv6Switch(), zerolog.Nop()) {
 		add, ok := job.Apply.(routeAddAction)
 		if !ok || add.Route.FIB != fib {
 			continue

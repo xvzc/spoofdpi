@@ -149,8 +149,8 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 	}
 	run := captureRunOf(info)
 	recordThisRun(info)
-	var sw ipv6Switch
-	jobs := buildJobs(info, &sw, logger)
+	sw := newTestIPv6Switch()
+	jobs := buildJobs(info, sw, logger)
 
 	applied, err := ApplyJobs(logger, jobs)
 	require.NoError(t, err)
@@ -194,8 +194,8 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 	)
 	assert.False(t, sw.on.Load(), "the reset refuses IPv6 again")
 	var checkLogs bytes.Buffer
-	CheckLeftoversAfterReset(zerolog.New(&checkLogs))
-	assert.Empty(t, checkLogs.String(), "CheckLeftoversAfterReset finds nothing")
+	checkTUNLeftoversAfterReset(zerolog.New(&checkLogs))
+	assert.Empty(t, checkLogs.String(), "checkTUNLeftoversAfterReset finds nothing")
 
 	_, err = ApplyJobs(logger, jobs)
 	require.NoError(t, err)

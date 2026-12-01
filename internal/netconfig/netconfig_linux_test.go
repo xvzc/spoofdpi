@@ -305,8 +305,8 @@ func TestBuildJobs_Linux(t *testing.T) {
 				tc.change(info)
 			}
 
-			var sw ipv6Switch
-			jobs := buildJobs(info, &sw, zerolog.Nop())
+			sw := newTestIPv6Switch()
+			jobs := buildJobs(info, sw, zerolog.Nop())
 
 			assert.Equal(t, tc.want, rowsOf(jobs))
 			assertJobsTagged(t, jobs)
@@ -319,9 +319,9 @@ func TestBuildJobs_Linux(t *testing.T) {
 func TestBuildJobs_Linux_Values(t *testing.T) {
 	info := linuxTestInfo(t, []netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")})
 	info.CaptureTableID = 0x53504401
-	var sw ipv6Switch
+	sw := newTestIPv6Switch()
 	logger := zerolog.Nop()
-	jobs := buildJobs(info, &sw, logger)
+	jobs := buildJobs(info, sw, logger)
 	require.Len(t, jobs, 14)
 
 	assert.Equal(t, addressAction{
@@ -373,7 +373,7 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 		Protocol:    213,
 		HasProtocol: true,
 	}}, jobs[11].Apply)
-	assert.Equal(t, ipv6ForwardAction{sw: &sw, on: true}, jobs[12].Apply)
+	assert.Equal(t, ipv6ForwardAction{sw: sw, on: true}, jobs[12].Apply)
 	assert.Equal(t, ipv6CaptureStartAction{
 		add: routeAction{add: true, entry: tables.RouteEntry{
 			Table:    0x53504401,
@@ -383,7 +383,7 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 			Scope:    tables.RouteScopeUniverse,
 			Type:     tables.RouteTypeUnicast,
 		}, dev: "tun-spoofdpi"},
-		sw:     &sw,
+		sw:     sw,
 		logger: logger,
 	}, jobs[13].Apply, "capture logs what the netstack does with IPv6 once it starts")
 	for _, j := range jobs {
@@ -489,9 +489,9 @@ func TestBuildJobs_Linux_NAT64ApplyPolicy(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			var sw ipv6Switch
+			sw := newTestIPv6Switch()
 			var ran []string
-			jobs := fakeNetlinkJobs(buildJobs(info, &sw, zerolog.Nop()), tc.fail, &ran)
+			jobs := fakeNetlinkJobs(buildJobs(info, sw, zerolog.Nop()), tc.fail, &ran)
 
 			_, err := ApplyJobs(zerolog.Nop(), jobs)
 
@@ -590,10 +590,10 @@ func TestBuildJobs_Linux_ApplyPolicy(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			var sw ipv6Switch
+			sw := newTestIPv6Switch()
 			var logs bytes.Buffer
 			var ran []string
-			jobs := fakeNetlinkJobs(buildJobs(info, &sw, zerolog.New(&logs)), tc.fail, &ran)
+			jobs := fakeNetlinkJobs(buildJobs(info, sw, zerolog.New(&logs)), tc.fail, &ran)
 
 			applied, err := ApplyJobs(zerolog.Nop(), jobs)
 
@@ -918,8 +918,8 @@ func TestBuildJobs_Linux_IPv6Only(t *testing.T) {
 	)
 	info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
 
-	var sw ipv6Switch
-	jobs := buildJobs(info, &sw, zerolog.Nop())
+	sw := newTestIPv6Switch()
+	jobs := buildJobs(info, sw, zerolog.Nop())
 
 	assert.Equal(t, []jobRow{
 		{
@@ -1007,8 +1007,8 @@ func TestBuildJobs_Linux_IPv6OnlyApplyPolicy(t *testing.T) {
 		[]netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")},
 	)
 	info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
-	var sw ipv6Switch
-	built := buildJobs(info, &sw, zerolog.Nop())
+	sw := newTestIPv6Switch()
+	built := buildJobs(info, sw, zerolog.Nop())
 	resettable := map[string]bool{}
 	for _, j := range built {
 		resettable[j.Description] = j.Reset != nil
@@ -1025,7 +1025,7 @@ func TestBuildJobs_Linux_IPv6OnlyApplyPolicy(t *testing.T) {
 			t.Run(j.Description+" is optional", func(t *testing.T) {
 				var ran []string
 				jobs := fakeNetlinkJobs(
-					buildJobs(info, &sw, zerolog.Nop()),
+					buildJobs(info, sw, zerolog.Nop()),
 					j.Description,
 					&ran,
 				)
@@ -1041,7 +1041,7 @@ func TestBuildJobs_Linux_IPv6OnlyApplyPolicy(t *testing.T) {
 		}
 		t.Run(j.Description, func(t *testing.T) {
 			var ran []string
-			jobs := fakeNetlinkJobs(buildJobs(info, &sw, zerolog.Nop()), j.Description, &ran)
+			jobs := fakeNetlinkJobs(buildJobs(info, sw, zerolog.Nop()), j.Description, &ran)
 
 			applied, err := ApplyJobs(zerolog.Nop(), jobs)
 
@@ -1079,8 +1079,8 @@ func TestBuildJobs_Linux_IPv6OnlyCrashLeftovers(t *testing.T) {
 		netip.MustParsePrefix("2001:db8:2::/64"),
 	})
 	info.NAT64Prefixes = []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
-	var sw ipv6Switch
-	jobs := buildJobs(info, &sw, zerolog.Nop())
+	sw := newTestIPv6Switch()
+	jobs := buildJobs(info, sw, zerolog.Nop())
 
 	for n := 1; n <= len(jobs); n++ {
 		for _, keepRoutes := range []bool{false, true} {

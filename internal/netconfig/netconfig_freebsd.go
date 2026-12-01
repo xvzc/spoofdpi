@@ -65,7 +65,7 @@ type tunNetworkInfoFreeBSD struct {
 }
 
 func collectNetworkInfo(
-	netConfig *NetworkConfig,
+	netConfig *TUN,
 	tunName string,
 ) (*tunNetworkInfoFreeBSD, error) {
 	tunIface, err := net.InterfaceByName(tunName)
@@ -114,7 +114,7 @@ func collectNetworkInfo(
 	}
 
 	return &tunNetworkInfoFreeBSD{ //exhaustruct:enforce
-		FIBID:             netConfig.FIBID(),
+		FIBID:             netConfig.fibID,
 		Gateway:           phys.gateway,
 		PhysIfaceName:     phys.name,
 		PhysIfaceIndex:    phys.index,
@@ -192,13 +192,13 @@ type physIfaceInfo struct {
 // collectPhysIfaceInfo collects the physical interface of the IPv4 egress
 // of netConfig, and checks that the FIB of netConfig is free for its IPv4 routes.
 func collectPhysIfaceInfo(
-	netConfig *NetworkConfig,
+	netConfig *TUN,
 ) (physIfaceInfo, error) {
-	fibRoutes, err := tables.Routes(netutil.FamilyV4, netConfig.FIBID())
+	fibRoutes, err := tables.Routes(netutil.FamilyV4, netConfig.fibID)
 	if err != nil {
 		return physIfaceInfo{}, fmt.Errorf(
 			"failed to read the routes of FIB %d: %w",
-			netConfig.FIBID(),
+			netConfig.fibID,
 			err,
 		)
 	}
@@ -218,7 +218,7 @@ func collectPhysIfaceInfo(
 			return physIfaceInfo{}, fmt.Errorf("failed to get interface subnet: %w", err)
 		}
 	}
-	if err := checkFIBUnused(netConfig.FIBID(), fibRoutes, physIfaceSubnet); err != nil {
+	if err := checkFIBUnused(netConfig.fibID, fibRoutes, physIfaceSubnet); err != nil {
 		return physIfaceInfo{}, err
 	}
 	return physIfaceInfo{
@@ -238,7 +238,7 @@ func collectPhysIfaceInfo(
 // collectIPv6FIBDefault reads what ipv6FIBDefault needs for the FIB of
 // netConfig and returns its result. tunIndex is the TUN's interface index.
 func collectIPv6FIBDefault(
-	netConfig *NetworkConfig,
+	netConfig *TUN,
 	tunIndex int,
 ) (tables.Route, error) {
 	addrs, err := interfaceAddrs()
@@ -252,15 +252,15 @@ func collectIPv6FIBDefault(
 			conflictName = iface.Name
 		}
 	}
-	fibRoutes6, err := tables.Routes(netutil.FamilyV6, netConfig.FIBID())
+	fibRoutes6, err := tables.Routes(netutil.FamilyV6, netConfig.fibID)
 	if err != nil {
 		return tables.Route{}, fmt.Errorf(
 			"failed to read the IPv6 routes of FIB %d: %w",
-			netConfig.FIBID(),
+			netConfig.fibID,
 			err,
 		)
 	}
-	return ipv6FIBDefault(netConfig.FIBID(), netConfig.egress6, fibRoutes6, conflictName)
+	return ipv6FIBDefault(netConfig.fibID, netConfig.egress6, fibRoutes6, conflictName)
 }
 
 // ipv6FIBDefault returns the tagged IPv6 default route of fib through
@@ -412,9 +412,9 @@ func hasKernelSubnetRoute(
 	})
 }
 
-// BuildJobs builds the jobs that route traffic into the TUN interface named
+// jobsFor builds the jobs that route traffic into the TUN interface named
 // tunName, which must exist.
-func (n *NetworkConfig) BuildJobs(
+func (n *TUN) jobsFor(
 	tunName string,
 ) ([]NetworkJob, error) {
 	info, err := collectNetworkInfo(n, tunName)
@@ -752,11 +752,14 @@ func needsFIBSubnetRoute(physIfaceP2P bool, gateway netip.Addr) bool {
 	return !physIfaceP2P || gateway.IsValid()
 }
 
-// NetworkConfig is the network configuration of the TUN mode on FreeBSD. It
-// builds the jobs that route traffic into
-// the TUN interface.
-type NetworkConfig struct {
+// TUNName is the name the TUN device is created with on FreeBSD.
+const TUNName = tunIfName
+
+// TUN is the network configuration of the TUN mode on FreeBSD. It builds
+// the jobs that route traffic into the TUN interface of dev.
+type TUN struct {
 	logger  zerolog.Logger
+	dev     TUNDevice
 	egress4 *route.Egress
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Egress
@@ -766,18 +769,19 @@ type NetworkConfig struct {
 	ipv6  ipv6Switch
 }
 
-// NewNetworkConfigurator returns the NetworkConfig for TUN mode on
-// FreeBSD with the IPv4 and IPv6 egresses, which routes spoofdpi's own
-// traffic through FIB fibID. It fails when the kernel has no such FIB.
+// NewTUN returns the TUN network config for TUN mode on FreeBSD, for the
+// TUN server dev, with the IPv4 and IPv6 egresses, which routes spoofdpi's
+// own traffic through FIB fibID. It fails when the kernel has no such FIB.
 // egress6 is nil when IPv6 is off; IPv6 is routed into the TUN only when
 // it is not. nat64Prefixes are the NAT64 prefixes of the network that the
 // IPv6 capture routes into the TUN besides 2000::/3.
-func NewNetworkConfigurator(
+func NewTUN(
 	logger zerolog.Logger,
+	dev TUNDevice,
 	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
-) (*NetworkConfig, error) {
+) (*TUN, error) {
 	fibs, err := unix.SysctlUint32("net.fibs")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read net.fibs: %w", err)
@@ -789,12 +793,14 @@ func NewNetworkConfigurator(
 		return nil, err
 	}
 
-	return &NetworkConfig{
+	return &TUN{
 		logger:  logger,
+		dev:     dev,
 		egress4: egress4,
 		egress6: egress6,
 		nat64:   nat64Prefixes,
 		fibID:   fibID,
+		ipv6:    ipv6Switch{dev: dev},
 	}, nil
 }
 
@@ -824,16 +830,20 @@ func checkFIBNumber(fib, fibs int, vnetJail bool) error {
 	return err
 }
 
-func (n *NetworkConfig) IPv6Forwarding() bool {
-	return n.ipv6.on.Load()
+// EgressBinder pins the connections that TUN mode dials to FIB fibID, whose
+// default route is the physical egress, so they do not loop back into the
+// TUN.
+type EgressBinder struct {
+	egress4 *route.Egress
+	// egress6 is nil when IPv6 is off.
+	egress6 *route.Egress
+	fibID   int
 }
 
-func (n *NetworkConfig) NAT64Prefixes() []netip.Prefix {
-	return n.nat64
-}
-
-func (n *NetworkConfig) FIBID() int {
-	return n.fibID
+// NewEgressBinder returns the EgressBinder for the IPv4 and IPv6 egresses
+// and FIB fibID. It binds nothing when fibID is not positive.
+func NewEgressBinder(egress4, egress6 *route.Egress, fibID int) *EgressBinder {
+	return &EgressBinder{egress4: egress4, egress6: egress6, fibID: fibID}
 }
 
 // EgressControl returns the socket control that puts a socket in FIB
@@ -886,19 +896,23 @@ func setFIBError(fib int, err error) error {
 	return err
 }
 
-func (n *NetworkConfig) BindDialer(
+// BindDialer puts dialer, which dials targetIP over network, in FIB
+// b.fibID with EgressControl, from the egress of targetIP's family. It
+// does nothing when b.fibID is not positive, and fails when that family
+// has no egress.
+func (b *EgressBinder) BindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,
 ) error {
-	if n.fibID <= 0 {
+	if b.fibID <= 0 {
 		return nil
 	}
-	rt, err := egressFor(n.egress4, n.egress6, targetIP)
+	rt, err := egressFor(b.egress4, b.egress6, targetIP)
 	if err != nil {
 		return err
 	}
-	return bindEgress(dialer, network, targetIP, rt, EgressControl(rt, n.fibID))
+	return bindEgress(dialer, network, targetIP, rt, EgressControl(rt, b.fibID))
 }
 
 // getInterfaceSubnet returns the subnet of the first IPv4 address of the

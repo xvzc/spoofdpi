@@ -22,7 +22,7 @@ func TestPACProxyHostPort(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.ip.String(), func(t *testing.T) {
-			assert.Equal(t, tc.want, PACProxyHostPort(net.TCPAddr{IP: tc.ip, Port: 8080}))
+			assert.Equal(t, tc.want, pacProxyHostPort(net.TCPAddr{IP: tc.ip, Port: 8080}))
 		})
 	}
 }

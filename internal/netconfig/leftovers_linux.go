@@ -11,7 +11,7 @@ import (
 )
 
 // thisRun holds the table and rule prefs of this run's jobs once BuildJobs
-// has chosen them, for CheckLeftoversAfterReset.
+// has chosen them, for checkTUNLeftoversAfterReset.
 var thisRun struct {
 	sync.Mutex
 	run *captureRun
@@ -63,10 +63,10 @@ func CleanLeftovers(logger zerolog.Logger, _ CleanupOptions) {
 	cleanCaptureLeftovers(logger, systemNetlink{})
 }
 
-// CheckLeftoversAfterReset warns about the rules and routes of this run
+// checkTUNLeftoversAfterReset warns about the rules and routes of this run
 // that are still there after ResetJobs restored the network configuration,
 // which points to a bug in a job's Reset. It removes nothing.
-func CheckLeftoversAfterReset(logger zerolog.Logger) {
+func checkTUNLeftoversAfterReset(logger zerolog.Logger) {
 	thisRun.Lock()
 	run := thisRun.run
 	thisRun.Unlock()

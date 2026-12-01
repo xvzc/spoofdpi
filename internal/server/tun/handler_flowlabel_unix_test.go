@@ -23,16 +23,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// flowLabelSysNet binds each dial with a control that turns
+// flowLabelBinder binds each dial with a control that turns
 // IPV6_AUTOFLOWLABEL on, as a kernel default may, and keeps the socket of
 // the dial, so a test can read the option the socket ends up with.
-type flowLabelSysNet struct {
-	NetworkConfigurator
+type flowLabelBinder struct {
 	mu   sync.Mutex
 	sock syscall.RawConn
 }
 
-func (s *flowLabelSysNet) BindDialer(d *net.Dialer, _ string, _ net.IP) error {
+func (s *flowLabelBinder) BindDialer(d *net.Dialer, _ string, _ net.IP) error {
 	d.Control = func(_, _ string, c syscall.RawConn) error {
 		var sockErr error
 		err := c.Control(func(fd uintptr) {
@@ -52,7 +51,7 @@ func (s *flowLabelSysNet) BindDialer(d *net.Dialer, _ string, _ net.IP) error {
 }
 
 // autoFlowLabel returns IPV6_AUTOFLOWLABEL of the socket of the dial.
-func (s *flowLabelSysNet) autoFlowLabel(t *testing.T) int {
+func (s *flowLabelBinder) autoFlowLabel(t *testing.T) int {
 	t.Helper()
 	s.mu.Lock()
 	sock := s.sock
@@ -83,23 +82,24 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 		}
 	}()
 
+	binder := &flowLabelBinder{}
 	h := NewTCPHandler(
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
+		binder.BindDialer,
 	)
 	lConn, peer := net.Pipe()
 	t.Cleanup(func() { _ = peer.Close() })
-	netConfig := &flowLabelSysNet{}
 	addr := ln.Addr().(*net.TCPAddr)
 	dst := &netutil.Destination{
 		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
 		Port:  addr.Port,
 	}
 
-	rConn, err := h.Dial(context.Background(), dst, netConfig)
+	rConn, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
@@ -114,7 +114,7 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the handler did not dial the destination")
 	}
-	assert.Equal(t, 0, netConfig.autoFlowLabel(t))
+	assert.Equal(t, 0, binder.autoFlowLabel(t))
 
 	_ = peer.Close()
 	<-done
@@ -129,15 +129,16 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = pc.Close() })
 
+	binder := &flowLabelBinder{}
 	h := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
+		binder.BindDialer,
 	)
 	lConn, peer := net.Pipe()
 	t.Cleanup(func() { _ = peer.Close() })
-	netConfig := &flowLabelSysNet{}
 	addr := pc.LocalAddr().(*net.UDPAddr)
 	dst := &netutil.Destination{
 		Addrs: []netip.Addr{addr.AddrPort().Addr().Unmap()},
@@ -146,7 +147,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, dst, netConfig)
+		h.Handle(context.Background(), lConn, dst)
 		close(done)
 	}()
 	go func() { _, _ = peer.Write([]byte("ping")) }()
@@ -154,7 +155,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	require.NoError(t, pc.SetReadDeadline(time.Now().Add(5*time.Second)))
 	_, _, err = pc.ReadFrom(make([]byte, 16))
 	require.NoError(t, err, "the handler must relay the datagram")
-	assert.Equal(t, 0, netConfig.autoFlowLabel(t))
+	assert.Equal(t, 0, binder.autoFlowLabel(t))
 
 	_ = peer.Close()
 	<-done

@@ -87,7 +87,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
 	require.NoError(t, err)
 
-	netConfig := &NetworkConfig{egress6: egress6, fibID: fib}
+	netConfig := &TUN{egress6: egress6, fibID: fib}
 	fibDefault6, err := collectIPv6FIBDefault(netConfig, tunIface.Index)
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
@@ -124,7 +124,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 		HasIPv6Egress:  true,
 		IPv6FIBDefault: fibDefault6,
 	}
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	logger := zerolog.New(io.Discard)
 	jobs := slices.Concat(
 		buildJobs(info, sw, logger),
@@ -230,7 +230,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
 	require.NoError(t, err)
 
-	netConfig := &NetworkConfig{egress6: egress6, fibID: fib}
+	netConfig := &TUN{egress6: egress6, fibID: fib}
 	fibDefault6, err := collectIPv6FIBDefault(netConfig, tunIface.Index)
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
@@ -255,7 +255,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 		NAT64Prefixes:  []netip.Prefix{netip.MustParsePrefix("2001:db8:64::/96")},
 		IPv6Only:       true,
 	}
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	logger := zerolog.New(io.Discard)
 	jobs := slices.Concat(
 		buildJobs(info, sw, logger),

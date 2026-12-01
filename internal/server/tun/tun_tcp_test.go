@@ -55,10 +55,13 @@ func listenTCPForwarder(t *testing.T, rs *rule.RuleSet) (*TUNServer, *fakeDialer
 		server.NewTLSAlertWatcher(),
 		rs,
 		&config.RuntimeConfig{},
+		noBind,
 	)
 	dialer := newFakeDialer(t)
 	h.dial = dialer.dial
-	return stackOnlyTUNServer(t, h, nil, &ipv6ForwardingSysNet{}), dialer
+	s := stackOnlyTUNServer(t, h, nil, nil)
+	s.SetIPv6Forwarding(true)
+	return s, dialer
 }
 
 // injectTCP feeds a TCP segment from the client of family f to the stack.
@@ -224,10 +227,12 @@ func TestTUNServer_TCPDialSharesTraceID(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		rs,
 		&config.RuntimeConfig{},
+		noBind,
 	)
 	dialer := newFakeDialer(t)
 	h.dial = dialer.dial
-	s := stackOnlyTUNServer(t, h, nil, &ipv6ForwardingSysNet{})
+	s := stackOnlyTUNServer(t, h, nil, nil)
+	s.SetIPv6Forwarding(true)
 
 	f := tcpFamilies[0]
 	injectTCP(t, s, f, clientSYN())

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -36,18 +37,6 @@ import (
 // Ensure tcpip is used to avoid "imported and not used" error
 var _ tcpip.NetworkProtocolNumber = ipv4.ProtocolNumber
 
-// NetworkConfigurator handles OS-specific network configuration for TUN mode.
-type NetworkConfigurator interface {
-	FIBID() int
-	BindDialer(dialer *net.Dialer, network string, targetIP net.IP) error
-	// IPv6Forwarding tells whether the TUN netstack forwards IPv6 instead
-	// of refusing it.
-	IPv6Forwarding() bool
-	// NAT64Prefixes are the NAT64 prefixes of the network that IPv6
-	// capture routes into the TUN besides global unicast, or none.
-	NAT64Prefixes() []netip.Prefix
-}
-
 // TUNServer forwards the TCP connections and UDP flows of the packets routed
 // into its TUN device. It owns the device: Start creates it, and it is
 // closed when the server shuts down.
@@ -57,7 +46,12 @@ type TUNServer struct {
 	tcpHandler *TCPHandler
 	udpHandler *UDPHandler
 
-	netConfig NetworkConfigurator
+	// nat64 are the NAT64 prefixes of the network that IPv6 capture routes
+	// into the TUN besides global unicast, or none.
+	nat64 []netip.Prefix
+	// ipv6Forwarding tells whether the netstack forwards IPv6 instead of
+	// refusing it.
+	ipv6Forwarding atomic.Bool
 	// openDevice creates the TUN device in Start.
 	openDevice func() (tun.Device, error)
 
@@ -75,21 +69,31 @@ type TUNServer struct {
 	done chan struct{}
 }
 
-// NewTUNServer returns a TUNServer. It does not touch the system: Start
-// creates the TUN device.
+// NewTUNServer returns a TUNServer whose TUN device is named deviceName.
+// nat64Prefixes are the NAT64 prefixes of the network that IPv6 capture
+// routes into the TUN besides global unicast, or none. The server refuses
+// IPv6 until SetIPv6Forwarding turns it on. It does not touch the system:
+// Start creates the TUN device.
 func NewTUNServer(
 	logger zerolog.Logger,
+	deviceName string,
 	tcpHandler *TCPHandler,
 	udpHandler *UDPHandler,
-	netConfig NetworkConfigurator,
+	nat64Prefixes []netip.Prefix,
 ) *TUNServer {
 	return &TUNServer{
 		logger:     logger,
 		tcpHandler: tcpHandler,
 		udpHandler: udpHandler,
-		netConfig:  netConfig,
-		openDevice: createTunDevice,
+		nat64:      nat64Prefixes,
+		openDevice: func() (tun.Device, error) { return createTunDevice(deviceName) },
 	}
+}
+
+// SetIPv6Forwarding makes the netstack forward IPv6 when on, and refuse it
+// otherwise. It is safe to call while the server runs.
+func (s *TUNServer) SetIPv6Forwarding(on bool) {
+	s.ipv6Forwarding.Store(on)
 }
 
 // Start creates the TUN device and the network stack, and pumps packets
@@ -237,7 +241,7 @@ func (s *TUNServer) newNetStack(
 			return true
 		}
 		s.conns.Go(s.serveCtx, conn, func(ctx context.Context) {
-			s.udpHandler.Handle(ctx, conn, dst, s.netConfig)
+			s.udpHandler.Handle(ctx, conn, dst)
 		})
 		return true
 	})
@@ -297,9 +301,7 @@ func (s *TUNServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 	// the dial and of the handler share it.
 	traceID := logging.NewTraceID()
 	dst := endpointDst(id)
-	rConn, err := s.tcpHandler.Dial(
-		logging.ContextWithTraceID(s.serveCtx, traceID), dst, s.netConfig,
-	)
+	rConn, err := s.tcpHandler.Dial(logging.ContextWithTraceID(s.serveCtx, traceID), dst)
 	if err != nil {
 		r.Complete(true)
 		return
@@ -378,13 +380,13 @@ func endpointDst(id stack.TransportEndpointID) *netutil.Destination {
 }
 
 // refuses reports whether the server refuses the connection id, whose local
-// address is the original packet destination. It refuses IPv6 unless the
-// system network forwards it: TCP then gets a RST and UDP an ICMPv6 port
+// address is the original packet destination. It refuses IPv6 unless
+// SetIPv6Forwarding turned it on: TCP then gets a RST and UDP an ICMPv6 port
 // unreachable, so dual-stack clients fall back to IPv4, which goes through
 // the desync path.
 func (s *TUNServer) refuses(id stack.TransportEndpointID) bool {
 	return id.LocalAddress.Len() == header.IPv6AddressSize &&
-		!s.netConfig.IPv6Forwarding()
+		!s.ipv6Forwarding.Load()
 }
 
 // dropsIPv6 reports whether the IPv6 packet read from the TUN is dropped
@@ -493,7 +495,7 @@ func (s *TUNServer) tunToStack(
 	for i := range bufs {
 		bufs[i] = backing[i*bufSize : (i+1)*bufSize]
 	}
-	nat64 := s.netConfig.NAT64Prefixes()
+	nat64 := s.nat64
 
 	for {
 		// Reset sizes before each Read; wireguard-go overwrites them with actual

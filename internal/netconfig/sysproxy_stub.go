@@ -8,8 +8,8 @@ import (
 	"github.com/rs/zerolog"
 )
 
-// SetupSystemProxy returns no jobs on platforms without system proxy support.
-func SetupSystemProxy(
+// setupSystemProxy returns no jobs on platforms without system proxy support.
+func setupSystemProxy(
 	_ context.Context,
 	_ zerolog.Logger,
 	_ string,
@@ -21,6 +21,6 @@ func SetupSystemProxy(
 // support.
 func CleanSystemProxyLeftovers(zerolog.Logger) {}
 
-// CheckSystemProxyLeftoversAfterReset does nothing on platforms without
+// checkSystemProxyLeftoversAfterReset does nothing on platforms without
 // system proxy support.
-func CheckSystemProxyLeftoversAfterReset(zerolog.Logger) {}
+func checkSystemProxyLeftoversAfterReset(zerolog.Logger) {}

@@ -38,8 +38,8 @@ type tunNetworkInfoDarwin struct {
 	// ULACheckErr is the error of the check for ULAConflictIface. Then the
 	// TUN gets no IPv6 jobs either, so that IPv4 does not depend on IPv6.
 	ULACheckErr error
-	// IPv6Forwarding is the switch of the IPv6 forward job. It is nil
-	// when no IPv6 jobs are built.
+	// IPv6Forwarding is the switch of the IPv6 forward job.
+	// collectNetworkInfo always sets it; only the IPv6 jobs use it.
 	IPv6Forwarding *ipv6Switch
 	// NAT64Prefixes are the NAT64 prefixes that the IPv6 jobs route into
 	// the TUN besides ipv6.GlobalUnicast.
@@ -54,7 +54,7 @@ type tunNetworkInfoDarwin struct {
 }
 
 func collectNetworkInfo(
-	netConfig *NetworkConfig,
+	netConfig *TUN,
 	tunName string,
 ) (*tunNetworkInfoDarwin, error) {
 	tunIface, err := net.InterfaceByName(tunName)
@@ -120,7 +120,7 @@ type ipv4InfoDarwin struct {
 // collectIPv4InfoDarwin collects the TUN's IPv4 addresses and routes and
 // the physical interface of the IPv4 egress of netConfig.
 func collectIPv4InfoDarwin(
-	netConfig *NetworkConfig,
+	netConfig *TUN,
 ) (ipv4InfoDarwin, error) {
 	cidr, err := route.FindSafeCIDR()
 	if err != nil {
@@ -233,9 +233,9 @@ func systemScopedDefault(routes []tables.Route, index int) *tables.Route {
 	return nil
 }
 
-// BuildJobs builds the jobs that route traffic into the TUN interface named
+// jobsFor builds the jobs that route traffic into the TUN interface named
 // tunName, which must exist.
-func (n *NetworkConfig) BuildJobs(
+func (n *TUN) jobsFor(
 	tunName string,
 ) ([]NetworkJob, error) {
 	info, err := collectNetworkInfo(n, tunName)
@@ -438,11 +438,15 @@ func addedRoutes(jobs []NetworkJob) []tables.Route {
 	return routes
 }
 
-// NetworkConfig is the network configuration of the TUN mode on Darwin. It
-// builds the jobs that route traffic into
-// the TUN interface.
-type NetworkConfig struct {
+// TUNName is the name the TUN device is created with on Darwin. The kernel
+// gives the device the first free utun unit.
+const TUNName = "utun"
+
+// TUN is the network configuration of the TUN mode on Darwin. It builds
+// the jobs that route traffic into the TUN interface of dev.
+type TUN struct {
 	logger  zerolog.Logger
+	dev     TUNDevice
 	egress4 *route.Egress
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Egress
@@ -451,35 +455,41 @@ type NetworkConfig struct {
 	ipv6  ipv6Switch
 }
 
-// NewNetworkConfigurator returns the NetworkConfig for TUN mode on Darwin
-// with the IPv4 and IPv6 egresses. fibID is ignored on Darwin
-// (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is routed into
-// the TUN only when it is not. nat64Prefixes are the NAT64 prefixes of the
-// network that the IPv6 capture routes into the TUN besides 2000::/3.
-func NewNetworkConfigurator(
+// NewTUN returns the TUN network config for TUN mode on Darwin, for the
+// TUN server dev, with the IPv4 and IPv6 egresses. fibID is ignored on
+// Darwin (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is
+// routed into the TUN only when it is not. nat64Prefixes are the NAT64
+// prefixes of the network that the IPv6 capture routes into the TUN
+// besides 2000::/3.
+func NewTUN(
 	logger zerolog.Logger,
+	dev TUNDevice,
 	egress4, egress6 *route.Egress,
 	nat64Prefixes []netip.Prefix,
 	fibID int,
-) (*NetworkConfig, error) {
-	return &NetworkConfig{
+) (*TUN, error) {
+	return &TUN{
 		logger:  logger,
+		dev:     dev,
 		egress4: egress4,
 		egress6: egress6,
 		nat64:   nat64Prefixes,
+		ipv6:    ipv6Switch{dev: dev},
 	}, nil
 }
 
-func (n *NetworkConfig) IPv6Forwarding() bool {
-	return n.ipv6.on.Load()
+// EgressBinder pins the connections that TUN mode dials to the physical
+// egress of their family, so they do not loop back into the TUN.
+type EgressBinder struct {
+	egress4 *route.Egress
+	// egress6 is nil when IPv6 is off.
+	egress6 *route.Egress
 }
 
-func (n *NetworkConfig) NAT64Prefixes() []netip.Prefix {
-	return n.nat64
-}
-
-func (n *NetworkConfig) FIBID() int {
-	return 1
+// NewEgressBinder returns the EgressBinder for the IPv4 and IPv6 egresses.
+// fibID is ignored on Darwin (FreeBSD-specific).
+func NewEgressBinder(egress4, egress6 *route.Egress, fibID int) *EgressBinder {
+	return &EgressBinder{egress4: egress4, egress6: egress6}
 }
 
 // EgressControl returns the socket control that pins a socket to the
@@ -533,12 +543,15 @@ func socketFamily(network string, fallback netutil.Family) netutil.Family {
 	}
 }
 
-func (n *NetworkConfig) BindDialer(
+// BindDialer pins dialer, which dials targetIP over network, to the egress
+// of targetIP's family with EgressControl. It fails when that family has
+// no egress.
+func (b *EgressBinder) BindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,
 ) error {
-	rt, err := egressFor(n.egress4, n.egress6, targetIP)
+	rt, err := egressFor(b.egress4, b.egress6, targetIP)
 	if err != nil {
 		return err
 	}

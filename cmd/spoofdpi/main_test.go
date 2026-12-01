@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
@@ -54,12 +55,11 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 	}
 
 	logger := zerolog.Nop()
-	p, setup, err := createProxy(context.Background(), logger, cfg)
+	p, netConfig, err := createProxy(context.Background(), logger, cfg)
 	require.NoError(t, err)
 	assert.NotNil(t, p)
-	assert.False(t, setup.fatal)
-	assert.NotNil(t, setup.jobs)
-	assert.NotNil(t, setup.checkLeftovers)
+	assert.False(t, networkConfigFatal(cfg.App.Mode))
+	assert.IsType(t, &netconfig.SystemProxy{}, netConfig)
 }
 
 func TestCreateProxy_WithRules(t *testing.T) {
@@ -110,10 +110,9 @@ func TestCreateProxy_WithRules(t *testing.T) {
 	}
 
 	logger := zerolog.Nop()
-	p, setup, err := createProxy(context.Background(), logger, cfg)
+	p, netConfig, err := createProxy(context.Background(), logger, cfg)
 	require.NoError(t, err)
 	assert.NotNil(t, p)
-	assert.False(t, setup.fatal)
-	assert.NotNil(t, setup.jobs)
-	assert.NotNil(t, setup.checkLeftovers)
+	assert.False(t, networkConfigFatal(cfg.App.Mode))
+	assert.IsType(t, &netconfig.SystemProxy{}, netConfig)
 }

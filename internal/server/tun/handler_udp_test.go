@@ -23,19 +23,16 @@ import (
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
-// dialCountingSysNet counts dial attempts and fails each one, so a flow
-// that gets as far as dialing ends without touching the network.
-type dialCountingSysNet struct {
-	NetworkConfigurator
+// dialCounter counts dial attempts and fails each one, so a flow that
+// gets as far as dialing ends without touching the network.
+type dialCounter struct {
 	dials atomic.Int32
 }
 
-func (s *dialCountingSysNet) BindDialer(*net.Dialer, string, net.IP) error {
+func (s *dialCounter) BindDialer(*net.Dialer, string, net.IP) error {
 	s.dials.Add(1)
 	return errors.New("dial disabled in test")
 }
-
-func (s *dialCountingSysNet) NAT64Prefixes() []netip.Prefix { return nil }
 
 // Handle selects the rule of the destination's address, which the trace
 // "match" summary names, and dials the destination.
@@ -59,17 +56,18 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 			}))
 
 			var logs bytes.Buffer
+			dialer := &dialCounter{}
 			h := NewUDPHandler(
 				zerolog.New(&logs).Level(zerolog.TraceLevel),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 				rs,
 				&config.RuntimeConfig{},
+				dialer.BindDialer,
 			)
 
 			lConn, peer := net.Pipe()
 			defer func() { _ = peer.Close() }()
 
-			netConfig := &dialCountingSysNet{}
 			dst := &netutil.Destination{
 				Addrs: []netip.Addr{netip.MustParseAddr(tc.dstIP)},
 				Port:  443,
@@ -77,7 +75,7 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 
 			done := make(chan struct{})
 			go func() {
-				h.Handle(context.Background(), lConn, dst, netConfig)
+				h.Handle(context.Background(), lConn, dst)
 				close(done)
 			}()
 
@@ -87,7 +85,7 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 				t.Fatal("Handle did not return")
 			}
 
-			assert.Equal(t, int32(1), netConfig.dials.Load())
+			assert.Equal(t, int32(1), dialer.dials.Load())
 			assert.Equal(t, tc.wantRules, matchedRules(t, logs.String()))
 
 			// The flow is closed: the client side sees the end of the pipe.
@@ -126,6 +124,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 				),
 				rule.NewRuleSet(),
 				&cfg,
+				noBind,
 			)
 			lConn, peer := net.Pipe()
 			t.Cleanup(func() { _ = peer.Close() })
@@ -136,7 +135,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 
 			done := make(chan struct{})
 			go func() {
-				h.Handle(context.Background(), lConn, dst, plainSysNet{})
+				h.Handle(context.Background(), lConn, dst)
 				close(done)
 			}()
 			go func() { _, _ = peer.Write([]byte("ping")) }()

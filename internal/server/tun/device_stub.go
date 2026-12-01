@@ -4,6 +4,6 @@ package tun
 
 import "golang.zx2c4.com/wireguard/tun"
 
-func createTunDevice() (tun.Device, error) {
+func createTunDevice(string) (tun.Device, error) {
 	return nil, nil
 }

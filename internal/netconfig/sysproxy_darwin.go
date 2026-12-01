@@ -20,11 +20,11 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
-// SetupSystemProxy serves a PAC file that routes traffic through pacDirective
+// setupSystemProxy serves a PAC file that routes traffic through pacDirective
 // (e.g. "PROXY 127.0.0.1:8080") and returns the jobs that point the network
 // service of the default interface at it. The PAC server is closed when ctx
 // is done.
-func SetupSystemProxy(
+func setupSystemProxy(
 	ctx context.Context,
 	logger zerolog.Logger,
 	pacDirective string,
@@ -95,7 +95,7 @@ var runNetworksetup = func(args ...string) (string, error) {
 }
 
 // thisRunProxy is the network service and PAC URL that this run set up, for
-// CheckSystemProxyLeftoversAfterReset.
+// checkSystemProxyLeftoversAfterReset.
 var thisRunProxy struct {
 	sync.Mutex
 	service, pacURL string
@@ -208,11 +208,11 @@ func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 	RemoveLeftovers(logger, leftovers)
 }
 
-// CheckSystemProxyLeftoversAfterReset warns about the auto proxy
+// checkSystemProxyLeftoversAfterReset warns about the auto proxy
 // configuration of this run that is still on after ResetJobs restored the
 // network configuration, which points to a bug in a job's Reset. It turns
 // nothing off.
-func CheckSystemProxyLeftoversAfterReset(logger zerolog.Logger) {
+func checkSystemProxyLeftoversAfterReset(logger zerolog.Logger) {
 	thisRunProxy.Lock()
 	service, pacURL := thisRunProxy.service, thisRunProxy.pacURL
 	thisRunProxy.Unlock()

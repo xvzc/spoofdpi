@@ -24,24 +24,47 @@ func (a *fakeAddAction) Run() error {
 
 func (a *fakeAddAction) String() string { return "fake add" }
 
+// fakeTUNDevice is a TUNDevice named name, or failing with nameErr, that
+// records the argument of each SetIPv6Forwarding call.
+type fakeTUNDevice struct {
+	name       string
+	nameErr    error
+	forwarding []bool
+}
+
+func (d *fakeTUNDevice) DeviceName() (string, error) { return d.name, d.nameErr }
+
+func (d *fakeTUNDevice) SetIPv6Forwarding(on bool) {
+	d.forwarding = append(d.forwarding, on)
+}
+
+// newTestIPv6Switch returns an ipv6Switch of a fakeTUNDevice.
+func newTestIPv6Switch() *ipv6Switch {
+	return &ipv6Switch{dev: &fakeTUNDevice{}}
+}
+
 func TestIPv6Switch_DefaultRefuses(t *testing.T) {
-	var sw ipv6Switch
+	sw := newTestIPv6Switch()
 	assert.False(t, sw.on.Load())
 }
 
 func TestIPv6ForwardJob(t *testing.T) {
-	var sw ipv6Switch
-	job := ipv6ForwardJob(&sw)
+	dev := &fakeTUNDevice{}
+	sw := &ipv6Switch{dev: dev}
+	job := ipv6ForwardJob(sw)
 
 	assert.True(t, job.Optional)
 	assert.Equal(t, ipv6EgressGroup, job.Group)
 	assert.Equal(t, "forward IPv6 in the TUN netstack", job.Apply.String())
 	assert.Equal(t, "refuse IPv6 in the TUN netstack", job.Reset.String())
+	assert.Empty(t, dev.forwarding, "building the job changes nothing")
 
 	assert.NoError(t, job.Apply.Run())
 	assert.True(t, sw.on.Load())
+	assert.Equal(t, []bool{true}, dev.forwarding, "the apply turns forwarding on")
 	assert.NoError(t, job.Reset.Run())
 	assert.False(t, sw.on.Load())
+	assert.Equal(t, []bool{true, false}, dev.forwarding, "the reset turns it off")
 }
 
 func TestIPv6CaptureStartAction_Run(t *testing.T) {
@@ -69,7 +92,7 @@ func TestIPv6CaptureStartAction_Run(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			sw := &ipv6Switch{}
+			sw := newTestIPv6Switch()
 			sw.on.Store(tc.on)
 			add := &fakeAddAction{err: tc.addErr}
 			var action NetworkAction = ipv6CaptureStartAction{

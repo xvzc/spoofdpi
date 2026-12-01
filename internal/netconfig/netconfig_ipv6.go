@@ -36,9 +36,22 @@ const ipv6RejectWarning = "IPv6 traffic is routed into the TUN and refused so " 
 // added and the TUN netstack forwards IPv6.
 const ipv6ForwardNotice = "IPv6 is routed into the TUN interface and forwarded"
 
-// ipv6Switch tells whether the TUN netstack forwards IPv6 or refuses it. The
-// zero value refuses.
-type ipv6Switch struct{ on atomic.Bool }
+// ipv6Switch turns IPv6 forwarding in the netstack of dev on and off, and
+// tells which of the two it set last. It starts off, as the TUN netstack
+// refuses IPv6 until told otherwise. It must be the only writer of the
+// IPv6 forwarding of dev: ipv6CaptureStartAction reads on instead of
+// asking dev.
+type ipv6Switch struct {
+	dev TUNDevice
+	on  atomic.Bool
+}
+
+// set makes the netstack of sw.dev forward IPv6 when on, and refuse it
+// otherwise.
+func (sw *ipv6Switch) set(on bool) {
+	sw.dev.SetIPv6Forwarding(on)
+	sw.on.Store(on)
+}
 
 // ipv6ForwardAction turns an ipv6Switch on or off. It never fails.
 type ipv6ForwardAction struct {
@@ -47,7 +60,7 @@ type ipv6ForwardAction struct {
 }
 
 func (a ipv6ForwardAction) Run() error {
-	a.sw.on.Store(a.on)
+	a.sw.set(a.on)
 	return nil
 }
 

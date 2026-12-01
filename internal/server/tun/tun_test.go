@@ -61,35 +61,16 @@ func (d *blockingDevice) Close() error {
 	return nil
 }
 
-type deviceSysNet struct {
-	NetworkConfigurator
-}
-
-// IPv6Forwarding is that of the embedded system network, and false without
-// one.
-func (s *deviceSysNet) IPv6Forwarding() bool {
-	return s.NetworkConfigurator != nil && s.NetworkConfigurator.IPv6Forwarding()
-}
-
-// NAT64Prefixes are those of the embedded system network, and none without
-// one.
-func (s *deviceSysNet) NAT64Prefixes() []netip.Prefix {
-	if s.NetworkConfigurator == nil {
-		return nil
-	}
-	return s.NetworkConfigurator.NAT64Prefixes()
-}
-
 // newDeviceTUNServer returns a TUNServer whose Start opens device.
-func newDeviceTUNServer(netConfig NetworkConfigurator, device tun.Device) *TUNServer {
-	s := NewTUNServer(zerolog.Nop(), nil, nil, netConfig)
+func newDeviceTUNServer(device tun.Device) *TUNServer {
+	s := NewTUNServer(zerolog.Nop(), "test0", nil, nil, nil)
 	s.openDevice = func() (tun.Device, error) { return device, nil }
 	return s
 }
 
 func TestTUNServer_StopsAndReleasesStack(t *testing.T) {
 	device := newBlockingDevice()
-	s := newDeviceTUNServer(&deviceSysNet{}, device)
+	s := newDeviceTUNServer(device)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -125,7 +106,7 @@ func TestTUNServer_StopsAndReleasesStack(t *testing.T) {
 }
 
 func TestTUNServer_StartWithoutDevice(t *testing.T) {
-	s := newDeviceTUNServer(&deviceSysNet{}, nil)
+	s := newDeviceTUNServer(nil)
 
 	assert.Error(t, s.Start(context.Background()))
 	assert.NoError(t, s.Wait(), "Wait returns at once after a failed Start")
@@ -133,7 +114,7 @@ func TestTUNServer_StartWithoutDevice(t *testing.T) {
 
 func TestTUNServer_StartDeviceError(t *testing.T) {
 	errOpen := errors.New("open failed")
-	s := NewTUNServer(zerolog.Nop(), nil, nil, &deviceSysNet{})
+	s := NewTUNServer(zerolog.Nop(), "test0", nil, nil, nil)
 	s.openDevice = func() (tun.Device, error) { return nil, errOpen }
 
 	assert.ErrorIs(t, s.Start(context.Background()), errOpen)
@@ -141,13 +122,13 @@ func TestTUNServer_StartDeviceError(t *testing.T) {
 }
 
 func TestTUNServer_WaitWithoutStart(t *testing.T) {
-	s := NewTUNServer(zerolog.Nop(), nil, nil, &deviceSysNet{})
+	s := NewTUNServer(zerolog.Nop(), "test0", nil, nil, nil)
 
 	assert.NoError(t, s.Wait())
 }
 
 func TestTUNServer_DeviceName(t *testing.T) {
-	s := newDeviceTUNServer(&deviceSysNet{}, newBlockingDevice())
+	s := newDeviceTUNServer(newBlockingDevice())
 
 	_, err := s.DeviceName()
 	require.Error(t, err, "there is no device before Start")
@@ -189,13 +170,11 @@ func stackOnlyTUNServer(
 	t *testing.T,
 	tcpHandler *TCPHandler,
 	udpHandler *UDPHandler,
-	netConfig NetworkConfigurator,
+	nat64 []netip.Prefix,
 ) *TUNServer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	s := NewTUNServer(zerolog.Nop(), tcpHandler, udpHandler, &deviceSysNet{
-		NetworkConfigurator: netConfig,
-	})
+	s := NewTUNServer(zerolog.Nop(), "test0", tcpHandler, udpHandler, nat64)
 	stk, ep, err := s.newNetStack(zerolog.Nop())
 	require.NoError(t, err)
 	s.netStack, s.ep, s.serveCtx = stk, ep, ctx
@@ -342,6 +321,34 @@ func TestTUNServer_IPv6UDPGetsPortUnreachable(t *testing.T) {
 	)
 }
 
+// Once SetIPv6Forwarding turns forwarding off again, IPv6 is refused as
+// before it was turned on.
+func TestTUNServer_IPv6RefusedAfterForwardingOff(t *testing.T) {
+	s := stackOnlyTUNServer(t, nil, nil, nil)
+	s.SetIPv6Forwarding(true)
+	s.SetIPv6Forwarding(false)
+
+	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
+	injectPackets(
+		t,
+		s,
+		serializeIP(t, ipv6Header(layers.IPProtocolUDP), udpLayer, []byte("quic")),
+	)
+
+	pkt := readPacket(t, s, 2*time.Second)
+	require.NotNil(t, pkt, "the stack must answer the datagram")
+	icmp, ok := pkt.Layer(layers.LayerTypeICMPv6).(*layers.ICMPv6)
+	require.True(t, ok, "the answer must be ICMPv6: %v", pkt)
+	assert.Equal(
+		t,
+		layers.CreateICMPv6TypeCode(
+			layers.ICMPv6TypeDestinationUnreachable,
+			layers.ICMPv6CodePortUnreachable,
+		),
+		icmp.TypeCode,
+	)
+}
+
 // gVisor answers an echo request to any address itself, so a ping to a
 // refused IPv6 destination still gets a reply.
 func TestTUNServer_IPv6EchoIsAnsweredByStack(t *testing.T) {
@@ -379,14 +386,15 @@ func TestTUNServer_IPv6EchoIsAnsweredByStack(t *testing.T) {
 }
 
 func TestTUNServer_IPv4UDPIsHandled(t *testing.T) {
-	netConfig := &dialCountingSysNet{}
+	dialer := &dialCounter{}
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
+		dialer.BindDialer,
 	)
-	s := stackOnlyTUNServer(t, nil, udpHandler, netConfig)
+	s := stackOnlyTUNServer(t, nil, udpHandler, nil)
 
 	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 	injectPackets(
@@ -395,7 +403,7 @@ func TestTUNServer_IPv4UDPIsHandled(t *testing.T) {
 		serializeIP(t, ipv4Header(layers.IPProtocolUDP), udpLayer, []byte("quic")),
 	)
 
-	assert.Eventually(t, func() bool { return netConfig.dials.Load() == 1 },
+	assert.Eventually(t, func() bool { return dialer.dials.Load() == 1 },
 		2*time.Second, 10*time.Millisecond, "the udp handler must dial the destination")
 	assert.Nil(
 		t,
@@ -424,22 +432,15 @@ func TestNetworkProtocol(t *testing.T) {
 	}
 }
 
-// ipv6ForwardingSysNet forwards IPv6, captures the NAT64 prefixes nat64,
-// and records the network and address
-// of each dial, which it then fails, so a flow that gets as far as dialing
-// ends without touching the network.
-type ipv6ForwardingSysNet struct {
-	NetworkConfigurator
-	nat64  []netip.Prefix
+// dialRecorder records the network and address of each dial, which it
+// then fails, so a flow that gets as far as dialing ends without touching
+// the network.
+type dialRecorder struct {
 	mu     sync.Mutex
 	dialed []string
 }
 
-func (s *ipv6ForwardingSysNet) IPv6Forwarding() bool { return true }
-
-func (s *ipv6ForwardingSysNet) NAT64Prefixes() []netip.Prefix { return s.nat64 }
-
-func (s *ipv6ForwardingSysNet) BindDialer(d *net.Dialer, _ string, _ net.IP) error {
+func (s *dialRecorder) BindDialer(d *net.Dialer, _ string, _ net.IP) error {
 	d.Control = func(network, address string, _ syscall.RawConn) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -449,7 +450,7 @@ func (s *ipv6ForwardingSysNet) BindDialer(d *net.Dialer, _ string, _ net.IP) err
 	return nil
 }
 
-func (s *ipv6ForwardingSysNet) dials() []string {
+func (s *dialRecorder) dials() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.dialed...)
@@ -466,23 +467,25 @@ func ipv6HeaderTo(next layers.IPProtocol, dst net.IP) *layers.IPv6 {
 }
 
 func TestTUNServer_IPv6ForwardingUDPReachesHandler(t *testing.T) {
+	dialer := &dialRecorder{}
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
+		dialer.BindDialer,
 	)
-	netConfig := &ipv6ForwardingSysNet{}
-	s := stackOnlyTUNServer(t, nil, udpHandler, netConfig)
+	s := stackOnlyTUNServer(t, nil, udpHandler, nil)
+	s.SetIPv6Forwarding(true)
 
 	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 	injectPackets(t, s, serializeIP(
 		t, ipv6HeaderTo(layers.IPProtocolUDP, testDst6), udpLayer, []byte("quic"),
 	))
 
-	assert.Eventually(t, func() bool { return len(netConfig.dials()) > 0 },
+	assert.Eventually(t, func() bool { return len(dialer.dials()) > 0 },
 		2*time.Second, 10*time.Millisecond, "the udp handler must dial the destination")
-	assert.Equal(t, []string{"udp6 [2001:db8::1]:443"}, netConfig.dials())
+	assert.Equal(t, []string{"udp6 [2001:db8::1]:443"}, dialer.dials())
 	assert.Nil(
 		t,
 		readPacket(t, s, 100*time.Millisecond),
@@ -508,14 +511,16 @@ func TestTUNServer_NAT64UDPReachesHandler(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
+			dialer := &dialRecorder{}
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 				rule.NewRuleSet(),
 				&config.RuntimeConfig{},
+				dialer.BindDialer,
 			)
-			netConfig := &ipv6ForwardingSysNet{nat64: tc.nat64}
-			s := stackOnlyTUNServer(t, nil, udpHandler, netConfig)
+			s := stackOnlyTUNServer(t, nil, udpHandler, tc.nat64)
+			s.SetIPv6Forwarding(true)
 
 			udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 			injectPackets(t, s, serializeIP(
@@ -525,12 +530,12 @@ func TestTUNServer_NAT64UDPReachesHandler(t *testing.T) {
 			// The read path drops a packet before it returns, while a
 			// forwarded one reaches the handler later.
 			if tc.want != nil {
-				assert.Eventually(t, func() bool { return len(netConfig.dials()) > 0 },
+				assert.Eventually(t, func() bool { return len(dialer.dials()) > 0 },
 					2*time.Second, 10*time.Millisecond,
 					"the udp handler must dial the destination")
 			}
 			assert.Nil(t, readPacket(t, s, 100*time.Millisecond), "the stack must not answer")
-			assert.Equal(t, tc.want, netConfig.dials())
+			assert.Equal(t, tc.want, dialer.dials())
 		})
 	}
 }
@@ -641,12 +646,13 @@ func TestTUNServer_DropsNonGlobalIPv6(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			netConfig := &ipv6ForwardingSysNet{}
+			dialer := &dialRecorder{}
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 				rule.NewRuleSet(),
 				&config.RuntimeConfig{},
+				dialer.BindDialer,
 			)
 			tcpHandler := NewTCPHandler(
 				zerolog.Nop(),
@@ -654,16 +660,18 @@ func TestTUNServer_DropsNonGlobalIPv6(t *testing.T) {
 				server.NewTLSAlertWatcher(),
 				rule.NewRuleSet(),
 				&config.RuntimeConfig{},
+				noBind,
 			)
 			tcpDialer := newFakeDialer(t)
 			tcpHandler.dial = tcpDialer.dial
-			s := stackOnlyTUNServer(t, tcpHandler, udpHandler, netConfig)
+			s := stackOnlyTUNServer(t, tcpHandler, udpHandler, nil)
+			s.SetIPv6Forwarding(true)
 
 			injectPackets(t, s, tc.packet)
 
 			assert.Nil(t, readPacket(t, s, 200*time.Millisecond), "the stack must not answer")
 			assert.Empty(t, tcpDialer.dials(), "the tcp handler must not get the packet")
-			assert.Empty(t, netConfig.dials(), "no handler may get the packet")
+			assert.Empty(t, dialer.dials(), "no handler may get the packet")
 		})
 	}
 }
@@ -671,7 +679,8 @@ func TestTUNServer_DropsNonGlobalIPv6(t *testing.T) {
 // An idle stack with IPv6 enabled writes nothing towards the TUN: it sends
 // no MLD report, router solicitation or DAD probe of its own.
 func TestTUNServer_IdleStackWritesNothing(t *testing.T) {
-	s := stackOnlyTUNServer(t, nil, nil, &ipv6ForwardingSysNet{})
+	s := stackOnlyTUNServer(t, nil, nil, nil)
+	s.SetIPv6Forwarding(true)
 
 	// Router solicitations wait up to a second before the first one, and
 	// MLD reports go out within a second of the NIC coming up.

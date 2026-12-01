@@ -344,7 +344,7 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	info, _ := testNetworkInfo(t)
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	info.IPv6Forwarding = sw
 	require.NoError(t, netif.SetUp(info.TUNName))
 	capture := netip.MustParsePrefix("2001:db8:7064::/48")
@@ -391,7 +391,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	ipv4Info, dev := testNetworkInfo(t)
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	info := &tunNetworkInfoDarwin{
 		TUNName:        ipv4Info.TUNName,
 		TUNIndex:       ipv4Info.TUNIndex,

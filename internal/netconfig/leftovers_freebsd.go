@@ -40,10 +40,10 @@ func CleanLeftovers(logger zerolog.Logger, opts CleanupOptions) {
 	RemoveLeftovers(logger, systemLeftoverEnv().find(logger, opts.FreeBSDFIB))
 }
 
-// CheckLeftoversAfterReset warns about the routes of this run that are
+// checkTUNLeftoversAfterReset warns about the routes of this run that are
 // still there after ResetJobs restored the network configuration, which
 // points to a bug in a job's Reset. It removes nothing.
-func CheckLeftoversAfterReset(logger zerolog.Logger) {
+func checkTUNLeftoversAfterReset(logger zerolog.Logger) {
 	run, ok := thisRun()
 	if !ok {
 		return
@@ -64,7 +64,7 @@ var (
 	currentRunSet bool
 )
 
-// rememberRun keeps r for CheckLeftoversAfterReset.
+// rememberRun keeps r for checkTUNLeftoversAfterReset.
 func rememberRun(r runInfo) {
 	currentRunMu.Lock()
 	defer currentRunMu.Unlock()

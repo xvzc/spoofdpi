@@ -161,7 +161,7 @@ func TestBuildJobs_FreeBSD(t *testing.T) {
 			testDefaultViaGatewayJob("192.168.1.1"),
 		},
 		testTunRouteJobs()...)
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	logger := zerolog.Nop()
 	ipv6Job := testIPv6CaptureJob(sw, logger)
 
@@ -238,7 +238,7 @@ func TestBuildJobs_FreeBSD_NoGateway(t *testing.T) {
 			}
 			info.PhysIfaceP2P = tc.physIfaceP2P
 
-			assert.Equal(t, tc.want, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
+			assert.Equal(t, tc.want, buildJobs(info, newTestIPv6Switch(), zerolog.Nop()))
 		})
 	}
 }
@@ -260,7 +260,7 @@ func TestBuildJobs_FreeBSD_PointToPointGateway(t *testing.T) {
 			testDefaultViaGatewayJob("100.64.0.254"),
 		},
 		testTunRouteJobs()...)
-	assert.Equal(t, want, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
+	assert.Equal(t, want, buildJobs(info, newTestIPv6Switch(), zerolog.Nop()))
 }
 
 // TestBuildJobs_FreeBSD_RoutesAreLeftovers checks that every route the jobs
@@ -281,7 +281,7 @@ func TestBuildJobs_FreeBSD_RoutesAreLeftovers(t *testing.T) {
 				Flags:       unix.RTF_PROTO2,
 			}
 		}
-		for _, job := range buildJobs(info, &ipv6Switch{}, zerolog.Nop()) {
+		for _, job := range buildJobs(info, newTestIPv6Switch(), zerolog.Nop()) {
 			apply := job.Apply
 			if capture, ok := apply.(ipv6CaptureStartAction); ok {
 				apply = capture.add
@@ -435,7 +435,7 @@ func TestBuildJobs_FreeBSD_KernelSubnetRoute(t *testing.T) {
 	want := append(
 		[]NetworkJob{testTunAddressJob(), testDefaultViaGatewayJob("192.168.1.1")},
 		testTunRouteJobs()...)
-	assert.Equal(t, want, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
+	assert.Equal(t, want, buildJobs(info, newTestIPv6Switch(), zerolog.Nop()))
 }
 
 func TestCheckFIBNumber(t *testing.T) {
@@ -494,7 +494,7 @@ func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
 		"no gateway":         noGateway,
 	} {
 		t.Run(name, func(t *testing.T) {
-			sw := &ipv6Switch{}
+			sw := newTestIPv6Switch()
 			logger := zerolog.Nop()
 			info := testInfo()
 			info.IPv6Enabled, info.HasIPv6Egress = true, true
@@ -513,7 +513,7 @@ func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
 		info.HasIPv6Egress = true
 		info.IPv6FIBDefault = testLinkLocalDefault6()
 
-		assert.Equal(t, ipv4Jobs, buildJobs(info, &ipv6Switch{}, zerolog.Nop()))
+		assert.Equal(t, ipv4Jobs, buildJobs(info, newTestIPv6Switch(), zerolog.Nop()))
 	})
 }
 
@@ -546,7 +546,7 @@ func TestBuildJobs_FreeBSD_NAT64(t *testing.T) {
 		netip.MustParsePrefix("64:ff9b::/96"),
 		netip.MustParsePrefix("2001:db8:64::/96"),
 	}
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	logger := zerolog.Nop()
 
 	t.Run("with IPv6 egress", func(t *testing.T) {
@@ -603,7 +603,7 @@ func TestApplyJobs_FreeBSD_NAT64Routes(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			sw := &ipv6Switch{}
+			sw := newTestIPv6Switch()
 			info := testInfo()
 			info.IPv6Enabled, info.HasIPv6Egress = true, true
 			info.IPv6FIBDefault = testLinkLocalDefault6()
@@ -640,7 +640,7 @@ func TestApplyJobs_FreeBSD_NAT64Routes(t *testing.T) {
 // failing FIB IPv6 default route and checks that the switch stays off and
 // the capture route is still added, so that IPv6 is refused.
 func TestBuildJobs_FreeBSD_IPv6EgressFailureRefuses(t *testing.T) {
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	info := testInfo()
 	info.IPv6Enabled, info.HasIPv6Egress = true, true
 	info.IPv6FIBDefault = testLinkLocalDefault6()
@@ -798,7 +798,7 @@ func testInfoIPv6Only() *tunNetworkInfoFreeBSD {
 // IPv4 job, the tun brought up without an IPv4 address, and that its IPv6
 // jobs, the NAT64 route included, are required.
 func TestBuildJobs_FreeBSD_IPv6Only(t *testing.T) {
-	sw := &ipv6Switch{}
+	sw := newTestIPv6Switch()
 	logger := zerolog.Nop()
 
 	want := slices.Concat(
@@ -839,7 +839,7 @@ func TestApplyJobs_FreeBSD_IPv6OnlyFailureIsFatal(t *testing.T) {
 		"add IPv6 route 64:ff9b::/96 via TUN",
 	} {
 		t.Run(fail, func(t *testing.T) {
-			sw := &ipv6Switch{}
+			sw := newTestIPv6Switch()
 			jobs := buildJobs(testInfoIPv6Only(), sw, zerolog.Nop())
 			var ran []string
 			for i, job := range jobs {
