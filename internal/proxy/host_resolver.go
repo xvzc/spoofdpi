@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 
@@ -122,7 +123,7 @@ const (
 // Check decides whether a connection may go on to resolved on port, for a
 // proxy listening on listenAddr. It refuses the host as VerdictSelf when
 // any of its addresses is unspecified, or is a loopback or local interface
-// address on the listen port (netutil.Destination.IsValid), with the
+// address on the listen port (checkSelf), with the
 // reason, or when the local interface addresses cannot be listed to tell,
 // with that error; this comes before the rule's ipv6 = false filter, so all
 // the addresses count. Then it refuses the host as VerdictIPv4Only with
@@ -133,8 +134,7 @@ func (r *HostResolver) Check(
 	port int,
 	listenAddr *net.TCPAddr,
 ) ([]netip.Addr, Verdict, error) {
-	dst := netutil.Destination{Addrs: resolved.Addrs, Port: port}
-	if ok, err := dst.IsValid(listenAddr); !ok {
+	if ok, err := checkSelf(resolved.Addrs, port, listenAddr); !ok {
 		return nil, VerdictSelf, err
 	}
 
@@ -144,4 +144,46 @@ func (r *HostResolver) Check(
 	}
 
 	return allowed, VerdictAllowed, nil
+}
+
+// checkSelf reports whether addrs on port may be dialed by a proxy
+// listening on listenAddr. It refuses an unspecified address (0.0.0.0, ::)
+// on any port, as Go dials it as the local host, and a loopback or local
+// interface address on the listen port, which is the proxy itself.
+func checkSelf(addrs []netip.Addr, port int, listenAddr *net.TCPAddr) (bool, error) {
+	for _, ip := range addrs {
+		ip = ip.Unmap()
+		if ip.IsUnspecified() {
+			return false, fmt.Errorf("unspecified addr detected %v", ip.String())
+		}
+	}
+
+	if port != listenAddr.Port {
+		return true, nil
+	}
+
+	ifAddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false, err
+	}
+
+	for _, ip := range addrs {
+		ip = ip.Unmap()
+		if ip.IsLoopback() {
+			return false, fmt.Errorf("loopback addr detected %v", ip.String())
+		}
+
+		for _, addr := range ifAddrs {
+			ipnet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ifaceAddr, ok := netip.AddrFromSlice(ipnet.IP)
+			if ok && ifaceAddr.Unmap() == ip.WithZone("") {
+				return false, fmt.Errorf("interface addr detected %v", ipnet.String())
+			}
+		}
+	}
+
+	return true, nil
 }
