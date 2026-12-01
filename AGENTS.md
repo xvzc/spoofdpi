@@ -8,28 +8,18 @@ TLS handshakes, and can send low-TTL fake packets, so DPI middleboxes misparse t
 connection while the server handles it normally. It runs as an HTTP proxy, a SOCKS5
 proxy, or a TUN device, on macOS, Linux, and FreeBSD.
 
-## Developer Guide
+## Documents
 
-How to build, test, lint, commit, and update the docs is in
-`docs/developer-guide/`. Read it before you change code, and follow it.
+Read the document for a task before you start it, and follow it.
 
-## Test Files
-
-Put each test in the test file of the source file that holds the code it tests. Do not
-create test files named after a topic or a feature.
-
-| Source | Tests | Build constraint |
+| Document | What it covers | Read it when you |
 | --- | --- | --- |
-| `foo.go` | `foo_test.go` | none |
-| `foo.go` | `foo_network_test.go` | `//go:build network` |
-| `foo_linux.go` | `foo_linux_test.go` | implied by the name |
-| `foo_linux.go` | `foo_linux_network_test.go` | `//go:build network && linux` |
+| `docs/developer-guide/build-and-run.md` | Prerequisites, running from source, building | build or run spoofdpi |
+| `docs/developer-guide/code-quality.md` | Formatting and linting with golangci-lint | finish a code change |
+| `docs/developer-guide/writing-tests.md` | Test conventions, including which file a test goes in | add, change or move a test |
+| `docs/developer-guide/running-tests.md` | Make targets, test kinds, root and end-to-end runs | run tests, above all as root |
+| `docs/developer-guide/commit-messages.md` | Conventional commit format | write a commit message |
+| `docs/developer-guide/documentation.md` | MkDocs setup, when the docs must change | change behaviour, options or logs |
+| `docs/user-guide/` | User-facing behaviour, one page per area | change what users see |
 
-- The `network` suffix sets no constraint by itself: the `//go:build` line must carry
-  `network`, and the OS too when the file is OS-specific.
-- A test that needs root ends its name in `RequireRoot` and calls
-  `testutil.RequireRoot(t)`. It stays in the file of the code it tests.
-- Exceptions:
-  - A multi-OS source, such as `foo_bsd.go`, may have per-OS or per-arch test files,
-    such as `foo_freebsd_amd64_test.go`, when the test data differs between them.
-  - Tests that span the whole package go in `<package>_test.go`.
+Do not change `docs/developer-guide/` unless the user asks for it.
