@@ -6,10 +6,18 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
+
+// NameResolver looks a domain name up with the given DNS options. *dns.Client implements it.
+type NameResolver interface {
+	Resolve(
+		ctx context.Context,
+		opts *config.DNSOptions,
+		name string,
+	) ([]netip.Addr, error)
+}
 
 // Destinations is what the proxy handlers need to resolve a destination
 // that a client gave, to select its rule, and to choose the addresses to
@@ -18,7 +26,7 @@ type Destinations struct {
 	// Rules selects the rule of a destination.
 	Rules *rule.RuleSet
 	// Resolver resolves the destinations that clients send as domain names.
-	Resolver dns.Resolver
+	Resolver NameResolver
 	// Translator is the NAT64 translator of an IPv6-only network, else
 	// nil.
 	Translator *nat64.Translator

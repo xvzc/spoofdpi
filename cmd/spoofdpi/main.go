@@ -285,6 +285,7 @@ var (
 	_ networkConfigurator = (*netconfig.TUN)(nil)
 	_ networkConfigurator = (*netconfig.SystemProxy)(nil)
 	_ netconfig.TUNDevice = (*tun.Proxy)(nil)
+	_ proxy.NameResolver  = (*dns.Client)(nil)
 )
 
 // networkConfigFatal tells whether a failure to set up the network config

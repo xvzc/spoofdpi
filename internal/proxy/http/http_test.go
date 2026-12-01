@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
-	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
@@ -109,7 +108,7 @@ func (r *fakeResolver) Resolve(
 // takes as its own when it checks a destination.
 func newTestProxy(
 	logger zerolog.Logger,
-	resolver dns.Resolver,
+	resolver proxy.NameResolver,
 	rs *rule.RuleSet,
 	base *config.RuntimeConfig,
 	listenAddr net.TCPAddr,

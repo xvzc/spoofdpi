@@ -60,17 +60,6 @@ const partialAnswerTTL = 30 * time.Second
 // process.
 const maxCacheTTL = 24 * time.Hour
 
-// Resolver looks up the addresses of a domain name with the given options.
-type Resolver interface {
-	Resolve(
-		ctx context.Context,
-		opts *config.DNSOptions,
-		domain string,
-	) ([]netip.Addr, error)
-}
-
-var _ Resolver = (*Client)(nil)
-
 // Client is the top-level DNS resolver. It holds the three backends and a
 // shared cache; the options of each lookup are passed to Resolve.
 //
