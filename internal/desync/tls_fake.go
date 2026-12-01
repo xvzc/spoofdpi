@@ -1,7 +1,6 @@
 package desync
 
 import (
-	"context"
 	"math/rand/v2"
 	"net"
 
@@ -85,7 +84,6 @@ func newFakeSender(
 // write sends payload as fake packets starting at seq, split into pieces of
 // at most f.mss bytes with consecutive sequence numbers.
 func (f *fakeSender) write(
-	ctx context.Context,
 	payload []byte,
 	seq SeqAck,
 ) (int, error) {
@@ -127,13 +125,12 @@ func (f *fakeSender) writePiece(piece []byte, seq SeqAck) error {
 // the length of each chunk. It stops at the first chunk that fails, and
 // returns the bytes written until then.
 func (f *fakeSender) writeChunks(
-	ctx context.Context,
 	chunks [][]byte,
 	seq SeqAck,
 ) (int, error) {
 	var total int
 	for _, chunk := range chunks {
-		n, err := f.write(ctx, chunk, seq)
+		n, err := f.write(chunk, seq)
 		total += n
 		if err != nil {
 			return total, err

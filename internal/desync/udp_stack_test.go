@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 )
 
 func TestOpenUDPStack(t *testing.T) {
@@ -20,14 +21,20 @@ func TestOpenUDPStack(t *testing.T) {
 		h := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
 		useCaptureHandle(t, h, nil)
 		var logs bytes.Buffer
+		senders := Senders{V4: &injecttest.Sender{}}
 
 		stack, err := OpenUDPStack(
-			"", zerolog.New(&logs), iface, ipv4Required, Senders{}, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopStore(),
 		)
 
 		require.NoError(t, err)
 		assert.Len(t, stack.Sniffers, 1)
-		assert.NotNil(t, stack.Writer)
+		assert.Equal(
+			t,
+			senders,
+			stack.Writer,
+			"the stack sends through the senders it is given",
+		)
 		assert.Equal(t,
 			filterOf(t, capture.UDPFilter, layers.LinkTypeEthernet, ipv4Only),
 			h.filter)
@@ -39,14 +46,20 @@ func TestOpenUDPStack(t *testing.T) {
 		h := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
 		useCaptureHandle(t, h, nil)
 		var logs bytes.Buffer
+		senders := Senders{V4: &injecttest.Sender{}}
 
 		stack, err := OpenUDPStack(
-			"", zerolog.New(&logs), iface, ipv4Required, Senders{}, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopStore(),
 		)
 
 		require.NoError(t, err)
 		assert.Empty(t, stack.Sniffers)
-		assert.NotNil(t, stack.Writer)
+		assert.Equal(
+			t,
+			senders,
+			stack.Writer,
+			"the stack sends through the senders it is given",
+		)
 		assert.Empty(t, h.filter)
 		assert.True(t, h.closed, "the handle is closed")
 		assert.Zero(t, h.reads.Load())

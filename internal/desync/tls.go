@@ -346,7 +346,7 @@ func (d *TLSDesyncer) sendSegments(
 		}
 		fakeSeq := fakeSeqAck(real, opts)
 		for range count {
-			n, err := fakes.write(ctx, chunk, fakeSeq)
+			n, err := fakes.write(chunk, fakeSeq)
 			if err != nil {
 				stutterErr = err
 				return
@@ -418,7 +418,7 @@ func (d *TLSDesyncer) sendPreflight(
 
 	var total int
 	for range opts.FakePreflight {
-		n, err := fakes.writeChunks(ctx, pieces, seq)
+		n, err := fakes.writeChunks(pieces, seq)
 		total += n
 		if err != nil {
 			return total, err

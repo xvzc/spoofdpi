@@ -494,7 +494,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 	t.Run("write", func(t *testing.T) {
 		log := &eventLog{}
 		n, err := newSender(log).write(
-			context.Background(), segment, SeqAck{Seq: 2000, Ack: 5000})
+			segment, SeqAck{Seq: 2000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
 		seqs, lens := pieces(log.events)
@@ -510,7 +510,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 	t.Run("writeChunks", func(t *testing.T) {
 		log := &eventLog{}
 		n, err := newSender(log).writeChunks(
-			context.Background(), [][]byte{segment}, SeqAck{Seq: 1000, Ack: 5000})
+			[][]byte{segment}, SeqAck{Seq: 1000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
 		seqs, lens := pieces(log.events)
@@ -521,7 +521,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 	t.Run("short payloads are one packet", func(t *testing.T) {
 		log := &eventLog{}
 		_, err := newSender(log).write(
-			context.Background(), segment[:50], SeqAck{Seq: 2000, Ack: 5000})
+			segment[:50], SeqAck{Seq: 2000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Len(t, log.events, 1)
 	})
@@ -542,7 +542,7 @@ func TestFakeSender_WriteChunks(t *testing.T) {
 	t.Run("chunks follow each other from seq", func(t *testing.T) {
 		log := &eventLog{}
 		n, err := newSender(log, 0).writeChunks(
-			context.Background(), chunks, SeqAck{Seq: 0xFFFFFFF0, Ack: 5000})
+			chunks, SeqAck{Seq: 0xFFFFFFF0, Ack: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, 60, n)
 		require.Len(t, log.events, 3)
@@ -555,7 +555,7 @@ func TestFakeSender_WriteChunks(t *testing.T) {
 	t.Run("stops at the first failure", func(t *testing.T) {
 		log := &eventLog{}
 		n, err := newSender(log, 2).writeChunks(
-			context.Background(), chunks, SeqAck{Seq: 1000, Ack: 5000})
+			chunks, SeqAck{Seq: 1000, Ack: 5000})
 		require.Error(t, err)
 		assert.Equal(t, 30, n, "the bytes written before the failure")
 		require.Len(t, log.events, 1, "no chunk after the failing one")
@@ -565,7 +565,7 @@ func TestFakeSender_WriteChunks(t *testing.T) {
 	t.Run("no chunks", func(t *testing.T) {
 		log := &eventLog{}
 		n, err := newSender(log, 0).writeChunks(
-			context.Background(), nil, SeqAck{Seq: 1000, Ack: 5000})
+			nil, SeqAck{Seq: 1000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Zero(t, n)
 		assert.Empty(t, log.events)
@@ -632,7 +632,7 @@ func TestFakeSender_BadMD5Sig(t *testing.T) {
 			true,
 		)
 		_, err := f.write(
-			context.Background(), make([]byte, 2*minFakeMSS), SeqAck{Seq: 1, Ack: 2})
+			make([]byte, 2*minFakeMSS), SeqAck{Seq: 1, Ack: 2})
 		require.NoError(t, err)
 		require.Len(t, log.events, 2)
 		require.NotNil(t, log.events[0].digest)

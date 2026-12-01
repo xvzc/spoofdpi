@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 )
 
 func TestOpenTCPStack(t *testing.T) {
@@ -22,15 +23,21 @@ func TestOpenTCPStack(t *testing.T) {
 		h := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
 		useCaptureHandle(t, h, nil)
 		var logs bytes.Buffer
+		senders := Senders{V4: &injecttest.Sender{}}
 
 		stack, err := OpenTCPStack(
-			"", zerolog.New(&logs), iface, ipv4Required, Senders{}, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopStore(),
 		)
 
 		require.NoError(t, err)
 		assert.Len(t, stack.Sniffers, 1)
 		assert.NotNil(t, stack.Seqs)
-		assert.NotNil(t, stack.Writer)
+		assert.Equal(
+			t,
+			senders,
+			stack.Writer,
+			"the stack sends through the senders it is given",
+		)
 		assert.Equal(t,
 			filterOf(t, capture.SynAckFilter, layers.LinkTypeEthernet, ipv4Only),
 			h.filter)
@@ -42,15 +49,21 @@ func TestOpenTCPStack(t *testing.T) {
 		h := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
 		useCaptureHandle(t, h, nil)
 		var logs bytes.Buffer
+		senders := Senders{V4: &injecttest.Sender{}}
 
 		stack, err := OpenTCPStack(
-			"", zerolog.New(&logs), iface, ipv4Required, Senders{}, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopStore(),
 		)
 
 		require.NoError(t, err)
 		assert.Empty(t, stack.Sniffers)
 		assert.Nil(t, stack.Seqs)
-		assert.NotNil(t, stack.Writer)
+		assert.Equal(
+			t,
+			senders,
+			stack.Writer,
+			"the stack sends through the senders it is given",
+		)
 		assert.False(t, stack.LearnsSeq(net.ParseIP("203.0.113.1")))
 		assert.Empty(t, h.filter)
 		assert.True(t, h.closed, "the handle is closed")
