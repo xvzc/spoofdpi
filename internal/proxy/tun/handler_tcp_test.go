@@ -522,8 +522,6 @@ type seqStub struct {
 	keys []netutil.NATKey
 }
 
-func (s *seqStub) LearnsSeq(net.IP) bool { return true }
-
 func (s *seqStub) Wait(
 	_ context.Context,
 	key netutil.NATKey,

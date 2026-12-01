@@ -2,9 +2,11 @@ package desync
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
@@ -220,4 +222,42 @@ func TestTCPStack_LearnsSeq(t *testing.T) {
 			assert.Equal(t, tc.want, s.LearnsSeq(tc.ip))
 		})
 	}
+}
+
+func TestTCPStack_Wait(t *testing.T) {
+	local := &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 50000}
+	v4 := &net.TCPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443}
+	v6 := &net.TCPAddr{IP: net.ParseIP("2001:db8::7"), Port: 443}
+	want := SeqAck{Seq: 1001, Ack: 7001}
+
+	t.Run("a learned family gets the sequence numbers", func(t *testing.T) {
+		seqs := NewTCPSeqStore(time.Minute)
+		seqs.Put(SeqKey(local, v4), want)
+		s := seqSource(seqs, ipv4Only)
+
+		got, ok := s.Wait(context.Background(), SeqKey(local, v4), time.Second)
+
+		require.True(t, ok)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("another family fails at once", func(t *testing.T) {
+		seqs := NewTCPSeqStore(time.Minute)
+		seqs.Put(SeqKey(local, v6), want)
+		s := seqSource(seqs, ipv4Only)
+
+		start := time.Now()
+		_, ok := s.Wait(context.Background(), SeqKey(local, v6), time.Minute)
+
+		assert.False(t, ok)
+		assert.Less(t, time.Since(start), time.Second, "it does not wait")
+	})
+
+	t.Run("no sniffer fails at once", func(t *testing.T) {
+		s := &TCPStack{learns: bothFams}
+
+		_, ok := s.Wait(context.Background(), SeqKey(local, v4), time.Minute)
+
+		assert.False(t, ok)
+	})
 }

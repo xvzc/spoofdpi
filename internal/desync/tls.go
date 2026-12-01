@@ -26,16 +26,14 @@ type Segment struct {
 }
 
 // SeqSource gives the sequence numbers learned from the SYN/ACKs of TCP
-// connections. *TCPStack is the only implementation; the interface exists so
-// that tests outside desync, such as the TUN TCP handler tests, can stand in
-// a source that has learned given sequence numbers, which a TCPStack cannot
-// be made to do without opening a capture handle.
+// connections. *TCPStack implements it in production. The interface exists
+// so that tests outside desync, which cannot make a TCPStack learn without
+// opening a capture handle, can give the desyncer a *TCPSeqStore that they
+// fill themselves, or a stub.
 type SeqSource interface {
-	// LearnsSeq reports whether sequence numbers are learned for the
-	// connections to remote. Waiting for any other would always time out.
-	LearnsSeq(remote net.IP) bool
 	// Wait returns the sequence numbers learned for key, as
-	// TCPSeqStore.Wait does.
+	// TCPSeqStore.Wait does. ok is false when none are learned; a source
+	// that does not learn them for the destination of key returns at once.
 	Wait(ctx context.Context, key netutil.NATKey, timeout time.Duration) (SeqAck, bool)
 }
 
@@ -195,21 +193,19 @@ func (d *TLSDesyncer) Desync(
 // from its SYN/ACK. If they are not learned, it returns random ones chosen
 // once for the connection, so that the segments of each fake still line up.
 //
-// For a server whose sequence numbers the seq source learns, it waits up
-// to opts.SynAckTimeout for the sniffer to process the SYN/ACK. For any
-// other, it does not wait.
+// It waits up to opts.SynAckTimeout for the sniffer to process the
+// SYN/ACK, or not at all when the seq source does not learn the sequence
+// numbers of the server.
 func (d *TLSDesyncer) learnSeqAck(
 	ctx context.Context,
 	logger zerolog.Logger,
 	conn net.Conn,
 	opts *config.HTTPSOptions,
 ) SeqAck {
-	random := SeqAck{Seq: rand.Uint32(), Ack: rand.Uint32()}
-
 	local, lok := conn.LocalAddr().(*net.TCPAddr)
 	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
-	if d.seqs == nil || !lok || !rok || !d.seqs.LearnsSeq(remote.IP) {
-		return random
+	if d.seqs == nil || !lok || !rok {
+		return randomSeqAck()
 	}
 
 	start := time.Now()
@@ -219,10 +215,16 @@ func (d *TLSDesyncer) learnSeqAck(
 		Dur("waited", time.Since(start)).
 		Msg("waited for syn/ack")
 	if !ok {
-		return random
+		sa = randomSeqAck()
 	}
-
 	return sa
+}
+
+// randomSeqAck returns random sequence numbers for a connection whose
+// SYN/ACK was not learned. They are chosen once for the connection, so that
+// the segments of each fake still line up.
+func randomSeqAck() SeqAck {
+	return SeqAck{Seq: rand.Uint32(), Ack: rand.Uint32()}
 }
 
 // onLocalLink reports whether est puts the server on the local link (a

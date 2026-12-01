@@ -119,13 +119,15 @@ func (s *TCPStack) LearnsSeq(remote net.IP) bool {
 }
 
 // Wait returns the sequence numbers the sniffers learned for key, as
-// TCPSeqStore.Wait does. ok is false at once when no sniffer runs.
+// TCPSeqStore.Wait does. ok is false at once when no sniffer captures the
+// SYN/ACKs of the address family of key's destination, as waiting would
+// always time out.
 func (s *TCPStack) Wait(
 	ctx context.Context,
 	key netutil.NATKey,
 	timeout time.Duration,
 ) (seq SeqAck, ok bool) {
-	if s.Seqs == nil {
+	if s.Seqs == nil || !s.LearnsSeq(net.IP(key.DstIP[:])) {
 		return SeqAck{}, false
 	}
 	return s.Seqs.Wait(ctx, key, timeout)
