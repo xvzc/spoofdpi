@@ -74,7 +74,6 @@ linters:
           files:
             - "**/internal/sysnet/**"
             - "**/internal/packetio/**"
-            - "**/internal/executil/**"
             - "**/internal/ipv6/dns64/**"
           deny:
             - pkg: github.com/xvzc/spoofdpi/internal/config
