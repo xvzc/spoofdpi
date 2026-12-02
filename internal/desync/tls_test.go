@@ -299,8 +299,8 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 		want := uint32(1000)
 		for i, wantLen := range wantLens {
 			p := w.packets[c*len(wantLens)+i]
-			assert.Equal(t, want, p.seq.Seq, "copy %d segment %d", c, i)
-			assert.Equal(t, uint32(5000), p.seq.Ack)
+			assert.Equal(t, want, p.seqAck.Seq, "copy %d segment %d", c, i)
+			assert.Equal(t, uint32(5000), p.seqAck.Ack)
 			assert.Len(t, p.payload, wantLen, "copy %d segment %d", c, i)
 			want += uint32(len(p.payload))
 		}
@@ -975,20 +975,20 @@ func TestFakeSeqAck(t *testing.T) {
 
 func TestSendSegments_AdvancesSeq(t *testing.T) {
 	d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, FakeCapability{})
-	seq := &SeqAck{Seq: 1000, Ack: 5000}
+	seqAck := &SeqAck{Seq: 1000, Ack: 5000}
 
 	n, err := d.sendSegments(
 		context.Background(),
 		newStubConn("203.0.113.1"),
 		zerolog.Nop(),
 		[]Segment{{Packet: []byte("abc")}, {Packet: []byte("defgh")}},
-		seq,
+		seqAck,
 		nil,
 		&config.HTTPSOptions{},
 	)
 	require.NoError(t, err)
 	assert.Equal(t, 8, n)
-	assert.Equal(t, SeqAck{Seq: 1008, Ack: 5000}, *seq)
+	assert.Equal(t, SeqAck{Seq: 1008, Ack: 5000}, *seqAck)
 }
 
 func TestDesync_UsesLearnedSeqAckWithOffsets(t *testing.T) {
@@ -1015,7 +1015,7 @@ func TestDesync_UsesLearnedSeqAckWithOffsets(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotEmpty(t, w.packets)
-	assert.Equal(t, SeqAck{Seq: 10000, Ack: 96000}, w.packets[0].seq)
+	assert.Equal(t, SeqAck{Seq: 10000, Ack: 96000}, w.packets[0].seqAck)
 }
 
 func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
@@ -1038,9 +1038,9 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 	require.Greater(t, len(w.packets), 1)
 	for i := 1; i < len(w.packets); i++ {
 		prev, cur := w.packets[i-1], w.packets[i]
-		assert.Equal(t, prev.seq.Seq+uint32(len(prev.payload)), cur.seq.Seq,
+		assert.Equal(t, prev.seqAck.Seq+uint32(len(prev.payload)), cur.seqAck.Seq,
 			"segments of one fake are contiguous even with random numbers")
-		assert.Equal(t, prev.seq.Ack, cur.seq.Ack)
+		assert.Equal(t, prev.seqAck.Ack, cur.seqAck.Ack)
 	}
 }
 

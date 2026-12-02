@@ -515,11 +515,11 @@ func (c addrConn) LocalAddr() net.Addr  { return c.local }
 func (c addrConn) RemoteAddr() net.Addr { return c.remote }
 
 // seqAckStub learns the sequence numbers of the servers of every family:
-// Wait returns seq at once, and records the key it is asked for.
+// Wait returns seqAck at once, and records the key it is asked for.
 type seqAckStub struct {
-	seq  desync.SeqAck
-	mu   sync.Mutex
-	keys []netutil.NATKey
+	seqAck desync.SeqAck
+	mu     sync.Mutex
+	keys   []netutil.NATKey
 }
 
 func (s *seqAckStub) Wait(
@@ -530,7 +530,7 @@ func (s *seqAckStub) Wait(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys = append(s.keys, key)
-	return s.seq, true
+	return s.seqAck, true
 }
 
 // A TLS connection to a server of either family gets its fake packets
@@ -548,7 +548,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 			v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
 			hops := desync.NewHopEstimator()
-			seqAcks := &seqAckStub{seq: desync.SeqAck{Seq: 1001, Ack: 7001}}
+			seqAcks := &seqAckStub{seqAck: desync.SeqAck{Seq: 1001, Ack: 7001}}
 			cfg := config.DefaultConfig().RuntimeConfig
 			cfg.HTTPS.FakePreflight = 1
 			h := NewTCPHandler(

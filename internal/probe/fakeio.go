@@ -143,14 +143,14 @@ func (w recordingWriter) WriteTCP(seg inject.TCPSegment) error {
 		}
 		return err
 	}
-	seq := desync.SeqAck{Seq: seg.Seq, Ack: seg.Ack}
+	seqAck := desync.SeqAck{Seq: seg.Seq, Ack: seg.Ack}
 	if w.log.sent == 0 {
-		w.log.first = seq
+		w.log.first = seqAck
 	}
 	w.log.sent++
 	w.log.pieces = append(
 		w.log.pieces,
-		fakePiece{SeqAck: seq, length: len(seg.Payload)},
+		fakePiece{SeqAck: seqAck, length: len(seg.Payload)},
 	)
 	return nil
 }

@@ -155,11 +155,11 @@ func TestFakeDesyncer(t *testing.T) {
 			sent := w.sent[0]
 			assert.Equal(t, uint8(7), sent.HopLimit)
 			assert.Equal(t, []byte(config.FakeClientHello), sent.Payload)
-			seq := desync.SeqAck{Seq: sent.Seq, Ack: sent.Ack}
-			assert.Equal(t, fakeSeqAck(real, v), seq)
+			seqAck := desync.SeqAck{Seq: sent.Seq, Ack: sent.Ack}
+			assert.Equal(t, fakeSeqAck(real, v), seqAck)
 			assert.Equal(t, v.badMD5, sent.MD5Sig != nil)
-			assert.Equal(t, fakeLog{sent: 1, first: seq, pieces: []fakePiece{
-				{SeqAck: seq, length: len(sent.Payload)},
+			assert.Equal(t, fakeLog{sent: 1, first: seqAck, pieces: []fakePiece{
+				{SeqAck: seqAck, length: len(sent.Payload)},
 			}}, *log)
 			assert.Equal(t, msg.Raw()[:10], (<-got)[:10], "the real ClientHello follows")
 		})

@@ -24,9 +24,9 @@ func TestTCPSeqAckStore_PutThenWait(t *testing.T) {
 
 	tr.Put(key, SeqAck{Seq: 100, Ack: 200})
 
-	seq, ok := tr.Wait(context.Background(), key, time.Second)
+	seqAck, ok := tr.Wait(context.Background(), key, time.Second)
 	assert.True(t, ok)
-	assert.Equal(t, SeqAck{Seq: 100, Ack: 200}, seq)
+	assert.Equal(t, SeqAck{Seq: 100, Ack: 200}, seqAck)
 	assert.Equal(t, 0, tr.Len(), "entry is removed once consumed")
 
 	_, ok = tr.Wait(context.Background(), key, 10*time.Millisecond)
@@ -39,13 +39,13 @@ func TestTCPSeqAckStore_WaitThenPut(t *testing.T) {
 	key := SeqAckKey(addrs[0], addrs[1])
 
 	type result struct {
-		seq SeqAck
-		ok  bool
+		seqAck SeqAck
+		ok     bool
 	}
 	done := make(chan result, 1)
 	go func() {
-		seq, ok := tr.Wait(context.Background(), key, 5*time.Second)
-		done <- result{seq, ok}
+		seqAck, ok := tr.Wait(context.Background(), key, 5*time.Second)
+		done <- result{seqAck, ok}
 	}()
 
 	// Let Wait park before Put.
@@ -62,7 +62,7 @@ func TestTCPSeqAckStore_WaitThenPut(t *testing.T) {
 	select {
 	case r := <-done:
 		assert.True(t, r.ok)
-		assert.Equal(t, SeqAck{Seq: 1, Ack: 2}, r.seq)
+		assert.Equal(t, SeqAck{Seq: 1, Ack: 2}, r.seqAck)
 		assert.Less(
 			t,
 			time.Since(start),

@@ -40,7 +40,7 @@ func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
 				for _, e := range events {
 					if e.fake {
 						require.Empty(t, real, "every fake precedes the real data")
-						require.Equal(t, uint32(1000+len(fake)), e.seq.Seq)
+						require.Equal(t, uint32(1000+len(fake)), e.seqAck.Seq)
 						if len(fake) > 0 {
 							fakeCuts = append(fakeCuts, len(fake))
 						}
@@ -99,7 +99,7 @@ func TestPreflight_EmptyFakeSendsNothing(t *testing.T) {
 // event is a packet put on the wire: a crafted fake, or a real write.
 type event struct {
 	fake    bool
-	seq     SeqAck                        // fakes only
+	seqAck  SeqAck                        // fakes only
 	md5     bool                          // fakes only
 	digest  *[inject.MD5SigDigestLen]byte // fakes with md5 only
 	ttl     uint8                         // fakes only
@@ -126,7 +126,7 @@ func (w eventWriter) WriteTCP(seg inject.TCPSegment) error {
 	}
 	w.log.events = append(w.log.events, event{
 		fake:    true,
-		seq:     SeqAck{Seq: seg.Seq, Ack: seg.Ack},
+		seqAck:  SeqAck{Seq: seg.Seq, Ack: seg.Ack},
 		md5:     seg.MD5Sig != nil,
 		digest:  seg.MD5Sig,
 		ttl:     seg.HopLimit,
@@ -244,7 +244,7 @@ func assertStuttered(
 			assert.Equal(t, SeqAck{
 				Seq: uint32(1000+offset) + seqOffset,
 				Ack: 5000 + ackOffset,
-			}, e.seq, "segment %d send %d", k, i)
+			}, e.seqAck, "segment %d send %d", k, i)
 		}
 		offset += len(segment)
 	}
@@ -294,7 +294,7 @@ func TestStutter_AfterPreflight(t *testing.T) {
 	for i := range 3 {
 		e := events[i]
 		require.True(t, e.fake)
-		assert.Equal(t, uint32(1000+100*i), e.seq.Seq)
+		assert.Equal(t, uint32(1000+100*i), e.seqAck.Seq)
 		assert.Equal(t, bytes.Repeat([]byte{0xAB}, 100), e.payload)
 	}
 	// Then a copy of each real segment before it, with the same TTL.
@@ -323,8 +323,8 @@ func TestStutter_SeqAckOffsets(t *testing.T) {
 			o.FakeStutter = 1
 			o.FakeSeqOffset = -10000
 		})
-		assert.Equal(t, uint32(1000+(1<<32)-10000), events[0].seq.Seq, "preflight")
-		assert.Equal(t, uint32(1000+(1<<32)-10000), events[3].seq.Seq, "first copy")
+		assert.Equal(t, uint32(1000+(1<<32)-10000), events[0].seqAck.Seq, "preflight")
+		assert.Equal(t, uint32(1000+(1<<32)-10000), events[3].seqAck.Seq, "first copy")
 	})
 }
 
@@ -456,17 +456,23 @@ func TestStutter_SeqWrapAround(t *testing.T) {
 
 	// Preflight: the 300-byte fake in three pieces from start-10.
 	for k := range 3 {
-		assert.Equal(t, start-10+uint32(100*k), events[k].seq.Seq, "preflight piece %d", k)
+		assert.Equal(
+			t,
+			start-10+uint32(100*k),
+			events[k].seqAck.Seq,
+			"preflight piece %d",
+			k,
+		)
 	}
-	assert.Equal(t, uint32(0x24-10+100), events[2].seq.Seq, "wraps past 2^32")
+	assert.Equal(t, uint32(0x24-10+100), events[2].seqAck.Seq, "wraps past 2^32")
 
 	// Stutter: each segment's sequence number minus 10.
 	rest := events[3:]
 	segments := len(realSegments(raw))
 	for k := range segments {
-		assert.Equal(t, start+uint32(100*k)-10, rest[2*k].seq.Seq, "segment %d", k)
+		assert.Equal(t, start+uint32(100*k)-10, rest[2*k].seqAck.Seq, "segment %d", k)
 	}
-	assert.Equal(t, uint32(0x24-10), rest[2].seq.Seq, "wraps past 2^32")
+	assert.Equal(t, uint32(0x24-10), rest[2].seqAck.Seq, "wraps past 2^32")
 }
 
 func TestFakeSender_SplitsByMSS(t *testing.T) {
@@ -481,7 +487,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 	}
 	pieces := func(events []event) (seqs []uint32, lens []int) {
 		for _, e := range events {
-			seqs = append(seqs, e.seq.Seq)
+			seqs = append(seqs, e.seqAck.Seq)
 			lens = append(lens, len(e.payload))
 		}
 		return seqs, lens
@@ -547,7 +553,7 @@ func TestFakeSender_WriteChunks(t *testing.T) {
 		assert.Equal(t, 60, n)
 		require.Len(t, log.events, 3)
 		for i, want := range []uint32{0xFFFFFFF0, 0x0E, 0x18} {
-			assert.Equal(t, SeqAck{Seq: want, Ack: 5000}, log.events[i].seq, "chunk %d", i)
+			assert.Equal(t, SeqAck{Seq: want, Ack: 5000}, log.events[i].seqAck, "chunk %d", i)
 			assert.Equal(t, chunks[i], log.events[i].payload, "chunk %d", i)
 		}
 	})

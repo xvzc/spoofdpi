@@ -566,7 +566,7 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 type writtenPacket struct {
 	ttl     uint8
 	payload []byte
-	seq     SeqAck
+	seqAck  SeqAck
 	md5     bool
 }
 
@@ -578,7 +578,7 @@ func (w *recordingWriter) WriteTCP(seg inject.TCPSegment) error {
 	w.packets = append(w.packets, writtenPacket{
 		ttl:     seg.HopLimit,
 		payload: seg.Payload,
-		seq:     SeqAck{Seq: seg.Seq, Ack: seg.Ack},
+		seqAck:  SeqAck{Seq: seg.Seq, Ack: seg.Ack},
 		md5:     seg.MD5Sig != nil,
 	})
 	return nil

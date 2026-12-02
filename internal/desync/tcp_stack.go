@@ -126,7 +126,7 @@ func (s *TCPStack) Wait(
 	ctx context.Context,
 	key netutil.NATKey,
 	timeout time.Duration,
-) (seq SeqAck, ok bool) {
+) (seqAck SeqAck, ok bool) {
 	if s.SeqAcks == nil || !s.LearnsSeqAck(net.IP(key.DstIP[:])) {
 		return SeqAck{}, false
 	}

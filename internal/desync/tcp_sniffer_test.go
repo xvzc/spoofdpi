@@ -96,13 +96,13 @@ func TestTCPSniffer_RecordsSeqAckFromSynAck(t *testing.T) {
 
 	// The key Desync builds from the connection's addresses must match the
 	// one the sniffer builds from the SYN/ACK.
-	seq, ok := seqAcks.Wait(
+	seqAck, ok := seqAcks.Wait(
 		context.Background(),
 		SeqAckKey(local, remote),
 		10*time.Millisecond,
 	)
 	require.True(t, ok)
-	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seq)
+	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seqAck)
 }
 
 func TestTCPSniffer_IgnoresUnregisteredServer(t *testing.T) {
@@ -146,13 +146,13 @@ func TestTCPSniffer_LearnsFromIPv6SynAck(t *testing.T) {
 	hops, ok := learnedHops(ts.hops, ProtoTCP, remote.IP)
 	require.True(t, ok)
 	assert.Equal(t, uint8(12), hops, "hop limit 52 is 12 hops from 64")
-	seq, ok := seqAcks.Wait(
+	seqAck, ok := seqAcks.Wait(
 		context.Background(),
 		SeqAckKey(local, remote),
 		10*time.Millisecond,
 	)
 	require.True(t, ok)
-	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seq)
+	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seqAck)
 }
 
 // learnedHops returns the hop count s learned for ip over p, and whether
@@ -195,13 +195,13 @@ func TestTCPSniffer_LearnsFromPrivateServer(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, uint8(0), hops)
 
-	seq, ok := seqAcks.Wait(
+	seqAck, ok := seqAcks.Wait(
 		context.Background(),
 		SeqAckKey(local, remote),
 		10*time.Millisecond,
 	)
 	require.True(t, ok)
-	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seq)
+	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seqAck)
 }
 
 func TestTCPSniffer_IgnoresPacketToItself(t *testing.T) {

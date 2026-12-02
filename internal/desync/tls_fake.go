@@ -81,28 +81,28 @@ func newFakeSender(
 	}
 }
 
-// write sends payload as fake packets starting at seq, split into pieces of
-// at most f.mss bytes with consecutive sequence numbers.
+// write sends payload as fake packets starting at seqAck, split into pieces
+// of at most f.mss bytes with consecutive sequence numbers.
 func (f *fakeSender) write(
 	payload []byte,
-	seq SeqAck,
+	seqAck SeqAck,
 ) (int, error) {
 	var total int
 	for len(payload) > 0 {
 		piece := payload[:min(len(payload), f.mss)]
-		if err := f.writePiece(piece, seq); err != nil {
+		if err := f.writePiece(piece, seqAck); err != nil {
 			return total, err
 		}
 		total += len(piece)
-		seq.Seq += uint32(len(piece))
+		seqAck.Seq += uint32(len(piece))
 		payload = payload[len(piece):]
 	}
 
 	return total, nil
 }
 
-// writePiece sends piece as one fake packet at seq.
-func (f *fakeSender) writePiece(piece []byte, seq SeqAck) error {
+// writePiece sends piece as one fake packet at seqAck.
+func (f *fakeSender) writePiece(piece []byte, seqAck SeqAck) error {
 	src, dst, err := tcpEndpoints(f.conn.LocalAddr(), f.conn.RemoteAddr(), f.ttl)
 	if err != nil {
 		return err
@@ -110,8 +110,8 @@ func (f *fakeSender) writePiece(piece []byte, seq SeqAck) error {
 	seg := inject.TCPSegment{
 		Src:      src,
 		Dst:      dst,
-		Seq:      seq.Seq,
-		Ack:      seq.Ack,
+		Seq:      seqAck.Seq,
+		Ack:      seqAck.Ack,
 		HopLimit: f.ttl,
 		Payload:  piece,
 	}
@@ -121,21 +121,21 @@ func (f *fakeSender) writePiece(piece []byte, seq SeqAck) error {
 	return f.writer.WriteTCP(seg)
 }
 
-// writeChunks writes chunks one after another from seq, advancing it by
+// writeChunks writes chunks one after another from seqAck, advancing it by
 // the length of each chunk. It stops at the first chunk that fails, and
 // returns the bytes written until then.
 func (f *fakeSender) writeChunks(
 	chunks [][]byte,
-	seq SeqAck,
+	seqAck SeqAck,
 ) (int, error) {
 	var total int
 	for _, chunk := range chunks {
-		n, err := f.write(chunk, seq)
+		n, err := f.write(chunk, seqAck)
 		total += n
 		if err != nil {
 			return total, err
 		}
-		seq.Seq += uint32(len(chunk))
+		seqAck.Seq += uint32(len(chunk))
 	}
 
 	return total, nil
