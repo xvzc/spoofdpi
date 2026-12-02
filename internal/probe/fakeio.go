@@ -67,9 +67,9 @@ func (f desyncFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
 }
 
 // openFakeStack opens spoofdpi's packet stack on the interface of the
-// default route, as spoofdpi does, and registers servers
-// for TCP hop-count learning, so that its sniffer learns the sequence
-// numbers of their connections. Like spoofdpi's, the stack stays open until the process
+// default route, as spoofdpi does, and registers servers for TCP hop-count
+// learning, so that its sniffer learns the sequence numbers of their
+// connections. Like spoofdpi's, the stack stays open until the process
 // exits.
 func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error) {
 	iface, _, err := route.InternetInterface()

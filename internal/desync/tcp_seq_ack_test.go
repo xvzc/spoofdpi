@@ -110,12 +110,12 @@ func TestTCPSeqAckStore_KeysAreDistinctPerConnection(t *testing.T) {
 	tr.Put(SeqAckKey(a[0], a[1]), SeqAck{Seq: 1})
 	tr.Put(SeqAckKey(b[0], b[1]), SeqAck{Seq: 2})
 
-	seqA, okA := tr.Wait(context.Background(), SeqAckKey(a[0], a[1]), time.Second)
-	seqB, okB := tr.Wait(context.Background(), SeqAckKey(b[0], b[1]), time.Second)
+	seqAckA, okA := tr.Wait(context.Background(), SeqAckKey(a[0], a[1]), time.Second)
+	seqAckB, okB := tr.Wait(context.Background(), SeqAckKey(b[0], b[1]), time.Second)
 	assert.True(t, okA)
 	assert.True(t, okB)
-	assert.Equal(t, uint32(1), seqA.Seq)
-	assert.Equal(t, uint32(2), seqB.Seq)
+	assert.Equal(t, uint32(1), seqAckA.Seq)
+	assert.Equal(t, uint32(2), seqAckB.Seq)
 }
 
 func TestTCPSeqAckStore_KeyIgnoresIPv4Form(t *testing.T) {

@@ -230,7 +230,21 @@ func TestTCPStack_Wait(t *testing.T) {
 		assert.Less(t, time.Since(start), time.Second, "it does not wait")
 	})
 
-	t.Run("no sniffer fails at once", func(t *testing.T) {
+	t.Run("any sniffer's family is learned", func(t *testing.T) {
+		seqAcks := NewTCPSeqAckStore(time.Minute)
+		seqAcks.Put(SeqAckKey(local, v6), want)
+		s := &TCPStack{
+			SeqAcks:  seqAcks,
+			Sniffers: []*TCPSniffer{{fams: ipv4Only}, {fams: ipv6Only}},
+		}
+
+		got, ok := s.Wait(context.Background(), SeqAckKey(local, v6), time.Second)
+
+		require.True(t, ok)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("no store fails at once", func(t *testing.T) {
 		s := &TCPStack{Sniffers: []*TCPSniffer{{fams: bothFams}}}
 
 		_, ok := s.Wait(context.Background(), SeqAckKey(local, v4), time.Minute)

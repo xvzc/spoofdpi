@@ -1052,7 +1052,7 @@ func TestDesync_WaitRules(t *testing.T) {
 	tcs := []struct {
 		name       string
 		remote     string
-		learns     netutil.FamilySet
+		fams       netutil.FamilySet
 		fakeCount  uint8
 		hopLearned bool
 		timeout    time.Duration
@@ -1098,7 +1098,7 @@ func TestDesync_WaitRules(t *testing.T) {
 				zerolog.Nop(),
 				&recordingWriter{},
 				stubHops{hopLearned: tc.hopLearned},
-				seqAckSource(NewTCPSeqAckStore(time.Minute), tc.learns),
+				seqAckSource(NewTCPSeqAckStore(time.Minute), tc.fams),
 				FakeCapability{},
 			)
 			opts := tlsOpts(tc.fakeCount, 100)

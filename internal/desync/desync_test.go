@@ -377,7 +377,7 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 				map[string]error{"gif0": errRejected})
 			var logs bytes.Buffer
 
-			n, learns, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
+			n, captured, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
@@ -386,9 +386,9 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			assert.Contains(t, logs.String(), `"interface":"gif0"`)
 			assert.Contains(t, logs.String(), "program rejected")
 			assert.Contains(t, logs.String(), sc.warn.none)
-			if learns != nil {
-				assert.True(t, learns(v4))
-				assert.False(t, learns(v6))
+			if captured != nil {
+				assert.True(t, captured(v4))
+				assert.False(t, captured(v6))
 			}
 		})
 
@@ -398,7 +398,7 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			useCaptureHandles(t, map[string]capture.Handle{"en0": eth, "gif0": gif}, nil)
 			var logs bytes.Buffer
 
-			n, learns, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
+			n, captured, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
@@ -407,9 +407,9 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			assert.Zero(t, gif.reads.Load())
 			assert.Contains(t, logs.String(), `"interface":"gif0"`)
 			assert.Contains(t, logs.String(), sc.warn.none)
-			if learns != nil {
-				assert.True(t, learns(v4))
-				assert.False(t, learns(v6))
+			if captured != nil {
+				assert.True(t, captured(v4))
+				assert.False(t, captured(v6))
 			}
 		})
 
@@ -418,7 +418,7 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
 			var logs bytes.Buffer
 
-			n, learns, err := sc.open(
+			n, captured, err := sc.open(
 				zerolog.New(&logs),
 				egress("en0", bothFams),
 				ipv4Required,
@@ -434,9 +434,9 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			assert.Contains(t, logs.String(), `"interface":"en0"`)
 			assert.Contains(t, logs.String(), sc.warn.ipv6)
 			assert.NotContains(t, logs.String(), sc.warn.none)
-			if learns != nil {
-				assert.True(t, learns(v4))
-				assert.False(t, learns(v6))
+			if captured != nil {
+				assert.True(t, captured(v4))
+				assert.False(t, captured(v6))
 			}
 		})
 
@@ -484,7 +484,7 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
 			var logs bytes.Buffer
 
-			n, learns, err := sc.open(
+			n, captured, err := sc.open(
 				zerolog.New(&logs), egress("en0", ipv6Only), netutil.FamilyV6,
 			)
 
@@ -494,8 +494,8 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 				filterOf(t, sc.filter, layers.LinkTypeEthernet, ipv6Only),
 				eth.filter)
 			assert.Empty(t, logs.String())
-			if learns != nil {
-				assert.True(t, learns(v6))
+			if captured != nil {
+				assert.True(t, captured(v6))
 			}
 		})
 

@@ -545,7 +545,7 @@ func TestFakeSender_WriteChunks(t *testing.T) {
 			newStubConn("203.0.113.1"), 8, fallbackMSS, false)
 	}
 
-	t.Run("chunks follow each other from seq", func(t *testing.T) {
+	t.Run("chunks follow each other from seqAck", func(t *testing.T) {
 		log := &eventLog{}
 		n, err := newSender(log, 0).writeChunks(
 			chunks, SeqAck{Seq: 0xFFFFFFF0, Ack: 5000})
