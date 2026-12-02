@@ -4,58 +4,9 @@ import (
 	"net"
 	"testing"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// udpPacket builds an Ethernet/IP/UDP packet from src to dst; the IP
-// version follows the addresses.
-func udpPacket(t *testing.T, src, dst *net.UDPAddr, ttl uint8) gopacket.Packet {
-	t.Helper()
-
-	udp := &layers.UDP{
-		SrcPort: layers.UDPPort(src.Port),
-		DstPort: layers.UDPPort(dst.Port),
-	}
-	eth := &layers.Ethernet{
-		SrcMAC: net.HardwareAddr{0, 1, 2, 3, 4, 5},
-		DstMAC: net.HardwareAddr{6, 7, 8, 9, 10, 11},
-	}
-	var ip gopacket.SerializableLayer
-	if src.IP.To4() != nil {
-		eth.EthernetType = layers.EthernetTypeIPv4
-		ip4 := &layers.IPv4{
-			Version:  4,
-			TTL:      ttl,
-			Protocol: layers.IPProtocolUDP,
-			SrcIP:    src.IP.To4(),
-			DstIP:    dst.IP.To4(),
-		}
-		require.NoError(t, udp.SetNetworkLayerForChecksum(ip4))
-		ip = ip4
-	} else {
-		eth.EthernetType = layers.EthernetTypeIPv6
-		ip6 := &layers.IPv6{
-			Version:    6,
-			HopLimit:   ttl,
-			NextHeader: layers.IPProtocolUDP,
-			SrcIP:      src.IP,
-			DstIP:      dst.IP,
-		}
-		require.NoError(t, udp.SetNetworkLayerForChecksum(ip6))
-		ip = ip6
-	}
-
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{ComputeChecksums: true, FixLengths: true}
-	require.NoError(
-		t,
-		gopacket.SerializeLayers(buf, opts, eth, ip, udp, gopacket.Payload("x")),
-	)
-	return gopacket.NewPacket(buf.Bytes(), layers.LayerTypeEthernet, gopacket.Default)
-}
 
 func TestParseUDP(t *testing.T) {
 	server4 := &net.UDPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443}

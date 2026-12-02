@@ -67,9 +67,9 @@ func TestUDPDesync_FakesPerFamily(t *testing.T) {
 			opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
 
 			d.PreparePassiveLearning(addrsOf(remote.IP))
-			sniffer.processPacket(
+			sniffer.handleUDP(
 				context.Background(),
-				udpPacket(t, remote.IP, local.IP, 52),
+				udpPacket(remote.IP, local.IP, 52),
 			)
 
 			n, err := d.Desync(

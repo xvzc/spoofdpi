@@ -6,56 +6,25 @@ import (
 	"net"
 	"testing"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cache"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
-// udpPacket builds an Ethernet/IP/UDP packet from src to dst, over IPv4
-// with TTL ttl, or over IPv6 with hop limit ttl when src is an IPv6
-// address.
-func udpPacket(t *testing.T, src, dst net.IP, ttl uint8) gopacket.Packet {
-	t.Helper()
-
-	eth := &layers.Ethernet{
-		SrcMAC:       net.HardwareAddr{0, 1, 2, 3, 4, 5},
-		DstMAC:       net.HardwareAddr{6, 7, 8, 9, 10, 11},
-		EthernetType: layers.EthernetTypeIPv4,
+// udpPacket returns the UDP packet a capture hands over when src, at
+// port 443, sends one to dst, at port 50000, over IPv4 with TTL ttl, or
+// over IPv6 with hop limit ttl.
+func udpPacket(src, dst net.IP, ttl uint8) capture.UDPPacket {
+	return capture.UDPPacket{
+		Src:     src,
+		Dst:     dst,
+		SrcPort: 443,
+		DstPort: 50000,
+		TTLLeft: ttl,
 	}
-	var ip gopacket.NetworkLayer = &layers.IPv4{
-		Version:  4,
-		TTL:      ttl,
-		Protocol: layers.IPProtocolUDP,
-		SrcIP:    src.To4(),
-		DstIP:    dst.To4(),
-	}
-	if src.To4() == nil {
-		eth.EthernetType = layers.EthernetTypeIPv6
-		ip = &layers.IPv6{
-			Version:    6,
-			HopLimit:   ttl,
-			NextHeader: layers.IPProtocolUDP,
-			SrcIP:      src,
-			DstIP:      dst,
-		}
-	}
-	udp := &layers.UDP{SrcPort: 443, DstPort: 50000}
-	require.NoError(t, udp.SetNetworkLayerForChecksum(ip))
-
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{ComputeChecksums: true, FixLengths: true}
-	require.NoError(
-		t,
-		gopacket.SerializeLayers(
-			buf, opts, eth, ip.(gopacket.SerializableLayer), udp, gopacket.Payload("x"),
-		),
-	)
-
-	return gopacket.NewPacket(buf.Bytes(), layers.LayerTypeEthernet, gopacket.Default)
 }
 
 func TestUDPSniffer_LearnsHops(t *testing.T) {
@@ -104,17 +73,6 @@ func TestUDPSniffer_LearnsHops(t *testing.T) {
 			false,
 			0,
 		},
-		{
-			// A packet from the server's address to itself, like a fake
-			// spoofing the server, must not be learned as a reply.
-			"packet to itself is ignored",
-			"203.0.113.1",
-			"203.0.113.1",
-			7,
-			true,
-			false,
-			0,
-		},
 	}
 
 	for _, tc := range tcs {
@@ -125,9 +83,9 @@ func TestUDPSniffer_LearnsHops(t *testing.T) {
 				us.hops.Register(ProtoUDP, addrsOf(server))
 			}
 
-			us.processPacket(
+			us.handleUDP(
 				context.Background(),
-				udpPacket(t, server, net.ParseIP(tc.local), tc.ttl),
+				udpPacket(server, net.ParseIP(tc.local), tc.ttl),
 			)
 
 			hops, ok := learnedHops(us.hops, ProtoUDP, server)
@@ -145,9 +103,9 @@ func TestUDPSniffer_DoesNotReinsertEvictedServer(t *testing.T) {
 	us := &UDPSniffer{logger: zerolog.Nop(), hops: newHopEstimator(entries)}
 	us.hops.Register(ProtoUDP, addrsOf(server))
 
-	us.processPacket(
+	us.handleUDP(
 		context.Background(),
-		udpPacket(t, server, net.ParseIP("192.168.1.11"), 52),
+		udpPacket(server, net.ParseIP("192.168.1.11"), 52),
 	)
 
 	assert.False(t, entries.Has(HopKey{Proto: ProtoUDP, IP: netutil.NewIPKey(server)}))
@@ -162,9 +120,9 @@ func TestUDPSniffer_LogsConnectionAddresses(t *testing.T) {
 	}
 	us.hops.Register(ProtoUDP, addrsOf(server))
 
-	us.processPacket(
+	us.handleUDP(
 		context.Background(),
-		udpPacket(t, server, net.ParseIP("192.168.1.11"), 52),
+		udpPacket(server, net.ParseIP("192.168.1.11"), 52),
 	)
 
 	entries := decodeLogs(t, &log)

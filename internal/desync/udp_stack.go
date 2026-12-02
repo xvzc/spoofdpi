@@ -3,7 +3,6 @@ package desync
 import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
@@ -53,8 +52,8 @@ func OpenUDPStack(
 	hops *HopEstimator,
 ) (*UDPStack, error) {
 	stack := &UDPStack{Writer: senders, Hops: hops}
-	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *UDPSniffer {
-		return NewUDPSniffer(runID, logger, h, fams, hops)
+	newSniffer := func(fams netutil.FamilySet) *UDPSniffer {
+		return NewUDPSniffer(runID, logger, fams, hops)
 	}
 	for _, e := range ifaces {
 		sniffer, err := startSniffer(logger, e, required, newSniffer, udpCaptureWarnings)

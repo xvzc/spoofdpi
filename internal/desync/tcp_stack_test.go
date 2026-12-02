@@ -8,11 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 )
@@ -22,8 +21,8 @@ func TestOpenTCPStack(t *testing.T) {
 	rejected := errors.New("program rejected")
 
 	t.Run("a supported link type starts the sniffer", func(t *testing.T) {
-		h := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-		useCaptureHandle(t, h, nil)
+		l := &fakeLive{}
+		useLiveCapture(t, l, nil)
 		var logs bytes.Buffer
 		senders := inject.Senders{V4: &injecttest.Sender{}}
 		hops := NewHopEstimator()
@@ -42,16 +41,16 @@ func TestOpenTCPStack(t *testing.T) {
 			"the stack sends through the senders it is given",
 		)
 		assert.Same(t, hops, stack.Hops, "the sniffers learn into the hops it is given")
-		assert.Equal(t,
-			filterOf(t, capture.SynAckFilter, layers.LinkTypeEthernet, ipv4Only),
-			h.filter)
-		assert.False(t, h.closed)
+		assert.Equal(t, []netutil.FamilySet{ipv4Only}, l.starts)
+		assert.Equal(t, []string{"tcp"}, l.kinds)
+		assert.True(t, l.started())
+		assert.False(t, l.closed)
 		assert.Empty(t, logs.String())
 	})
 
 	t.Run("an unsupported link type leaves nothing to learn", func(t *testing.T) {
-		h := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
-		useCaptureHandle(t, h, nil)
+		l := &fakeLive{startErrs: []error{errUnsupportedLink}}
+		useLiveCapture(t, l, nil)
 		var logs bytes.Buffer
 		senders := inject.Senders{V4: &injecttest.Sender{}}
 
@@ -69,9 +68,8 @@ func TestOpenTCPStack(t *testing.T) {
 			"the stack sends through the senders it is given",
 		)
 		assert.False(t, captures(stack, net.ParseIP("203.0.113.1")))
-		assert.Empty(t, h.filter)
-		assert.True(t, h.closed, "the handle is closed")
-		assert.Zero(t, h.reads.Load())
+		assert.False(t, l.started())
+		assert.True(t, l.closed, "the capture is closed")
 		assert.Contains(t, logs.String(), `"level":"warn"`)
 		assert.Contains(t, logs.String(), `"interface":"test0"`)
 		assert.Contains(t, logs.String(), "unsupported link type: 113")
@@ -81,8 +79,8 @@ func TestOpenTCPStack(t *testing.T) {
 	})
 
 	t.Run("another sniffer error is fatal", func(t *testing.T) {
-		h := &linkHandle{&filterHandle{setErr: rejected}, layers.LinkTypeEthernet}
-		useCaptureHandle(t, h, nil)
+		l := &fakeLive{startErrs: []error{rejected}}
+		useLiveCapture(t, l, nil)
 
 		stack, err := OpenTCPStack(
 			"",
@@ -94,14 +92,13 @@ func TestOpenTCPStack(t *testing.T) {
 		)
 
 		require.ErrorIs(t, err, rejected)
-		assert.EqualError(t, err,
-			"on test0: set SYN/ACK capture filter: program rejected")
+		assert.EqualError(t, err, "on test0: program rejected")
 		assert.Nil(t, stack)
-		assert.True(t, h.closed, "the handle is closed")
+		assert.True(t, l.closed, "the capture is closed")
 	})
 
 	t.Run("an open error is fatal", func(t *testing.T) {
-		useCaptureHandle(t, nil, rejected)
+		useLiveCapture(t, nil, rejected)
 
 		stack, err := OpenTCPStack(
 			"",
@@ -123,11 +120,10 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 	v6 := net.ParseIP("2001:db8::1")
 
 	t.Run("two interfaces get a handle each", func(t *testing.T) {
-		eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-		tun := &linkHandle{&filterHandle{}, layers.LinkTypeRaw}
-		opened := useCaptureHandles(
+		eth, tun := &fakeLive{}, &fakeLive{}
+		opened := useLiveCaptures(
 			t,
-			map[string]capture.Handle{"en0": eth, "gif0": tun},
+			map[string]*fakeLive{"en0": eth, "gif0": tun},
 			nil,
 		)
 
@@ -142,19 +138,17 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"en0", "gif0"}, *opened)
 		assert.Len(t, stack.Sniffers, 2)
-		assert.Equal(t,
-			filterOf(t, capture.SynAckFilter, layers.LinkTypeEthernet, ipv4Only),
-			eth.filter)
-		assert.Equal(t,
-			filterOf(t, capture.SynAckFilter, layers.LinkTypeRaw, ipv6Only),
-			tun.filter)
+		assert.Equal(t, []netutil.FamilySet{ipv4Only}, eth.starts)
+		assert.Equal(t, []netutil.FamilySet{ipv6Only}, tun.starts)
+		assert.Equal(t, []string{"tcp"}, eth.kinds)
+		assert.Equal(t, []string{"tcp"}, tun.kinds)
 		assert.True(t, captures(stack, v4))
 		assert.True(t, captures(stack, v6))
 	})
 
 	t.Run("one interface of both families gets one handle", func(t *testing.T) {
-		eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-		opened := useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+		eth := &fakeLive{}
+		opened := useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 
 		stack, err := OpenTCPStack(
 			"",
@@ -168,17 +162,16 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"en0"}, *opened)
 		assert.Len(t, stack.Sniffers, 1)
-		assert.Equal(t,
-			filterOf(t, capture.SynAckFilter, layers.LinkTypeEthernet, bothFams),
-			eth.filter)
+		assert.Equal(t, []netutil.FamilySet{bothFams}, eth.starts)
+		assert.Equal(t, []string{"tcp"}, eth.kinds)
 		assert.True(t, captures(stack, v4))
 		assert.True(t, captures(stack, v6))
 	})
 
 	t.Run("an unsupported link drops only its families", func(t *testing.T) {
-		eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-		sll := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
-		useCaptureHandles(t, map[string]capture.Handle{"en0": eth, "sll0": sll}, nil)
+		eth := &fakeLive{}
+		sll := &fakeLive{startErrs: []error{errUnsupportedLink}}
+		useLiveCaptures(t, map[string]*fakeLive{"en0": eth, "sll0": sll}, nil)
 		var logs bytes.Buffer
 
 		stack, err := OpenTCPStack(
@@ -192,9 +185,9 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, stack.Sniffers, 1)
 		assert.NotNil(t, stack.SeqAcks)
-		assert.NotEmpty(t, eth.filter)
+		assert.True(t, eth.started())
 		assert.False(t, eth.closed)
-		assert.True(t, sll.closed, "the unsupported handle is closed")
+		assert.True(t, sll.closed, "the unsupported capture is closed")
 		assert.Contains(t, logs.String(), `"level":"warn"`)
 		assert.Contains(t, logs.String(), `"interface":"sll0"`)
 		assert.True(t, captures(stack, v4))

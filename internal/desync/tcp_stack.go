@@ -8,17 +8,12 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 // seqAckEntryTTL is how long the sequence numbers learned from a SYN/ACK are
 // kept when no connection asks for them.
 const seqAckEntryTTL = 5 * time.Second
-
-// newCaptureHandle opens the capture handles of the stacks; tests replace
-// it.
-var newCaptureHandle = capture.NewHandle
 
 // EgressIface is an interface that the traffic of the address families in
 // Fams leaves the host through.
@@ -80,8 +75,8 @@ func OpenTCPStack(
 ) (*TCPStack, error) {
 	seqAcks := NewTCPSeqAckStore(seqAckEntryTTL)
 	stack := &TCPStack{Writer: senders, Hops: hops}
-	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *TCPSniffer {
-		return NewTCPSniffer(runID, logger, h, fams, hops, seqAcks)
+	newSniffer := func(fams netutil.FamilySet) *TCPSniffer {
+		return NewTCPSniffer(runID, logger, fams, hops, seqAcks)
 	}
 	for _, e := range ifaces {
 		sniffer, err := startSniffer(

@@ -9,66 +9,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cache"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
-// synAck builds an Ethernet/IP/TCP SYN/ACK sent from server to client,
-// over IPv4 with TTL ttl, or over IPv6 with hop limit ttl when server is
-// an IPv6 address.
-func synAck(
-	t *testing.T,
-	server, client *net.TCPAddr,
-	ttl uint8,
-	seq, ack uint32,
-) gopacket.Packet {
-	t.Helper()
-
-	eth := &layers.Ethernet{
-		SrcMAC:       net.HardwareAddr{0, 1, 2, 3, 4, 5},
-		DstMAC:       net.HardwareAddr{6, 7, 8, 9, 10, 11},
-		EthernetType: layers.EthernetTypeIPv4,
-	}
-	var ip gopacket.NetworkLayer = &layers.IPv4{
-		Version:  4,
-		TTL:      ttl,
-		Protocol: layers.IPProtocolTCP,
-		SrcIP:    server.IP.To4(),
-		DstIP:    client.IP.To4(),
-	}
-	if server.IP.To4() == nil {
-		eth.EthernetType = layers.EthernetTypeIPv6
-		ip = &layers.IPv6{
-			Version:    6,
-			HopLimit:   ttl,
-			NextHeader: layers.IPProtocolTCP,
-			SrcIP:      server.IP,
-			DstIP:      client.IP,
-		}
-	}
-	tcp := &layers.TCP{
-		SrcPort: layers.TCPPort(server.Port),
-		DstPort: layers.TCPPort(client.Port),
+// synAck returns the SYN/ACK a capture hands over when server answers
+// client with the sequence numbers seq and ack, over IPv4 with TTL ttl, or
+// over IPv6 with hop limit ttl.
+func synAck(server, client *net.TCPAddr, ttl uint8, seq, ack uint32) capture.SynAck {
+	return capture.SynAck{
+		Src:     server.IP,
+		Dst:     client.IP,
+		SrcPort: uint16(server.Port),
+		DstPort: uint16(client.Port),
 		Seq:     seq,
 		Ack:     ack,
-		SYN:     true,
-		ACK:     true,
-		Window:  65535,
+		TTLLeft: ttl,
 	}
-	require.NoError(t, tcp.SetNetworkLayerForChecksum(ip))
-
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{ComputeChecksums: true, FixLengths: true}
-	require.NoError(t, gopacket.SerializeLayers(
-		buf, opts, eth, ip.(gopacket.SerializableLayer), tcp,
-	))
-
-	return gopacket.NewPacket(buf.Bytes(), layers.LayerTypeEthernet, gopacket.Default)
 }
 
 // newTestHopEstimator returns a HopEstimator small enough for tests.
@@ -92,7 +53,7 @@ func TestTCPSniffer_RecordsSeqAckFromSynAck(t *testing.T) {
 	ts := newTestSniffer(seqAcks)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
-	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
+	ts.handleSynAck(context.Background(), synAck(remote, local, 52, 7000, 1001))
 
 	// The key Desync builds from the connection's addresses must match the
 	// one the sniffer builds from the SYN/ACK.
@@ -112,7 +73,7 @@ func TestTCPSniffer_IgnoresUnregisteredServer(t *testing.T) {
 	seqAcks := NewTCPSeqAckStore(time.Minute)
 	ts := newTestSniffer(seqAcks)
 
-	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
+	ts.handleSynAck(context.Background(), synAck(remote, local, 52, 7000, 1001))
 
 	assert.Equal(t, 0, seqAcks.Len())
 }
@@ -127,7 +88,7 @@ func TestTCPSniffer_DoesNotReinsertEvictedServer(t *testing.T) {
 	ts.hops = newHopEstimator(entries)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
-	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
+	ts.handleSynAck(context.Background(), synAck(remote, local, 52, 7000, 1001))
 
 	assert.False(t, entries.Has(HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(remote.IP)}))
 	assert.Equal(t, 0, seqAcks.Len())
@@ -141,7 +102,7 @@ func TestTCPSniffer_LearnsFromIPv6SynAck(t *testing.T) {
 	ts := newTestSniffer(seqAcks)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
-	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
+	ts.handleSynAck(context.Background(), synAck(remote, local, 52, 7000, 1001))
 
 	hops, ok := learnedHops(ts.hops, ProtoTCP, remote.IP)
 	require.True(t, ok)
@@ -171,7 +132,7 @@ func TestTCPSniffer_LearnsHops(t *testing.T) {
 
 	ts := newTestSniffer(nil)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
-	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
+	ts.handleSynAck(context.Background(), synAck(remote, local, 52, 7000, 1001))
 
 	hops, ok := learnedHops(ts.hops, ProtoTCP, remote.IP)
 	assert.True(t, ok)
@@ -189,7 +150,7 @@ func TestTCPSniffer_LearnsFromPrivateServer(t *testing.T) {
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	// A server on the local link: its TTL arrives unchanged.
-	ts.processPacket(context.Background(), synAck(t, remote, local, 64, 7000, 1001))
+	ts.handleSynAck(context.Background(), synAck(remote, local, 64, 7000, 1001))
 
 	hops, ok := learnedHops(ts.hops, ProtoTCP, remote.IP)
 	assert.True(t, ok)
@@ -204,34 +165,19 @@ func TestTCPSniffer_LearnsFromPrivateServer(t *testing.T) {
 	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seqAck)
 }
 
-func TestTCPSniffer_IgnoresPacketToItself(t *testing.T) {
-	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
-	self := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 50000}
-
-	seqAcks := NewTCPSeqAckStore(time.Minute)
-	ts := newTestSniffer(seqAcks)
-	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
-
-	ts.processPacket(context.Background(), synAck(t, remote, self, 7, 7000, 1001))
-
-	_, ok := learnedHops(ts.hops, ProtoTCP, remote.IP)
-	assert.False(t, ok)
-	assert.Equal(t, 0, seqAcks.Len())
-}
-
-// sniffLogs returns the entries that processing packets with ts logged,
+// sniffLogs returns the entries that handling synAcks with ts logged,
 // after it replaced its logger with one that records them.
 func sniffLogs(
 	t *testing.T,
 	ts *TCPSniffer,
-	packets ...gopacket.Packet,
+	synAcks ...capture.SynAck,
 ) []map[string]any {
 	t.Helper()
 
 	var log bytes.Buffer
 	ts.logger = zerolog.New(&log).Level(zerolog.TraceLevel)
-	for _, p := range packets {
-		ts.processPacket(context.Background(), p)
+	for _, sa := range synAcks {
+		ts.handleSynAck(context.Background(), sa)
 	}
 	return decodeLogs(t, &log)
 }
@@ -256,7 +202,7 @@ func TestTCPSniffer_LogsConnectionAddresses(t *testing.T) {
 
 	ts := newTestSniffer(nil)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
-	reply := synAck(t, remote, local, 52, 7000, 1001)
+	reply := synAck(remote, local, 52, 7000, 1001)
 
 	entries := sniffLogs(t, ts, reply, reply)
 
@@ -276,7 +222,7 @@ func TestTCPSniffer_LogsIgnoredSynAck(t *testing.T) {
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
 	entries := sniffLogs(
-		t, newTestSniffer(nil), synAck(t, remote, local, 52, 7000, 1001),
+		t, newTestSniffer(nil), synAck(remote, local, 52, 7000, 1001),
 	)
 
 	require.Len(t, entries, 1)

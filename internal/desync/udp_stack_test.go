@@ -5,11 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 )
@@ -19,8 +18,8 @@ func TestOpenUDPStack(t *testing.T) {
 	rejected := errors.New("program rejected")
 
 	t.Run("a supported link type starts the sniffer", func(t *testing.T) {
-		h := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-		useCaptureHandle(t, h, nil)
+		l := &fakeLive{}
+		useLiveCapture(t, l, nil)
 		var logs bytes.Buffer
 		senders := inject.Senders{V4: &injecttest.Sender{}}
 		hops := NewHopEstimator()
@@ -38,16 +37,16 @@ func TestOpenUDPStack(t *testing.T) {
 			"the stack sends through the senders it is given",
 		)
 		assert.Same(t, hops, stack.Hops, "the sniffers learn into the hops it is given")
-		assert.Equal(t,
-			filterOf(t, capture.UDPFilter, layers.LinkTypeEthernet, ipv4Only),
-			h.filter)
-		assert.False(t, h.closed)
+		assert.Equal(t, []netutil.FamilySet{ipv4Only}, l.starts)
+		assert.Equal(t, []string{"udp"}, l.kinds)
+		assert.True(t, l.started())
+		assert.False(t, l.closed)
 		assert.Empty(t, logs.String())
 	})
 
 	t.Run("an unsupported link type leaves nothing to learn", func(t *testing.T) {
-		h := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
-		useCaptureHandle(t, h, nil)
+		l := &fakeLive{startErrs: []error{errUnsupportedLink}}
+		useLiveCapture(t, l, nil)
 		var logs bytes.Buffer
 		senders := inject.Senders{V4: &injecttest.Sender{}}
 
@@ -63,9 +62,8 @@ func TestOpenUDPStack(t *testing.T) {
 			stack.Writer,
 			"the stack sends through the senders it is given",
 		)
-		assert.Empty(t, h.filter)
-		assert.True(t, h.closed, "the handle is closed")
-		assert.Zero(t, h.reads.Load())
+		assert.False(t, l.started())
+		assert.True(t, l.closed, "the capture is closed")
 		assert.Contains(t, logs.String(), `"level":"warn"`)
 		assert.Contains(t, logs.String(), `"interface":"test0"`)
 		assert.Contains(t, logs.String(), "unsupported link type: 113")
@@ -75,8 +73,8 @@ func TestOpenUDPStack(t *testing.T) {
 	})
 
 	t.Run("another sniffer error is fatal", func(t *testing.T) {
-		h := &linkHandle{&filterHandle{setErr: rejected}, layers.LinkTypeEthernet}
-		useCaptureHandle(t, h, nil)
+		l := &fakeLive{startErrs: []error{rejected}}
+		useLiveCapture(t, l, nil)
 
 		stack, err := OpenUDPStack(
 			"",
@@ -88,14 +86,13 @@ func TestOpenUDPStack(t *testing.T) {
 		)
 
 		require.ErrorIs(t, err, rejected)
-		assert.EqualError(t, err,
-			"on test0: set UDP capture filter: program rejected")
+		assert.EqualError(t, err, "on test0: program rejected")
 		assert.Nil(t, stack)
-		assert.True(t, h.closed, "the handle is closed")
+		assert.True(t, l.closed, "the capture is closed")
 	})
 
 	t.Run("an open error is fatal", func(t *testing.T) {
-		useCaptureHandle(t, nil, rejected)
+		useLiveCapture(t, nil, rejected)
 
 		stack, err := OpenUDPStack(
 			"",
@@ -114,11 +111,10 @@ func TestOpenUDPStack(t *testing.T) {
 
 func TestOpenUDPStack_Interfaces(t *testing.T) {
 	t.Run("two interfaces get a handle each", func(t *testing.T) {
-		eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-		tun := &linkHandle{&filterHandle{}, layers.LinkTypeRaw}
-		opened := useCaptureHandles(
+		eth, tun := &fakeLive{}, &fakeLive{}
+		opened := useLiveCaptures(
 			t,
-			map[string]capture.Handle{"en0": eth, "gif0": tun},
+			map[string]*fakeLive{"en0": eth, "gif0": tun},
 			nil,
 		)
 
@@ -133,17 +129,15 @@ func TestOpenUDPStack_Interfaces(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"en0", "gif0"}, *opened)
 		assert.Len(t, stack.Sniffers, 2)
-		assert.Equal(t,
-			filterOf(t, capture.UDPFilter, layers.LinkTypeEthernet, ipv4Only),
-			eth.filter)
-		assert.Equal(t,
-			filterOf(t, capture.UDPFilter, layers.LinkTypeRaw, ipv6Only),
-			tun.filter)
+		assert.Equal(t, []netutil.FamilySet{ipv4Only}, eth.starts)
+		assert.Equal(t, []netutil.FamilySet{ipv6Only}, tun.starts)
+		assert.Equal(t, []string{"udp"}, eth.kinds)
+		assert.Equal(t, []string{"udp"}, tun.kinds)
 	})
 
 	t.Run("one interface of both families gets one handle", func(t *testing.T) {
-		eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-		opened := useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+		eth := &fakeLive{}
+		opened := useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 
 		stack, err := OpenUDPStack(
 			"",
@@ -157,15 +151,14 @@ func TestOpenUDPStack_Interfaces(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"en0"}, *opened)
 		assert.Len(t, stack.Sniffers, 1)
-		assert.Equal(t,
-			filterOf(t, capture.UDPFilter, layers.LinkTypeEthernet, bothFams),
-			eth.filter)
+		assert.Equal(t, []netutil.FamilySet{bothFams}, eth.starts)
+		assert.Equal(t, []string{"udp"}, eth.kinds)
 	})
 
 	t.Run("an unsupported link keeps the other handles", func(t *testing.T) {
-		eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-		sll := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
-		useCaptureHandles(t, map[string]capture.Handle{"en0": eth, "sll0": sll}, nil)
+		eth := &fakeLive{}
+		sll := &fakeLive{startErrs: []error{errUnsupportedLink}}
+		useLiveCaptures(t, map[string]*fakeLive{"en0": eth, "sll0": sll}, nil)
 		var logs bytes.Buffer
 
 		stack, err := OpenUDPStack(
@@ -178,9 +171,9 @@ func TestOpenUDPStack_Interfaces(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Len(t, stack.Sniffers, 1)
-		assert.NotEmpty(t, eth.filter)
+		assert.True(t, eth.started())
 		assert.False(t, eth.closed)
-		assert.True(t, sll.closed, "the unsupported handle is closed")
+		assert.True(t, sll.closed, "the unsupported capture is closed")
 		assert.Contains(t, logs.String(), `"interface":"sll0"`)
 	})
 }

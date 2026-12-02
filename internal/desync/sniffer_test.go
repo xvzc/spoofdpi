@@ -2,17 +2,11 @@ package desync
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"net"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,118 +16,43 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
-// captureHandle is a capture handle that reads nothing, accepts any
-// filter, and records whether it was closed. Tests embed it and override
-// what they observe.
-type captureHandle struct {
-	closed bool
-}
-
-func (h *captureHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
-	return nil, gopacket.CaptureInfo{}, nil
-}
-
-func (h *captureHandle) SetBPFRawInstructionFilter(
-	[]capture.BPFInstruction,
-) error {
-	return nil
-}
-
-func (h *captureHandle) ClearBPF() error { return nil }
-
-func (h *captureHandle) LinkType() layers.LinkType { return layers.LinkTypeEthernet }
-func (h *captureHandle) Close()                    { h.closed = true }
-
-// filterHandle is a capture handle that has no packets to read, and that
-// records the filter installed on it or rejects it with setErr.
-type filterHandle struct {
-	captureHandle
-	setErr error
-	filter []capture.BPFInstruction
-	reads  atomic.Int32
-}
-
-func (h *filterHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
-	h.reads.Add(1)
-	return nil, gopacket.CaptureInfo{}, io.EOF
-}
-
-func (h *filterHandle) SetBPFRawInstructionFilter(f []capture.BPFInstruction) error {
-	if h.setErr != nil {
-		return h.setErr
-	}
-	h.filter = f
-	return nil
-}
-
-// mustFilter returns the IPv4 program of filter for an Ethernet link.
-func mustFilter(
-	t *testing.T,
-	filter func(layers.LinkType, netutil.FamilySet) ([]capture.BPFInstruction, error),
-) []capture.BPFInstruction {
-	t.Helper()
-
-	prog, err := filter(layers.LinkTypeEthernet, netutil.NewFamilySet(netutil.FamilyV4))
-	require.NoError(t, err)
-	return prog
-}
-
 func TestSniffer_StartCapturing(t *testing.T) {
-	rejected := errors.New("program rejected")
-
 	tcs := []struct {
-		name   string
-		start  func(h capture.Handle) error
-		filter []capture.BPFInstruction
+		name  string
+		kind  string
+		start func(l liveCapture) error
 	}{
 		{
-			"tcp",
-			func(h capture.Handle) error {
+			"tcp", "tcp",
+			func(l liveCapture) error {
 				return NewTCPSniffer(
-					"",
-					zerolog.Nop(),
-					h,
-					netutil.NewFamilySet(netutil.FamilyV4),
-					newTestHopEstimator(),
-					nil,
-				).StartCapturing()
+					"", zerolog.Nop(), ipv4Only, newTestHopEstimator(), nil,
+				).StartCapturing(l)
 			},
-			mustFilter(t, capture.SynAckFilter),
 		},
 		{
-			"udp",
-			func(h capture.Handle) error {
+			"udp", "udp",
+			func(l liveCapture) error {
 				return NewUDPSniffer(
-					"",
-					zerolog.Nop(),
-					h,
-					netutil.NewFamilySet(netutil.FamilyV4),
-					newTestHopEstimator(),
-				).StartCapturing()
+					"", zerolog.Nop(), ipv4Only, newTestHopEstimator(),
+				).StartCapturing(l)
 			},
-			mustFilter(t, capture.UDPFilter),
 		},
 	}
 	for _, tc := range tcs {
-		t.Run(tc.name+" installs its filter", func(t *testing.T) {
-			h := &filterHandle{}
-			require.NoError(t, tc.start(h))
-			assert.Equal(t, tc.filter, h.filter)
+		t.Run(tc.name+" starts its capture with its families", func(t *testing.T) {
+			l := &fakeLive{}
+			require.NoError(t, tc.start(l))
+			assert.Equal(t, []netutil.FamilySet{ipv4Only}, l.starts)
+			assert.Equal(t, []string{tc.kind}, l.kinds)
 		})
 
-		t.Run(tc.name+" fails on an unsupported link type", func(t *testing.T) {
-			h := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
-			err := tc.start(h)
-			require.ErrorIs(t, err, capture.ErrUnsupportedLinkType)
-			assert.Empty(t, h.filter)
-			assert.Zero(t, h.reads.Load(), "must not read unfiltered packets")
-		})
-
-		t.Run(tc.name+" fails when the filter is rejected", func(t *testing.T) {
-			h := &filterHandle{setErr: rejected}
-			err := tc.start(h)
-			require.ErrorIs(t, err, rejected)
-			assert.Zero(t, h.reads.Load(), "must not read unfiltered packets")
+		t.Run(tc.name+" returns the error of the start", func(t *testing.T) {
+			l := &fakeLive{startErrs: []error{errUnsupportedLink}}
+			err := tc.start(l)
+			assert.Same(t, errUnsupportedLink, err)
+			assert.False(t, l.started())
+			assert.False(t, l.closed, "the caller closes the capture")
 		})
 	}
 }
@@ -174,41 +93,6 @@ func learned(hops uint8) HopEstimate {
 	return HopEstimate{Hops: hops, Source: HopSourceLearned}
 }
 
-// replayHandle is a capture handle that reads each of its packets once and
-// then reports the end of the capture.
-type replayHandle struct {
-	filterHandle
-	packets [][]byte
-}
-
-func (h *replayHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
-	if len(h.packets) == 0 {
-		return nil, gopacket.CaptureInfo{}, io.EOF
-	}
-	data := h.packets[0]
-	h.packets = h.packets[1:]
-	return data, gopacket.CaptureInfo{CaptureLength: len(data), Length: len(data)}, nil
-}
-
-// lockedBuffer is a log destination that the capture goroutine and the test
-// can use at the same time.
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
 // traceIDLogger returns a logger that records the trace ID of each event's
 // context, as the application's logger does, in logs.
 func traceIDLogger(logs io.Writer) zerolog.Logger {
@@ -225,48 +109,54 @@ func TestSniffer_CaptureLogsCarryRunID(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 	client := net.ParseIP("192.168.1.11")
 	hops := newTestHopEstimator()
-	ipv4 := netutil.NewFamilySet(netutil.FamilyV4)
 
 	tcs := []struct {
 		name  string
 		proto Proto
 		// logs is how many of the two packets log.
-		logs  int
-		start func(runID string, logger zerolog.Logger, h capture.Handle) error
-		pkt   gopacket.Packet
+		logs int
+		// start starts a sniffer that logs to logger on l, and returns a func
+		// that hands it a packet as l would.
+		start func(logger zerolog.Logger, l *fakeLive) func()
 	}{
 		{
 			"tcp", ProtoTCP, 2,
-			func(runID string, logger zerolog.Logger, h capture.Handle) error {
-				return NewTCPSniffer(runID, logger, h, ipv4, hops, nil).StartCapturing()
+			func(logger zerolog.Logger, l *fakeLive) func() {
+				sn := NewTCPSniffer(runID, logger, ipv4Only, hops, nil)
+				require.NoError(t, sn.StartCapturing(l))
+				return func() {
+					l.synAck(capture.SynAck{
+						Src: server, Dst: client, SrcPort: 443, DstPort: 54321,
+						Seq: 7000, Ack: 1001, TTLLeft: 52,
+					})
+				}
 			},
-			synAck(
-				t,
-				&net.TCPAddr{IP: server, Port: 443},
-				&net.TCPAddr{IP: client, Port: 54321},
-				52, 7000, 1001,
-			),
 		},
 		{
 			"udp", ProtoUDP, 1,
-			func(runID string, logger zerolog.Logger, h capture.Handle) error {
-				return NewUDPSniffer(runID, logger, h, ipv4, hops).StartCapturing()
+			func(logger zerolog.Logger, l *fakeLive) func() {
+				sn := NewUDPSniffer(runID, logger, ipv4Only, hops)
+				require.NoError(t, sn.StartCapturing(l))
+				return func() {
+					l.udp(capture.UDPPacket{
+						Src: server, Dst: client, SrcPort: 443, DstPort: 50000,
+						TTLLeft: 52,
+					})
+				}
 			},
-			udpPacket(t, server, client, 52),
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			hops.Register(tc.proto, addrsOf(server))
-			var logs lockedBuffer
+			var logs bytes.Buffer
+			deliver := tc.start(traceIDLogger(&logs), &fakeLive{})
+
 			// Two packets: neither gets an ID of its own.
-			h := &replayHandle{packets: [][]byte{tc.pkt.Data(), tc.pkt.Data()}}
+			deliver()
+			deliver()
 
-			require.NoError(t, tc.start(runID, traceIDLogger(&logs), h))
-
-			assert.Eventually(t, func() bool {
-				return strings.Count(logs.String(), `"trace_id"`) == tc.logs
-			}, time.Second, time.Millisecond)
+			assert.Equal(t, tc.logs, strings.Count(logs.String(), `"trace_id"`))
 			assert.Equal(t, tc.logs, strings.Count(logs.String(), `"trace_id":"`+runID+`"`))
 		})
 	}

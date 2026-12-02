@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/google/gopacket/layers"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -222,67 +222,101 @@ var (
 // IPv4 egress.
 const ipv4Required = netutil.FamilyV4
 
-// linkHandle is a filterHandle on the link type lt.
-type linkHandle struct {
-	*filterHandle
-	lt layers.LinkType
+// fakeLive is a live capture that records the starts asked of it and
+// fails each with the next of startErrs, if any is left and not nil.
+type fakeLive struct {
+	startErrs []error
+	// starts are the families of each start, and kinds whether it was a
+	// start of SYN/ACKs ("tcp") or of UDP ("udp").
+	starts []netutil.FamilySet
+	kinds  []string
+	closed bool
+	// synAck and udp are the callbacks of the capture that started.
+	synAck func(capture.SynAck)
+	udp    func(capture.UDPPacket)
 }
 
-func (h *linkHandle) LinkType() layers.LinkType { return h.lt }
+func (l *fakeLive) start(kind string, fams netutil.FamilySet) error {
+	l.starts = append(l.starts, fams)
+	l.kinds = append(l.kinds, kind)
+	if len(l.startErrs) == 0 {
+		return nil
+	}
+	err := l.startErrs[0]
+	l.startErrs = l.startErrs[1:]
+	return err
+}
 
-// useCaptureHandle makes the stacks open h, or fail with openErr, for the
+func (l *fakeLive) StartSynAcks(
+	fams netutil.FamilySet,
+	fn func(capture.SynAck),
+) error {
+	if err := l.start("tcp", fams); err != nil {
+		return err
+	}
+	l.synAck = fn
+	return nil
+}
+
+func (l *fakeLive) StartUDP(fams netutil.FamilySet, fn func(capture.UDPPacket)) error {
+	if err := l.start("udp", fams); err != nil {
+		return err
+	}
+	l.udp = fn
+	return nil
+}
+
+func (l *fakeLive) Close() { l.closed = true }
+
+// started reports whether a capture started on l.
+func (l *fakeLive) started() bool { return l.synAck != nil || l.udp != nil }
+
+// errUnsupportedLink is the error of a start on a link type the capture
+// filters do not support.
+var errUnsupportedLink = fmt.Errorf(
+	"build capture filter: %w: 113",
+	capture.ErrUnsupportedLinkType,
+)
+
+// useLiveCapture makes the stacks open l, or fail with openErr, for the
 // rest of the test.
-func useCaptureHandle(t *testing.T, h capture.Handle, openErr error) {
+func useLiveCapture(t *testing.T, l *fakeLive, openErr error) {
 	t.Helper()
 
-	orig := newCaptureHandle
-	t.Cleanup(func() { newCaptureHandle = orig })
-	newCaptureHandle = func(*net.Interface) (capture.Handle, error) {
-		return h, openErr
+	orig := openLiveCapture
+	t.Cleanup(func() { openLiveCapture = orig })
+	openLiveCapture = func(*net.Interface) (liveCapture, error) {
+		if openErr != nil {
+			return nil, openErr
+		}
+		return l, nil
 	}
 }
 
-// useCaptureHandles makes the stacks open the handle of handles named
+// useLiveCaptures makes the stacks open the live capture of lives named
 // after the interface, or fail with the error of openErrs named after it,
 // for the rest of the test. It returns the names of the interfaces
 // opened, in order.
-func useCaptureHandles(
+func useLiveCaptures(
 	t *testing.T,
-	handles map[string]capture.Handle,
+	lives map[string]*fakeLive,
 	openErrs map[string]error,
 ) *[]string {
 	t.Helper()
 
-	orig := newCaptureHandle
-	t.Cleanup(func() { newCaptureHandle = orig })
+	orig := openLiveCapture
+	t.Cleanup(func() { openLiveCapture = orig })
 	var opened []string
-	newCaptureHandle = func(iface *net.Interface) (capture.Handle, error) {
+	openLiveCapture = func(iface *net.Interface) (liveCapture, error) {
 		opened = append(opened, iface.Name)
 		if err := openErrs[iface.Name]; err != nil {
 			return nil, err
 		}
-		h, ok := handles[iface.Name]
+		l, ok := lives[iface.Name]
 		require.True(t, ok, "unexpected interface %s", iface.Name)
-		return h, nil
+		return l, nil
 	}
 	return &opened
-}
-
-// rejectFirstHandle is a filterHandle that rejects the first rejects
-// filters installed on it with errRejected.
-type rejectFirstHandle struct {
-	*filterHandle
-	rejects int
-}
-
-func (h *rejectFirstHandle) SetBPFRawInstructionFilter(
-	f []capture.BPFInstruction,
-) error {
-	if h.rejects > 0 {
-		h.rejects--
-		return errRejected
-	}
-	return h.filterHandle.SetBPFRawInstructionFilter(f)
 }
 
 var errRejected = errors.New("program rejected")
@@ -292,28 +326,12 @@ func egress(name string, fams netutil.FamilySet) []EgressIface {
 	return []EgressIface{{Iface: net.Interface{Name: name}, Fams: fams}}
 }
 
-// filterOf returns the program filter builds for lt and fams.
-func filterOf(
-	t *testing.T,
-	filter func(layers.LinkType, netutil.FamilySet) ([]capture.BPFInstruction, error),
-	lt layers.LinkType,
-	fams netutil.FamilySet,
-) []capture.BPFInstruction {
-	t.Helper()
-
-	prog, err := filter(lt, fams)
-	require.NoError(t, err)
-	return prog
-}
-
 // stackCase opens a TCP or UDP stack for TestOpenStacks_CaptureFailures.
 type stackCase struct {
 	name string
-	// filter builds the capture filter of the stack.
-	filter func(layers.LinkType, netutil.FamilySet) ([]capture.BPFInstruction, error)
-	// setErr is the error the stack reports for a rejected filter.
-	setErr string
-	warn   captureWarnings
+	// kind is the kind of capture fakeLive records for the stack.
+	kind string
+	warn captureWarnings
 	// open opens the stack, which must capture required, and returns its
 	// number of sniffers, and a func reporting whether it captures the
 	// SYN/ACKs of an address, nil for a stack that learns no sequence
@@ -327,10 +345,9 @@ type stackCase struct {
 
 var stackCases = []stackCase{
 	{
-		name:   "tcp",
-		filter: capture.SynAckFilter,
-		setErr: "set SYN/ACK capture filter: program rejected",
-		warn:   tcpCaptureWarnings,
+		name: "tcp",
+		kind: "tcp",
+		warn: tcpCaptureWarnings,
 		open: func(
 			logger zerolog.Logger,
 			ifaces []EgressIface,
@@ -351,10 +368,9 @@ var stackCases = []stackCase{
 		},
 	},
 	{
-		name:   "udp",
-		filter: capture.UDPFilter,
-		setErr: "set UDP capture filter: program rejected",
-		warn:   udpCaptureWarnings,
+		name: "udp",
+		kind: "udp",
+		warn: udpCaptureWarnings,
 		open: func(
 			logger zerolog.Logger,
 			ifaces []EgressIface,
@@ -385,9 +401,9 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 
 	for _, sc := range stackCases {
 		t.Run(sc.name+"/ipv6 interface that does not open", func(t *testing.T) {
-			eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-			useCaptureHandles(t,
-				map[string]capture.Handle{"en0": eth},
+			eth := &fakeLive{}
+			useLiveCaptures(t,
+				map[string]*fakeLive{"en0": eth},
 				map[string]error{"gif0": errRejected})
 			var logs bytes.Buffer
 
@@ -407,9 +423,9 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 		})
 
 		t.Run(sc.name+"/ipv6 interface whose filter is rejected", func(t *testing.T) {
-			eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-			gif := &linkHandle{&filterHandle{setErr: errRejected}, layers.LinkTypeRaw}
-			useCaptureHandles(t, map[string]capture.Handle{"en0": eth, "gif0": gif}, nil)
+			eth := &fakeLive{}
+			gif := &fakeLive{startErrs: []error{errRejected}}
+			useLiveCaptures(t, map[string]*fakeLive{"en0": eth, "gif0": gif}, nil)
 			var logs bytes.Buffer
 
 			n, captured, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
@@ -417,8 +433,10 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
 			assert.False(t, eth.closed)
-			assert.True(t, gif.closed, "the rejected handle is closed")
-			assert.Zero(t, gif.reads.Load())
+			assert.True(t, gif.closed, "the rejected capture is closed")
+			assert.Equal(t, []netutil.FamilySet{ipv6Only}, gif.starts,
+				"an interface without ipv4 is not retried")
+			assert.False(t, gif.started())
 			assert.Contains(t, logs.String(), `"interface":"gif0"`)
 			assert.Contains(t, logs.String(), sc.warn.none)
 			if captured != nil {
@@ -428,8 +446,8 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 		})
 
 		t.Run(sc.name+"/shared interface falls back to ipv4", func(t *testing.T) {
-			eth := &rejectFirstHandle{&filterHandle{}, 1}
-			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+			eth := &fakeLive{startErrs: []error{errRejected}}
+			opened := useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 			var logs bytes.Buffer
 
 			n, captured, err := sc.open(
@@ -440,10 +458,12 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
+			assert.Equal(t, []string{"en0"}, *opened, "the retry reuses the capture")
 			assert.False(t, eth.closed)
-			assert.Equal(t,
-				filterOf(t, sc.filter, layers.LinkTypeEthernet, ipv4Only),
-				eth.filter, "the ipv4 filter is installed")
+			assert.True(t, eth.started())
+			assert.Equal(t, []netutil.FamilySet{bothFams, ipv4Only}, eth.starts,
+				"both families first, then ipv4")
+			assert.Equal(t, []string{sc.kind, sc.kind}, eth.kinds)
 			assert.Contains(t, logs.String(), `"level":"warn"`)
 			assert.Contains(t, logs.String(), `"interface":"en0"`)
 			assert.Contains(t, logs.String(), sc.warn.ipv6)
@@ -455,21 +475,22 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 		})
 
 		t.Run(sc.name+"/shared interface without ipv4 is fatal", func(t *testing.T) {
-			eth := &rejectFirstHandle{&filterHandle{}, 2}
-			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+			eth := &fakeLive{startErrs: []error{errRejected, errRejected}}
+			useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 
 			_, _, err := sc.open(zerolog.Nop(), egress("en0", bothFams), ipv4Required)
 
 			require.ErrorIs(t, err, errRejected)
-			assert.EqualError(t, err, "on en0: "+sc.setErr)
-			assert.True(t, eth.closed, "the handle is closed")
+			assert.EqualError(t, err, "on en0: program rejected")
+			assert.Equal(t, []netutil.FamilySet{bothFams, ipv4Only}, eth.starts)
+			assert.True(t, eth.closed, "the capture is closed")
 		})
 
 		t.Run(sc.name+"/second interface fails fatally", func(t *testing.T) {
-			gif := &linkHandle{&filterHandle{}, layers.LinkTypeRaw}
-			eth := &linkHandle{&filterHandle{setErr: errRejected}, layers.LinkTypeEthernet}
-			opened := useCaptureHandles(t,
-				map[string]capture.Handle{"gif0": gif, "en0": eth}, nil)
+			gif := &fakeLive{}
+			eth := &fakeLive{startErrs: []error{errRejected}}
+			opened := useLiveCaptures(t,
+				map[string]*fakeLive{"gif0": gif, "en0": eth}, nil)
 
 			_, _, err := sc.open(
 				zerolog.Nop(),
@@ -478,10 +499,10 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			)
 
 			require.ErrorIs(t, err, errRejected)
-			assert.EqualError(t, err, "on en0: "+sc.setErr)
+			assert.EqualError(t, err, "on en0: program rejected")
 			assert.Equal(t, []string{"gif0", "en0"}, *opened)
-			assert.True(t, eth.closed, "the failed handle is closed")
-			assert.False(t, gif.closed, "the started sniffer keeps its handle")
+			assert.True(t, eth.closed, "the failed capture is closed")
+			assert.False(t, gif.closed, "the started sniffer keeps its capture")
 		})
 	}
 }
@@ -494,8 +515,8 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 
 	for _, sc := range stackCases {
 		t.Run(sc.name+"/ipv6 interface starts", func(t *testing.T) {
-			eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+			eth := &fakeLive{}
+			useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 			var logs bytes.Buffer
 
 			n, captured, err := sc.open(
@@ -504,9 +525,8 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
-			assert.Equal(t,
-				filterOf(t, sc.filter, layers.LinkTypeEthernet, ipv6Only),
-				eth.filter)
+			assert.Equal(t, []netutil.FamilySet{ipv6Only}, eth.starts)
+			assert.Equal(t, []string{sc.kind}, eth.kinds)
 			assert.Empty(t, logs.String())
 			if captured != nil {
 				assert.True(t, captured(v6))
@@ -514,7 +534,7 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 		})
 
 		t.Run(sc.name+"/ipv6 interface that does not open is fatal", func(t *testing.T) {
-			useCaptureHandles(t, nil, map[string]error{"en0": errRejected})
+			useLiveCaptures(t, nil, map[string]error{"en0": errRejected})
 
 			_, _, err := sc.open(zerolog.Nop(), egress("en0", ipv6Only), netutil.FamilyV6)
 
@@ -523,30 +543,31 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 		})
 
 		t.Run(sc.name+"/ipv6 filter rejected is fatal", func(t *testing.T) {
-			eth := &linkHandle{&filterHandle{setErr: errRejected}, layers.LinkTypeEthernet}
-			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+			eth := &fakeLive{startErrs: []error{errRejected}}
+			useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 
 			_, _, err := sc.open(zerolog.Nop(), egress("en0", ipv6Only), netutil.FamilyV6)
 
 			require.ErrorIs(t, err, errRejected)
-			assert.EqualError(t, err, "on en0: "+sc.setErr)
-			assert.True(t, eth.closed, "the handle is closed")
+			assert.EqualError(t, err, "on en0: program rejected")
+			assert.True(t, eth.closed, "the capture is closed")
 		})
 
 		t.Run(sc.name+"/shared interface does not fall back to ipv4", func(t *testing.T) {
-			eth := &rejectFirstHandle{&filterHandle{}, 1}
-			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+			eth := &fakeLive{startErrs: []error{errRejected}}
+			useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 
 			_, _, err := sc.open(zerolog.Nop(), egress("en0", bothFams), netutil.FamilyV6)
 
 			require.ErrorIs(t, err, errRejected)
-			assert.True(t, eth.closed, "the handle is closed")
+			assert.Equal(t, []netutil.FamilySet{bothFams}, eth.starts)
+			assert.True(t, eth.closed, "the capture is closed")
 		})
 
 		t.Run(sc.name+"/ipv4 interface failure is a warning", func(t *testing.T) {
-			eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
-			useCaptureHandles(t,
-				map[string]capture.Handle{"en0": eth},
+			eth := &fakeLive{}
+			useLiveCaptures(t,
+				map[string]*fakeLive{"en0": eth},
 				map[string]error{"tun0": errRejected})
 			var logs bytes.Buffer
 
@@ -563,8 +584,8 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 		})
 
 		t.Run(sc.name+"/unsupported link type stays a warning", func(t *testing.T) {
-			sll := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
-			useCaptureHandles(t, map[string]capture.Handle{"en0": sll}, nil)
+			sll := &fakeLive{startErrs: []error{errUnsupportedLink}}
+			useLiveCaptures(t, map[string]*fakeLive{"en0": sll}, nil)
 			var logs bytes.Buffer
 
 			n, _, err := sc.open(

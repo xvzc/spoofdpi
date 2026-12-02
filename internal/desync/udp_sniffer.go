@@ -2,9 +2,7 @@ package desync
 
 import (
 	"context"
-	"fmt"
 
-	"github.com/google/gopacket"
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
@@ -20,7 +18,6 @@ type UDPSniffer struct {
 
 	hops *HopEstimator
 
-	handle capture.Handle
 	// fams is the set of the address families whose UDP packets are
 	// captured.
 	fams netutil.FamilySet
@@ -29,60 +26,34 @@ type UDPSniffer struct {
 func NewUDPSniffer(
 	runID string,
 	logger zerolog.Logger,
-	handle capture.Handle,
 	fams netutil.FamilySet,
 	hops *HopEstimator,
 ) *UDPSniffer {
 	return &UDPSniffer{
 		runID:  runID,
 		logger: logger,
-		handle: handle,
 		fams:   fams,
 		hops:   hops,
 	}
 }
 
-// StartCapturing begins monitoring for the UDP packets of the sniffer's
-// address families in a background goroutine. It returns an error if the
-// UDP filter cannot be built, in which case it wraps
-// capture.ErrUnsupportedLinkType for a link type the filter does not
-// support, or installed.
-func (us *UDPSniffer) StartCapturing() error {
-	// Detaching fails on a Linux socket that has no filter yet (ENOENT),
-	// and attaching a filter replaces any previous one, so a failed clear
-	// is harmless.
-	_ = us.handle.ClearBPF()
-	filter, err := capture.UDPFilter(us.handle.LinkType(), us.fams)
-	if err != nil {
-		return fmt.Errorf("build UDP capture filter: %w", err)
-	}
-	if err := us.handle.SetBPFRawInstructionFilter(filter); err != nil {
-		return fmt.Errorf("set UDP capture filter: %w", err)
-	}
-
-	packetSource := gopacket.NewPacketSource(us.handle, us.handle.LinkType())
-	packets := packetSource.Packets()
-
+// StartCapturing starts on live the capture of the UDP packets of the
+// sniffer's address families, which handleUDP learns from. It fails as
+// live.StartUDP does: it wraps capture.ErrUnsupportedLinkType for a link
+// type the filter does not support.
+func (us *UDPSniffer) StartCapturing(live liveCapture) error {
 	// Every captured packet logs under the run's trace ID: a packet belongs
 	// to no connection of its own.
 	ctx := logging.ContextWithTraceID(context.Background(), us.runID)
-	go func() {
-		for packet := range packets {
-			us.processPacket(ctx, packet)
-		}
-	}()
-
-	return nil
+	return live.StartUDP(us.fams, func(u capture.UDPPacket) {
+		us.handleUDP(ctx, u)
+	})
 }
 
-// processPacket analyzes a single packet to store hop counts.
-func (us *UDPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
+// handleUDP stores the hop count that the UDP packet u reveals. It runs
+// on the capture goroutine.
+func (us *UDPSniffer) handleUDP(ctx context.Context, u capture.UDPPacket) {
 	logger := logging.WithLocalScope(ctx, us.logger, "sniff")
-
-	u, ok := capture.ParseUDP(p)
-	if !ok {
-		return
-	}
 
 	prev, cur, registered := us.hops.Learn(ProtoUDP, u.Src, u.TTLLeft)
 	if !registered {

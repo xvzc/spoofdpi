@@ -10,62 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// tcpPacket builds an Ethernet/IP/TCP packet from src to dst; the IP
-// version follows the addresses.
-func tcpPacket(
-	t *testing.T,
-	src, dst *net.TCPAddr,
-	ttl uint8,
-	syn, ack bool,
-) gopacket.Packet {
-	t.Helper()
-
-	tcp := &layers.TCP{
-		SrcPort: layers.TCPPort(src.Port),
-		DstPort: layers.TCPPort(dst.Port),
-		Seq:     1000,
-		Ack:     2000,
-		SYN:     syn,
-		ACK:     ack,
-		Window:  65535,
-	}
-
-	var ip gopacket.SerializableLayer
-	eth := &layers.Ethernet{
-		SrcMAC: net.HardwareAddr{0, 1, 2, 3, 4, 5},
-		DstMAC: net.HardwareAddr{6, 7, 8, 9, 10, 11},
-	}
-	if src.IP.To4() != nil {
-		eth.EthernetType = layers.EthernetTypeIPv4
-		ip4 := &layers.IPv4{
-			Version:  4,
-			TTL:      ttl,
-			Protocol: layers.IPProtocolTCP,
-			SrcIP:    src.IP.To4(),
-			DstIP:    dst.IP.To4(),
-		}
-		require.NoError(t, tcp.SetNetworkLayerForChecksum(ip4))
-		ip = ip4
-	} else {
-		eth.EthernetType = layers.EthernetTypeIPv6
-		ip6 := &layers.IPv6{
-			Version:    6,
-			HopLimit:   ttl,
-			NextHeader: layers.IPProtocolTCP,
-			SrcIP:      src.IP,
-			DstIP:      dst.IP,
-		}
-		require.NoError(t, tcp.SetNetworkLayerForChecksum(ip6))
-		ip = ip6
-	}
-
-	buf := gopacket.NewSerializeBuffer()
-	opts := gopacket.SerializeOptions{ComputeChecksums: true, FixLengths: true}
-	require.NoError(t, gopacket.SerializeLayers(buf, opts, eth, ip, tcp))
-
-	return gopacket.NewPacket(buf.Bytes(), layers.LayerTypeEthernet, gopacket.Default)
-}
-
 func TestParseSynAck(t *testing.T) {
 	server4 := &net.TCPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443}
 	client4 := &net.TCPAddr{IP: net.ParseIP("192.168.0.2"), Port: 50000}

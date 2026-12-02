@@ -500,9 +500,9 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			opts := tlsOpts(1, 100)
 
 			d.PreparePassiveLearning(addrsOf(remote.IP))
-			sniffer.processPacket(
+			sniffer.handleSynAck(
 				context.Background(),
-				synAck(t, remote, local, 52, 7000, 1001),
+				synAck(remote, local, 52, 7000, 1001),
 			)
 
 			n, err := d.Desync(

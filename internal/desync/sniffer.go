@@ -16,13 +16,32 @@ func joinAddrPort(ip net.IP, port uint16) string {
 	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
 }
 
-// Sniffer captures packets in the background and records the hop counts
-// they reveal in a HopEstimator.
+// liveCapture is a capture handle that runs one capture in the
+// background, as capture.Live does; tests fake it.
+type liveCapture interface {
+	StartSynAcks(fams netutil.FamilySet, fn func(capture.SynAck)) error
+	StartUDP(fams netutil.FamilySet, fn func(capture.UDPPacket)) error
+	Close()
+}
+
+// openLiveCapture opens the capture handles of the stacks; tests replace
+// it.
+var openLiveCapture = func(iface *net.Interface) (liveCapture, error) {
+	l, err := capture.OpenLive(iface)
+	if err != nil {
+		// A nil *capture.Live in the interface would not be nil.
+		return nil, err
+	}
+	return l, nil
+}
+
+// Sniffer learns from the packets a capture hands it in the background,
+// and records the hop counts they reveal in a HopEstimator.
 type Sniffer interface {
-	// StartCapturing installs the sniffer's capture filter and starts
-	// reading packets. It fails, without reading, if the filter cannot be
-	// installed: the handle would then pass every packet up.
-	StartCapturing() error
+	// StartCapturing starts on live the capture of the sniffer's packets,
+	// which the sniffer then learns from. It fails, without capturing, as
+	// live's start does: live then stays open and can be started again.
+	StartCapturing(live liveCapture) error
 }
 
 // captureWarnings are the warnings startSniffer logs when it captures
@@ -34,7 +53,7 @@ type captureWarnings struct {
 	ipv6 string
 }
 
-// startSniffer opens a capture handle on e and starts on it the sniffer
+// startSniffer opens a live capture on e and starts on it the sniffer
 // that newSniffer makes for e's families. It returns the sniffer, or a nil
 // sniffer when nothing is captured on e, after logging warn.none. Only the
 // failures that cost required, the family that must be captured, are
@@ -44,22 +63,22 @@ type captureWarnings struct {
 //     and is a warning.
 //   - Any other failure of an interface without required is a warning.
 //   - If the sniffer of both families does not start while IPv4 is
-//     required, the sniffer of IPv4 is tried on the same handle, after
-//     logging warn.ipv6.
+//     required, the sniffer of IPv4 is tried on the same live capture,
+//     after logging warn.ipv6.
 //
-// The handle is closed unless the sniffer starts.
+// The live capture is closed unless the sniffer starts.
 func startSniffer[S Sniffer](
 	logger zerolog.Logger,
 	e EgressIface,
 	required netutil.Family,
-	newSniffer func(capture.Handle, netutil.FamilySet) S,
+	newSniffer func(netutil.FamilySet) S,
 	warn captureWarnings,
 ) (sniffer S, err error) {
 	var none S
 	logger = logger.With().Str("interface", e.Iface.Name).Logger()
 	ipv4 := netutil.NewFamilySet(netutil.FamilyV4)
 
-	handle, err := newCaptureHandle(&e.Iface)
+	live, err := openLiveCapture(&e.Iface)
 	if err != nil {
 		if e.Fams.Has(required) {
 			return none, fmt.Errorf("on %s: %w", e.Iface.Name, err)
@@ -70,21 +89,21 @@ func startSniffer[S Sniffer](
 
 	fams := e.Fams
 	for {
-		sniffer = newSniffer(handle, fams)
-		err = sniffer.StartCapturing()
+		sniffer = newSniffer(fams)
+		err = sniffer.StartCapturing(live)
 		switch {
 		case err == nil:
 			return sniffer, nil
 		case errors.Is(err, capture.ErrUnsupportedLinkType),
 			!fams.Has(required):
-			handle.Close()
+			live.Close()
 			logger.Warn().Err(err).Msg(warn.none)
 			return none, nil
 		case required == netutil.FamilyV4 && fams != ipv4:
 			logger.Warn().Err(err).Msg(warn.ipv6)
 			fams = ipv4
 		default:
-			handle.Close()
+			live.Close()
 			return none, fmt.Errorf("on %s: %w", e.Iface.Name, err)
 		}
 	}
