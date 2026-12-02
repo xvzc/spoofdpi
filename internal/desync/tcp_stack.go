@@ -3,6 +3,7 @@ package desync
 import (
 	"context"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -42,9 +43,6 @@ type TCPStack struct {
 	// SeqAcks holds the sequence numbers the sniffers learn, or is nil when
 	// no sniffer runs.
 	SeqAcks *TCPSeqAckStore
-
-	// learns is the set of the address families the sniffers capture.
-	learns netutil.FamilySet
 }
 
 // OpenTCPStack opens a capture handle on each of ifaces for a SYN/ACK
@@ -85,7 +83,7 @@ func OpenTCPStack(
 		return NewTCPSniffer(runID, logger, h, fams, hops, seqAcks)
 	}
 	for _, e := range ifaces {
-		sniffer, learns, err := startSniffer(
+		sniffer, err := startSniffer(
 			logger,
 			e,
 			required,
@@ -97,7 +95,6 @@ func OpenTCPStack(
 		}
 		if sniffer != nil {
 			stack.Sniffers = append(stack.Sniffers, sniffer)
-			stack.learns |= learns
 		}
 	}
 	if len(stack.Sniffers) > 0 {
@@ -116,12 +113,6 @@ var tcpCaptureWarnings = captureWarnings{
 		"sequence numbers",
 }
 
-// LearnsSeqAck reports whether a sniffer of s captures the SYN/ACKs of
-// remote's address family. An IPv4-mapped IPv6 address is IPv4.
-func (s *TCPStack) LearnsSeqAck(remote net.IP) bool {
-	return s.learns.Has(netutil.FamilyOfIP(remote))
-}
-
 // Wait returns the sequence numbers the sniffers learned for key, as
 // TCPSeqAckStore.Wait does. ok is false at once when no sniffer captures the
 // SYN/ACKs of the address family of key's destination, as waiting would
@@ -131,7 +122,11 @@ func (s *TCPStack) Wait(
 	key netutil.NATKey,
 	timeout time.Duration,
 ) (seqAck SeqAck, ok bool) {
-	if s.SeqAcks == nil || !s.LearnsSeqAck(net.IP(key.DstIP[:])) {
+	dst := net.IP(key.DstIP[:])
+	captured := slices.ContainsFunc(s.Sniffers, func(sn *TCPSniffer) bool {
+		return sn.Captures(dst)
+	})
+	if s.SeqAcks == nil || !captured {
 		return SeqAck{}, false
 	}
 	return s.SeqAcks.Wait(ctx, key, timeout)

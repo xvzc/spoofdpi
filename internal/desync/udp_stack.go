@@ -56,7 +56,7 @@ func OpenUDPStack(
 		return NewUDPSniffer(runID, logger, h, fams, hops)
 	}
 	for _, e := range ifaces {
-		sniffer, _, err := startSniffer(logger, e, required, newSniffer, udpCaptureWarnings)
+		sniffer, err := startSniffer(logger, e, required, newSniffer, udpCaptureWarnings)
 		if err != nil {
 			return nil, err
 		}

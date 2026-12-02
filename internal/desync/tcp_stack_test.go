@@ -12,7 +12,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 )
@@ -68,7 +67,7 @@ func TestOpenTCPStack(t *testing.T) {
 			stack.Writer,
 			"the stack sends through the senders it is given",
 		)
-		assert.False(t, stack.LearnsSeqAck(net.ParseIP("203.0.113.1")))
+		assert.False(t, captures(stack, net.ParseIP("203.0.113.1")))
 		assert.Empty(t, h.filter)
 		assert.True(t, h.closed, "the handle is closed")
 		assert.Zero(t, h.reads.Load())
@@ -148,8 +147,8 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		assert.Equal(t,
 			filterOf(t, capture.SynAckFilter, layers.LinkTypeRaw, ipv6Only),
 			tun.filter)
-		assert.True(t, stack.LearnsSeqAck(v4))
-		assert.True(t, stack.LearnsSeqAck(v6))
+		assert.True(t, captures(stack, v4))
+		assert.True(t, captures(stack, v6))
 	})
 
 	t.Run("one interface of both families gets one handle", func(t *testing.T) {
@@ -171,8 +170,8 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		assert.Equal(t,
 			filterOf(t, capture.SynAckFilter, layers.LinkTypeEthernet, bothFams),
 			eth.filter)
-		assert.True(t, stack.LearnsSeqAck(v4))
-		assert.True(t, stack.LearnsSeqAck(v6))
+		assert.True(t, captures(stack, v4))
+		assert.True(t, captures(stack, v6))
 	})
 
 	t.Run("an unsupported link drops only its families", func(t *testing.T) {
@@ -197,33 +196,9 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		assert.True(t, sll.closed, "the unsupported handle is closed")
 		assert.Contains(t, logs.String(), `"level":"warn"`)
 		assert.Contains(t, logs.String(), `"interface":"sll0"`)
-		assert.True(t, stack.LearnsSeqAck(v4))
-		assert.False(t, stack.LearnsSeqAck(v6))
+		assert.True(t, captures(stack, v4))
+		assert.False(t, captures(stack, v6))
 	})
-}
-
-func TestTCPStack_LearnsSeqAck(t *testing.T) {
-	tcs := []struct {
-		name   string
-		learns netutil.FamilySet
-		ip     net.IP
-		want   bool
-	}{
-		{"ipv4 learned", ipv4Only, net.ParseIP("203.0.113.1"), true},
-		{"ipv4-mapped is ipv4", ipv4Only, net.ParseIP("::ffff:203.0.113.1"), true},
-		{"ipv6 not learned", ipv4Only, net.ParseIP("2001:db8::1"), false},
-		{"ipv6 learned", ipv6Only, net.ParseIP("2001:db8::1"), true},
-		{"ipv4 not learned", ipv6Only, net.ParseIP("203.0.113.1"), false},
-		{"both", bothFams, net.ParseIP("2001:db8::1"), true},
-		{"none", 0, net.ParseIP("203.0.113.1"), false},
-		{"invalid address", bothFams, net.IP{1, 2, 3}, false},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			s := &TCPStack{learns: tc.learns}
-			assert.Equal(t, tc.want, s.LearnsSeqAck(tc.ip))
-		})
-	}
 }
 
 func TestTCPStack_Wait(t *testing.T) {
@@ -256,7 +231,7 @@ func TestTCPStack_Wait(t *testing.T) {
 	})
 
 	t.Run("no sniffer fails at once", func(t *testing.T) {
-		s := &TCPStack{learns: bothFams}
+		s := &TCPStack{Sniffers: []*TCPSniffer{{fams: bothFams}}}
 
 		_, ok := s.Wait(context.Background(), SeqAckKey(local, v4), time.Minute)
 

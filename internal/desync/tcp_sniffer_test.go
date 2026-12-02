@@ -284,3 +284,27 @@ func TestTCPSniffer_LogsIgnoredSynAck(t *testing.T) {
 	assert.Equal(t, "203.0.113.1:443", entries[0]["src"])
 	assert.Equal(t, "192.168.1.11:54321", entries[0]["dst"])
 }
+
+func TestTCPSniffer_Captures(t *testing.T) {
+	tcs := []struct {
+		name string
+		fams netutil.FamilySet
+		ip   net.IP
+		want bool
+	}{
+		{"ipv4 captured", ipv4Only, net.ParseIP("203.0.113.1"), true},
+		{"ipv4-mapped is ipv4", ipv4Only, net.ParseIP("::ffff:203.0.113.1"), true},
+		{"ipv6 not captured", ipv4Only, net.ParseIP("2001:db8::1"), false},
+		{"ipv6 captured", ipv6Only, net.ParseIP("2001:db8::1"), true},
+		{"ipv4 not captured", ipv6Only, net.ParseIP("203.0.113.1"), false},
+		{"both", bothFams, net.ParseIP("2001:db8::1"), true},
+		{"none", 0, net.ParseIP("203.0.113.1"), false},
+		{"invalid address", bothFams, net.IP{1, 2, 3}, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			sn := &TCPSniffer{fams: tc.fams}
+			assert.Equal(t, tc.want, sn.Captures(tc.ip))
+		})
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -314,8 +315,9 @@ type stackCase struct {
 	setErr string
 	warn   captureWarnings
 	// open opens the stack, which must capture required, and returns its
-	// number of sniffers, and a LearnsSeqAck of it, nil for a stack that
-	// learns no sequence numbers.
+	// number of sniffers, and a func reporting whether it captures the
+	// SYN/ACKs of an address, nil for a stack that learns no sequence
+	// numbers.
 	open func(
 		logger zerolog.Logger,
 		ifaces []EgressIface,
@@ -338,7 +340,7 @@ var stackCases = []stackCase{
 			if err != nil {
 				return 0, nil, err
 			}
-			return len(s.Sniffers), s.LearnsSeqAck, nil
+			return len(s.Sniffers), func(ip net.IP) bool { return captures(s, ip) }, nil
 		},
 	},
 	{
@@ -652,9 +654,17 @@ func mustReadTLS(raw []byte) *proto.TLSMessage {
 }
 
 // seqAckSource returns a SeqAckSource that gives the sequence numbers put in
-// seqAcks, for the connections of the families in learns.
-func seqAckSource(seqAcks *TCPSeqAckStore, learns netutil.FamilySet) *TCPStack {
-	return &TCPStack{SeqAcks: seqAcks, learns: learns}
+// seqAcks, for the connections of the families in fams.
+func seqAckSource(seqAcks *TCPSeqAckStore, fams netutil.FamilySet) *TCPStack {
+	return &TCPStack{SeqAcks: seqAcks, Sniffers: []*TCPSniffer{{fams: fams}}}
+}
+
+// captures reports whether a sniffer of s captures the SYN/ACKs of ip's
+// address family.
+func captures(s *TCPStack, ip net.IP) bool {
+	return slices.ContainsFunc(s.Sniffers, func(sn *TCPSniffer) bool {
+		return sn.Captures(ip)
+	})
 }
 
 // udpWriter records crafted UDP packets.

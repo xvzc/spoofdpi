@@ -3,6 +3,7 @@ package desync
 import (
 	"context"
 	"fmt"
+	"net"
 
 	"github.com/google/gopacket"
 	"github.com/rs/zerolog"
@@ -42,6 +43,12 @@ func NewTCPSniffer(
 		hops:    hops,
 		seqAcks: seqAcks,
 	}
+}
+
+// Captures reports whether ts captures the SYN/ACKs of ip's address
+// family. An IPv4-mapped IPv6 address is IPv4.
+func (ts *TCPSniffer) Captures(ip net.IP) bool {
+	return ts.fams.Has(netutil.FamilyOfIP(ip))
 }
 
 // StartCapturing begins monitoring for the SYN/ACK packets of the

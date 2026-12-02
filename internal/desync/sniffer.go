@@ -35,11 +35,10 @@ type captureWarnings struct {
 }
 
 // startSniffer opens a capture handle on e and starts on it the sniffer
-// that newSniffer makes for e's families. It returns the sniffer and the
-// families it captures, or a nil sniffer and no families when nothing is
-// captured on e, after logging warn.none. Only the failures that cost
-// required, the family that must be captured, are errors, which name the
-// interface:
+// that newSniffer makes for e's families. It returns the sniffer, or a nil
+// sniffer when nothing is captured on e, after logging warn.none. Only the
+// failures that cost required, the family that must be captured, are
+// errors, which name the interface:
 //
 //   - A link type the filter does not support costs every family of e,
 //     and is a warning.
@@ -55,7 +54,7 @@ func startSniffer[S Sniffer](
 	required netutil.Family,
 	newSniffer func(capture.Handle, netutil.FamilySet) S,
 	warn captureWarnings,
-) (sniffer S, learns netutil.FamilySet, err error) {
+) (sniffer S, err error) {
 	var none S
 	logger = logger.With().Str("interface", e.Iface.Name).Logger()
 	ipv4 := netutil.NewFamilySet(netutil.FamilyV4)
@@ -63,10 +62,10 @@ func startSniffer[S Sniffer](
 	handle, err := newCaptureHandle(&e.Iface)
 	if err != nil {
 		if e.Fams.Has(required) {
-			return none, 0, fmt.Errorf("on %s: %w", e.Iface.Name, err)
+			return none, fmt.Errorf("on %s: %w", e.Iface.Name, err)
 		}
 		logger.Warn().Err(err).Msg(warn.none)
-		return none, 0, nil
+		return none, nil
 	}
 
 	fams := e.Fams
@@ -75,18 +74,18 @@ func startSniffer[S Sniffer](
 		err = sniffer.StartCapturing()
 		switch {
 		case err == nil:
-			return sniffer, fams, nil
+			return sniffer, nil
 		case errors.Is(err, capture.ErrUnsupportedLinkType),
 			!fams.Has(required):
 			handle.Close()
 			logger.Warn().Err(err).Msg(warn.none)
-			return none, 0, nil
+			return none, nil
 		case required == netutil.FamilyV4 && fams != ipv4:
 			logger.Warn().Err(err).Msg(warn.ipv6)
 			fams = ipv4
 		default:
 			handle.Close()
-			return none, 0, fmt.Errorf("on %s: %w", e.Iface.Name, err)
+			return none, fmt.Errorf("on %s: %w", e.Iface.Name, err)
 		}
 	}
 }
