@@ -9,7 +9,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
-var _ Sniffer = (*UDPSniffer)(nil)
+var _ Sniffer[UDPCapture] = (*UDPSniffer)(nil)
 
 type UDPSniffer struct {
 	logger zerolog.Logger
@@ -41,7 +41,7 @@ func NewUDPSniffer(
 // sniffer's address families, which handleUDP learns from. It fails as
 // live.StartUDP does: it wraps capture.ErrUnsupportedLinkType for a link
 // type the filter does not support.
-func (us *UDPSniffer) StartCapturing(live liveCapture) error {
+func (us *UDPSniffer) StartCapturing(live UDPCapture) error {
 	// Every captured packet logs under the run's trace ID: a packet belongs
 	// to no connection of its own.
 	ctx := logging.ContextWithTraceID(context.Background(), us.runID)

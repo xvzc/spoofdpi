@@ -10,9 +10,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-// newLiveHandle opens the handles of OpenLive; tests replace it.
-var newLiveHandle = NewHandle
-
 // errAlreadyStarted is returned by a start of a Live that already
 // captures.
 var errAlreadyStarted = errors.New("capture already started")
@@ -37,7 +34,15 @@ type Live struct {
 // OpenLive opens a capture handle on iface for a Live. Its error is the
 // one of the handle, which does not name iface.
 func OpenLive(iface *net.Interface) (*Live, error) {
-	h, err := newLiveHandle(iface)
+	return openLive(iface, NewHandle)
+}
+
+// openLive is OpenLive with the handle that open opens on iface.
+func openLive(
+	iface *net.Interface,
+	open func(*net.Interface) (Handle, error),
+) (*Live, error) {
+	h, err := open(iface)
 	if err != nil {
 		return nil, err
 	}

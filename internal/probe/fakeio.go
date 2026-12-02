@@ -10,6 +10,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
@@ -83,16 +84,24 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 	if err != nil {
 		return nil, err
 	}
-	stack, err := desync.OpenTCPStack(
+	live, err := capture.OpenLive(iface)
+	if err != nil {
+		_ = sender.Close()
+		return nil, fmt.Errorf("%w: on %s: %w", errFakeCapture, iface.Name, err)
+	}
+	stack := desync.NewTCPStack(
 		"",
 		zerolog.Nop(),
-		[]desync.EgressIface{{
-			Iface: *iface,
-			Fams:  netutil.NewFamilySet(netutil.FamilyV4),
-		}},
-		netutil.FamilyV4,
 		inject.Senders{V4: sender},
 		desync.NewHopEstimator(),
+	)
+	err = stack.Capture(
+		desync.EgressIface{
+			Iface: *iface,
+			Fams:  netutil.NewFamilySet(netutil.FamilyV4),
+		},
+		netutil.FamilyV4,
+		live,
 	)
 	if err != nil {
 		_ = sender.Close()

@@ -10,7 +10,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
-var _ Sniffer = (*TCPSniffer)(nil)
+var _ Sniffer[SynAckCapture] = (*TCPSniffer)(nil)
 
 type TCPSniffer struct {
 	logger zerolog.Logger
@@ -50,7 +50,7 @@ func (ts *TCPSniffer) Captures(ip net.IP) bool {
 // sniffer's address families, which handleSynAck learns from. It fails as
 // live.StartSynAcks does: it wraps capture.ErrUnsupportedLinkType for a
 // link type the filter does not support.
-func (ts *TCPSniffer) StartCapturing(live liveCapture) error {
+func (ts *TCPSniffer) StartCapturing(live SynAckCapture) error {
 	// Every captured packet logs under the run's trace ID: a packet belongs
 	// to no connection of its own.
 	ctx := logging.ContextWithTraceID(context.Background(), ts.runID)

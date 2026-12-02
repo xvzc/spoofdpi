@@ -20,11 +20,11 @@ func TestSniffer_StartCapturing(t *testing.T) {
 	tcs := []struct {
 		name  string
 		kind  string
-		start func(l liveCapture) error
+		start func(l *fakeLive) error
 	}{
 		{
 			"tcp", "tcp",
-			func(l liveCapture) error {
+			func(l *fakeLive) error {
 				return NewTCPSniffer(
 					"", zerolog.Nop(), ipv4Only, newTestHopEstimator(), nil,
 				).StartCapturing(l)
@@ -32,7 +32,7 @@ func TestSniffer_StartCapturing(t *testing.T) {
 		},
 		{
 			"udp", "udp",
-			func(l liveCapture) error {
+			func(l *fakeLive) error {
 				return NewUDPSniffer(
 					"", zerolog.Nop(), ipv4Only, newTestHopEstimator(),
 				).StartCapturing(l)

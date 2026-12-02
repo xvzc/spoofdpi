@@ -8,6 +8,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
@@ -24,6 +25,13 @@ type EgressIface struct {
 
 var _ SeqAckSource = (*TCPStack)(nil)
 
+// SynAckCapture is a capture handle that runs one capture of SYN/ACKs in
+// the background, as capture.Live does.
+type SynAckCapture interface {
+	StartSynAcks(fams netutil.FamilySet, fn func(capture.SynAck)) error
+	Close()
+}
+
 // TCPStack is what fake TCP packets are sent with: SYN/ACK sniffers that
 // learn hop counts and sequence numbers, and a writer that sends crafted
 // packets through its senders.
@@ -39,14 +47,36 @@ type TCPStack struct {
 	// SeqAcks holds the sequence numbers the sniffers learn, or is nil when
 	// no sniffer runs.
 	SeqAcks *TCPSeqAckStore
+
+	runID  string
+	logger zerolog.Logger
+	// seqAcks is the store the sniffers learn into, which becomes SeqAcks
+	// once a sniffer runs.
+	seqAcks *TCPSeqAckStore
 }
 
-// OpenTCPStack opens a capture handle on each of ifaces for a SYN/ACK
-// sniffer of the families of that interface, which records hop counts in
-// hops and sequence numbers in SeqAcks, starts the sniffers, which log under
-// the trace ID runID, and makes a writer that sends packets through
-// senders. Each interface must appear once in ifaces. The handles stay
-// open for the life of the process: the sniffers read them until then.
+// NewTCPStack returns a stack without sniffers, whose writer sends packets
+// through senders. The sniffers that Capture starts log under the trace ID
+// runID, and record hop counts in hops and sequence numbers in SeqAcks.
+func NewTCPStack(
+	runID string,
+	logger zerolog.Logger,
+	senders inject.Senders,
+	hops *HopEstimator,
+) *TCPStack {
+	return &TCPStack{
+		Writer:  senders,
+		Hops:    hops,
+		runID:   runID,
+		logger:  logger,
+		seqAcks: NewTCPSeqAckStore(seqAckEntryTTL),
+	}
+}
+
+// Capture starts on live, the capture handle opened on e, the SYN/ACK
+// sniffer of e's families. Each interface must be captured once. A handle
+// that starts stays open for the life of the process: its sniffer reads
+// it until then.
 //
 // A family whose packets cannot be captured is not learned: its fake
 // packets use the default hop count and random sequence numbers. Only
@@ -55,48 +85,46 @@ type TCPStack struct {
 //
 //   - On a link type the capture filter does not support, the handle is
 //     closed with a warning, whatever its families.
-//   - Any other failure to open or start the handle of an interface
-//     without required is a warning; a handle that opened is closed.
+//   - Any other failure to start the handle of an interface without
+//     required is a warning; the handle is closed.
 //   - If the sniffer of an interface of both families does not start
 //     while IPv4 is required, the sniffer of IPv4 alone is started on it,
 //     with a warning.
 //
-// The other handles are kept. OpenTCPStack fails if the handle of required
-// cannot be opened or its sniffer cannot start, with an error that names
-// the interface; the sniffers already started keep their handles, as the
-// error is meant to end the process.
-func OpenTCPStack(
-	runID string,
-	logger zerolog.Logger,
-	ifaces []EgressIface,
+// Capture fails if the sniffer of required cannot start, with an error
+// that names the interface; the handle is then closed, and the sniffers
+// already started keep theirs, as the error is meant to end the process.
+func (s *TCPStack) Capture(
+	e EgressIface,
 	required netutil.Family,
-	senders inject.Senders,
-	hops *HopEstimator,
-) (*TCPStack, error) {
-	seqAcks := NewTCPSeqAckStore(seqAckEntryTTL)
-	stack := &TCPStack{Writer: senders, Hops: hops}
+	live SynAckCapture,
+) error {
 	newSniffer := func(fams netutil.FamilySet) *TCPSniffer {
-		return NewTCPSniffer(runID, logger, fams, hops, seqAcks)
+		return NewTCPSniffer(s.runID, s.logger, fams, s.Hops, s.seqAcks)
 	}
-	for _, e := range ifaces {
-		sniffer, err := startSniffer(
-			logger,
-			e,
-			required,
-			newSniffer,
-			tcpCaptureWarnings,
-		)
-		if err != nil {
-			return nil, err
-		}
-		if sniffer != nil {
-			stack.Sniffers = append(stack.Sniffers, sniffer)
-		}
+	sniffer, err := startSniffer(
+		s.logger,
+		e,
+		required,
+		live,
+		newSniffer,
+		tcpCaptureWarnings,
+	)
+	if err != nil {
+		return err
 	}
-	if len(stack.Sniffers) > 0 {
-		stack.SeqAcks = seqAcks
+	if sniffer != nil {
+		s.Sniffers = append(s.Sniffers, sniffer)
+		s.SeqAcks = s.seqAcks
 	}
-	return stack, nil
+	return nil
+}
+
+// SkipCapture logs, as a warning, that the packets of e are not learned,
+// as err kept their capture handle from opening.
+func (s *TCPStack) SkipCapture(e EgressIface, err error) {
+	logger := ifaceLogger(s.logger, e)
+	logger.Warn().Err(err).Msg(tcpCaptureWarnings.none)
 }
 
 // tcpCaptureWarnings are the warnings of the families that a TCP stack

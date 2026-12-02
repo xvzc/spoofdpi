@@ -73,15 +73,14 @@ func (h *fakeHandle) Close() {
 	h.closed = true
 }
 
-// openFakeLive returns a Live on h, opened through OpenLive.
+// openFakeLive returns a Live on h, opened through openLive.
 func openFakeLive(t *testing.T, h *fakeHandle) *Live {
 	t.Helper()
 
-	orig := newLiveHandle
-	t.Cleanup(func() { newLiveHandle = orig })
-	newLiveHandle = func(*net.Interface) (Handle, error) { return h, nil }
-
-	l, err := OpenLive(&net.Interface{Name: "test0"})
+	l, err := openLive(
+		&net.Interface{Name: "test0"},
+		func(*net.Interface) (Handle, error) { return h, nil },
+	)
 	require.NoError(t, err)
 	return l
 }
@@ -102,11 +101,10 @@ func mustProgram(
 
 func TestOpenLive(t *testing.T) {
 	t.Run("an open error is returned as is", func(t *testing.T) {
-		orig := newLiveHandle
-		t.Cleanup(func() { newLiveHandle = orig })
-		newLiveHandle = func(*net.Interface) (Handle, error) { return nil, errRejected }
-
-		l, err := OpenLive(&net.Interface{Name: "test0"})
+		l, err := openLive(
+			&net.Interface{Name: "test0"},
+			func(*net.Interface) (Handle, error) { return nil, errRejected },
+		)
 
 		assert.Nil(t, l)
 		assert.Same(t, errRejected, err)

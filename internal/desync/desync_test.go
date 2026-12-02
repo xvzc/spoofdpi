@@ -278,69 +278,39 @@ var errUnsupportedLink = fmt.Errorf(
 	capture.ErrUnsupportedLinkType,
 )
 
-// useLiveCapture makes the stacks open l, or fail with openErr, for the
-// rest of the test.
-func useLiveCapture(t *testing.T, l *fakeLive, openErr error) {
-	t.Helper()
-
-	orig := openLiveCapture
-	t.Cleanup(func() { openLiveCapture = orig })
-	openLiveCapture = func(*net.Interface) (liveCapture, error) {
-		if openErr != nil {
-			return nil, openErr
-		}
-		return l, nil
-	}
-}
-
-// useLiveCaptures makes the stacks open the live capture of lives named
-// after the interface, or fail with the error of openErrs named after it,
-// for the rest of the test. It returns the names of the interfaces
-// opened, in order.
-func useLiveCaptures(
-	t *testing.T,
-	lives map[string]*fakeLive,
-	openErrs map[string]error,
-) *[]string {
-	t.Helper()
-
-	orig := openLiveCapture
-	t.Cleanup(func() { openLiveCapture = orig })
-	var opened []string
-	openLiveCapture = func(iface *net.Interface) (liveCapture, error) {
-		opened = append(opened, iface.Name)
-		if err := openErrs[iface.Name]; err != nil {
-			return nil, err
-		}
-		l, ok := lives[iface.Name]
-		require.True(t, ok, "unexpected interface %s", iface.Name)
-		return l, nil
-	}
-	return &opened
-}
-
 var errRejected = errors.New("program rejected")
 
 // egress returns the egress interface name with the families fams.
-func egress(name string, fams netutil.FamilySet) []EgressIface {
-	return []EgressIface{{Iface: net.Interface{Name: name}, Fams: fams}}
+func egress(name string, fams netutil.FamilySet) EgressIface {
+	return EgressIface{Iface: net.Interface{Name: name}, Fams: fams}
 }
 
-// stackCase opens a TCP or UDP stack for TestOpenStacks_CaptureFailures.
+// egressCapture is an egress interface and the capture opened on it.
+type egressCapture struct {
+	e    EgressIface
+	live *fakeLive
+}
+
+// stackCase captures with a TCP or UDP stack for TestStacks_Capture.
 type stackCase struct {
 	name string
 	// kind is the kind of capture fakeLive records for the stack.
 	kind string
 	warn captureWarnings
-	// open opens the stack, which must capture required, and returns its
-	// number of sniffers, and a func reporting whether it captures the
-	// SYN/ACKs of an address, nil for a stack that learns no sequence
-	// numbers.
-	open func(
+	// capture makes a stack that logs to logger and captures each of caps
+	// on it, which must capture required, in order and up to the first
+	// that fails, as spoofdpi does with the captures it opens. It returns
+	// the stack's number of sniffers, and a func reporting whether it
+	// captures the SYN/ACKs of an address, nil for a stack that learns no
+	// sequence numbers.
+	capture func(
 		logger zerolog.Logger,
-		ifaces []EgressIface,
 		required netutil.Family,
+		caps ...egressCapture,
 	) (int, func(net.IP) bool, error)
+	// skip makes a stack that logs to logger and skips the capture of e,
+	// which err kept from opening.
+	skip func(logger zerolog.Logger, e EgressIface, err error)
 }
 
 var stackCases = []stackCase{
@@ -348,87 +318,63 @@ var stackCases = []stackCase{
 		name: "tcp",
 		kind: "tcp",
 		warn: tcpCaptureWarnings,
-		open: func(
+		capture: func(
 			logger zerolog.Logger,
-			ifaces []EgressIface,
 			required netutil.Family,
+			caps ...egressCapture,
 		) (int, func(net.IP) bool, error) {
-			s, err := OpenTCPStack(
-				"",
-				logger,
-				ifaces,
-				required,
-				inject.Senders{},
-				NewHopEstimator(),
-			)
-			if err != nil {
-				return 0, nil, err
+			s := NewTCPStack("", logger, inject.Senders{}, NewHopEstimator())
+			for _, c := range caps {
+				if err := s.Capture(c.e, required, c.live); err != nil {
+					return 0, nil, err
+				}
 			}
 			return len(s.Sniffers), func(ip net.IP) bool { return captures(s, ip) }, nil
+		},
+		skip: func(logger zerolog.Logger, e EgressIface, err error) {
+			NewTCPStack("", logger, inject.Senders{}, NewHopEstimator()).
+				SkipCapture(e, err)
 		},
 	},
 	{
 		name: "udp",
 		kind: "udp",
 		warn: udpCaptureWarnings,
-		open: func(
+		capture: func(
 			logger zerolog.Logger,
-			ifaces []EgressIface,
 			required netutil.Family,
+			caps ...egressCapture,
 		) (int, func(net.IP) bool, error) {
-			s, err := OpenUDPStack(
-				"",
-				logger,
-				ifaces,
-				required,
-				inject.Senders{},
-				NewHopEstimator(),
-			)
-			if err != nil {
-				return 0, nil, err
+			s := NewUDPStack("", logger, inject.Senders{}, NewHopEstimator())
+			for _, c := range caps {
+				if err := s.Capture(c.e, required, c.live); err != nil {
+					return 0, nil, err
+				}
 			}
 			return len(s.Sniffers), nil, nil
+		},
+		skip: func(logger zerolog.Logger, e EgressIface, err error) {
+			NewUDPStack("", logger, inject.Senders{}, NewHopEstimator()).
+				SkipCapture(e, err)
 		},
 	},
 }
 
-// TestOpenStacks_CaptureFailures checks that only the failures that cost
-// IPv4 capture are fatal.
-func TestOpenStacks_CaptureFailures(t *testing.T) {
+// TestStacks_Capture checks that only the failures that cost IPv4 capture
+// are fatal.
+func TestStacks_Capture(t *testing.T) {
 	v4 := net.ParseIP("203.0.113.1")
 	v6 := net.ParseIP("2001:db8::1")
-	twoIfaces := append(egress("en0", ipv4Only), egress("gif0", ipv6Only)...)
 
 	for _, sc := range stackCases {
-		t.Run(sc.name+"/ipv6 interface that does not open", func(t *testing.T) {
-			eth := &fakeLive{}
-			useLiveCaptures(t,
-				map[string]*fakeLive{"en0": eth},
-				map[string]error{"gif0": errRejected})
-			var logs bytes.Buffer
-
-			n, captured, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
-
-			require.NoError(t, err)
-			assert.Equal(t, 1, n)
-			assert.False(t, eth.closed)
-			assert.Contains(t, logs.String(), `"level":"warn"`)
-			assert.Contains(t, logs.String(), `"interface":"gif0"`)
-			assert.Contains(t, logs.String(), "program rejected")
-			assert.Contains(t, logs.String(), sc.warn.none)
-			if captured != nil {
-				assert.True(t, captured(v4))
-				assert.False(t, captured(v6))
-			}
-		})
-
 		t.Run(sc.name+"/ipv6 interface whose filter is rejected", func(t *testing.T) {
 			eth := &fakeLive{}
 			gif := &fakeLive{startErrs: []error{errRejected}}
-			useLiveCaptures(t, map[string]*fakeLive{"en0": eth, "gif0": gif}, nil)
 			var logs bytes.Buffer
 
-			n, captured, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
+			n, captured, err := sc.capture(zerolog.New(&logs), ipv4Required,
+				egressCapture{egress("en0", ipv4Only), eth},
+				egressCapture{egress("gif0", ipv6Only), gif})
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
@@ -447,22 +393,17 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 
 		t.Run(sc.name+"/shared interface falls back to ipv4", func(t *testing.T) {
 			eth := &fakeLive{startErrs: []error{errRejected}}
-			opened := useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 			var logs bytes.Buffer
 
-			n, captured, err := sc.open(
-				zerolog.New(&logs),
-				egress("en0", bothFams),
-				ipv4Required,
-			)
+			n, captured, err := sc.capture(zerolog.New(&logs), ipv4Required,
+				egressCapture{egress("en0", bothFams), eth})
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
-			assert.Equal(t, []string{"en0"}, *opened, "the retry reuses the capture")
 			assert.False(t, eth.closed)
 			assert.True(t, eth.started())
 			assert.Equal(t, []netutil.FamilySet{bothFams, ipv4Only}, eth.starts,
-				"both families first, then ipv4")
+				"both families first, then ipv4 on the same capture")
 			assert.Equal(t, []string{sc.kind, sc.kind}, eth.kinds)
 			assert.Contains(t, logs.String(), `"level":"warn"`)
 			assert.Contains(t, logs.String(), `"interface":"en0"`)
@@ -476,9 +417,9 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 
 		t.Run(sc.name+"/shared interface without ipv4 is fatal", func(t *testing.T) {
 			eth := &fakeLive{startErrs: []error{errRejected, errRejected}}
-			useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 
-			_, _, err := sc.open(zerolog.Nop(), egress("en0", bothFams), ipv4Required)
+			_, _, err := sc.capture(zerolog.Nop(), ipv4Required,
+				egressCapture{egress("en0", bothFams), eth})
 
 			require.ErrorIs(t, err, errRejected)
 			assert.EqualError(t, err, "on en0: program rejected")
@@ -489,39 +430,33 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 		t.Run(sc.name+"/second interface fails fatally", func(t *testing.T) {
 			gif := &fakeLive{}
 			eth := &fakeLive{startErrs: []error{errRejected}}
-			opened := useLiveCaptures(t,
-				map[string]*fakeLive{"gif0": gif, "en0": eth}, nil)
 
-			_, _, err := sc.open(
-				zerolog.Nop(),
-				append(egress("gif0", ipv6Only), egress("en0", ipv4Only)...),
-				ipv4Required,
-			)
+			_, _, err := sc.capture(zerolog.Nop(), ipv4Required,
+				egressCapture{egress("gif0", ipv6Only), gif},
+				egressCapture{egress("en0", ipv4Only), eth})
 
 			require.ErrorIs(t, err, errRejected)
 			assert.EqualError(t, err, "on en0: program rejected")
-			assert.Equal(t, []string{"gif0", "en0"}, *opened)
+			assert.True(t, gif.started())
 			assert.True(t, eth.closed, "the failed capture is closed")
 			assert.False(t, gif.closed, "the started sniffer keeps its capture")
 		})
 	}
 }
 
-// TestOpenStacks_IPv6Required checks that on an IPv6-only network, where
-// IPv6 is the family that must be captured, the failures that cost IPv6
-// capture are fatal, and the other failures stay warnings.
-func TestOpenStacks_IPv6Required(t *testing.T) {
+// TestStacks_Capture_IPv6Required checks that on an IPv6-only network,
+// where IPv6 is the family that must be captured, the failures that cost
+// IPv6 capture are fatal, and the other failures stay warnings.
+func TestStacks_Capture_IPv6Required(t *testing.T) {
 	v6 := net.ParseIP("2001:db8::1")
 
 	for _, sc := range stackCases {
 		t.Run(sc.name+"/ipv6 interface starts", func(t *testing.T) {
 			eth := &fakeLive{}
-			useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 			var logs bytes.Buffer
 
-			n, captured, err := sc.open(
-				zerolog.New(&logs), egress("en0", ipv6Only), netutil.FamilyV6,
-			)
+			n, captured, err := sc.capture(zerolog.New(&logs), netutil.FamilyV6,
+				egressCapture{egress("en0", ipv6Only), eth})
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
@@ -533,20 +468,11 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 			}
 		})
 
-		t.Run(sc.name+"/ipv6 interface that does not open is fatal", func(t *testing.T) {
-			useLiveCaptures(t, nil, map[string]error{"en0": errRejected})
-
-			_, _, err := sc.open(zerolog.Nop(), egress("en0", ipv6Only), netutil.FamilyV6)
-
-			require.ErrorIs(t, err, errRejected)
-			assert.EqualError(t, err, "on en0: program rejected")
-		})
-
 		t.Run(sc.name+"/ipv6 filter rejected is fatal", func(t *testing.T) {
 			eth := &fakeLive{startErrs: []error{errRejected}}
-			useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 
-			_, _, err := sc.open(zerolog.Nop(), egress("en0", ipv6Only), netutil.FamilyV6)
+			_, _, err := sc.capture(zerolog.Nop(), netutil.FamilyV6,
+				egressCapture{egress("en0", ipv6Only), eth})
 
 			require.ErrorIs(t, err, errRejected)
 			assert.EqualError(t, err, "on en0: program rejected")
@@ -555,9 +481,9 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 
 		t.Run(sc.name+"/shared interface does not fall back to ipv4", func(t *testing.T) {
 			eth := &fakeLive{startErrs: []error{errRejected}}
-			useLiveCaptures(t, map[string]*fakeLive{"en0": eth}, nil)
 
-			_, _, err := sc.open(zerolog.Nop(), egress("en0", bothFams), netutil.FamilyV6)
+			_, _, err := sc.capture(zerolog.Nop(), netutil.FamilyV6,
+				egressCapture{egress("en0", bothFams), eth})
 
 			require.ErrorIs(t, err, errRejected)
 			assert.Equal(t, []netutil.FamilySet{bothFams}, eth.starts)
@@ -565,36 +491,46 @@ func TestOpenStacks_IPv6Required(t *testing.T) {
 		})
 
 		t.Run(sc.name+"/ipv4 interface failure is a warning", func(t *testing.T) {
+			tun := &fakeLive{startErrs: []error{errRejected}}
 			eth := &fakeLive{}
-			useLiveCaptures(t,
-				map[string]*fakeLive{"en0": eth},
-				map[string]error{"tun0": errRejected})
 			var logs bytes.Buffer
 
-			n, _, err := sc.open(
-				zerolog.New(&logs),
-				append(egress("tun0", ipv4Only), egress("en0", ipv6Only)...),
-				netutil.FamilyV6,
-			)
+			n, _, err := sc.capture(zerolog.New(&logs), netutil.FamilyV6,
+				egressCapture{egress("tun0", ipv4Only), tun},
+				egressCapture{egress("en0", ipv6Only), eth})
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
+			assert.True(t, tun.closed)
 			assert.Contains(t, logs.String(), `"interface":"tun0"`)
 			assert.Contains(t, logs.String(), sc.warn.none)
 		})
 
 		t.Run(sc.name+"/unsupported link type stays a warning", func(t *testing.T) {
 			sll := &fakeLive{startErrs: []error{errUnsupportedLink}}
-			useLiveCaptures(t, map[string]*fakeLive{"en0": sll}, nil)
 			var logs bytes.Buffer
 
-			n, _, err := sc.open(
-				zerolog.New(&logs), egress("en0", ipv6Only), netutil.FamilyV6,
-			)
+			n, _, err := sc.capture(zerolog.New(&logs), netutil.FamilyV6,
+				egressCapture{egress("en0", ipv6Only), sll})
 
 			require.NoError(t, err)
 			assert.Zero(t, n)
 			assert.True(t, sll.closed)
+			assert.Contains(t, logs.String(), sc.warn.none)
+		})
+	}
+}
+
+func TestStacks_SkipCapture(t *testing.T) {
+	for _, sc := range stackCases {
+		t.Run(sc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+
+			sc.skip(zerolog.New(&logs), egress("gif0", ipv6Only), errRejected)
+
+			assert.Contains(t, logs.String(), `"level":"warn"`)
+			assert.Contains(t, logs.String(), `"interface":"gif0"`)
+			assert.Contains(t, logs.String(), "program rejected")
 			assert.Contains(t, logs.String(), sc.warn.none)
 		})
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
@@ -624,57 +626,76 @@ func TestLogFakePackets(t *testing.T) {
 	}
 }
 
+// fakeCapture is a capture that records the families of each start asked
+// of it, and fails each with the next of startErrs, if any is left.
+type fakeCapture struct {
+	startErrs []error
+	starts    []netutil.FamilySet
+	closed    bool
+}
+
+func (c *fakeCapture) start(fams netutil.FamilySet) error {
+	c.starts = append(c.starts, fams)
+	if len(c.startErrs) == 0 {
+		return nil
+	}
+	err := c.startErrs[0]
+	c.startErrs = c.startErrs[1:]
+	return err
+}
+
+func (c *fakeCapture) StartSynAcks(
+	fams netutil.FamilySet,
+	_ func(capture.SynAck),
+) error {
+	return c.start(fams)
+}
+
+func (c *fakeCapture) StartUDP(
+	fams netutil.FamilySet,
+	_ func(capture.UDPPacket),
+) error {
+	return c.start(fams)
+}
+
+func (c *fakeCapture) Close() { c.closed = true }
+
+// fakeCaptures opens fake captures and records them. The nth open fails
+// with openErrs[n], when it is not nil, and each capture opened on an
+// interface fails its starts with startErrs of the interface's name.
+type fakeCaptures struct {
+	openErrs  []error
+	startErrs map[string][]error
+	// opened are the names of the interfaces of each open, in order, and
+	// lives the captures opened.
+	opened []string
+	lives  []*fakeCapture
+}
+
+func (c *fakeCaptures) open(iface *net.Interface) (liveCapture, error) {
+	n := len(c.opened)
+	c.opened = append(c.opened, iface.Name)
+	if n < len(c.openErrs) && c.openErrs[n] != nil {
+		return nil, c.openErrs[n]
+	}
+	l := &fakeCapture{startErrs: slices.Clone(c.startErrs[iface.Name])}
+	c.lives = append(c.lives, l)
+	return l, nil
+}
+
 // fakeStackOpeners returns openers whose senders are recorded in senders,
-// and whose stacks are opened with the interfaces recorded in ifaces, or
-// fail with tcpErr or udpErr. The family each stack must capture is
-// recorded in required, when it is not nil.
+// and whose captures are opened by captures.
 func fakeStackOpeners(
 	senders *[]*injecttest.Sender,
-	ifaces *[]desync.EgressIface,
-	required *[]netutil.Family,
-	tcpErr, udpErr error,
+	captures *fakeCaptures,
 ) stackOpeners {
-	record := func(fam netutil.Family) {
-		if required != nil {
-			*required = append(*required, fam)
-		}
-	}
 	return stackOpeners{
 		sender: func(netutil.Family, inject.Options) (inject.Sender, error) {
 			s := &injecttest.Sender{}
 			*senders = append(*senders, s)
 			return s, nil
 		},
-		tcp: func(
-			_ string,
-			_ zerolog.Logger,
-			got []desync.EgressIface,
-			fam netutil.Family,
-			_ inject.Senders,
-			hops *desync.HopEstimator,
-		) (*desync.TCPStack, error) {
-			*ifaces = got
-			record(fam)
-			if tcpErr != nil {
-				return nil, tcpErr
-			}
-			return &desync.TCPStack{Hops: hops}, nil
-		},
-		udp: func(
-			_ string,
-			_ zerolog.Logger,
-			got []desync.EgressIface,
-			fam netutil.Family,
-			_ inject.Senders,
-			hops *desync.HopEstimator,
-		) (*desync.UDPStack, error) {
-			*ifaces = got
-			record(fam)
-			if udpErr != nil {
-				return nil, udpErr
-			}
-			return &desync.UDPStack{Hops: hops}, nil
-		},
+		capture: captures.open,
 	}
 }
 
@@ -690,11 +711,14 @@ func TestSetupNetworkStack(t *testing.T) {
 		cfg.UDP.FakePreflight = 1
 		return cfg
 	}
-	failed := errors.New("on en0: set SYN/ACK capture filter: program rejected")
+	both := netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6)
+	v4Only := netutil.NewFamilySet(netutil.FamilyV4)
+	v6Only := netutil.NewFamilySet(netutil.FamilyV6)
+	rejected := errors.New("program rejected")
 
 	t.Run("logs the families of each interface", func(t *testing.T) {
 		var senders []*injecttest.Sender
-		var ifaces []desync.EgressIface
+		captures := &fakeCaptures{}
 		var logs bytes.Buffer
 
 		tcp, udp, fakesV6, err := setupNetworkStack(
@@ -702,7 +726,7 @@ func TestSetupNetworkStack(t *testing.T) {
 			zerolog.New(&logs),
 			startup,
 			withStacks(),
-			fakeStackOpeners(&senders, &ifaces, nil, nil, nil),
+			fakeStackOpeners(&senders, captures),
 		)
 
 		require.NoError(t, err)
@@ -712,10 +736,16 @@ func TestSetupNetworkStack(t *testing.T) {
 		assert.Same(t, tcp.Hops, udp.Hops, "the stacks share one hop estimator")
 		assert.NoError(t, fakesV6, "fakes are on for IPv6 in a proxy mode")
 		require.Len(t, senders, 2, "both senders open in a proxy mode")
-		assert.Equal(t, []desync.EgressIface{{
-			Iface: en0,
-			Fams:  netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6),
-		}}, ifaces)
+		assert.Equal(t, inject.Senders{V4: senders[0], V6: senders[1]}, tcp.Writer)
+		assert.Equal(t, inject.Senders{V4: senders[0], V6: senders[1]}, udp.Writer)
+		assert.Equal(t, []string{"en0", "en0"}, captures.opened,
+			"each stack opens one capture of both families")
+		require.Len(t, captures.lives, 2)
+		for _, l := range captures.lives {
+			assert.Equal(t, []netutil.FamilySet{both}, l.starts)
+		}
+		assert.Len(t, tcp.Sniffers, 1)
+		assert.Len(t, udp.Sniffers, 1)
 		assert.Contains(t, logs.String(),
 			`"name":"en0","families":["ipv4","ipv6"],"message":" interface"`)
 	})
@@ -724,7 +754,7 @@ func TestSetupNetworkStack(t *testing.T) {
 		"tun mode sends ipv6 fakes and captures on the ipv6 egress",
 		func(t *testing.T) {
 			var senders []*injecttest.Sender
-			var ifaces []desync.EgressIface
+			captures := &fakeCaptures{}
 			cfg := withStacks()
 			cfg.App.Mode = config.AppModeTUN
 
@@ -733,50 +763,102 @@ func TestSetupNetworkStack(t *testing.T) {
 				zerolog.Nop(),
 				startup,
 				cfg,
-				fakeStackOpeners(&senders, &ifaces, nil, nil, nil),
+				fakeStackOpeners(&senders, captures),
 			)
 
 			require.NoError(t, err)
 			assert.NoError(t, fakesV6, "fakes are on for IPv6 in TUN mode")
 			assert.Len(t, senders, 2, "both senders open in TUN mode")
-			assert.Equal(t, []desync.EgressIface{{
-				Iface: en0,
-				Fams:  netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6),
-			}}, ifaces)
+			assert.Equal(t, []string{"en0", "en0"}, captures.opened)
+			require.Len(t, captures.lives, 2)
+			for _, l := range captures.lives {
+				assert.Equal(t, []netutil.FamilySet{both}, l.starts)
+			}
 		},
 	)
 
 	t.Run("dual-stack stacks must capture ipv4", func(t *testing.T) {
 		var senders []*injecttest.Sender
-		var ifaces []desync.EgressIface
-		var required []netutil.Family
+		captures := &fakeCaptures{
+			startErrs: map[string][]error{"en0": {rejected}},
+		}
+		var logs bytes.Buffer
 
-		_, _, _, err := setupNetworkStack(
+		tcp, udp, _, err := setupNetworkStack(
 			context.Background(),
-			zerolog.Nop(),
+			zerolog.New(&logs),
 			startup,
 			withStacks(),
-			fakeStackOpeners(&senders, &ifaces, &required, nil, nil),
+			fakeStackOpeners(&senders, captures),
 		)
 
 		require.NoError(t, err)
-		assert.Equal(t, []netutil.Family{netutil.FamilyV4, netutil.FamilyV4}, required)
+		require.Len(t, captures.lives, 2)
+		for _, l := range captures.lives {
+			assert.Equal(t, []netutil.FamilySet{both, v4Only}, l.starts,
+				"each stack falls back to ipv4")
+		}
+		assert.Len(t, tcp.Sniffers, 1)
+		assert.Len(t, udp.Sniffers, 1)
+		assert.Contains(t, logs.String(),
+			"hop counts and sequence numbers are not learned for IPv6 on this "+
+				"interface; IPv6 fake packets use hop-count-default and random "+
+				"sequence numbers")
+		assert.Contains(t, logs.String(),
+			"hop counts are not learned for IPv6 on this interface; "+
+				"IPv6 fake packets use hop-count-default")
+	})
+
+	t.Run("an ipv6 interface that does not open is a warning", func(t *testing.T) {
+		gif0 := net.Interface{Index: 7, Name: "gif0"}
+		twoIfaces := startupNet{
+			V4: startup.V4,
+			V6: &route.Egress{Family: netutil.FamilyV6, Iface: gif0},
+		}
+		var senders []*injecttest.Sender
+		// The tcp and udp stacks each open en0, then gif0.
+		captures := &fakeCaptures{openErrs: []error{nil, rejected, nil, rejected}}
+		var logs bytes.Buffer
+
+		tcp, udp, _, err := setupNetworkStack(
+			context.Background(),
+			zerolog.New(&logs),
+			twoIfaces,
+			withStacks(),
+			fakeStackOpeners(&senders, captures),
+		)
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{"en0", "gif0", "en0", "gif0"}, captures.opened)
+		require.Len(t, captures.lives, 2)
+		for _, l := range captures.lives {
+			assert.Equal(t, []netutil.FamilySet{v4Only}, l.starts)
+			assert.False(t, l.closed)
+		}
+		assert.Len(t, tcp.Sniffers, 1)
+		assert.Len(t, udp.Sniffers, 1)
+		assert.Equal(t, 2, bytes.Count(logs.Bytes(),
+			[]byte(`"level":"warn","interface":"gif0","error":"program rejected"`)))
+		assert.Contains(t, logs.String(),
+			"hop counts and sequence numbers are not learned on this interface; "+
+				"fake packets use hop-count-default and random sequence numbers")
+		assert.Contains(t, logs.String(),
+			"hop counts are not learned on this interface; "+
+				"fake packets use hop-count-default")
 	})
 
 	t.Run("ipv6-only stacks must capture ipv6", func(t *testing.T) {
 		var senders []*injecttest.Sender
-		var ifaces []desync.EgressIface
-		var required []netutil.Family
-		v6Only := startupNet{Kind: netIPv6Only, V6: startup.V6}
+		captures := &fakeCaptures{}
 		cfg := withStacks()
 		cfg.App.Mode = config.AppModeTUN
 
 		tcp, udp, fakesV6, err := setupNetworkStack(
 			context.Background(),
 			zerolog.Nop(),
-			v6Only,
+			startupNet{Kind: netIPv6Only, V6: startup.V6},
 			cfg,
-			fakeStackOpeners(&senders, &ifaces, &required, nil, nil),
+			fakeStackOpeners(&senders, captures),
 		)
 
 		require.NoError(t, err)
@@ -784,60 +866,179 @@ func TestSetupNetworkStack(t *testing.T) {
 		assert.NotNil(t, udp)
 		assert.NoError(t, fakesV6)
 		assert.Len(t, senders, 1, "only the ipv6 sender opens")
-		assert.Equal(t, []desync.EgressIface{{
-			Iface: en0,
-			Fams:  netutil.NewFamilySet(netutil.FamilyV6),
-		}}, ifaces)
-		assert.Equal(t, []netutil.Family{netutil.FamilyV6, netutil.FamilyV6}, required)
+		assert.Equal(t, []string{"en0", "en0"}, captures.opened)
+		require.Len(t, captures.lives, 2)
+		for _, l := range captures.lives {
+			assert.Equal(t, []netutil.FamilySet{v6Only}, l.starts)
+		}
 	})
 
 	t.Run("ipv6-only stack error closes the ipv6 sender", func(t *testing.T) {
 		var senders []*injecttest.Sender
-		var ifaces []desync.EgressIface
+		// The start of an interface without ipv4 fails only when ipv6 is
+		// the family that must be captured.
+		captures := &fakeCaptures{
+			startErrs: map[string][]error{"en0": {rejected}},
+		}
 
 		_, _, _, err := setupNetworkStack(
 			context.Background(),
 			zerolog.Nop(),
 			startupNet{Kind: netIPv6Only, V6: startup.V6},
 			withStacks(),
-			fakeStackOpeners(&senders, &ifaces, nil, failed, nil),
+			fakeStackOpeners(&senders, captures),
 		)
 
-		require.ErrorIs(t, err, failed)
+		require.ErrorIs(t, err, rejected)
+		assert.EqualError(t, err, "tcp pcap handle on en0: program rejected")
 		require.Len(t, senders, 1)
 		assert.True(t, senders[0].Closed())
+		require.Len(t, captures.lives, 1)
+		assert.Equal(t, []netutil.FamilySet{v6Only}, captures.lives[0].starts)
+		assert.True(t, captures.lives[0].closed)
 	})
 
 	for _, tc := range []struct {
-		name           string
-		tcpErr, udpErr error
-		want           string
+		name     string
+		openErrs []error
+		want     string
 	}{
-		{"tcp", failed, nil, "tcp pcap handle " + failed.Error()},
-		{"udp", nil, failed, "udp pcap handle " + failed.Error()},
+		{"tcp", []error{rejected}, "tcp pcap handle on en0: program rejected"},
+		{"udp", []error{nil, rejected}, "udp pcap handle on en0: program rejected"},
 	} {
 		t.Run(tc.name+" stack error closes the senders", func(t *testing.T) {
 			var senders []*injecttest.Sender
-			var ifaces []desync.EgressIface
+			captures := &fakeCaptures{openErrs: tc.openErrs}
 
 			tcp, udp, _, err := setupNetworkStack(
 				context.Background(),
 				zerolog.Nop(),
 				startup,
 				withStacks(),
-				fakeStackOpeners(&senders, &ifaces, nil, tc.tcpErr, tc.udpErr),
+				fakeStackOpeners(&senders, captures),
 			)
 
-			require.ErrorIs(t, err, failed)
+			require.ErrorIs(t, err, rejected)
 			assert.EqualError(t, err, tc.want)
 			assert.Nil(t, udp)
-			if tc.tcpErr != nil {
+			if tc.name == "tcp" {
 				assert.Nil(t, tcp)
 			}
 			require.Len(t, senders, 2)
 			for _, s := range senders {
 				assert.True(t, s.Closed(), "every sender is closed")
 			}
+		})
+	}
+}
+
+func TestCaptureEgresses(t *testing.T) {
+	rejected := errors.New("program rejected")
+	v4Only := netutil.NewFamilySet(netutil.FamilyV4)
+	v6Only := netutil.NewFamilySet(netutil.FamilyV6)
+	egress := func(name string, fams netutil.FamilySet) desync.EgressIface {
+		return desync.EgressIface{Iface: net.Interface{Name: name}, Fams: fams}
+	}
+
+	// started is an interface whose capture started, with the family
+	// required of it.
+	type started struct {
+		name     string
+		required netutil.Family
+	}
+	tcs := []struct {
+		name     string
+		ifaces   []desync.EgressIface
+		required netutil.Family
+		openErrs []error
+		startErr error
+		// wantErr is the error expected, "" for none.
+		wantErr     string
+		wantOpened  []string
+		wantStarted []started
+		wantSkipped []string
+	}{
+		{
+			name: "each interface is opened and started in order",
+			ifaces: []desync.EgressIface{
+				egress("en0", v4Only), egress("gif0", v6Only),
+			},
+			required:    netutil.FamilyV4,
+			wantOpened:  []string{"en0", "gif0"},
+			wantStarted: []started{{"en0", netutil.FamilyV4}, {"gif0", netutil.FamilyV4}},
+		},
+		{
+			name: "an interface without required that does not open is skipped",
+			ifaces: []desync.EgressIface{
+				egress("en0", v4Only), egress("gif0", v6Only),
+			},
+			required:    netutil.FamilyV4,
+			openErrs:    []error{nil, rejected},
+			wantOpened:  []string{"en0", "gif0"},
+			wantStarted: []started{{"en0", netutil.FamilyV4}},
+			wantSkipped: []string{"gif0"},
+		},
+		{
+			name:       "an interface with required that does not open is fatal",
+			ifaces:     []desync.EgressIface{egress("test0", v4Only)},
+			required:   netutil.FamilyV4,
+			openErrs:   []error{rejected},
+			wantErr:    "on test0: program rejected",
+			wantOpened: []string{"test0"},
+		},
+		{
+			name: "ipv6 required makes an ipv6 interface that does not open fatal",
+			ifaces: []desync.EgressIface{
+				egress("tun0", v4Only), egress("en0", v6Only),
+			},
+			required:    netutil.FamilyV6,
+			openErrs:    []error{rejected, rejected},
+			wantErr:     "on en0: program rejected",
+			wantOpened:  []string{"tun0", "en0"},
+			wantSkipped: []string{"tun0"},
+		},
+		{
+			name: "a start error is returned as is and ends the loop",
+			ifaces: []desync.EgressIface{
+				egress("en0", v4Only), egress("gif0", v6Only),
+			},
+			required:    netutil.FamilyV4,
+			startErr:    rejected,
+			wantErr:     "program rejected",
+			wantOpened:  []string{"en0"},
+			wantStarted: []started{{"en0", netutil.FamilyV4}},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			captures := &fakeCaptures{openErrs: tc.openErrs}
+			var gotStarted []started
+			var skipped []string
+
+			err := captureEgresses(
+				tc.ifaces,
+				tc.required,
+				captures.open,
+				func(e desync.EgressIface, err error) {
+					assert.Same(t, rejected, err)
+					skipped = append(skipped, e.Iface.Name)
+				},
+				func(e desync.EgressIface, required netutil.Family, live liveCapture) error {
+					gotStarted = append(gotStarted, started{e.Iface.Name, required})
+					assert.Contains(t, captures.lives, live)
+					return tc.startErr
+				},
+			)
+
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, rejected)
+				assert.EqualError(t, err, tc.wantErr)
+			}
+			assert.Equal(t, tc.wantOpened, captures.opened)
+			assert.Equal(t, tc.wantStarted, gotStarted)
+			assert.Equal(t, tc.wantSkipped, skipped)
 		})
 	}
 }

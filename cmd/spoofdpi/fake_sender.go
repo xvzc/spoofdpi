@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -11,6 +12,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
@@ -19,28 +21,34 @@ import (
 // fake the host.
 type stackOpeners struct {
 	sender openSenderFunc
-	tcp    func(
-		runID string,
-		logger zerolog.Logger,
-		ifaces []desync.EgressIface,
-		required netutil.Family,
-		senders inject.Senders,
-		hops *desync.HopEstimator,
-	) (*desync.TCPStack, error)
-	udp func(
-		runID string,
-		logger zerolog.Logger,
-		ifaces []desync.EgressIface,
-		required netutil.Family,
-		senders inject.Senders,
-		hops *desync.HopEstimator,
-	) (*desync.UDPStack, error)
+	// capture opens a capture handle on an interface for a stack's sniffer.
+	capture openCaptureFunc
 }
 
 var osStackOpeners = stackOpeners{
-	sender: inject.Open,
-	tcp:    desync.OpenTCPStack,
-	udp:    desync.OpenUDPStack,
+	sender:  inject.Open,
+	capture: openLiveCapture,
+}
+
+// liveCapture is a capture handle that either stack's sniffer can start
+// on, as capture.Live is.
+type liveCapture interface {
+	desync.SynAckCapture
+	desync.UDPCapture
+}
+
+// openCaptureFunc opens a capture handle on iface, as openLiveCapture
+// does.
+type openCaptureFunc func(iface *net.Interface) (liveCapture, error)
+
+// openLiveCapture opens a capture.Live on iface.
+func openLiveCapture(iface *net.Interface) (liveCapture, error) {
+	l, err := capture.OpenLive(iface)
+	if err != nil {
+		// A nil *capture.Live in the interface would not be nil.
+		return nil, err
+	}
+	return l, nil
 }
 
 // setupNetworkStack opens, with open, the senders and the stacks of the
@@ -96,13 +104,15 @@ func setupNetworkStack(
 	}
 
 	if cfg.NeedsTCPStack() {
-		stack, hErr := open.tcp(
-			runID,
-			logger,
+		stack := desync.NewTCPStack(runID, logger, senders, hops)
+		hErr := captureEgresses(
 			ifaces,
 			startup.requiredFamily(),
-			senders,
-			hops,
+			open.capture,
+			stack.SkipCapture,
+			func(e desync.EgressIface, required netutil.Family, live liveCapture) error {
+				return stack.Capture(e, required, live)
+			},
 		)
 		if hErr != nil {
 			closeSenders()
@@ -113,13 +123,15 @@ func setupNetworkStack(
 	}
 
 	if cfg.NeedsUDPStack() {
-		stack, hErr := open.udp(
-			runID,
-			logger,
+		stack := desync.NewUDPStack(runID, logger, senders, hops)
+		hErr := captureEgresses(
 			ifaces,
 			startup.requiredFamily(),
-			senders,
-			hops,
+			open.capture,
+			stack.SkipCapture,
+			func(e desync.EgressIface, required netutil.Family, live liveCapture) error {
+				return stack.Capture(e, required, live)
+			},
 		)
 		if hErr != nil {
 			closeSenders()
@@ -130,6 +142,36 @@ func setupNetworkStack(
 	}
 
 	return
+}
+
+// captureEgresses opens, with open, a capture handle on each of ifaces,
+// and starts on it, with start, the sniffer of a stack that must capture
+// required. A handle that does not open costs the families of its
+// interface: an interface without required is skipped, after skip logs
+// why, and one with required fails, with an error that names it. The
+// handles already started are kept, as the error is meant to end the
+// process.
+func captureEgresses(
+	ifaces []desync.EgressIface,
+	required netutil.Family,
+	open openCaptureFunc,
+	skip func(e desync.EgressIface, err error),
+	start func(e desync.EgressIface, required netutil.Family, live liveCapture) error,
+) error {
+	for _, e := range ifaces {
+		live, err := open(&e.Iface)
+		if err != nil {
+			if e.Fams.Has(required) {
+				return fmt.Errorf("on %s: %w", e.Iface.Name, err)
+			}
+			skip(e, err)
+			continue
+		}
+		if err := start(e, required, live); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // egressIfaces returns the interfaces that the packets of the network
