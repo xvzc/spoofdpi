@@ -9,6 +9,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 // seqAckEntryTTL is how long the sequence numbers learned from a SYN/ACK are
@@ -35,7 +36,7 @@ type TCPStack struct {
 	// Sniffers are the sniffers of the interfaces whose capture handles
 	// work, one per interface.
 	Sniffers []*TCPSniffer
-	Writer   Senders
+	Writer   inject.Senders
 	// Hops is the hop estimator the sniffers learn into. spoofdpi gives
 	// both stacks the same one, so that each protocol can fall back on the
 	// hop counts the other learned.
@@ -74,7 +75,7 @@ func OpenTCPStack(
 	logger zerolog.Logger,
 	ifaces []EgressIface,
 	required netutil.Family,
-	senders Senders,
+	senders inject.Senders,
 	hops *HopEstimator,
 ) (*TCPStack, error) {
 	seqAcks := NewTCPSeqAckStore(seqAckEntryTTL)

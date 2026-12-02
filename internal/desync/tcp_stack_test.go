@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 )
 
@@ -24,7 +25,7 @@ func TestOpenTCPStack(t *testing.T) {
 		h := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
 		useCaptureHandle(t, h, nil)
 		var logs bytes.Buffer
-		senders := Senders{V4: &injecttest.Sender{}}
+		senders := inject.Senders{V4: &injecttest.Sender{}}
 		hops := NewHopEstimator()
 
 		stack, err := OpenTCPStack(
@@ -52,7 +53,7 @@ func TestOpenTCPStack(t *testing.T) {
 		h := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
 		useCaptureHandle(t, h, nil)
 		var logs bytes.Buffer
-		senders := Senders{V4: &injecttest.Sender{}}
+		senders := inject.Senders{V4: &injecttest.Sender{}}
 
 		stack, err := OpenTCPStack(
 			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopEstimator(),
@@ -88,7 +89,7 @@ func TestOpenTCPStack(t *testing.T) {
 			zerolog.Nop(),
 			iface,
 			ipv4Required,
-			Senders{},
+			inject.Senders{},
 			NewHopEstimator(),
 		)
 
@@ -107,7 +108,7 @@ func TestOpenTCPStack(t *testing.T) {
 			zerolog.Nop(),
 			iface,
 			ipv4Required,
-			Senders{},
+			inject.Senders{},
 			NewHopEstimator(),
 		)
 
@@ -134,7 +135,7 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 			"",
 			zerolog.Nop(),
 			append(egress("en0", ipv4Only), egress("gif0", ipv6Only)...),
-			ipv4Required, Senders{},
+			ipv4Required, inject.Senders{},
 			NewHopEstimator(),
 		)
 
@@ -160,7 +161,7 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 			zerolog.Nop(),
 			egress("en0", bothFams),
 			ipv4Required,
-			Senders{},
+			inject.Senders{},
 			NewHopEstimator(),
 		)
 
@@ -184,7 +185,7 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 			"",
 			zerolog.New(&logs),
 			append(egress("en0", ipv4Only), egress("sll0", ipv6Only)...),
-			ipv4Required, Senders{},
+			ipv4Required, inject.Senders{},
 			NewHopEstimator(),
 		)
 

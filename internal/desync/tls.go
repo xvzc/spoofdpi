@@ -16,6 +16,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
@@ -23,6 +24,13 @@ type Segment struct {
 	Packet []byte
 	Lazy   bool
 }
+
+// TCPFakeWriter sends the fake TCP segments desyncers build.
+type TCPFakeWriter interface {
+	WriteTCP(seg inject.TCPSegment) error
+}
+
+var _ TCPFakeWriter = inject.Senders{}
 
 // SeqAckSource gives the sequence numbers learned from the SYN/ACKs of TCP
 // connections. *TCPStack implements it in production. The interface exists

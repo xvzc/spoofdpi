@@ -11,6 +11,13 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
+// UDPFakeWriter sends the fake UDP datagrams desyncers build.
+type UDPFakeWriter interface {
+	WriteUDP(d inject.UDPDatagram) error
+}
+
+var _ UDPFakeWriter = inject.Senders{}
+
 type UDPDesyncer struct {
 	logger zerolog.Logger
 	writer UDPFakeWriter
@@ -110,7 +117,7 @@ func (d *UDPDesyncer) Desync(
 // flow of rConn.
 func (d *UDPDesyncer) writeFake(rConn net.Conn, ttl uint8, payload []byte) error {
 	// Same 5-tuple as the real flow, so DPI tracks the fakes with it.
-	src, dst, err := udpEndpoints(rConn.LocalAddr(), rConn.RemoteAddr(), ttl)
+	src, dst, err := udpEndpoints(rConn.LocalAddr(), rConn.RemoteAddr())
 	if err != nil {
 		return err
 	}

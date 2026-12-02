@@ -26,6 +26,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
@@ -555,7 +556,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(
 					zerolog.Nop(),
-					desync.Senders{V4: v4, V6: v6},
+					inject.Senders{V4: v4, V6: v6},
 					hops,
 					seqAcks,
 					desync.NewFakeCapability(nil, nil),

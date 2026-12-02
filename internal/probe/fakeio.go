@@ -91,7 +91,7 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 			Fams:  netutil.NewFamilySet(netutil.FamilyV4),
 		}},
 		netutil.FamilyV4,
-		desync.Senders{V4: sender},
+		inject.Senders{V4: sender},
 		desync.NewHopEstimator(),
 	)
 	if err != nil {

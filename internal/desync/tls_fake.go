@@ -103,7 +103,7 @@ func (f *fakeSender) write(
 
 // writePiece sends piece as one fake packet at seqAck.
 func (f *fakeSender) writePiece(piece []byte, seqAck SeqAck) error {
-	src, dst, err := tcpEndpoints(f.conn.LocalAddr(), f.conn.RemoteAddr(), f.ttl)
+	src, dst, err := tcpEndpoints(f.conn.LocalAddr(), f.conn.RemoteAddr())
 	if err != nil {
 		return err
 	}

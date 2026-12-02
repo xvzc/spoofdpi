@@ -336,7 +336,14 @@ var stackCases = []stackCase{
 			ifaces []EgressIface,
 			required netutil.Family,
 		) (int, func(net.IP) bool, error) {
-			s, err := OpenTCPStack("", logger, ifaces, required, Senders{}, NewHopEstimator())
+			s, err := OpenTCPStack(
+				"",
+				logger,
+				ifaces,
+				required,
+				inject.Senders{},
+				NewHopEstimator(),
+			)
 			if err != nil {
 				return 0, nil, err
 			}
@@ -353,7 +360,14 @@ var stackCases = []stackCase{
 			ifaces []EgressIface,
 			required netutil.Family,
 		) (int, func(net.IP) bool, error) {
-			s, err := OpenUDPStack("", logger, ifaces, required, Senders{}, NewHopEstimator())
+			s, err := OpenUDPStack(
+				"",
+				logger,
+				ifaces,
+				required,
+				inject.Senders{},
+				NewHopEstimator(),
+			)
 			if err != nil {
 				return 0, nil, err
 			}
@@ -690,18 +704,10 @@ func (c udpConn) LocalAddr() net.Addr { return c.local }
 
 func (c udpConn) RemoteAddr() net.Addr { return c.remote }
 
-// testSenders returns Senders with a recording sender for each family.
-func testSenders() (Senders, *injecttest.Sender, *injecttest.Sender) {
+// testSenders returns inject.Senders with a recording sender for each family.
+func testSenders() (inject.Senders, *injecttest.Sender, *injecttest.Sender) {
 	v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
-	return Senders{V4: v4, V6: v6}, v4, v6
-}
-
-// sentPacket returns the one packet that v4 or v6 was given.
-func sentPacket(t *testing.T, v4, v6 *injecttest.Sender) inject.Packet {
-	t.Helper()
-	sent := append(v4.Packets(), v6.Packets()...)
-	require.Len(t, sent, 1)
-	return sent[0]
+	return inject.Senders{V4: v4, V6: v6}, v4, v6
 }
 
 // l4ChecksumValid reports whether the transport checksum of p is valid

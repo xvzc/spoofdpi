@@ -4,6 +4,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 // UDPStack is what fake UDP packets are sent with: sniffers that learn hop
@@ -12,7 +13,7 @@ type UDPStack struct {
 	// Sniffers are the sniffers of the interfaces whose capture handles
 	// work, one per interface.
 	Sniffers []*UDPSniffer
-	Writer   Senders
+	Writer   inject.Senders
 	// Hops is the hop estimator the sniffers learn into. spoofdpi gives
 	// both stacks the same one, so that each protocol can fall back on the
 	// hop counts the other learned.
@@ -48,7 +49,7 @@ func OpenUDPStack(
 	logger zerolog.Logger,
 	ifaces []EgressIface,
 	required netutil.Family,
-	senders Senders,
+	senders inject.Senders,
 	hops *HopEstimator,
 ) (*UDPStack, error) {
 	stack := &UDPStack{Writer: senders, Hops: hops}

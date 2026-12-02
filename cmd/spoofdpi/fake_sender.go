@@ -24,7 +24,7 @@ type stackOpeners struct {
 		logger zerolog.Logger,
 		ifaces []desync.EgressIface,
 		required netutil.Family,
-		senders desync.Senders,
+		senders inject.Senders,
 		hops *desync.HopEstimator,
 	) (*desync.TCPStack, error)
 	udp func(
@@ -32,7 +32,7 @@ type stackOpeners struct {
 		logger zerolog.Logger,
 		ifaces []desync.EgressIface,
 		required netutil.Family,
-		senders desync.Senders,
+		senders inject.Senders,
 		hops *desync.HopEstimator,
 	) (*desync.UDPStack, error)
 }
@@ -137,7 +137,7 @@ func setupNetworkStack(
 // packets senders can send, with the families that leave through it.
 // Both families share an entry when they leave through the same
 // interface, so that it gets one capture handle.
-func egressIfaces(startup startupNet, senders desync.Senders) []desync.EgressIface {
+func egressIfaces(startup startupNet, senders inject.Senders) []desync.EgressIface {
 	var ifaces []desync.EgressIface
 	add := func(egress *route.Egress, fam netutil.Family) {
 		if egress == nil {
@@ -197,11 +197,11 @@ func openFakeSenders(
 	startup startupNet,
 	open openSenderFunc,
 	options senderOptionsFunc,
-) (senders desync.Senders, fakesV6 error, err error) {
+) (senders inject.Senders, fakesV6 error, err error) {
 	if startup.V4 != nil {
 		v4, openErr := open(netutil.FamilyV4, options(logger, cfg, startup.V4))
 		if openErr != nil {
-			return desync.Senders{}, nil, fakeSenderError(openErr)
+			return inject.Senders{}, nil, fakeSenderError(openErr)
 		}
 		senders.V4 = v4
 	}
@@ -212,7 +212,7 @@ func openFakeSenders(
 	v6, err := open(netutil.FamilyV6, options(logger, cfg, startup.V6))
 	if err != nil {
 		if startup.requiredFamily() == netutil.FamilyV6 {
-			return desync.Senders{}, nil, fakeSenderError(err)
+			return inject.Senders{}, nil, fakeSenderError(err)
 		}
 		logger.Warn().
 			Err(err).

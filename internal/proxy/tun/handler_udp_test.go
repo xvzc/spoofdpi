@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
@@ -114,7 +115,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(
 					zerolog.Nop(),
-					desync.Senders{V4: v4, V6: v6},
+					inject.Senders{V4: v4, V6: v6},
 					desync.NewHopEstimator(),
 					desync.NewFakeCapability(nil, nil),
 				),

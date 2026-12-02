@@ -261,13 +261,13 @@ func TestEgressIfaces(t *testing.T) {
 	v4 := netutil.NewFamilySet(netutil.FamilyV4)
 	v6 := netutil.NewFamilySet(netutil.FamilyV6)
 
-	withV6 := desync.Senders{V4: &injecttest.Sender{}, V6: &injecttest.Sender{}}
-	v4Only := desync.Senders{V4: &injecttest.Sender{}}
+	withV6 := inject.Senders{V4: &injecttest.Sender{}, V6: &injecttest.Sender{}}
+	v4Only := inject.Senders{V4: &injecttest.Sender{}}
 
 	tcs := []struct {
 		name    string
 		startup startupNet
-		senders desync.Senders
+		senders inject.Senders
 		want    []desync.EgressIface
 	}{
 		{
@@ -294,7 +294,7 @@ func TestEgressIfaces(t *testing.T) {
 		{
 			"ipv6-only network",
 			startupNet{Kind: netIPv6Only, V6: egressOn(gif0)},
-			desync.Senders{V6: &injecttest.Sender{}},
+			inject.Senders{V6: &injecttest.Sender{}},
 			[]desync.EgressIface{{Iface: gif0, Fams: v6}},
 		},
 		{
@@ -527,7 +527,7 @@ func TestOpenFakeSenders(t *testing.T) {
 
 			require.ErrorIs(t, err, failed)
 			assert.Equal(t, "fake packet sender: protocol not available", err.Error())
-			assert.Equal(t, desync.Senders{}, senders)
+			assert.Equal(t, inject.Senders{}, senders)
 			assert.Empty(t, logs.String(), "the failure is an error, not a warning")
 		})
 	}
@@ -650,7 +650,7 @@ func fakeStackOpeners(
 			_ zerolog.Logger,
 			got []desync.EgressIface,
 			fam netutil.Family,
-			_ desync.Senders,
+			_ inject.Senders,
 			hops *desync.HopEstimator,
 		) (*desync.TCPStack, error) {
 			*ifaces = got
@@ -665,7 +665,7 @@ func fakeStackOpeners(
 			_ zerolog.Logger,
 			got []desync.EgressIface,
 			fam netutil.Family,
-			_ desync.Senders,
+			_ inject.Senders,
 			hops *desync.HopEstimator,
 		) (*desync.UDPStack, error) {
 			*ifaces = got
