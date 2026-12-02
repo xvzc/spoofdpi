@@ -22,9 +22,10 @@ func TestOpenUDPStack(t *testing.T) {
 		useCaptureHandle(t, h, nil)
 		var logs bytes.Buffer
 		senders := Senders{V4: &injecttest.Sender{}}
+		hops := NewHopEstimator()
 
 		stack, err := OpenUDPStack(
-			"", zerolog.New(&logs), iface, ipv4Required, senders, NewHopEstimator(),
+			"", zerolog.New(&logs), iface, ipv4Required, senders, hops,
 		)
 
 		require.NoError(t, err)
@@ -35,6 +36,7 @@ func TestOpenUDPStack(t *testing.T) {
 			stack.Writer,
 			"the stack sends through the senders it is given",
 		)
+		assert.Same(t, hops, stack.Hops, "the sniffers learn into the hops it is given")
 		assert.Equal(t,
 			filterOf(t, capture.UDPFilter, layers.LinkTypeEthernet, ipv4Only),
 			h.filter)

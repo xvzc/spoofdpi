@@ -47,11 +47,9 @@ type fakeStack interface {
 // openFakesFunc opens the fake stack, for connections to servers.
 type openFakesFunc func(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 
-// desyncFakes is the fake stack of spoofdpi's desync package, and the hop
-// estimator its sniffer learns into.
+// desyncFakes is the fake stack of spoofdpi's desync package.
 type desyncFakes struct {
 	stack *desync.TCPStack
-	hops  *desync.HopEstimator
 }
 
 func (f desyncFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
@@ -62,7 +60,7 @@ func (f desyncFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
 			TCPFakeWriter: fixedTTLWriter{TCPFakeWriter: f.stack.Writer, ttl: ttl},
 			log:           log,
 		},
-		unlearnedHops{HopRegistry: f.hops},
+		unlearnedHops{HopRegistry: f.stack.Hops},
 		f.stack,
 		desync.FakeCapability{},
 	), log
@@ -85,7 +83,6 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 	if err != nil {
 		return nil, err
 	}
-	hops := desync.NewHopEstimator()
 	stack, err := desync.OpenTCPStack(
 		"",
 		zerolog.Nop(),
@@ -95,14 +92,14 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 		}},
 		netutil.FamilyV4,
 		desync.Senders{V4: sender},
-		hops,
+		desync.NewHopEstimator(),
 	)
 	if err != nil {
 		_ = sender.Close()
 		return nil, fmt.Errorf("%w: %w", errFakeCapture, err)
 	}
-	hops.Register(desync.ProtoTCP, servers)
-	return desyncFakes{stack: stack, hops: hops}, nil
+	stack.Hops.Register(desync.ProtoTCP, servers)
+	return desyncFakes{stack: stack}, nil
 }
 
 // unlearnedHops is a hop registry that reports no learned hop count for any

@@ -35,6 +35,10 @@ type TCPStack struct {
 	// work, one per interface.
 	Sniffers []*TCPSniffer
 	Writer   Senders
+	// Hops is the hop estimator the sniffers learn into. spoofdpi gives
+	// both stacks the same one, so that each protocol can fall back on the
+	// hop counts the other learned.
+	Hops *HopEstimator
 	// SeqAcks holds the sequence numbers the sniffers learn, or is nil when
 	// no sniffer runs.
 	SeqAcks *TCPSeqAckStore
@@ -76,7 +80,7 @@ func OpenTCPStack(
 	hops *HopEstimator,
 ) (*TCPStack, error) {
 	seqAcks := NewTCPSeqAckStore(seqAckEntryTTL)
-	stack := &TCPStack{Writer: senders}
+	stack := &TCPStack{Writer: senders, Hops: hops}
 	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *TCPSniffer {
 		return NewTCPSniffer(runID, logger, h, fams, hops, seqAcks)
 	}

@@ -338,10 +338,9 @@ func createProxy(
 	var (
 		tcpStack *desync.TCPStack
 		udpStack *desync.UDPStack
-		hops     *desync.HopEstimator
 		fakesV6  error
 	)
-	tcpStack, udpStack, hops, fakesV6, err = setupNetworkStack(
+	tcpStack, udpStack, fakesV6, err = setupNetworkStack(
 		appctx,
 		logger,
 		startup,
@@ -370,11 +369,11 @@ func createProxy(
 	)
 	fakeCaps := desync.NewFakeCapability(fakesV4, fakesV6)
 	if tcpStack != nil {
-		tcpHops, tcpWriter, seqAcks = hops, tcpStack.Writer, tcpStack
+		tcpHops, tcpWriter, seqAcks = tcpStack.Hops, tcpStack.Writer, tcpStack
 		tcpCaps = fakeCaps
 	}
 	if udpStack != nil {
-		udpHops, udpWriter = hops, udpStack.Writer
+		udpHops, udpWriter = udpStack.Hops, udpStack.Writer
 		udpCaps = fakeCaps
 	}
 

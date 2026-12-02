@@ -651,14 +651,14 @@ func fakeStackOpeners(
 			got []desync.EgressIface,
 			fam netutil.Family,
 			_ desync.Senders,
-			_ *desync.HopEstimator,
+			hops *desync.HopEstimator,
 		) (*desync.TCPStack, error) {
 			*ifaces = got
 			record(fam)
 			if tcpErr != nil {
 				return nil, tcpErr
 			}
-			return &desync.TCPStack{}, nil
+			return &desync.TCPStack{Hops: hops}, nil
 		},
 		udp: func(
 			_ string,
@@ -666,14 +666,14 @@ func fakeStackOpeners(
 			got []desync.EgressIface,
 			fam netutil.Family,
 			_ desync.Senders,
-			_ *desync.HopEstimator,
+			hops *desync.HopEstimator,
 		) (*desync.UDPStack, error) {
 			*ifaces = got
 			record(fam)
 			if udpErr != nil {
 				return nil, udpErr
 			}
-			return &desync.UDPStack{}, nil
+			return &desync.UDPStack{Hops: hops}, nil
 		},
 	}
 }
@@ -697,7 +697,7 @@ func TestSetupNetworkStack(t *testing.T) {
 		var ifaces []desync.EgressIface
 		var logs bytes.Buffer
 
-		tcp, udp, hops, fakesV6, err := setupNetworkStack(
+		tcp, udp, fakesV6, err := setupNetworkStack(
 			context.Background(),
 			zerolog.New(&logs),
 			startup,
@@ -708,7 +708,8 @@ func TestSetupNetworkStack(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotNil(t, tcp)
 		assert.NotNil(t, udp)
-		assert.NotNil(t, hops)
+		assert.NotNil(t, tcp.Hops)
+		assert.Same(t, tcp.Hops, udp.Hops, "the stacks share one hop estimator")
 		assert.NoError(t, fakesV6, "fakes are on for IPv6 in a proxy mode")
 		require.Len(t, senders, 2, "both senders open in a proxy mode")
 		assert.Equal(t, []desync.EgressIface{{
@@ -727,7 +728,7 @@ func TestSetupNetworkStack(t *testing.T) {
 			cfg := withStacks()
 			cfg.App.Mode = config.AppModeTUN
 
-			_, _, _, fakesV6, err := setupNetworkStack(
+			_, _, fakesV6, err := setupNetworkStack(
 				context.Background(),
 				zerolog.Nop(),
 				startup,
@@ -750,7 +751,7 @@ func TestSetupNetworkStack(t *testing.T) {
 		var ifaces []desync.EgressIface
 		var required []netutil.Family
 
-		_, _, _, _, err := setupNetworkStack(
+		_, _, _, err := setupNetworkStack(
 			context.Background(),
 			zerolog.Nop(),
 			startup,
@@ -770,7 +771,7 @@ func TestSetupNetworkStack(t *testing.T) {
 		cfg := withStacks()
 		cfg.App.Mode = config.AppModeTUN
 
-		tcp, udp, _, fakesV6, err := setupNetworkStack(
+		tcp, udp, fakesV6, err := setupNetworkStack(
 			context.Background(),
 			zerolog.Nop(),
 			v6Only,
@@ -794,7 +795,7 @@ func TestSetupNetworkStack(t *testing.T) {
 		var senders []*injecttest.Sender
 		var ifaces []desync.EgressIface
 
-		_, _, _, _, err := setupNetworkStack(
+		_, _, _, err := setupNetworkStack(
 			context.Background(),
 			zerolog.Nop(),
 			startupNet{Kind: netIPv6Only, V6: startup.V6},
@@ -819,7 +820,7 @@ func TestSetupNetworkStack(t *testing.T) {
 			var senders []*injecttest.Sender
 			var ifaces []desync.EgressIface
 
-			tcp, udp, _, _, err := setupNetworkStack(
+			tcp, udp, _, err := setupNetworkStack(
 				context.Background(),
 				zerolog.Nop(),
 				startup,

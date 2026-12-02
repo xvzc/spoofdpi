@@ -45,9 +45,9 @@ var osStackOpeners = stackOpeners{
 
 // setupNetworkStack opens, with open, the senders and the stacks of the
 // fake packets that cfg sends, if it sends any. The stacks must capture
-// startup's required family. fakesV6 says why fake
-// packets are off for IPv6, or is nil when they are sent to IPv6 servers;
-// it is meaningful only when a stack is returned.
+// startup's required family, and share one hop estimator, their Hops.
+// fakesV6 says why fake packets are off for IPv6, or is nil when they are
+// sent to IPv6 servers; it is meaningful only when a stack is returned.
 func setupNetworkStack(
 	ctx context.Context,
 	logger zerolog.Logger,
@@ -57,7 +57,6 @@ func setupNetworkStack(
 ) (
 	tcpStack *desync.TCPStack,
 	udpStack *desync.UDPStack,
-	hops *desync.HopEstimator,
 	fakesV6 error,
 	err error,
 ) {
@@ -66,7 +65,7 @@ func setupNetworkStack(
 	}
 
 	runID, _ := logging.TraceIDFromContext(ctx)
-	hops = desync.NewHopEstimator()
+	hops := desync.NewHopEstimator()
 
 	senders, fakesV6, err := openFakeSenders(
 		logger,

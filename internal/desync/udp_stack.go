@@ -13,6 +13,10 @@ type UDPStack struct {
 	// work, one per interface.
 	Sniffers []*UDPSniffer
 	Writer   Senders
+	// Hops is the hop estimator the sniffers learn into. spoofdpi gives
+	// both stacks the same one, so that each protocol can fall back on the
+	// hop counts the other learned.
+	Hops *HopEstimator
 }
 
 // OpenUDPStack opens a capture handle on each of ifaces for a sniffer of
@@ -47,7 +51,7 @@ func OpenUDPStack(
 	senders Senders,
 	hops *HopEstimator,
 ) (*UDPStack, error) {
-	stack := &UDPStack{Writer: senders}
+	stack := &UDPStack{Writer: senders, Hops: hops}
 	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *UDPSniffer {
 		return NewUDPSniffer(runID, logger, h, fams, hops)
 	}
