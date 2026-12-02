@@ -17,10 +17,10 @@ func testAddrs(localPort int) [2]*net.TCPAddr {
 	}
 }
 
-func TestTCPSeqStore_PutThenWait(t *testing.T) {
-	tr := NewTCPSeqStore(time.Minute)
+func TestTCPSeqAckStore_PutThenWait(t *testing.T) {
+	tr := NewTCPSeqAckStore(time.Minute)
 	addrs := testAddrs(50000)
-	key := SeqKey(addrs[0], addrs[1])
+	key := SeqAckKey(addrs[0], addrs[1])
 
 	tr.Put(key, SeqAck{Seq: 100, Ack: 200})
 
@@ -33,10 +33,10 @@ func TestTCPSeqStore_PutThenWait(t *testing.T) {
 	assert.False(t, ok, "entry is consumed only once")
 }
 
-func TestTCPSeqStore_WaitThenPut(t *testing.T) {
-	tr := NewTCPSeqStore(time.Minute)
+func TestTCPSeqAckStore_WaitThenPut(t *testing.T) {
+	tr := NewTCPSeqAckStore(time.Minute)
 	addrs := testAddrs(50000)
-	key := SeqKey(addrs[0], addrs[1])
+	key := SeqAckKey(addrs[0], addrs[1])
 
 	type result struct {
 		seq SeqAck
@@ -75,80 +75,80 @@ func TestTCPSeqStore_WaitThenPut(t *testing.T) {
 	assert.Equal(t, 0, tr.Len())
 }
 
-func TestTCPSeqStore_WaitTimeout(t *testing.T) {
-	tr := NewTCPSeqStore(time.Minute)
+func TestTCPSeqAckStore_WaitTimeout(t *testing.T) {
+	tr := NewTCPSeqAckStore(time.Minute)
 	addrs := testAddrs(50000)
 
 	_, ok := tr.Wait(
 		context.Background(),
-		SeqKey(addrs[0], addrs[1]),
+		SeqAckKey(addrs[0], addrs[1]),
 		10*time.Millisecond,
 	)
 	assert.False(t, ok)
 	assert.Equal(t, 0, tr.Len(), "placeholder is removed on timeout")
 }
 
-func TestTCPSeqStore_WaitCanceled(t *testing.T) {
-	tr := NewTCPSeqStore(time.Minute)
+func TestTCPSeqAckStore_WaitCanceled(t *testing.T) {
+	tr := NewTCPSeqAckStore(time.Minute)
 	addrs := testAddrs(50000)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	start := time.Now()
-	_, ok := tr.Wait(ctx, SeqKey(addrs[0], addrs[1]), 5*time.Second)
+	_, ok := tr.Wait(ctx, SeqAckKey(addrs[0], addrs[1]), 5*time.Second)
 	assert.False(t, ok)
 	assert.Less(t, time.Since(start), time.Second)
 	assert.Equal(t, 0, tr.Len())
 }
 
-func TestTCPSeqStore_KeysAreDistinctPerConnection(t *testing.T) {
-	tr := NewTCPSeqStore(time.Minute)
+func TestTCPSeqAckStore_KeysAreDistinctPerConnection(t *testing.T) {
+	tr := NewTCPSeqAckStore(time.Minute)
 	a := testAddrs(50000)
 	b := testAddrs(50001)
 
-	tr.Put(SeqKey(a[0], a[1]), SeqAck{Seq: 1})
-	tr.Put(SeqKey(b[0], b[1]), SeqAck{Seq: 2})
+	tr.Put(SeqAckKey(a[0], a[1]), SeqAck{Seq: 1})
+	tr.Put(SeqAckKey(b[0], b[1]), SeqAck{Seq: 2})
 
-	seqA, okA := tr.Wait(context.Background(), SeqKey(a[0], a[1]), time.Second)
-	seqB, okB := tr.Wait(context.Background(), SeqKey(b[0], b[1]), time.Second)
+	seqA, okA := tr.Wait(context.Background(), SeqAckKey(a[0], a[1]), time.Second)
+	seqB, okB := tr.Wait(context.Background(), SeqAckKey(b[0], b[1]), time.Second)
 	assert.True(t, okA)
 	assert.True(t, okB)
 	assert.Equal(t, uint32(1), seqA.Seq)
 	assert.Equal(t, uint32(2), seqB.Seq)
 }
 
-func TestTCPSeqStore_KeyIgnoresIPv4Form(t *testing.T) {
+func TestTCPSeqAckStore_KeyIgnoresIPv4Form(t *testing.T) {
 	local4 := &net.TCPAddr{IP: net.IPv4(192, 168, 1, 11).To4(), Port: 50000}
 	local16 := &net.TCPAddr{IP: net.IPv4(192, 168, 1, 11), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
-	assert.Equal(t, SeqKey(local4, remote), SeqKey(local16, remote))
+	assert.Equal(t, SeqAckKey(local4, remote), SeqAckKey(local16, remote))
 }
 
-func TestTCPSeqStore_ExpiresUnconsumedEntries(t *testing.T) {
-	tr := NewTCPSeqStore(10 * time.Millisecond)
+func TestTCPSeqAckStore_ExpiresUnconsumedEntries(t *testing.T) {
+	tr := NewTCPSeqAckStore(10 * time.Millisecond)
 	a := testAddrs(50000)
 	b := testAddrs(50001)
 
-	tr.Put(SeqKey(a[0], a[1]), SeqAck{Seq: 1})
+	tr.Put(SeqAckKey(a[0], a[1]), SeqAck{Seq: 1})
 	time.Sleep(30 * time.Millisecond)
 
 	// Any later call sweeps expired entries.
-	tr.Put(SeqKey(b[0], b[1]), SeqAck{Seq: 2})
+	tr.Put(SeqAckKey(b[0], b[1]), SeqAck{Seq: 2})
 	assert.Equal(t, 1, tr.Len())
 
-	_, ok := tr.Wait(context.Background(), SeqKey(a[0], a[1]), 10*time.Millisecond)
+	_, ok := tr.Wait(context.Background(), SeqAckKey(a[0], a[1]), 10*time.Millisecond)
 	assert.False(t, ok)
 }
 
-func TestTCPSeqStore_WaitSurvivesSweepWithShortTTL(t *testing.T) {
+func TestTCPSeqAckStore_WaitSurvivesSweepWithShortTTL(t *testing.T) {
 	// ttl is shorter than the wait: the placeholder must not be swept away
 	// while Wait is parked, or the later Put would wake nobody.
-	tr := NewTCPSeqStore(5 * time.Millisecond)
+	tr := NewTCPSeqAckStore(5 * time.Millisecond)
 	a := testAddrs(50000)
 	b := testAddrs(50001)
-	key := SeqKey(a[0], a[1])
+	key := SeqAckKey(a[0], a[1])
 
 	done := make(chan bool, 1)
 	go func() {
@@ -164,7 +164,7 @@ func TestTCPSeqStore_WaitSurvivesSweepWithShortTTL(t *testing.T) {
 
 	// Let ttl pass, then trigger a sweep through another key.
 	time.Sleep(20 * time.Millisecond)
-	tr.Put(SeqKey(b[0], b[1]), SeqAck{Seq: 9})
+	tr.Put(SeqAckKey(b[0], b[1]), SeqAck{Seq: 9})
 	tr.Put(key, SeqAck{Seq: 1})
 
 	select {

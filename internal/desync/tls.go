@@ -27,11 +27,11 @@ type Segment struct {
 // SeqAckSource gives the sequence numbers learned from the SYN/ACKs of TCP
 // connections. *TCPStack implements it in production. The interface exists
 // so that tests outside desync, which cannot make a TCPStack learn without
-// opening a capture handle, can give the desyncer a *TCPSeqStore that they
-// fill themselves, or a stub.
+// opening a capture handle, can give the desyncer a *TCPSeqAckStore that
+// they fill themselves, or a stub.
 type SeqAckSource interface {
 	// Wait returns the sequence numbers learned for key, as
-	// TCPSeqStore.Wait does. ok is false when none are learned; a source
+	// TCPSeqAckStore.Wait does. ok is false when none are learned; a source
 	// that does not learn them for the destination of key returns at once.
 	Wait(ctx context.Context, key netutil.NATKey, timeout time.Duration) (SeqAck, bool)
 }
@@ -55,11 +55,11 @@ type HopRegistry interface {
 // TLSDesyncer splits the data into chunks and optionally
 // disorders packets by manipulating TTL.
 type TLSDesyncer struct {
-	logger zerolog.Logger
-	writer TCPFakeWriter
-	hops   HopRegistry
-	seqs   SeqAckSource
-	caps   FakeCapability
+	logger  zerolog.Logger
+	writer  TCPFakeWriter
+	hops    HopRegistry
+	seqAcks SeqAckSource
+	caps    FakeCapability
 
 	// realPosition returns where, among the n sends of a stuttered
 	// segment, the real one goes: a number in [0, n).
@@ -72,15 +72,15 @@ func NewTLSDesyncer(
 	logger zerolog.Logger,
 	writer TCPFakeWriter,
 	hops HopRegistry,
-	seqs SeqAckSource,
+	seqAcks SeqAckSource,
 	caps FakeCapability,
 ) *TLSDesyncer {
 	return &TLSDesyncer{
-		logger: logger,
-		writer: writer,
-		hops:   hops,
-		seqs:   seqs,
-		caps:   caps,
+		logger:  logger,
+		writer:  writer,
+		hops:    hops,
+		seqAcks: seqAcks,
+		caps:    caps,
 
 		realPosition: rand.IntN,
 	}
@@ -216,12 +216,12 @@ func (d *TLSDesyncer) learnSeqAck(
 ) SeqAck {
 	local, lok := conn.LocalAddr().(*net.TCPAddr)
 	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
-	if d.seqs == nil || !lok || !rok {
+	if d.seqAcks == nil || !lok || !rok {
 		return randomSeqAck()
 	}
 
 	start := time.Now()
-	sa, ok := d.seqs.Wait(ctx, SeqKey(local, remote), opts.SynAckTimeout)
+	sa, ok := d.seqAcks.Wait(ctx, SeqAckKey(local, remote), opts.SynAckTimeout)
 	logger.Trace().
 		Bool("learned", ok).
 		Dur("waited", time.Since(start)).

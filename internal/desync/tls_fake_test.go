@@ -176,17 +176,17 @@ func stutterRunWith(
 	}
 	log := &eventLog{}
 	var sent int
-	seqs := NewTCPSeqStore(time.Minute)
+	seqAcks := NewTCPSeqAckStore(time.Minute)
 	d := NewTLSDesyncer(
 		logger,
 		eventWriter{log: log, failAt: failAt, sent: &sent},
 		stubHops{hopLearned: true, hops: 10},
-		seqAckSource(seqs, ipv4Only),
+		seqAckSource(seqAcks, ipv4Only),
 		FakeCapability{},
 	)
 	d.realPosition = realPosition
 	sc := newStubConn("203.0.113.1")
-	seqs.Put(SeqKey(sc.local, sc.remote), real)
+	seqAcks.Put(SeqAckKey(sc.local, sc.remote), real)
 
 	opts := tlsOpts(0, 100)
 	opts.FakePacket = bytes.Repeat([]byte{0xAB}, 300)
@@ -497,8 +497,8 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 			segment, SeqAck{Seq: 2000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
-		seqs, lens := pieces(log.events)
-		assert.Equal(t, []uint32{2000, 2050, 2100}, seqs)
+		seqAcks, lens := pieces(log.events)
+		assert.Equal(t, []uint32{2000, 2050, 2100}, seqAcks)
 		assert.Equal(t, []int{50, 50, 20}, lens)
 		var copied []byte
 		for _, e := range log.events {
@@ -513,8 +513,8 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 			[][]byte{segment}, SeqAck{Seq: 1000, Ack: 5000})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
-		seqs, lens := pieces(log.events)
-		assert.Equal(t, []uint32{1000, 1050, 1100}, seqs)
+		seqAcks, lens := pieces(log.events)
+		assert.Equal(t, []uint32{1000, 1050, 1100}, seqAcks)
 		assert.Equal(t, []int{50, 50, 20}, lens)
 	})
 

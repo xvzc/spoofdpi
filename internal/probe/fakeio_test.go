@@ -127,8 +127,8 @@ func TestFakeDesyncer(t *testing.T) {
 			}()
 
 			real := desync.SeqAck{Seq: 1000, Ack: 70000}
-			seqs := desync.NewTCPSeqStore(time.Second)
-			seqs.Put(desync.SeqKey(
+			seqAcks := desync.NewTCPSeqAckStore(time.Second)
+			seqAcks.Put(desync.SeqAckKey(
 				client.LocalAddr().(*net.TCPAddr),
 				client.RemoteAddr().(*net.TCPAddr),
 			), real)
@@ -141,7 +141,7 @@ func TestFakeDesyncer(t *testing.T) {
 					log:           log,
 				},
 				unlearnedHops{HopRegistry: &stubHops{}},
-				seqs,
+				seqAcks,
 				desync.FakeCapability{},
 			)
 			msg, err := buildClientHello("www.example.com")

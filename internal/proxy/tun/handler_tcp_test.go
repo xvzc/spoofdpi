@@ -514,15 +514,15 @@ type addrConn struct {
 func (c addrConn) LocalAddr() net.Addr  { return c.local }
 func (c addrConn) RemoteAddr() net.Addr { return c.remote }
 
-// seqStub learns the sequence numbers of the servers of every family: Wait
-// returns seq at once, and records the key it is asked for.
-type seqStub struct {
+// seqAckStub learns the sequence numbers of the servers of every family:
+// Wait returns seq at once, and records the key it is asked for.
+type seqAckStub struct {
 	seq  desync.SeqAck
 	mu   sync.Mutex
 	keys []netutil.NATKey
 }
 
-func (s *seqStub) Wait(
+func (s *seqAckStub) Wait(
 	_ context.Context,
 	key netutil.NATKey,
 	_ time.Duration,
@@ -548,7 +548,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 			v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
 			hops := desync.NewHopEstimator()
-			seqs := &seqStub{seq: desync.SeqAck{Seq: 1001, Ack: 7001}}
+			seqAcks := &seqAckStub{seq: desync.SeqAck{Seq: 1001, Ack: 7001}}
 			cfg := config.DefaultConfig().RuntimeConfig
 			cfg.HTTPS.FakePreflight = 1
 			h := NewTCPHandler(
@@ -557,7 +557,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 					zerolog.Nop(),
 					desync.Senders{V4: v4, V6: v6},
 					hops,
-					seqs,
+					seqAcks,
 					desync.NewFakeCapability(nil, nil),
 				),
 				proxy.NewTLSAlertWatcher(),
@@ -610,7 +610,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, layers.TCPPort(local.Port), tcp.SrcPort)
 			assert.Equal(t, uint32(1001), tcp.Seq, "the learned sequence number")
-			assert.Equal(t, []netutil.NATKey{desync.SeqKey(local, remote)}, seqs.keys)
+			assert.Equal(t, []netutil.NATKey{desync.SeqAckKey(local, remote)}, seqAcks.keys)
 		})
 	}
 }

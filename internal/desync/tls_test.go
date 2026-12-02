@@ -487,14 +487,14 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 
 			hops := newTestHopEstimator()
-			seqs := NewTCPSeqStore(time.Minute)
-			sniffer := &TCPSniffer{logger: zerolog.Nop(), hops: hops, seqs: seqs}
+			seqAcks := NewTCPSeqAckStore(time.Minute)
+			sniffer := &TCPSniffer{logger: zerolog.Nop(), hops: hops, seqAcks: seqAcks}
 			senders, v4, v6 := testSenders()
 			d := NewTLSDesyncer(
 				zerolog.Nop(),
 				senders,
 				hops,
-				seqAckSource(seqs, bothFams),
+				seqAckSource(seqAcks, bothFams),
 				NewFakeCapability(nil, nil),
 			)
 			opts := tlsOpts(1, 100)
@@ -993,17 +993,17 @@ func TestSendSegments_AdvancesSeq(t *testing.T) {
 
 func TestDesync_UsesLearnedSeqAckWithOffsets(t *testing.T) {
 	w := &recordingWriter{}
-	seqs := NewTCPSeqStore(time.Minute)
+	seqAcks := NewTCPSeqAckStore(time.Minute)
 	d := NewTLSDesyncer(
 		zerolog.Nop(),
 		w,
 		stubHops{},
-		seqAckSource(seqs, ipv4Only),
+		seqAckSource(seqAcks, ipv4Only),
 		FakeCapability{},
 	)
 	conn := newStubConn("203.0.113.1")
-	seqs.Put(
-		SeqKey(conn.local, conn.remote),
+	seqAcks.Put(
+		SeqAckKey(conn.local, conn.remote),
 		SeqAck{Seq: 20000, Ack: 30000},
 	)
 
@@ -1024,7 +1024,7 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 		zerolog.Nop(),
 		w,
 		stubHops{},
-		seqAckSource(NewTCPSeqStore(time.Minute), ipv4Only),
+		seqAckSource(NewTCPSeqAckStore(time.Minute), ipv4Only),
 		FakeCapability{},
 	)
 	opts := tlsOpts(1, 100)
@@ -1098,7 +1098,7 @@ func TestDesync_WaitRules(t *testing.T) {
 				zerolog.Nop(),
 				&recordingWriter{},
 				stubHops{hopLearned: tc.hopLearned},
-				seqAckSource(NewTCPSeqStore(time.Minute), tc.learns),
+				seqAckSource(NewTCPSeqAckStore(time.Minute), tc.learns),
 				FakeCapability{},
 			)
 			opts := tlsOpts(tc.fakeCount, 100)

@@ -76,27 +76,31 @@ func newTestHopEstimator() *HopEstimator {
 	return newHopEstimator(cache.NewLRUCache[HopKey, HopEntry](1, 16, nil))
 }
 
-func newTestSniffer(seqs *TCPSeqStore) *TCPSniffer {
+func newTestSniffer(seqAcks *TCPSeqAckStore) *TCPSniffer {
 	return &TCPSniffer{
-		logger: zerolog.Nop(),
-		hops:   newTestHopEstimator(),
-		seqs:   seqs,
+		logger:  zerolog.Nop(),
+		hops:    newTestHopEstimator(),
+		seqAcks: seqAcks,
 	}
 }
 
-func TestTCPSniffer_RecordsSeqFromSynAck(t *testing.T) {
+func TestTCPSniffer_RecordsSeqAckFromSynAck(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
-	seqs := NewTCPSeqStore(time.Minute)
-	ts := newTestSniffer(seqs)
+	seqAcks := NewTCPSeqAckStore(time.Minute)
+	ts := newTestSniffer(seqAcks)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
 
 	// The key Desync builds from the connection's addresses must match the
 	// one the sniffer builds from the SYN/ACK.
-	seq, ok := seqs.Wait(context.Background(), SeqKey(local, remote), 10*time.Millisecond)
+	seq, ok := seqAcks.Wait(
+		context.Background(),
+		SeqAckKey(local, remote),
+		10*time.Millisecond,
+	)
 	require.True(t, ok)
 	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seq)
 }
@@ -105,20 +109,20 @@ func TestTCPSniffer_IgnoresUnregisteredServer(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
-	seqs := NewTCPSeqStore(time.Minute)
-	ts := newTestSniffer(seqs)
+	seqAcks := NewTCPSeqAckStore(time.Minute)
+	ts := newTestSniffer(seqAcks)
 
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
 
-	assert.Equal(t, 0, seqs.Len())
+	assert.Equal(t, 0, seqAcks.Len())
 }
 
 func TestTCPSniffer_DoesNotReinsertEvictedServer(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
-	seqs := NewTCPSeqStore(time.Minute)
-	ts := newTestSniffer(seqs)
+	seqAcks := NewTCPSeqAckStore(time.Minute)
+	ts := newTestSniffer(seqAcks)
 	entries := evictOnGetCache{cache.NewLRUCache[HopKey, HopEntry](1, 16, nil)}
 	ts.hops = newHopEstimator(entries)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
@@ -126,15 +130,15 @@ func TestTCPSniffer_DoesNotReinsertEvictedServer(t *testing.T) {
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
 
 	assert.False(t, entries.Has(HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(remote.IP)}))
-	assert.Equal(t, 0, seqs.Len())
+	assert.Equal(t, 0, seqAcks.Len())
 }
 
 func TestTCPSniffer_LearnsFromIPv6SynAck(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("2001:db8::11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("2001:db8:1::1"), Port: 443}
 
-	seqs := NewTCPSeqStore(time.Minute)
-	ts := newTestSniffer(seqs)
+	seqAcks := NewTCPSeqAckStore(time.Minute)
+	ts := newTestSniffer(seqAcks)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
@@ -142,7 +146,11 @@ func TestTCPSniffer_LearnsFromIPv6SynAck(t *testing.T) {
 	hops, ok := learnedHops(ts.hops, ProtoTCP, remote.IP)
 	require.True(t, ok)
 	assert.Equal(t, uint8(12), hops, "hop limit 52 is 12 hops from 64")
-	seq, ok := seqs.Wait(context.Background(), SeqKey(local, remote), 10*time.Millisecond)
+	seq, ok := seqAcks.Wait(
+		context.Background(),
+		SeqAckKey(local, remote),
+		10*time.Millisecond,
+	)
 	require.True(t, ok)
 	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seq)
 }
@@ -176,8 +184,8 @@ func TestTCPSniffer_LearnsFromPrivateServer(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000}
 	remote := &net.TCPAddr{IP: net.ParseIP("192.168.1.20"), Port: 443}
 
-	seqs := NewTCPSeqStore(time.Minute)
-	ts := newTestSniffer(seqs)
+	seqAcks := NewTCPSeqAckStore(time.Minute)
+	ts := newTestSniffer(seqAcks)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	// A server on the local link: its TTL arrives unchanged.
@@ -187,7 +195,11 @@ func TestTCPSniffer_LearnsFromPrivateServer(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, uint8(0), hops)
 
-	seq, ok := seqs.Wait(context.Background(), SeqKey(local, remote), 10*time.Millisecond)
+	seq, ok := seqAcks.Wait(
+		context.Background(),
+		SeqAckKey(local, remote),
+		10*time.Millisecond,
+	)
 	require.True(t, ok)
 	assert.Equal(t, SeqAck{Seq: 1001, Ack: 7001}, seq)
 }
@@ -196,15 +208,15 @@ func TestTCPSniffer_IgnoresPacketToItself(t *testing.T) {
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 	self := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 50000}
 
-	seqs := NewTCPSeqStore(time.Minute)
-	ts := newTestSniffer(seqs)
+	seqAcks := NewTCPSeqAckStore(time.Minute)
+	ts := newTestSniffer(seqAcks)
 	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	ts.processPacket(context.Background(), synAck(t, remote, self, 7, 7000, 1001))
 
 	_, ok := learnedHops(ts.hops, ProtoTCP, remote.IP)
 	assert.False(t, ok)
-	assert.Equal(t, 0, seqs.Len())
+	assert.Equal(t, 0, seqAcks.Len())
 }
 
 // sniffLogs returns the entries that processing packets with ts logged,

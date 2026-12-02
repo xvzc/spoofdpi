@@ -18,8 +18,8 @@ type TCPSniffer struct {
 	// runID is the trace ID of the logs of the capture goroutine.
 	runID string
 
-	hops *HopEstimator
-	seqs *TCPSeqStore
+	hops    *HopEstimator
+	seqAcks *TCPSeqAckStore
 
 	handle capture.Handle
 	// fams is the set of the address families whose SYN/ACKs are captured.
@@ -32,15 +32,15 @@ func NewTCPSniffer(
 	handle capture.Handle,
 	fams netutil.FamilySet,
 	hops *HopEstimator,
-	seqs *TCPSeqStore,
+	seqAcks *TCPSeqAckStore,
 ) *TCPSniffer {
 	return &TCPSniffer{
-		runID:  runID,
-		logger: logger,
-		handle: handle,
-		fams:   fams,
-		hops:   hops,
-		seqs:   seqs,
+		runID:   runID,
+		logger:  logger,
+		handle:  handle,
+		fams:    fams,
+		hops:    hops,
+		seqAcks: seqAcks,
 	}
 }
 
@@ -101,8 +101,8 @@ func (ts *TCPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
 
 	// The SYN/ACK's Ack is the client's next sequence number, and the
 	// client acknowledges the server's SYN with Seq+1.
-	if ts.seqs != nil {
-		ts.seqs.Put(
+	if ts.seqAcks != nil {
+		ts.seqAcks.Put(
 			netutil.NewNATKey(sa.Dst, int(sa.DstPort), sa.Src, int(sa.SrcPort)),
 			SeqAck{Seq: sa.Ack, Ack: sa.Seq + 1},
 		)

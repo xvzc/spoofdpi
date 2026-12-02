@@ -314,7 +314,7 @@ type stackCase struct {
 	setErr string
 	warn   captureWarnings
 	// open opens the stack, which must capture required, and returns its
-	// number of sniffers, and a LearnsSeq of it, nil for a stack that
+	// number of sniffers, and a LearnsSeqAck of it, nil for a stack that
 	// learns no sequence numbers.
 	open func(
 		logger zerolog.Logger,
@@ -338,7 +338,7 @@ var stackCases = []stackCase{
 			if err != nil {
 				return 0, nil, err
 			}
-			return len(s.Sniffers), s.LearnsSeq, nil
+			return len(s.Sniffers), s.LearnsSeqAck, nil
 		},
 	},
 	{
@@ -652,9 +652,9 @@ func mustReadTLS(raw []byte) *proto.TLSMessage {
 }
 
 // seqAckSource returns a SeqAckSource that gives the sequence numbers put in
-// seqs, for the connections of the families in learns.
-func seqAckSource(seqs *TCPSeqStore, learns netutil.FamilySet) *TCPStack {
-	return &TCPStack{Seqs: seqs, learns: learns}
+// seqAcks, for the connections of the families in learns.
+func seqAckSource(seqAcks *TCPSeqAckStore, learns netutil.FamilySet) *TCPStack {
+	return &TCPStack{SeqAcks: seqAcks, learns: learns}
 }
 
 // udpWriter records crafted UDP packets.

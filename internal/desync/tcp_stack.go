@@ -10,9 +10,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
-// seqEntryTTL is how long the sequence numbers learned from a SYN/ACK are
+// seqAckEntryTTL is how long the sequence numbers learned from a SYN/ACK are
 // kept when no connection asks for them.
-const seqEntryTTL = 5 * time.Second
+const seqAckEntryTTL = 5 * time.Second
 
 // newCaptureHandle opens the capture handles of the stacks; tests replace
 // it.
@@ -35,9 +35,9 @@ type TCPStack struct {
 	// work, one per interface.
 	Sniffers []*TCPSniffer
 	Writer   Senders
-	// Seqs holds the sequence numbers the sniffers learn, or is nil when
+	// SeqAcks holds the sequence numbers the sniffers learn, or is nil when
 	// no sniffer runs.
-	Seqs *TCPSeqStore
+	SeqAcks *TCPSeqAckStore
 
 	// learns is the set of the address families the sniffers capture.
 	learns netutil.FamilySet
@@ -45,7 +45,7 @@ type TCPStack struct {
 
 // OpenTCPStack opens a capture handle on each of ifaces for a SYN/ACK
 // sniffer of the families of that interface, which records hop counts in
-// hops and sequence numbers in Seqs, starts the sniffers, which log under
+// hops and sequence numbers in SeqAcks, starts the sniffers, which log under
 // the trace ID runID, and makes a writer that sends packets through
 // senders. Each interface must appear once in ifaces. The handles stay
 // open for the life of the process: the sniffers read them until then.
@@ -75,10 +75,10 @@ func OpenTCPStack(
 	senders Senders,
 	hops *HopEstimator,
 ) (*TCPStack, error) {
-	seqs := NewTCPSeqStore(seqEntryTTL)
+	seqAcks := NewTCPSeqAckStore(seqAckEntryTTL)
 	stack := &TCPStack{Writer: senders}
 	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *TCPSniffer {
-		return NewTCPSniffer(runID, logger, h, fams, hops, seqs)
+		return NewTCPSniffer(runID, logger, h, fams, hops, seqAcks)
 	}
 	for _, e := range ifaces {
 		sniffer, learns, err := startSniffer(
@@ -97,7 +97,7 @@ func OpenTCPStack(
 		}
 	}
 	if len(stack.Sniffers) > 0 {
-		stack.Seqs = seqs
+		stack.SeqAcks = seqAcks
 	}
 	return stack, nil
 }
@@ -112,14 +112,14 @@ var tcpCaptureWarnings = captureWarnings{
 		"sequence numbers",
 }
 
-// LearnsSeq reports whether a sniffer of s captures the SYN/ACKs of
+// LearnsSeqAck reports whether a sniffer of s captures the SYN/ACKs of
 // remote's address family. An IPv4-mapped IPv6 address is IPv4.
-func (s *TCPStack) LearnsSeq(remote net.IP) bool {
+func (s *TCPStack) LearnsSeqAck(remote net.IP) bool {
 	return s.learns.Has(netutil.FamilyOfIP(remote))
 }
 
 // Wait returns the sequence numbers the sniffers learned for key, as
-// TCPSeqStore.Wait does. ok is false at once when no sniffer captures the
+// TCPSeqAckStore.Wait does. ok is false at once when no sniffer captures the
 // SYN/ACKs of the address family of key's destination, as waiting would
 // always time out.
 func (s *TCPStack) Wait(
@@ -127,8 +127,8 @@ func (s *TCPStack) Wait(
 	key netutil.NATKey,
 	timeout time.Duration,
 ) (seq SeqAck, ok bool) {
-	if s.Seqs == nil || !s.LearnsSeq(net.IP(key.DstIP[:])) {
+	if s.SeqAcks == nil || !s.LearnsSeqAck(net.IP(key.DstIP[:])) {
 		return SeqAck{}, false
 	}
-	return s.Seqs.Wait(ctx, key, timeout)
+	return s.SeqAcks.Wait(ctx, key, timeout)
 }

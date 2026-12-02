@@ -33,7 +33,7 @@ func TestOpenTCPStack(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Len(t, stack.Sniffers, 1)
-		assert.NotNil(t, stack.Seqs)
+		assert.NotNil(t, stack.SeqAcks)
 		assert.Equal(
 			t,
 			senders,
@@ -59,14 +59,14 @@ func TestOpenTCPStack(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Empty(t, stack.Sniffers)
-		assert.Nil(t, stack.Seqs)
+		assert.Nil(t, stack.SeqAcks)
 		assert.Equal(
 			t,
 			senders,
 			stack.Writer,
 			"the stack sends through the senders it is given",
 		)
-		assert.False(t, stack.LearnsSeq(net.ParseIP("203.0.113.1")))
+		assert.False(t, stack.LearnsSeqAck(net.ParseIP("203.0.113.1")))
 		assert.Empty(t, h.filter)
 		assert.True(t, h.closed, "the handle is closed")
 		assert.Zero(t, h.reads.Load())
@@ -146,8 +146,8 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		assert.Equal(t,
 			filterOf(t, capture.SynAckFilter, layers.LinkTypeRaw, ipv6Only),
 			tun.filter)
-		assert.True(t, stack.LearnsSeq(v4))
-		assert.True(t, stack.LearnsSeq(v6))
+		assert.True(t, stack.LearnsSeqAck(v4))
+		assert.True(t, stack.LearnsSeqAck(v6))
 	})
 
 	t.Run("one interface of both families gets one handle", func(t *testing.T) {
@@ -169,8 +169,8 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		assert.Equal(t,
 			filterOf(t, capture.SynAckFilter, layers.LinkTypeEthernet, bothFams),
 			eth.filter)
-		assert.True(t, stack.LearnsSeq(v4))
-		assert.True(t, stack.LearnsSeq(v6))
+		assert.True(t, stack.LearnsSeqAck(v4))
+		assert.True(t, stack.LearnsSeqAck(v6))
 	})
 
 	t.Run("an unsupported link drops only its families", func(t *testing.T) {
@@ -189,18 +189,18 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Len(t, stack.Sniffers, 1)
-		assert.NotNil(t, stack.Seqs)
+		assert.NotNil(t, stack.SeqAcks)
 		assert.NotEmpty(t, eth.filter)
 		assert.False(t, eth.closed)
 		assert.True(t, sll.closed, "the unsupported handle is closed")
 		assert.Contains(t, logs.String(), `"level":"warn"`)
 		assert.Contains(t, logs.String(), `"interface":"sll0"`)
-		assert.True(t, stack.LearnsSeq(v4))
-		assert.False(t, stack.LearnsSeq(v6))
+		assert.True(t, stack.LearnsSeqAck(v4))
+		assert.False(t, stack.LearnsSeqAck(v6))
 	})
 }
 
-func TestTCPStack_LearnsSeq(t *testing.T) {
+func TestTCPStack_LearnsSeqAck(t *testing.T) {
 	tcs := []struct {
 		name   string
 		learns netutil.FamilySet
@@ -219,7 +219,7 @@ func TestTCPStack_LearnsSeq(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &TCPStack{learns: tc.learns}
-			assert.Equal(t, tc.want, s.LearnsSeq(tc.ip))
+			assert.Equal(t, tc.want, s.LearnsSeqAck(tc.ip))
 		})
 	}
 }
@@ -231,23 +231,23 @@ func TestTCPStack_Wait(t *testing.T) {
 	want := SeqAck{Seq: 1001, Ack: 7001}
 
 	t.Run("a learned family gets the sequence numbers", func(t *testing.T) {
-		seqs := NewTCPSeqStore(time.Minute)
-		seqs.Put(SeqKey(local, v4), want)
-		s := seqAckSource(seqs, ipv4Only)
+		seqAcks := NewTCPSeqAckStore(time.Minute)
+		seqAcks.Put(SeqAckKey(local, v4), want)
+		s := seqAckSource(seqAcks, ipv4Only)
 
-		got, ok := s.Wait(context.Background(), SeqKey(local, v4), time.Second)
+		got, ok := s.Wait(context.Background(), SeqAckKey(local, v4), time.Second)
 
 		require.True(t, ok)
 		assert.Equal(t, want, got)
 	})
 
 	t.Run("another family fails at once", func(t *testing.T) {
-		seqs := NewTCPSeqStore(time.Minute)
-		seqs.Put(SeqKey(local, v6), want)
-		s := seqAckSource(seqs, ipv4Only)
+		seqAcks := NewTCPSeqAckStore(time.Minute)
+		seqAcks.Put(SeqAckKey(local, v6), want)
+		s := seqAckSource(seqAcks, ipv4Only)
 
 		start := time.Now()
-		_, ok := s.Wait(context.Background(), SeqKey(local, v6), time.Minute)
+		_, ok := s.Wait(context.Background(), SeqAckKey(local, v6), time.Minute)
 
 		assert.False(t, ok)
 		assert.Less(t, time.Since(start), time.Second, "it does not wait")
@@ -256,7 +256,7 @@ func TestTCPStack_Wait(t *testing.T) {
 	t.Run("no sniffer fails at once", func(t *testing.T) {
 		s := &TCPStack{learns: bothFams}
 
-		_, ok := s.Wait(context.Background(), SeqKey(local, v4), time.Minute)
+		_, ok := s.Wait(context.Background(), SeqAckKey(local, v4), time.Minute)
 
 		assert.False(t, ok)
 	})

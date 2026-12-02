@@ -362,7 +362,7 @@ func createProxy(
 	var (
 		tcpHops   desync.HopRegistry
 		tcpWriter desync.TCPFakeWriter
-		seqs      desync.SeqAckSource
+		seqAcks   desync.SeqAckSource
 		tcpCaps   desync.FakeCapability
 		udpHops   desync.HopRegistry
 		udpWriter desync.UDPFakeWriter
@@ -370,7 +370,7 @@ func createProxy(
 	)
 	fakeCaps := desync.NewFakeCapability(fakesV4, fakesV6)
 	if tcpStack != nil {
-		tcpHops, tcpWriter, seqs = hops, tcpStack.Writer, tcpStack
+		tcpHops, tcpWriter, seqAcks = hops, tcpStack.Writer, tcpStack
 		tcpCaps = fakeCaps
 	}
 	if udpStack != nil {
@@ -382,7 +382,7 @@ func createProxy(
 		logger,
 		tcpWriter,
 		tcpHops,
-		seqs,
+		seqAcks,
 		tcpCaps,
 	)
 	tlsAlerts := proxy.NewTLSAlertWatcher()
