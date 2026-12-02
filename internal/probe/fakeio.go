@@ -95,7 +95,7 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 		inject.Senders{V4: sender},
 		desync.NewHopEstimator(),
 	)
-	err = stack.Capture(
+	_, err = stack.Capture(
 		desync.EgressIface{
 			Iface: *iface,
 			Fams:  netutil.NewFamilySet(netutil.FamilyV4),
@@ -103,9 +103,11 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 		netutil.FamilyV4,
 		live,
 	)
-	if err != nil {
+	// On a link type the capture filter does not support, the probe runs
+	// without learning sequence numbers rather than failing.
+	if err != nil && !errors.Is(err, capture.ErrUnsupportedLinkType) {
 		_ = sender.Close()
-		return nil, fmt.Errorf("%w: %w", errFakeCapture, err)
+		return nil, fmt.Errorf("%w: on %s: %w", errFakeCapture, iface.Name, err)
 	}
 	stack.Hops.Register(desync.ProtoTCP, servers)
 	return desyncFakes{stack: stack}, nil

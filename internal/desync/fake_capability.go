@@ -20,6 +20,10 @@ const (
 	// FakesOffIPv4Unavailable: the network is IPv6-only, so IPv4 has no
 	// egress.
 	FakesOffIPv4Unavailable = "ipv4-unavailable"
+	// FakesOffCaptureFailed: the packets of the family could not be
+	// captured on its egress interface, so neither its hop counts nor, for
+	// TCP, its sequence numbers can be learned.
+	FakesOffCaptureFailed = "capture-failed"
 )
 
 // FakesOffError says that fake packets are off for an address family, or

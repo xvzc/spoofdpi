@@ -10,8 +10,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
-var _ Sniffer[SynAckCapture] = (*TCPSniffer)(nil)
-
 type TCPSniffer struct {
 	logger zerolog.Logger
 	// runID is the trace ID of the logs of the capture goroutine.

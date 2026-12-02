@@ -2,11 +2,9 @@ package desync
 
 import (
 	"errors"
-	"fmt"
 	"net"
 	"strconv"
 
-	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
@@ -16,74 +14,39 @@ func joinAddrPort(ip net.IP, port uint16) string {
 	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port)))
 }
 
-// Sniffer learns from the packets a capture of type C hands it in the
-// background, and records the hop counts they reveal in a HopEstimator.
-type Sniffer[C any] interface {
-	// StartCapturing starts on live the capture of the sniffer's packets,
-	// which the sniffer then learns from. It fails, without capturing, as
-	// live's start does: live then stays open and can be started again.
-	StartCapturing(live C) error
-}
-
-// captureWarnings are the warnings startSniffer logs when it captures
-// less than asked.
-type captureWarnings struct {
-	// none says that nothing is learned on the interface.
-	none string
-	// ipv6 says that nothing is learned for IPv6 on the interface.
-	ipv6 string
-}
-
-// startSniffer starts on live, the capture opened on e, the sniffer that
-// newSniffer makes for e's families. It returns the sniffer, or a nil
-// sniffer when nothing is captured on e, after logging warn.none. Only the
-// failures that cost required, the family that must be captured, are
-// errors, which name the interface:
+// startCapture starts, with start, the capture of e's families on live,
+// the capture handle opened on e, and returns the families it captures.
+// err says why the other families of e are not captured; it is nil only
+// when all of them are. start must fail without capturing and leave live
+// open, as the starts of capture.Live do.
 //
-//   - A link type the filter does not support costs every family of e,
-//     and is a warning.
-//   - Any other failure of an interface without required is a warning.
-//   - If the sniffer of both families does not start while IPv4 is
-//     required, the sniffer of IPv4 is tried on the same live capture,
-//     after logging warn.ipv6.
+// When the capture of both families does not start, and required, the
+// family of the network's own egress, is IPv4, the capture of IPv4 alone
+// is started on the same live, as a filter of both families can fail
+// where one of IPv4 alone works. A link type the capture filter does not
+// support fails every family alike, so it is not retried.
 //
-// The live capture is closed unless the sniffer starts.
-func startSniffer[C interface{ Close() }, S Sniffer[C]](
-	logger zerolog.Logger,
+// The live capture is closed unless a capture starts on it.
+func startCapture(
 	e EgressIface,
 	required netutil.Family,
-	live C,
-	newSniffer func(netutil.FamilySet) S,
-	warn captureWarnings,
-) (sniffer S, err error) {
-	var none S
-	logger = ifaceLogger(logger, e)
-	ipv4 := netutil.NewFamilySet(netutil.FamilyV4)
-
-	fams := e.Fams
-	for {
-		sniffer = newSniffer(fams)
-		err = sniffer.StartCapturing(live)
-		switch {
-		case err == nil:
-			return sniffer, nil
-		case errors.Is(err, capture.ErrUnsupportedLinkType),
-			!fams.Has(required):
-			live.Close()
-			logger.Warn().Err(err).Msg(warn.none)
-			return none, nil
-		case required == netutil.FamilyV4 && fams != ipv4:
-			logger.Warn().Err(err).Msg(warn.ipv6)
-			fams = ipv4
-		default:
-			live.Close()
-			return none, fmt.Errorf("on %s: %w", e.Iface.Name, err)
-		}
+	live interface{ Close() },
+	start func(fams netutil.FamilySet) error,
+) (captured netutil.FamilySet, err error) {
+	err = start(e.Fams)
+	if err == nil {
+		return e.Fams, nil
 	}
-}
-
-// ifaceLogger returns logger with the name of e's interface, which the
-// capture warnings of e log under.
-func ifaceLogger(logger zerolog.Logger, e EgressIface) zerolog.Logger {
-	return logger.With().Str("interface", e.Iface.Name).Logger()
+	ipv4 := netutil.NewFamilySet(netutil.FamilyV4)
+	both := netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6)
+	if required == netutil.FamilyV4 && e.Fams == both &&
+		!errors.Is(err, capture.ErrUnsupportedLinkType) {
+		ipv4Err := start(ipv4)
+		if ipv4Err == nil {
+			return ipv4, err
+		}
+		err = ipv4Err
+	}
+	live.Close()
+	return 0, err
 }

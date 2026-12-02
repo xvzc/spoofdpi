@@ -338,9 +338,10 @@ func createProxy(
 	var (
 		tcpStack *desync.TCPStack
 		udpStack *desync.UDPStack
+		fakesV4  error
 		fakesV6  error
 	)
-	tcpStack, udpStack, fakesV6, err = setupNetworkStack(
+	tcpStack, udpStack, fakesV4, fakesV6, err = setupNetworkStack(
 		appctx,
 		logger,
 		startup,
@@ -350,7 +351,6 @@ func createProxy(
 	if err != nil {
 		return nil, nil, err
 	}
-	fakesV4 := fakesOffV4(startup)
 	if cfg.NeedsNetworkStack() {
 		logFakePackets(logger, runtime.GOOS, cfg, defaultRoute, egress6, fakesV4, fakesV6)
 	}

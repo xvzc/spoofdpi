@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -52,10 +53,12 @@ func openLiveCapture(iface *net.Interface) (liveCapture, error) {
 }
 
 // setupNetworkStack opens, with open, the senders and the stacks of the
-// fake packets that cfg sends, if it sends any. The stacks must capture
-// startup's required family, and share one hop estimator, their Hops.
-// fakesV6 says why fake packets are off for IPv6, or is nil when they are
-// sent to IPv6 servers; it is meaningful only when a stack is returned.
+// fake packets that cfg sends, if it sends any. The stacks share one hop
+// estimator, their Hops. fakesV4 and fakesV6 say why fake packets are off
+// for IPv4 and IPv6, or are nil when they are sent to servers of that
+// family; they are meaningful only when a stack is returned. A family is
+// off when it has no egress or sender, or when either stack does not
+// capture its packets: no capture failure is fatal.
 func setupNetworkStack(
 	ctx context.Context,
 	logger zerolog.Logger,
@@ -65,6 +68,7 @@ func setupNetworkStack(
 ) (
 	tcpStack *desync.TCPStack,
 	udpStack *desync.UDPStack,
+	fakesV4 error,
 	fakesV6 error,
 	err error,
 ) {
@@ -85,14 +89,6 @@ func setupNetworkStack(
 	if err != nil {
 		return
 	}
-	closeSenders := func() {
-		if senders.V4 != nil {
-			_ = senders.V4.Close()
-		}
-		if senders.V6 != nil {
-			_ = senders.V6.Close()
-		}
-	}
 	ifaces := egressIfaces(startup, senders)
 
 	logger.Info().Msg("network info")
@@ -103,75 +99,89 @@ func setupNetworkStack(
 			Msg(" interface")
 	}
 
+	// A family that either stack does not capture is off for both, so
+	// that fake packets never go out with a hop count or sequence numbers
+	// that were not learned.
+	captureOff := map[netutil.Family]error{}
+	required := startup.requiredFamily()
 	if cfg.NeedsTCPStack() {
-		stack := desync.NewTCPStack(runID, logger, senders, hops)
-		hErr := captureEgresses(
-			ifaces,
-			startup.requiredFamily(),
-			open.capture,
-			stack.SkipCapture,
-			func(e desync.EgressIface, required netutil.Family, live liveCapture) error {
-				return stack.Capture(e, required, live)
+		tcpStack = desync.NewTCPStack(runID, logger, senders, hops)
+		captureEgresses(logger, "tcp", ifaces, required, open.capture, captureOff,
+			func(
+				e desync.EgressIface,
+				required netutil.Family,
+				live liveCapture,
+			) (netutil.FamilySet, error) {
+				return tcpStack.Capture(e, required, live)
 			},
 		)
-		if hErr != nil {
-			closeSenders()
-			err = fmt.Errorf("tcp pcap handle %w", hErr)
-			return
-		}
-		tcpStack = stack
 	}
-
 	if cfg.NeedsUDPStack() {
-		stack := desync.NewUDPStack(runID, logger, senders, hops)
-		hErr := captureEgresses(
-			ifaces,
-			startup.requiredFamily(),
-			open.capture,
-			stack.SkipCapture,
-			func(e desync.EgressIface, required netutil.Family, live liveCapture) error {
-				return stack.Capture(e, required, live)
+		udpStack = desync.NewUDPStack(runID, logger, senders, hops)
+		captureEgresses(logger, "udp", ifaces, required, open.capture, captureOff,
+			func(
+				e desync.EgressIface,
+				required netutil.Family,
+				live liveCapture,
+			) (netutil.FamilySet, error) {
+				return udpStack.Capture(e, required, live)
 			},
 		)
-		if hErr != nil {
-			closeSenders()
-			err = fmt.Errorf("udp pcap handle %w", hErr)
-			return
-		}
-		udpStack = stack
 	}
 
+	// A family without an egress or a sender is not captured either, so
+	// the reason that says so comes first.
+	fakesV4 = cmp.Or(fakesOffV4(startup), captureOff[netutil.FamilyV4])
+	fakesV6 = cmp.Or(fakesV6, captureOff[netutil.FamilyV6])
 	return
 }
 
 // captureEgresses opens, with open, a capture handle on each of ifaces,
-// and starts on it, with start, the sniffer of a stack that must capture
-// required. A handle that does not open costs the families of its
-// interface: an interface without required is skipped, after skip logs
-// why, and one with required fails, with an error that names it. The
-// handles already started are kept, as the error is meant to end the
-// process.
+// and starts on it, with start, the sniffer of a stack, as
+// desync.TCPStack.Capture does. No failure is fatal: the families of an
+// interface whose handle does not open or start, wholly or in part, are
+// logged as an error, under the name stack, and off records why fake
+// packets are off for each of them, unless it already holds a reason for
+// that family.
 func captureEgresses(
+	logger zerolog.Logger,
+	stack string,
 	ifaces []desync.EgressIface,
 	required netutil.Family,
 	open openCaptureFunc,
-	skip func(e desync.EgressIface, err error),
-	start func(e desync.EgressIface, required netutil.Family, live liveCapture) error,
-) error {
+	off map[netutil.Family]error,
+	start func(
+		e desync.EgressIface,
+		required netutil.Family,
+		live liveCapture,
+	) (netutil.FamilySet, error),
+) {
 	for _, e := range ifaces {
+		var captured netutil.FamilySet
 		live, err := open(&e.Iface)
-		if err != nil {
-			if e.Fams.Has(required) {
-				return fmt.Errorf("on %s: %w", e.Iface.Name, err)
-			}
-			skip(e, err)
+		if err == nil {
+			captured, err = start(e, required, live)
+		}
+		if err == nil {
 			continue
 		}
-		if err := start(e, required, live); err != nil {
-			return err
+		lost := e.Fams &^ captured
+		logger.Error().
+			Str("stack", stack).
+			Str("interface", e.Iface.Name).
+			Strs("families", familyNames(lost)).
+			Err(err).
+			Msg("failed to capture packets; fake packets are off for these families")
+		for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
+			if lost.Has(fam) && off[fam] == nil {
+				off[fam] = &desync.FakesOffError{
+					Family: fam,
+					Kind:   desync.FakesOffCaptureFailed,
+					Reason: fmt.Sprintf("capture failed on %s: %v", e.Iface.Name, err),
+				}
+			}
 		}
 	}
-	return nil
 }
 
 // egressIfaces returns the interfaces that the packets of the network
@@ -359,7 +369,7 @@ func fakesPinningV6(
 }
 
 // logFakePackets logs the startup line of fake packets on goos: whether
-// they are on for each family, as fakesOffV4 and fakesOffV6 say, and where
+// they are on for each family, as fakesV4 and fakesV6 say, and where
 // they are pinned. rt and rt6 are the IPv4 and IPv6 egresses, nil when the
 // family has none. Without an IPv4 egress, the pinning shown is the IPv6
 // one.

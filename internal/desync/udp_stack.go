@@ -43,63 +43,22 @@ func NewUDPStack(
 }
 
 // Capture starts on live, the capture handle opened on e, the sniffer of
-// e's families. Each interface must be captured once. A handle that
-// starts stays open for the life of the process: its sniffer reads it
-// until then.
-//
-// A family whose packets cannot be captured is not learned: its fake
-// packets use the default hop count. Only required, the family of the
-// network's own egress (IPv4, or IPv6 on an IPv6-only network), must be
-// captured:
-//
-//   - On a link type the capture filter does not support, the handle is
-//     closed with a warning, whatever its families.
-//   - Any other failure to start the handle of an interface without
-//     required is a warning; the handle is closed.
-//   - If the sniffer of an interface of both families does not start
-//     while IPv4 is required, the sniffer of IPv4 alone is started on it,
-//     with a warning.
-//
-// Capture fails if the sniffer of required cannot start, with an error
-// that names the interface; the handle is then closed, and the sniffers
-// already started keep theirs, as the error is meant to end the process.
+// e's families, as startCapture does, and returns the families it
+// captures, with why the others are not, if any. Each interface must be
+// captured once. A handle that starts stays open for the life of the
+// process: its sniffer reads it until then.
 func (s *UDPStack) Capture(
 	e EgressIface,
 	required netutil.Family,
 	live UDPCapture,
-) error {
-	newSniffer := func(fams netutil.FamilySet) *UDPSniffer {
-		return NewUDPSniffer(s.runID, s.logger, fams, s.Hops)
-	}
-	sniffer, err := startSniffer(
-		s.logger,
-		e,
-		required,
-		live,
-		newSniffer,
-		udpCaptureWarnings,
-	)
-	if err != nil {
-		return err
-	}
-	if sniffer != nil {
+) (captured netutil.FamilySet, err error) {
+	var sniffer *UDPSniffer
+	captured, err = startCapture(e, required, live, func(fams netutil.FamilySet) error {
+		sniffer = NewUDPSniffer(s.runID, s.logger, fams, s.Hops)
+		return sniffer.StartCapturing(live)
+	})
+	if captured != 0 {
 		s.Sniffers = append(s.Sniffers, sniffer)
 	}
-	return nil
-}
-
-// SkipCapture logs, as a warning, that the packets of e are not learned,
-// as err kept their capture handle from opening.
-func (s *UDPStack) SkipCapture(e EgressIface, err error) {
-	logger := ifaceLogger(s.logger, e)
-	logger.Warn().Err(err).Msg(udpCaptureWarnings.none)
-}
-
-// udpCaptureWarnings are the warnings of the families that a UDP stack
-// does not capture.
-var udpCaptureWarnings = captureWarnings{
-	none: "hop counts are not learned on this interface; " +
-		"fake packets use hop-count-default",
-	ipv6: "hop counts are not learned for IPv6 on this interface; " +
-		"IPv6 fake packets use hop-count-default",
+	return captured, err
 }
