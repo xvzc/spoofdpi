@@ -368,3 +368,37 @@ func TestQUICHello_AddAfterDoneHoldsNothing(t *testing.T) {
 	assert.Equal(t, QUICHelloDone, h.Add([]byte("later datagram")))
 	assert.Equal(t, before, h.Held())
 }
+
+func TestQUICHello_TooManyBytes(t *testing.T) {
+	dcid := bytes.Repeat([]byte{9}, 8)
+	// Frames at offset 5 never complete the hello, as offset 0 is missing.
+	first := sealQUICDatagram(t, dcid, proto.AppendQUICCryptoFrame(nil, 5, []byte{1}))
+	hdr, ok := proto.IsQUICClientInitial(first)
+	require.True(t, ok)
+
+	t.Run("later datagrams", func(t *testing.T) {
+		h, state := NewQUICHello(first, hdr)
+		require.Equal(t, QUICHelloMore, state)
+
+		// Two datagrams that reach the limit exactly, with the first.
+		half := (quicHelloMaxHeld - len(first)) / 2
+		require.Equal(t, QUICHelloMore, h.Add(make([]byte, half)))
+		require.Equal(t, QUICHelloMore,
+			h.Add(make([]byte, quicHelloMaxHeld-len(first)-half)))
+
+		assert.Equal(t, QUICHelloFailed, h.Add([]byte{0}))
+		assert.ErrorContains(t, h.Err(), "bytes")
+		assert.Len(t, h.Held(), 4, "the datagram that fails the hello is held")
+	})
+
+	t.Run("first datagram", func(t *testing.T) {
+		// An Initial with bytes after it, as a datagram may carry.
+		large := append(bytes.Clone(first), make([]byte, quicHelloMaxHeld)...)
+
+		h, state := NewQUICHello(large, hdr)
+
+		assert.Equal(t, QUICHelloFailed, state)
+		assert.ErrorContains(t, h.Err(), "bytes")
+		assert.Equal(t, [][]byte{large}, h.Held())
+	})
+}

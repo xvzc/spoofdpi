@@ -28,6 +28,10 @@ const (
 	quicHelloMaxDatagrams = 8
 	// quicHelloMaxCrypto is the limit of the CRYPTO stream.
 	quicHelloMaxCrypto = 16 << 10
+	// quicHelloMaxHeld is how many bytes a hello holds in all, so that a
+	// flow of large datagrams does not hold up to quicHelloMaxDatagrams of
+	// 64 KiB each. A first flight is a few datagrams of about 1200 bytes.
+	quicHelloMaxHeld = 32 << 10
 	// QUICHelloWait is the longest a handler holds a flow for its hello.
 	QUICHelloWait = time.Second
 )
@@ -54,15 +58,17 @@ type QUICHello struct {
 
 	crypto *proto.QUICCryptoStream
 	held   [][]byte
-	state  QUICHelloState
-	sni    string
-	err    error
+	// heldBytes is the size of held in all.
+	heldBytes int
+	state     QUICHelloState
+	sni       string
+	err       error
 }
 
 // NewQUICHello starts the hello of a flow with its first datagram, a client
 // Initial with the long header hdr (see proto.IsQUICClientInitial), and
 // returns the state after it. It fails at once when the datagram has no
-// Initial that opens.
+// Initial that opens, or is larger than quicHelloMaxHeld bytes.
 func NewQUICHello(first []byte, hdr proto.QUICLongHeader) (*QUICHello, QUICHelloState) {
 	h := &QUICHello{
 		version: hdr.Version,
@@ -72,7 +78,9 @@ func NewQUICHello(first []byte, hdr proto.QUICLongHeader) (*QUICHello, QUICHello
 		padTo:   len(first),
 		crypto:  proto.NewQUICCryptoStream(quicHelloMaxCrypto),
 	}
-	h.held = append(h.held, bytes.Clone(first))
+	if h.hold(first) {
+		return h, h.state
+	}
 	if !h.gather(first) {
 		h.fail(errors.New("first QUIC datagram has no Initial that opens"))
 		return h, h.state
@@ -81,16 +89,15 @@ func NewQUICHello(first []byte, hdr proto.QUICLongHeader) (*QUICHello, QUICHello
 	return h, h.state
 }
 
-// Add holds datagram and returns the state after it. It returns the final
-// state, and holds nothing, once the state is Done or Failed.
+// Add holds datagram and returns the state after it. It fails once the hello
+// holds more than quicHelloMaxDatagrams datagrams or quicHelloMaxHeld bytes.
+// It returns the final state, and holds nothing, once the state is Done or
+// Failed.
 func (h *QUICHello) Add(datagram []byte) QUICHelloState {
 	if h.state != QUICHelloMore {
 		return h.state
 	}
-	h.held = append(h.held, bytes.Clone(datagram))
-	if len(h.held) > quicHelloMaxDatagrams {
-		h.fail(fmt.Errorf("QUIC ClientHello spans more than %d datagrams",
-			quicHelloMaxDatagrams))
+	if h.hold(datagram) {
 		return h.state
 	}
 	// A datagram that does not open may be a 0-RTT packet or one of another
@@ -138,6 +145,24 @@ func (h *QUICHello) FakeSpec(sni string) proto.QUICFakeSpec {
 		SCIDLen: h.scidLen,
 		PadTo:   h.padTo,
 	}
+}
+
+// hold holds a copy of datagram, and fails the hello, reporting true, when
+// the hello then holds more datagrams or bytes than its limits.
+func (h *QUICHello) hold(datagram []byte) bool {
+	h.held = append(h.held, bytes.Clone(datagram))
+	h.heldBytes += len(datagram)
+	switch {
+	case len(h.held) > quicHelloMaxDatagrams:
+		h.fail(fmt.Errorf("QUIC ClientHello spans more than %d datagrams",
+			quicHelloMaxDatagrams))
+	case h.heldBytes > quicHelloMaxHeld:
+		h.fail(fmt.Errorf("QUIC ClientHello datagrams exceed %d bytes",
+			quicHelloMaxHeld))
+	default:
+		return false
+	}
+	return true
 }
 
 func (h *QUICHello) fail(err error) {
