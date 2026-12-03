@@ -50,7 +50,7 @@ func (h *UDPHandler) Handle(
 
 	// The hop count is learned only for a destination that fakes may be sent
 	// to, so that the others do not evict it from the hop estimator.
-	if cfg.UDP.FakePreflight > 0 {
+	if cfg.Desync.UDP.FakePreflight > 0 {
 		h.desyncer.PreparePassiveLearning(addrs)
 	}
 
@@ -75,7 +75,7 @@ func (h *UDPHandler) Handle(
 	)
 	lConnWrapped := netutil.NewIdleTimeoutConn(lConn, timeout)
 
-	_, _ = h.desyncer.Desync(ctx, rConnWrapped, &cfg.UDP, &cfg.Conn)
+	_, _ = h.desyncer.Desync(ctx, rConnWrapped, &cfg.Desync.UDP, &cfg.Desync.HopCount)
 
 	logger.Debug().
 		Str("local", rawConn.LocalAddr().String()).

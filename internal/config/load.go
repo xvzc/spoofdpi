@@ -174,8 +174,8 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 		// traffic alone without silently turning rules into no-ops.
 		// The rule's HTTPS UnmarshalTOML below will overwrite this
 		// only if the rule explicitly sets skip.
-		r.Config.HTTPS.Skip = false
-		r.Config.UDP.Skip = false
+		r.Config.Desync.TLS.Skip = false
+		r.Config.Desync.UDP.Skip = false
 
 		if v, ok := item["name"].(string); ok {
 			r.Name = v
@@ -222,24 +222,32 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 					"rule %d: 'https' is ignored because 'tls' is set", i,
 				))
 			}
-			if err := unmarshalScoped(i, r.Config.HTTPS.UnmarshalTOML, v); err != nil {
+			if err := unmarshalScoped(i, r.Config.Desync.TLS.UnmarshalTOML, v); err != nil {
 				return nil, fmt.Errorf("rule %d: tls: %w", i, err)
 			}
 		} else if v, ok := item["https"]; ok {
 			AddWarnMsg(fmt.Sprintf(
 				"rule %d: 'https' is deprecated; rename to 'tls'", i,
 			))
-			if err := unmarshalScoped(i, r.Config.HTTPS.UnmarshalTOML, v); err != nil {
+			if err := unmarshalScoped(i, r.Config.Desync.TLS.UnmarshalTOML, v); err != nil {
 				return nil, fmt.Errorf("rule %d: https: %w", i, err)
 			}
 		}
 		if v, ok := item["udp"]; ok {
-			if err := unmarshalScoped(i, r.Config.UDP.UnmarshalTOML, v); err != nil {
+			if err := unmarshalScoped(i, r.Config.Desync.UDP.UnmarshalTOML, v); err != nil {
 				return nil, fmt.Errorf("rule %d: udp: %w", i, err)
 			}
 		}
 		if v, ok := item["connection"]; ok {
 			if err := unmarshalScoped(i, r.Config.Conn.UnmarshalTOML, v); err != nil {
+				return nil, fmt.Errorf("rule %d: connection: %w", i, err)
+			}
+			// The hop count keys are still read from 'connection'.
+			if err := unmarshalScoped(
+				i,
+				r.Config.Desync.HopCount.UnmarshalTOML,
+				v,
+			); err != nil {
 				return nil, fmt.Errorf("rule %d: connection: %w", i, err)
 			}
 		}

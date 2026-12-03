@@ -113,35 +113,19 @@ func (t AppModeType) MarshalText() ([]byte, error) {
 // └────────────────────┘
 
 type ConnOptions struct {
-	// Hop count to the server, which sets the TTL of fake packets.
-	// HopCountDefault is assumed until the hop count is learned. The hop
-	// count, learned or default, is clamped to [HopCountMin, HopCountMax],
-	// and HopCountOffset is then added to it to give the TTL.
-	HopCountDefault uint8         `toml:"hop-count-default"`
-	HopCountMin     uint8         `toml:"hop-count-min"`
-	HopCountMax     uint8         `toml:"hop-count-max"`
-	HopCountOffset  int8          `toml:"hop-count-offset"`
-	TCPTimeout      time.Duration `toml:"tcp-timeout"`
-	UDPIdleTimeout  time.Duration `toml:"udp-idle-timeout"`
+	TCPTimeout     time.Duration `toml:"tcp-timeout"`
+	UDPIdleTimeout time.Duration `toml:"udp-idle-timeout"`
 }
 
 // MarshalJSON renders durations via String() (e.g. "10s") instead of
 // raw nanoseconds so trace logs are readable.
 func (o ConnOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		HopCountDefault uint8  `json:"hop-count-default"`
-		HopCountMin     uint8  `json:"hop-count-min"`
-		HopCountMax     uint8  `json:"hop-count-max"`
-		HopCountOffset  int8   `json:"hop-count-offset"`
-		TCPTimeout      string `json:"tcp-timeout"`
-		UDPIdleTimeout  string `json:"udp-idle-timeout"`
+		TCPTimeout     string `json:"tcp-timeout"`
+		UDPIdleTimeout string `json:"udp-idle-timeout"`
 	}{
-		HopCountDefault: o.HopCountDefault,
-		HopCountMin:     o.HopCountMin,
-		HopCountMax:     o.HopCountMax,
-		HopCountOffset:  o.HopCountOffset,
-		TCPTimeout:      o.TCPTimeout.String(),
-		UDPIdleTimeout:  o.UDPIdleTimeout.String(),
+		TCPTimeout:     o.TCPTimeout.String(),
+		UDPIdleTimeout: o.UDPIdleTimeout.String(),
 	})
 }
 
@@ -151,53 +135,6 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 		return fmt.Errorf("non-table type connection config")
 	}
 
-	// default-fake-ttl is the deprecated name of hop-count-default. When
-	// both are present, the deprecated one is ignored.
-	//
-	// TODO(deprecated): renamed to hop-count-default after v1.6.0. Remove
-	// with the --default-fake-ttl flag (cli.go) and the note in
-	// docs/user-guide/connection.md.
-	if p := findFrom(
-		v,
-		renamedKey(v, "hop-count-default", "default-fake-ttl"),
-		parseIntFn[uint8](checkUint8NonZero),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.HopCountDefault = *p
-	}
-	if p := findFrom(
-		v,
-		"hop-count-min",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.HopCountMin = *p
-	}
-	if p := findFrom(
-		v,
-		"hop-count-max",
-		parseIntFn[uint8](checkUint8NonZero),
-		&err,
-	); isOk(p, err) {
-		o.HopCountMax = *p
-	}
-	if p := findFrom(
-		v,
-		"hop-count-offset",
-		parseIntFn[int8](checkInt8),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.HopCountOffset = *p
-	}
 	if p := findFrom(
 		v,
 		"tcp-timeout",
@@ -219,6 +156,107 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 		err,
 	) {
 		o.UDPIdleTimeout = time.Duration(*p) * time.Millisecond
+	}
+
+	return err
+}
+
+// ┌────────────────┐
+// │ DESYNC OPTIONS │
+// └────────────────┘
+
+// HopCountOptions sets the hop count to the server, which sets the TTL of
+// fake packets. Default is assumed until the hop count is learned. The hop
+// count, learned or default, is clamped to [Min, Max], and Offset is then
+// added to it to give the TTL.
+type HopCountOptions struct {
+	Default uint8
+	Min     uint8
+	Max     uint8
+	Offset  int8
+}
+
+// DesyncOptions groups the options that desynchronize traffic from DPI.
+type DesyncOptions struct {
+	HopCount HopCountOptions
+	TLS      HTTPSOptions
+	UDP      UDPOptions
+}
+
+// MarshalJSON flattens HopCount into hop-count-* keys and reuses the TLS
+// and UDP marshalers.
+func (o DesyncOptions) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		HopCountDefault uint8        `json:"hop-count-default"`
+		HopCountMin     uint8        `json:"hop-count-min"`
+		HopCountMax     uint8        `json:"hop-count-max"`
+		HopCountOffset  int8         `json:"hop-count-offset"`
+		TLS             HTTPSOptions `json:"tls"`
+		UDP             UDPOptions   `json:"udp"`
+	}{
+		HopCountDefault: o.HopCount.Default,
+		HopCountMin:     o.HopCount.Min,
+		HopCountMax:     o.HopCount.Max,
+		HopCountOffset:  o.HopCount.Offset,
+		TLS:             o.TLS,
+		UDP:             o.UDP,
+	})
+}
+
+// UnmarshalTOML reads the hop count keys from the [connection] table, where
+// they still live.
+func (o *HopCountOptions) UnmarshalTOML(data any) (err error) {
+	v, ok := data.(map[string]any)
+	if !ok {
+		return fmt.Errorf("non-table type connection config")
+	}
+
+	// default-fake-ttl is the deprecated name of hop-count-default. When
+	// both are present, the deprecated one is ignored.
+	//
+	// TODO(deprecated): renamed to hop-count-default after v1.6.0. Remove
+	// with the --default-fake-ttl flag (cli.go) and the note in
+	// docs/user-guide/connection.md.
+	if p := findFrom(
+		v,
+		renamedKey(v, "hop-count-default", "default-fake-ttl"),
+		parseIntFn[uint8](checkUint8NonZero),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.Default = *p
+	}
+	if p := findFrom(
+		v,
+		"hop-count-min",
+		parseIntFn[uint8](checkUint8),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.Min = *p
+	}
+	if p := findFrom(
+		v,
+		"hop-count-max",
+		parseIntFn[uint8](checkUint8NonZero),
+		&err,
+	); isOk(p, err) {
+		o.Max = *p
+	}
+	if p := findFrom(
+		v,
+		"hop-count-offset",
+		parseIntFn[int8](checkInt8),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.Offset = *p
 	}
 
 	return err

@@ -59,7 +59,7 @@ func (d *UDPDesyncer) Desync(
 	ctx context.Context,
 	rConn net.Conn,
 	opts *config.UDPOptions,
-	connOpts *config.ConnOptions,
+	hopCount *config.HopCountOptions,
 ) (int, error) {
 	if d == nil || opts.Skip {
 		return 0, nil
@@ -101,10 +101,10 @@ func (d *UDPDesyncer) Desync(
 		return 0, nil
 	}
 	policy := HopPolicy{ //exhaustruct:enforce
-		Default: connOpts.HopCountDefault,
-		Min:     connOpts.HopCountMin,
-		Max:     connOpts.HopCountMax,
-		Offset:  connOpts.HopCountOffset,
+		Default: hopCount.Default,
+		Min:     hopCount.Min,
+		Max:     hopCount.Max,
+		Offset:  hopCount.Offset,
 	}
 	oTTL := policy.TTL(est)
 

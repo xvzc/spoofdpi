@@ -214,7 +214,7 @@ func TestCheckRule(t *testing.T) {
 					CIDRs: []string{"192.168.1.0/24"},
 				},
 				Config: RuntimeConfig{
-					HTTPS: HTTPSOptions{Disorder: true},
+					Desync: DesyncOptions{TLS: HTTPSOptions{Disorder: true}},
 				},
 			},
 			wantErr: false,

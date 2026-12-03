@@ -105,7 +105,7 @@ func (c *connectConn) dial(ctx context.Context) error {
 	// The hop count and sequence numbers are learned only for a destination
 	// that fakes may be sent to, so that the others do not evict it from the
 	// hop estimator.
-	if https := &c.cfg.HTTPS; !https.Skip && https.UsesFakes() {
+	if https := &c.cfg.Desync.TLS; !https.Skip && https.UsesFakes() {
 		c.h.desyncer.PreparePassiveLearning(c.addrs)
 	}
 
@@ -175,7 +175,13 @@ func (c *connectConn) forwardFirstMessage(
 	c.logger.Debug().
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
-	n, err := c.h.desyncer.Desync(ctx, c.rConn, tlsMsg, &c.cfg.HTTPS, &c.cfg.Conn)
+	n, err := c.h.desyncer.Desync(
+		ctx,
+		c.rConn,
+		tlsMsg,
+		&c.cfg.Desync.TLS,
+		&c.cfg.Desync.HopCount,
+	)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
 	}

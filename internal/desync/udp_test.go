@@ -109,7 +109,7 @@ func TestUDPDesync_FakeTTLFromConnOptions(t *testing.T) {
 			w := &udpWriter{}
 			d := NewUDPDesyncer(zerolog.Nop(), w, tc.hops, nil)
 
-			_, err := d.Desync(context.Background(), conn, opts, tc.conn)
+			_, err := d.Desync(context.Background(), conn, opts, tc.hopCount)
 			require.NoError(t, err)
 
 			require.Equal(t, 1, w.n)

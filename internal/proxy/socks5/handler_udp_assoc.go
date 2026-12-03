@@ -364,7 +364,7 @@ func (c *udpAssociateConn) openFlow(
 
 	// The hop count is learned only for a destination that fakes may be sent
 	// to, so that the others do not evict it from the hop estimator.
-	if cfg.UDP.FakePreflight > 0 {
+	if cfg.Desync.UDP.FakePreflight > 0 {
 		c.h.desyncer.PreparePassiveLearning(dstAddrs)
 	}
 
@@ -397,7 +397,7 @@ func (c *udpAssociateConn) openFlow(
 	c.addFlow(f)
 
 	// Send fake packets before real payload (UDP desync)
-	_, _ = c.h.desyncer.Desync(ctx, f.conn.Conn, &cfg.UDP, &cfg.Conn)
+	_, _ = c.h.desyncer.Desync(ctx, f.conn.Conn, &cfg.Desync.UDP, &cfg.Desync.HopCount)
 
 	// f.conn is a connected UDP socket, so all responses come from the
 	// single remote, dstAddr.

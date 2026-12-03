@@ -357,7 +357,7 @@ func (p *Prober) fakeTry(
 	sender, log := stack.desyncer(ttl)
 	// The stack sends the fakes with ttl, whatever the hop-count options.
 	if _, err := sender.Desync(
-		ctx, conn, msg, fakeOpts(a.variant), &config.ConnOptions{},
+		ctx, conn, msg, fakeOpts(a.variant), &config.HopCountOptions{},
 	); err != nil {
 		return errOutcome(err), false
 	}

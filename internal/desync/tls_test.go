@@ -578,7 +578,7 @@ func TestDesync_FakeTTLFromConnOptions(t *testing.T) {
 				newStubConn("203.0.113.1"),
 				fakeMsg(),
 				opts,
-				tc.conn,
+				tc.hopCount,
 			)
 			require.NoError(t, err)
 

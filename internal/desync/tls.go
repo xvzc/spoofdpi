@@ -95,7 +95,7 @@ func (d *TLSDesyncer) Desync(
 	conn net.Conn,
 	msg *proto.TLSMessage,
 	httpsOpts *config.HTTPSOptions,
-	connOpts *config.ConnOptions,
+	hopCount *config.HopCountOptions,
 ) (int, error) {
 	if d == nil {
 		return conn.Write(msg.Raw())
@@ -166,10 +166,10 @@ func (d *TLSDesyncer) Desync(
 		}
 		cursor = &real
 		policy := HopPolicy{ //exhaustruct:enforce
-			Default: connOpts.HopCountDefault,
-			Min:     connOpts.HopCountMin,
-			Max:     connOpts.HopCountMax,
-			Offset:  connOpts.HopCountOffset,
+			Default: hopCount.Default,
+			Min:     hopCount.Min,
+			Max:     hopCount.Max,
+			Offset:  hopCount.Offset,
 		}
 		oTTL := policy.TTL(est)
 		fakes = newFakeSender(

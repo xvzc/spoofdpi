@@ -372,7 +372,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 		Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
 	}
 	addrRule.Config.Conn.TCPTimeout = addrRuleTCPTimeout
-	addrRule.Config.HTTPS.FakePreflight = 1
+	addrRule.Config.Desync.TLS.FakePreflight = 1
 
 	domainRule := func(domain string, priority uint16) *config.Rule {
 		r := &config.Rule{
@@ -381,7 +381,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 			Match:    &config.MatchAttrs{Domains: []string{domain}},
 		}
 		r.Config.Conn.TCPTimeout = domainRuleTCPTimeout
-		r.Config.HTTPS.FakePreflight = 1
+		r.Config.Desync.TLS.FakePreflight = 1
 		return r
 	}
 
@@ -474,7 +474,7 @@ func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 		Priority: 10,
 		Match:    &config.MatchAttrs{Domains: []string{sni}},
 	}
-	domainRule.Config.HTTPS.FakePreflight = 1
+	domainRule.Config.Desync.TLS.FakePreflight = 1
 	rs := rule.NewRuleSet()
 	require.NoError(t, rs.Add(domainRule))
 
@@ -552,7 +552,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			hops := desync.NewHopEstimator()
 			cursors := &cursorStub{cursor: desync.TCPFlowCursor{Seq: 1001, Ack: 7001}}
 			cfg := config.DefaultConfig().RuntimeConfig
-			cfg.HTTPS.FakePreflight = 1
+			cfg.Desync.TLS.FakePreflight = 1
 			h := NewTCPHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(
@@ -786,13 +786,13 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 				Priority: 10,
 				Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
 			}
-			addrRule.Config.HTTPS.SplitMode = config.HTTPSSplitModeSNI
+			addrRule.Config.Desync.TLS.SplitMode = config.HTTPSSplitModeSNI
 			domainRule := &config.Rule{
 				Name:     "domain",
 				Priority: 20,
 				Match:    &config.MatchAttrs{Domains: []string{sni}},
 			}
-			domainRule.Config.HTTPS.SplitMode = config.HTTPSSplitModeSNI
+			domainRule.Config.Desync.TLS.SplitMode = config.HTTPSSplitModeSNI
 			require.NoError(t, rs.Add(addrRule))
 			require.NoError(t, rs.Add(domainRule))
 
@@ -906,8 +906,8 @@ func TestTCPHandler_Handle_NoSNIAppliesAddressRule(t *testing.T) {
 		Priority: 10,
 		Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
 	}
-	chunkRule.Config.HTTPS.SplitMode = config.HTTPSSplitModeChunk
-	chunkRule.Config.HTTPS.ChunkSize = chunkSize
+	chunkRule.Config.Desync.TLS.SplitMode = config.HTTPSSplitModeChunk
+	chunkRule.Config.Desync.TLS.ChunkSize = chunkSize
 
 	tcs := []struct {
 		name      string

@@ -174,7 +174,7 @@ func checkMatchAttrs(m MatchAttrs) error {
 // can only be detected once defaults+TOML+CLI are merged and rules are
 // eager-resolved.
 func (c *Config) Validate() error {
-	if err := checkHopCountRange(c.Conn); err != nil {
+	if err := checkHopCountRange(c.Desync.HopCount); err != nil {
 		return err
 	}
 	if err := checkFreeBSDFIBSet(runtime.GOOS, c.App); err != nil {
@@ -184,7 +184,7 @@ func (c *Config) Validate() error {
 		if err := checkRule(rule); err != nil {
 			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
-		if err := checkHopCountRange(rule.Config.Conn); err != nil {
+		if err := checkHopCountRange(rule.Config.Desync.HopCount); err != nil {
 			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
 	}
@@ -208,11 +208,11 @@ func checkFreeBSDFIBSet(goos string, o AppOptions) error {
 	)
 }
 
-func checkHopCountRange(o ConnOptions) error {
-	if o.HopCountMin > o.HopCountMax {
+func checkHopCountRange(o HopCountOptions) error {
+	if o.Min > o.Max {
 		return fmt.Errorf(
 			"'hop-count-min' (%d) must not be greater than 'hop-count-max' (%d)",
-			o.HopCountMin, o.HopCountMax,
+			o.Min, o.Max,
 		)
 	}
 	return nil

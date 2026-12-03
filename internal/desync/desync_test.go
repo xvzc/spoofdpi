@@ -58,13 +58,13 @@ func familySenders(
 	return v6, v4
 }
 
-// fakeTTLCases are fake TTLs for the connection options a connection was
+// fakeTTLCases are fake TTLs for the hop count options a connection was
 // given: the base options, or those of the rule it matched.
 var fakeTTLCases = []struct {
-	name string
-	hops stubHops
-	conn *config.ConnOptions
-	want uint8
+	name     string
+	hops     stubHops
+	hopCount *config.HopCountOptions
+	want     uint8
 }{
 	{"base options, not learned", stubHops{}, baseConnOpts(), 7},
 	{
@@ -76,41 +76,41 @@ var fakeTTLCases = []struct {
 	{
 		"rule hop-count-default, not learned",
 		stubHops{},
-		&config.ConnOptions{HopCountDefault: 12, HopCountMax: 255, HopCountOffset: -1},
+		&config.HopCountOptions{Default: 12, Max: 255, Offset: -1},
 		11,
 	},
 	{
 		"rule hop-count-default, learned",
 		stubHops{hopLearned: true, hops: 16},
-		&config.ConnOptions{HopCountDefault: 12, HopCountMax: 255, HopCountOffset: -1},
+		&config.HopCountOptions{Default: 12, Max: 255, Offset: -1},
 		15,
 	},
 	{
 		"rule hop-count-offset, learned",
 		stubHops{hopLearned: true, hops: 16},
-		&config.ConnOptions{HopCountDefault: 8, HopCountMax: 255, HopCountOffset: -5},
+		&config.HopCountOptions{Default: 8, Max: 255, Offset: -5},
 		11,
 	},
 	{
 		"rule hop-count-offset, not learned",
 		stubHops{},
-		&config.ConnOptions{HopCountDefault: 8, HopCountMax: 255, HopCountOffset: -5},
+		&config.HopCountOptions{Default: 8, Max: 255, Offset: -5},
 		3,
 	},
 	{
 		"rule hop-count-max",
 		stubHops{hopLearned: true, hops: 43},
-		&config.ConnOptions{HopCountDefault: 8, HopCountMax: 20, HopCountOffset: -1},
+		&config.HopCountOptions{Default: 8, Max: 20, Offset: -1},
 		19,
 	},
 	{
 		"rule hop-count-min",
 		stubHops{hopLearned: true, hops: 5},
-		&config.ConnOptions{
-			HopCountDefault: 8,
-			HopCountMin:     10,
-			HopCountMax:     255,
-			HopCountOffset:  -1,
+		&config.HopCountOptions{
+			Default: 8,
+			Min:     10,
+			Max:     255,
+			Offset:  -1,
 		},
 		9,
 	},
@@ -167,11 +167,11 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 // raise its hop count.
 func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 	hops := stubHops{hopLearned: true, hops: 0}
-	connOpts := &config.ConnOptions{
-		HopCountDefault: 8,
-		HopCountMin:     10,
-		HopCountMax:     255,
-		HopCountOffset:  5,
+	hopCount := &config.HopCountOptions{
+		Default: 8,
+		Min:     10,
+		Max:     255,
+		Offset:  5,
 	}
 
 	t.Run("tls", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 			newStubConn("192.168.1.20"),
 			fakeMsg(),
 			opts,
-			connOpts,
+			hopCount,
 		)
 		require.NoError(t, err)
 		assert.Empty(t, w.packets)
@@ -203,7 +203,7 @@ func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 			context.Background(),
 			conn,
 			&config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)},
-			connOpts,
+			hopCount,
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 0, w.n)
@@ -571,8 +571,8 @@ func (s stubHops) Lookup(Proto, net.IP) HopEstimate {
 }
 
 // baseConnOpts are the default hop-count options.
-func baseConnOpts() *config.ConnOptions {
-	return &config.ConnOptions{HopCountDefault: 8, HopCountMax: 255, HopCountOffset: -1}
+func baseConnOpts() *config.HopCountOptions {
+	return &config.HopCountOptions{Default: 8, Max: 255, Offset: -1}
 }
 
 // stubConn is a net.Conn with TCP addresses that accepts every write.

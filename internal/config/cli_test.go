@@ -30,7 +30,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.False(t, cfg.App.NoTUI)
 				assert.False(t, cfg.App.AutoConfigureNetwork)
 				assert.Equal(t, "127.0.0.1:8080", cfg.App.ListenAddr.String())
-				assert.Equal(t, uint8(8), cfg.Conn.HopCountDefault)
+				assert.Equal(t, uint8(8), cfg.Desync.HopCount.Default)
 				assert.Equal(t, int64(5000), cfg.DNS.Timeout.Milliseconds())
 				assert.Equal(t, int64(10000), cfg.Conn.TCPTimeout.Milliseconds())
 				assert.Equal(t, int64(120000), cfg.Conn.UDPIdleTimeout.Milliseconds())
@@ -39,13 +39,13 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, "https://dns.google/dns-query", cfg.DNS.HTTPSURL)
 				assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
 				assert.True(t, cfg.App.IPv6)
-				assert.Equal(t, uint8(0), cfg.HTTPS.FakePreflight)
-				assert.False(t, cfg.HTTPS.Disorder)
-				assert.Equal(t, HTTPSSplitModeSNI, cfg.HTTPS.SplitMode)
-				assert.Equal(t, uint8(35), cfg.HTTPS.ChunkSize)
-				assert.False(t, cfg.HTTPS.Skip)
-				assert.Equal(t, uint8(0), cfg.UDP.FakePreflight)
-				assert.Equal(t, 64, len(cfg.UDP.FakePacket))
+				assert.Equal(t, uint8(0), cfg.Desync.TLS.FakePreflight)
+				assert.False(t, cfg.Desync.TLS.Disorder)
+				assert.Equal(t, HTTPSSplitModeSNI, cfg.Desync.TLS.SplitMode)
+				assert.Equal(t, uint8(35), cfg.Desync.TLS.ChunkSize)
+				assert.False(t, cfg.Desync.TLS.Skip)
+				assert.Equal(t, uint8(0), cfg.Desync.UDP.FakePreflight)
+				assert.Equal(t, 64, len(cfg.Desync.UDP.FakePacket))
 				assert.Equal(t, 0, cfg.App.FreebsdFIB, "freebsd-fib has no default")
 			},
 		},
@@ -86,7 +86,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				// Server
 				assert.Equal(t, "127.0.0.1:9090", cfg.App.ListenAddr.String())
 				assert.True(t, cfg.App.IPv6)
-				assert.Equal(t, uint8(128), cfg.Conn.HopCountDefault)
+				assert.Equal(t, uint8(128), cfg.Desync.HopCount.Default)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.TCPTimeout)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.UDPIdleTimeout)
 
@@ -102,16 +102,16 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, 6000*time.Millisecond, cfg.DNS.Timeout)
 
 				// HTTPS
-				assert.Equal(t, uint8(10), cfg.HTTPS.FakePreflight)
-				assert.Equal(t, []byte{0x16, 0x03}, cfg.HTTPS.FakePacket)
-				assert.True(t, cfg.HTTPS.Disorder)
-				assert.Equal(t, HTTPSSplitModeChunk, cfg.HTTPS.SplitMode)
-				assert.Equal(t, uint8(50), cfg.HTTPS.ChunkSize)
-				assert.True(t, cfg.HTTPS.Skip)
+				assert.Equal(t, uint8(10), cfg.Desync.TLS.FakePreflight)
+				assert.Equal(t, []byte{0x16, 0x03}, cfg.Desync.TLS.FakePacket)
+				assert.True(t, cfg.Desync.TLS.Disorder)
+				assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
+				assert.Equal(t, uint8(50), cfg.Desync.TLS.ChunkSize)
+				assert.True(t, cfg.Desync.TLS.Skip)
 
 				// UDP
-				assert.Equal(t, uint8(5), cfg.UDP.FakePreflight)
-				assert.Equal(t, []byte{0x01, 0x02}, cfg.UDP.FakePacket)
+				assert.Equal(t, uint8(5), cfg.Desync.UDP.FakePreflight)
+				assert.Equal(t, []byte{0x01, 0x02}, cfg.Desync.UDP.FakePacket)
 			},
 		},
 		{
@@ -126,7 +126,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 			assert: func(t *testing.T, cfg *Config) {
 				assert.Equal(t, zerolog.ErrorLevel, cfg.App.LogLevel)
 				assert.Equal(t, DNSModeSystem, cfg.DNS.Mode)
-				assert.Equal(t, HTTPSSplitModeRandom, cfg.HTTPS.SplitMode)
+				assert.Equal(t, HTTPSSplitModeRandom, cfg.Desync.TLS.SplitMode)
 			},
 		},
 		{
@@ -362,7 +362,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.DNS.Timeout)
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.Conn.TCPTimeout)
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.Conn.UDPIdleTimeout)
-	assert.Equal(t, uint8(200), capturedCfg.Conn.HopCountDefault)
+	assert.Equal(t, uint8(200), capturedCfg.Desync.HopCount.Default)
 
 	// DNS
 	assert.Equal(t, "1.1.1.1:53", capturedCfg.DNS.Addr.String())
@@ -370,17 +370,17 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	assert.Equal(t, "https://8.8.8.8/dns-query", capturedCfg.DNS.HTTPSURL)
 
 	// HTTPS
-	assert.False(t, capturedCfg.HTTPS.Disorder)
-	assert.Equal(t, uint8(10), capturedCfg.HTTPS.FakePreflight)
-	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.HTTPS.FakePacket)
-	assert.Equal(t, HTTPSSplitModeChunk, capturedCfg.HTTPS.SplitMode)
-	assert.Equal(t, uint8(10), capturedCfg.HTTPS.ChunkSize)
-	assert.False(t, capturedCfg.HTTPS.Skip)
+	assert.False(t, capturedCfg.Desync.TLS.Disorder)
+	assert.Equal(t, uint8(10), capturedCfg.Desync.TLS.FakePreflight)
+	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.Desync.TLS.FakePacket)
+	assert.Equal(t, HTTPSSplitModeChunk, capturedCfg.Desync.TLS.SplitMode)
+	assert.Equal(t, uint8(10), capturedCfg.Desync.TLS.ChunkSize)
+	assert.False(t, capturedCfg.Desync.TLS.Skip)
 
 	// UDP
-	assert.Equal(t, uint8(20), capturedCfg.UDP.FakePreflight)
-	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.UDP.FakePacket)
-	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.UDP.FakePacket)
+	assert.Equal(t, uint8(20), capturedCfg.Desync.UDP.FakePreflight)
+	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePacket)
+	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePacket)
 
 	// Verify TOML-only fields are preserved
 	require.Len(t, capturedCfg.Rules, 1)

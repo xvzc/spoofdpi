@@ -683,7 +683,7 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 	var logs bytes.Buffer
 	base := &config.RuntimeConfig{}
 	base.Conn.TCPTimeout = 2 * time.Second
-	base.HTTPS.Skip = true
+	base.Desync.TLS.Skip = true
 	h := NewConnectHandler(
 		zerolog.New(&logs),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
@@ -1224,7 +1224,7 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 // zero config in its split mode, so a test can tell it applies.
 func v4Rule(cidr string) *config.Rule {
 	r := cidrRule("v4", cidr)
-	r.Config.HTTPS.SplitMode = config.HTTPSSplitModeChunk
+	r.Config.Desync.TLS.SplitMode = config.HTTPSSplitModeChunk
 	return r
 }
 

@@ -196,9 +196,9 @@ func TestLoad_configNotFoundWarning(t *testing.T) {
 
 func TestResolveRules_inheritsFromBase(t *testing.T) {
 	base := DefaultConfig().RuntimeConfig
-	base.HTTPS.FakePreflight = 5
-	base.HTTPS.SplitMode = HTTPSSplitModeChunk
-	base.HTTPS.ChunkSize = 99
+	base.Desync.TLS.FakePreflight = 5
+	base.Desync.TLS.SplitMode = HTTPSSplitModeChunk
+	base.Desync.TLS.ChunkSize = 99
 
 	raw := []map[string]any{
 		{
@@ -222,17 +222,17 @@ func TestResolveRules_inheritsFromBase(t *testing.T) {
 	assert.Equal(
 		t,
 		uint8(2),
-		rule.Config.HTTPS.FakePreflight,
+		rule.Config.Desync.TLS.FakePreflight,
 		"rule overrides fake-preflight",
 	)
 	assert.Equal(
-		t, HTTPSSplitModeChunk, rule.Config.HTTPS.SplitMode,
+		t, HTTPSSplitModeChunk, rule.Config.Desync.TLS.SplitMode,
 		"rule inherits split-mode from base",
 	)
 	assert.Equal(
 		t,
 		uint8(99),
-		rule.Config.HTTPS.ChunkSize,
+		rule.Config.Desync.TLS.ChunkSize,
 		"rule inherits chunk-size from base",
 	)
 }
@@ -291,7 +291,7 @@ func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			base := DefaultConfig().RuntimeConfig
-			base.HTTPS.Skip = tc.baseSkip
+			base.Desync.TLS.Skip = tc.baseSkip
 
 			item := map[string]any{
 				"name":  "r",
@@ -304,7 +304,7 @@ func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
 			rules, err := resolveRules([]map[string]any{item}, base)
 			require.NoError(t, err)
 			require.Len(t, rules, 1)
-			assert.Equal(t, tc.wantSkip, rules[0].Config.HTTPS.Skip)
+			assert.Equal(t, tc.wantSkip, rules[0].Config.Desync.TLS.Skip)
 		})
 	}
 }
@@ -405,20 +405,20 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	assert.Equal(
 		t,
 		uint8(50),
-		rule.Config.HTTPS.ChunkSize,
+		rule.Config.Desync.TLS.ChunkSize,
 		"rule overrides the chunk size",
 	)
-	assert.True(t, rule.Config.HTTPS.Skip, "rule sets skip explicitly")
+	assert.True(t, rule.Config.Desync.TLS.Skip, "rule sets skip explicitly")
 
 	// TOML inherited (rule didn't set, CLI didn't touch)
-	assert.Equal(t, 50*time.Millisecond, rule.Config.HTTPS.SynAckTimeout,
+	assert.Equal(t, 50*time.Millisecond, rule.Config.Desync.TLS.SynAckTimeout,
 		"rule inherits syn-ack-timeout from static TOML")
 
 	// CLI inherited (rule didn't set, TOML didn't set) — the key claim
-	assert.Equal(t, uint8(10), rule.Config.HTTPS.FakePreflight,
+	assert.Equal(t, uint8(10), rule.Config.Desync.TLS.FakePreflight,
 		"rule inherits fake-preflight from CLI override")
 
 	// Package default inherited (no one set it)
-	assert.False(t, rule.Config.HTTPS.Disorder,
+	assert.False(t, rule.Config.Desync.TLS.Disorder,
 		"rule inherits disorder=false from package default")
 }

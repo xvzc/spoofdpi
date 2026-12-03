@@ -100,13 +100,11 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid server options",
 			input: map[string]any{
-				"hop-count-default": int64(64),
-				"tcp-timeout":       int64(1000),
-				"udp-idle-timeout":  int64(1000),
+				"tcp-timeout":      int64(1000),
+				"udp-idle-timeout": int64(1000),
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o ConnOptions) {
-				assert.Equal(t, uint8(64), o.HopCountDefault)
 				assert.Equal(t, 1000*time.Millisecond, o.TCPTimeout)
 				assert.Equal(t, 1000*time.Millisecond, o.UDPIdleTimeout)
 			},
@@ -142,6 +140,26 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHopCountOptions_UnmarshalTOML(t *testing.T) {
+	t.Run("reads the hop count keys", func(t *testing.T) {
+		var o HopCountOptions
+		err := o.UnmarshalTOML(map[string]any{
+			"hop-count-default": int64(64),
+			"hop-count-min":     int64(3),
+			"hop-count-max":     int64(20),
+			"hop-count-offset":  int64(-2),
+			"tcp-timeout":       int64(1000),
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, HopCountOptions{Default: 64, Min: 3, Max: 20, Offset: -2}, o)
+	})
+
+	t.Run("invalid type", func(t *testing.T) {
+		var o HopCountOptions
+		assert.Error(t, o.UnmarshalTOML("invalid"))
+	})
 }
 
 func TestConnOptions_UnmarshalTOML_timeoutRange(t *testing.T) {
@@ -538,15 +556,37 @@ func TestEnums_MarshalText_StringForms(t *testing.T) {
 
 func TestConnOptions_MarshalJSON_durationsAsString(t *testing.T) {
 	o := ConnOptions{
-		HopCountDefault: 8,
-		TCPTimeout:      10000 * time.Millisecond,
-		UDPIdleTimeout:  120000 * time.Millisecond,
+		TCPTimeout:     10000 * time.Millisecond,
+		UDPIdleTimeout: 120000 * time.Millisecond,
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
-	const want = `{"hop-count-default":8,"hop-count-min":0,"hop-count-max":0,"hop-count-offset":0,` +
-		`"tcp-timeout":"10s","udp-idle-timeout":"2m0s"}`
+	const want = `{"tcp-timeout":"10s","udp-idle-timeout":"2m0s"}`
 	assert.JSONEq(t, want, string(b))
+}
+
+func TestDesyncOptions_MarshalJSON_flattensHopCount(t *testing.T) {
+	o := DesyncOptions{
+		HopCount: HopCountOptions{Default: 8, Min: 1, Max: 255, Offset: -1},
+		TLS:      HTTPSOptions{Skip: true},
+		UDP:      UDPOptions{Skip: true},
+	}
+	b, err := json.Marshal(o)
+	assert.NoError(t, err)
+
+	var got map[string]json.RawMessage
+	assert.NoError(t, json.Unmarshal(b, &got))
+	assert.JSONEq(t, `8`, string(got["hop-count-default"]))
+	assert.JSONEq(t, `1`, string(got["hop-count-min"]))
+	assert.JSONEq(t, `255`, string(got["hop-count-max"]))
+	assert.JSONEq(t, `-1`, string(got["hop-count-offset"]))
+	tls, err := json.Marshal(o.TLS)
+	assert.NoError(t, err)
+	assert.JSONEq(t, string(tls), string(got["tls"]))
+	udp, err := json.Marshal(o.UDP)
+	assert.NoError(t, err)
+	assert.JSONEq(t, string(udp), string(got["udp"]))
+	assert.Len(t, got, 6)
 }
 
 func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
@@ -641,8 +681,8 @@ func TestUDPOptions_MarshalJSON_omitsFakePacketBytes(t *testing.T) {
 func TestRule_JSON_includesConfig(t *testing.T) {
 	cfg := DefaultConfig()
 	rCfg := cfg.RuntimeConfig
-	rCfg.HTTPS.SplitMode = HTTPSSplitModeChunk
-	rCfg.HTTPS.ChunkSize = 8
+	rCfg.Desync.TLS.SplitMode = HTTPSSplitModeChunk
+	rCfg.Desync.TLS.ChunkSize = 8
 
 	rule := &Rule{
 		Name:     "rule",

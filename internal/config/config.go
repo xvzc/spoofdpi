@@ -15,7 +15,7 @@ import (
 //     consumers can use rule.Config.X directly without re-merging at
 //     request time.
 //   - The embedded RuntimeConfig is the base per-request configuration. Its
-//     sections are promoted, so they are accessed as cfg.Conn, cfg.HTTPS, etc.
+//     sections are promoted, so they are accessed as cfg.Conn, cfg.Desync, etc.
 type Config struct {
 	App   AppOptions
 	Rules []Rule
@@ -27,10 +27,9 @@ type Config struct {
 // so adding a new section doesn't require touching every signature, and
 // rule overrides can swap the whole RuntimeConfig in a single assignment.
 type RuntimeConfig struct {
-	Conn  ConnOptions  `json:"conn"`
-	DNS   DNSOptions   `json:"dns"`
-	HTTPS HTTPSOptions `json:"https"`
-	UDP   UDPOptions   `json:"udp"`
+	Conn   ConnOptions   `json:"conn"`
+	DNS    DNSOptions    `json:"dns"`
+	Desync DesyncOptions `json:"desync"`
 	// IPv6 is the ipv6 option of the connection: the rule's own value, else
 	// the global one (AppOptions.IPv6), which Finalize copies here.
 	IPv6 bool `json:"ipv6"`
@@ -46,7 +45,11 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 		err = c.App.UnmarshalTOML(v)
 	}
 	if v, ok := m["connection"]; ok && err == nil {
+		// The hop count keys are still read from [connection].
 		err = c.Conn.UnmarshalTOML(v)
+		if err == nil {
+			err = c.Desync.HopCount.UnmarshalTOML(v)
+		}
 	}
 	if v, ok := m["dns"]; ok && err == nil {
 		err = c.DNS.UnmarshalTOML(v)
@@ -62,13 +65,13 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 		if _, dup := m["https"]; dup {
 			AddWarnMsg("'[https]' is ignored because '[tls]' is set")
 		}
-		err = c.HTTPS.UnmarshalTOML(v)
+		err = c.Desync.TLS.UnmarshalTOML(v)
 	} else if v, ok := m["https"]; ok && err == nil {
 		AddWarnMsg("'[https]' is deprecated; rename to '[tls]'")
-		err = c.HTTPS.UnmarshalTOML(v)
+		err = c.Desync.TLS.UnmarshalTOML(v)
 	}
 	if v, ok := m["udp"]; ok && err == nil {
-		err = c.UDP.UnmarshalTOML(v)
+		err = c.Desync.UDP.UnmarshalTOML(v)
 	}
 
 	return
@@ -78,11 +81,11 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 // either in the base config or in any rule. The TCP raw packet IO
 // (sniffer + writer) is only set up when this returns true.
 func (c *Config) NeedsTCPStack() bool {
-	if c.HTTPS.UsesFakes() {
+	if c.Desync.TLS.UsesFakes() {
 		return true
 	}
 	for _, r := range c.Rules {
-		if r.Config.HTTPS.UsesFakes() {
+		if r.Config.Desync.TLS.UsesFakes() {
 			return true
 		}
 	}
@@ -91,11 +94,11 @@ func (c *Config) NeedsTCPStack() bool {
 
 // NeedsUDPStack is the UDP counterpart of NeedsTCPStack.
 func (c *Config) NeedsUDPStack() bool {
-	if c.UDP.FakePreflight > 0 {
+	if c.Desync.UDP.FakePreflight > 0 {
 		return true
 	}
 	for _, r := range c.Rules {
-		if r.Config.UDP.FakePreflight > 0 {
+		if r.Config.Desync.UDP.FakePreflight > 0 {
 			return true
 		}
 	}
