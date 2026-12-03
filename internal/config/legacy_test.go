@@ -81,7 +81,7 @@ func TestLegacyDesyncTable(t *testing.T) {
 			wantTable: map[string]any{"fake-ttl-default": int64(8)},
 			wantWarns: []string{
 				"'connection.default-fake-ttl' is deprecated; " +
-					"set 'desync.fake-ttl-default' to N-1 (here: 8)",
+					"set 'desync.fake-ttl-default = 8', the TTL it gave",
 			},
 		},
 		{

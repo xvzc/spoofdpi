@@ -43,9 +43,9 @@ func TestSelectCommand(t *testing.T) {
 		},
 		{
 			name:     "server flags run the server",
-			args:     []string{"spoofdpi", "--tls-fake-stutter", "1"},
+			args:     []string{"spoofdpi", "--desync-tls-fake-stutter", "1"},
 			wantName: "spoofdpi",
-			wantArgs: []string{"spoofdpi", "--tls-fake-stutter", "1"},
+			wantArgs: []string{"spoofdpi", "--desync-tls-fake-stutter", "1"},
 			server:   true,
 		},
 		{
@@ -57,16 +57,16 @@ func TestSelectCommand(t *testing.T) {
 		},
 		{
 			name:     "run with server flags",
-			args:     []string{"spoofdpi", "run", "--tls-fake-stutter", "1"},
+			args:     []string{"spoofdpi", "run", "--desync-tls-fake-stutter", "1"},
 			wantName: "spoofdpi run",
-			wantArgs: []string{"run", "--tls-fake-stutter", "1"},
+			wantArgs: []string{"run", "--desync-tls-fake-stutter", "1"},
 			server:   true,
 		},
 		{
 			name:     "run after a flag is an argument of the server",
-			args:     []string{"spoofdpi", "--tls-fake-stutter", "1", "run"},
+			args:     []string{"spoofdpi", "--desync-tls-fake-stutter", "1", "run"},
 			wantName: "spoofdpi",
-			wantArgs: []string{"spoofdpi", "--tls-fake-stutter", "1", "run"},
+			wantArgs: []string{"spoofdpi", "--desync-tls-fake-stutter", "1", "run"},
 			server:   true,
 		},
 		{
@@ -127,9 +127,9 @@ func TestSelectCommand(t *testing.T) {
 		},
 		{
 			name:     "help after a flag is the server's",
-			args:     []string{"spoofdpi", "--tls-fake-stutter", "1", "--help"},
+			args:     []string{"spoofdpi", "--desync-tls-fake-stutter", "1", "--help"},
 			wantName: "spoofdpi",
-			wantArgs: []string{"spoofdpi", "--tls-fake-stutter", "1", "--help"},
+			wantArgs: []string{"spoofdpi", "--desync-tls-fake-stutter", "1", "--help"},
 			server:   true,
 		},
 		{
@@ -184,7 +184,7 @@ func TestSelectCommand_ServerPathUsesServerCommand(t *testing.T) {
 	registry := newCommandRegistry(failServer(t), testExecutable)
 	server := config.CreateCommand(failServer(t), version, commit, build)
 	for _, args := range [][]string{
-		{"spoofdpi"}, {"spoofdpi", "foo"}, {"spoofdpi", "--tls-fake-stutter", "1"},
+		{"spoofdpi"}, {"spoofdpi", "foo"}, {"spoofdpi", "--desync-tls-fake-stutter", "1"},
 	} {
 		got := registry.selectCommand(args)
 		assert.Equal(t, flagNames(server), flagNames(got.cmd), args)
@@ -237,7 +237,7 @@ func TestBareInvocationEqualsRun(t *testing.T) {
 	require.NoError(t, os.WriteFile(toml, []byte("[https]\ndisorder = true\n"), 0o644))
 
 	for _, args := range [][]string{
-		{"--tls-fake-stutter", "1", "--clean"},
+		{"--desync-tls-fake-stutter", "1", "--clean"},
 		{"--https-disorder", "--clean"},
 		{"--config", toml},
 		{"--default-fake-ttl", "5", "--clean"},
@@ -274,7 +274,13 @@ func TestBareInvocationEqualsRun(t *testing.T) {
 	}
 
 	t.Run("a flag given twice fails like the bare invocation", func(t *testing.T) {
-		args := []string{"--tls-fake-stutter", "1", "--tls-fake-stutter", "2", "--clean"}
+		args := []string{
+			"--desync-tls-fake-stutter",
+			"1",
+			"--desync-tls-fake-stutter",
+			"2",
+			"--clean",
+		}
 		_, _, _, bareErr := runServerPath(t, append([]string{"spoofdpi"}, args...)...)
 		_, _, _, runErr := runServerPath(t, append([]string{"spoofdpi", "run"}, args...)...)
 		require.Error(t, bareErr)
@@ -335,7 +341,7 @@ func TestServerHelp(t *testing.T) {
 	}
 
 	// A help flag after a server flag is the server's detailed help.
-	bare := helpOutput(t, "spoofdpi", "--tls-fake-stutter", "1", "--help")
+	bare := helpOutput(t, "spoofdpi", "--desync-tls-fake-stutter", "1", "--help")
 	assert.Contains(t, bare, "USAGE:\n  spoofdpi [global options]\nGLOBAL OPTIONS:\n")
 	_, bareFlags, ok := strings.Cut(bare, "GLOBAL OPTIONS:\n")
 	require.True(t, ok)
@@ -357,7 +363,7 @@ func TestLivetestHelp(t *testing.T) {
 	out := helpOutput(t, "spoofdpi", "livetest", "--help")
 	assert.Contains(t, out, "USAGE:\n  spoofdpi livetest [options]\n")
 	assert.Contains(t, out, "--url ")
-	assert.NotContains(t, out, "--tls-fake-stutter")
+	assert.NotContains(t, out, "--desync-tls-fake-stutter")
 }
 
 func TestProbeHelp(t *testing.T) {
@@ -365,7 +371,7 @@ func TestProbeHelp(t *testing.T) {
 	assert.Contains(t, out, "USAGE:\n  spoofdpi probe [options]\n")
 	assert.Contains(t, out, "--url ")
 	assert.Contains(t, out, "--dns-mode ")
-	assert.NotContains(t, out, "--tls-fake-stutter")
+	assert.NotContains(t, out, "--desync-tls-fake-stutter")
 }
 
 func TestLivetestCaseFlags(t *testing.T) {
@@ -391,14 +397,19 @@ func TestLivetestCaseFlags(t *testing.T) {
 	allowed, reserved := byName(flags.Allowed), byName(flags.Reserved)
 
 	for name, takesValue := range map[string]bool{
-		"tls-fake-stutter":    true,
-		"tls-fake-seq-offset": true,
-		"tls-fake-packet":     true,
-		"tls-disorder":        false,
-		"https-disorder":      false,
-		"tls-fake-count":      true,
-		"default-fake-ttl":    true,
-		"dns-mode":            true,
+		"desync-tls-fake-stutter":    true,
+		"desync-tls-fake-seq-offset": true,
+		"desync-tls-fake-packet":     true,
+		"desync-tls-disorder":        false,
+		"desync-udp-skip":            false,
+		"desync-udp-fake-preflight":  true,
+		"desync-fake-ttl-default":    true,
+		"https-disorder":             false,
+		"https-fake-count":           true,
+		"udp-fake-count":             true,
+		"udp-skip":                   false,
+		"default-fake-ttl":           true,
+		"dns-mode":                   true,
 	} {
 		f, ok := allowed[name]
 		if assert.True(t, ok, "%s is allowed", name) {

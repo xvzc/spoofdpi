@@ -637,8 +637,8 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		o.Disorder = *p
 	}
 	// TODO(deprecated): fake-count was renamed to fake-preflight after
-	// v1.6.0; remove the fallback with --tls-fake-count and
-	// --https-fake-count (cli.go) and the note in docs/user-guide/tls.md.
+	// v1.6.0; remove the fallback with --https-fake-count
+	// (cli.go) and the note in docs/user-guide/tls.md.
 	if p := findFrom(
 		m,
 		renamedKey(m, "fake-preflight", "fake-count"),

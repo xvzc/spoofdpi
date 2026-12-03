@@ -395,7 +395,7 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 		"spoofdpi",
 		"--config", configPath,
 		// CLI sets a key the TOML and the rule both leave alone:
-		"--tls-fake-preflight", "10",
+		"--desync-tls-fake-preflight", "10",
 	}
 	require.NoError(t, cmd.Run(context.Background(), args))
 	require.NotNil(t, capturedCfg)

@@ -60,7 +60,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--listen-addr", "127.0.0.1:9090",
 				"--gateway", "192.168.1.1",
 				"--ipv6",
-				"--fake-ttl-default", "128",
+				"--desync-fake-ttl-default", "128",
 				"--dns-timeout", "6000",
 				"--tcp-timeout", "5000",
 				"--udp-idle-timeout", "5000",
@@ -69,13 +69,13 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--dns-https-url", "https://cloudflare-dns.com/dns-query",
 				"--dns-qtype", "ipv6",
 				"--dns-cache",
-				"--tls-fake-preflight", "10",
-				"--tls-fake-packet", "0x16, 0x03",
-				"--tls-disorder",
-				"--tls-split-mode", "chunk:50",
-				"--tls-skip",
-				"--udp-fake-preflight", "5",
-				"--udp-fake-packet", "0x01, 0x02",
+				"--desync-tls-fake-preflight", "10",
+				"--desync-tls-fake-packet", "0x16, 0x03",
+				"--desync-tls-disorder",
+				"--desync-tls-split-mode", "chunk:50",
+				"--desync-tls-skip",
+				"--desync-udp-fake-preflight", "5",
+				"--desync-udp-fake-packet", "0x01, 0x02",
 			},
 			assert: func(t *testing.T, cfg *Config) {
 				// General
@@ -121,7 +121,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--clean",
 				"--log-level", "error",
 				"--dns-mode", "system",
-				"--tls-split-mode", "random",
+				"--desync-tls-split-mode", "random",
 			},
 			assert: func(t *testing.T, cfg *Config) {
 				assert.Equal(t, zerolog.ErrorLevel, cfg.App.LogLevel)
@@ -332,19 +332,19 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 		"--dns-timeout", "2000",
 		"--tcp-timeout", "2000",
 		"--udp-idle-timeout", "2000",
-		"--fake-ttl-default", "200",
+		"--desync-fake-ttl-default", "200",
 		"--dns-addr", "1.1.1.1:53",
 		"--dns-cache=false",
 		"--dns-mode", "udp",
 		"--dns-https-url", "https://8.8.8.8/dns-query",
 		"--dns-qtype", "ipv6",
-		"--tls-disorder=false",
-		"--tls-fake-preflight", "10",
-		"--tls-fake-packet", "0xff,0xff",
-		"--tls-split-mode", "chunk:10",
-		"--tls-skip=false",
-		"--udp-fake-preflight", "20",
-		"--udp-fake-packet", "0xcc,0xdd",
+		"--desync-tls-disorder=false",
+		"--desync-tls-fake-preflight", "10",
+		"--desync-tls-fake-packet", "0xff,0xff",
+		"--desync-tls-split-mode", "chunk:10",
+		"--desync-tls-skip=false",
+		"--desync-udp-fake-preflight", "20",
+		"--desync-udp-fake-packet", "0xcc,0xdd",
 	}
 
 	err = cmd.Run(context.Background(), args)
@@ -392,7 +392,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 // TestCreateCommand_EnumUsageMatchesValidator guards the enum flags' help text
 // against drifting away from the values their validators actually accept.
 // Regression test: --dns-mode advertised <'udp'|'doh'|'sys'> while only
-// "udp", "https" and "system" were accepted, and --tls-split-mode (then
+// "udp", "https" and "system" were accepted, and --desync-tls-split-mode (then
 // --https-split-mode) listed
 // "sni" twice while omitting "first-byte".
 func TestCreateCommand_EnumUsageMatchesValidator(t *testing.T) {
@@ -402,7 +402,7 @@ func TestCreateCommand_EnumUsageMatchesValidator(t *testing.T) {
 	}{
 		{flag: "app-mode", values: availableAppModeValues},
 		{flag: "dns-mode", values: availableDNSModeValues},
-		{flag: "tls-split-mode", values: availableHTTPSModeValues},
+		{flag: "desync-tls-split-mode", values: availableHTTPSModeValues},
 	}
 
 	runFunc := func(ctx context.Context, configDir string, cfg *Config) error {

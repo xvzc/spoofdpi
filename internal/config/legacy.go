@@ -19,7 +19,7 @@ import "fmt"
 //
 // TODO(deprecated): the names above were moved under 'desync' after v1.6.1.
 // Remove this file, its calls in Config.UnmarshalTOML (config.go) and
-// resolveRules (load.go), the --https-* and --default-fake-ttl flags
+// resolveRules (load.go), the --https-*, --udp-* and --default-fake-ttl flags
 // (cli.go) and the notes in docs/user-guide/tls.md, rules.md and
 // connection.md.
 func legacyDesyncTable(m map[string]any, topLevel bool) (table any, ok bool) {
@@ -71,7 +71,7 @@ func legacyDesyncTable(m map[string]any, topLevel bool) (table any, ok bool) {
 				ttl := legacyFakeTTLDefault(n)
 				AddWarnMsg(fmt.Sprintf(
 					"'connection.default-fake-ttl' is deprecated; "+
-						"set 'desync.fake-ttl-default' to N-1 (here: %d)", ttl))
+						"set 'desync.fake-ttl-default = %d', the TTL it gave", ttl))
 				merged["fake-ttl-default"] = ttl
 			} else {
 				// Not a hop count to convert: DesyncOptions.UnmarshalTOML
