@@ -8,13 +8,9 @@ import (
 	"strings"
 
 	"github.com/urfave/cli/v3"
-	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/livetest"
 	"github.com/xvzc/spoofdpi/internal/probe"
 )
-
-// serverRunFunc runs the server with a loaded config.
-type serverRunFunc = func(ctx context.Context, configDir string, cfg *config.Config) error
 
 // subcommand is a command run as "spoofdpi <name> ...". Only the selected
 // command is built, so that the server command's writes to cli's help
@@ -36,13 +32,13 @@ type commandRegistry struct {
 	subcommands []subcommand
 }
 
+// newCommandRegistry returns the registry whose server command newServer
+// builds. serverFlags returns the server's flags, which livetest reads.
 func newCommandRegistry(
-	runServer serverRunFunc,
+	newServer func() *cli.Command,
+	serverFlags func() []cli.Flag,
 	executable func() (string, error),
 ) commandRegistry {
-	newServer := func() *cli.Command {
-		return config.CreateCommand(runServer, version, commit, build)
-	}
 	return commandRegistry{
 		newServer: newServer,
 		subcommands: []subcommand{
@@ -56,7 +52,7 @@ func newCommandRegistry(
 				name:  "livetest",
 				usage: "Test DPI-bypass options against real sites",
 				build: func() *cli.Command {
-					return livetest.NewCommand(executable, livetestCaseFlags(runServer))
+					return livetest.NewCommand(executable, livetestCaseFlags(serverFlags()))
 				},
 			},
 			{
@@ -69,17 +65,9 @@ func newCommandRegistry(
 }
 
 // livetestCaseFlags returns the server flags a livetest case may set,
-// read from the server command so that new server flags are covered.
-func livetestCaseFlags(runServer serverRunFunc) livetest.CaseFlags {
-	// CreateCommand sets cli's help globals for the server; keep them as
-	// they are for the livetest command.
-	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
-	defer func() { cli.HelpFlag, cli.RootCommandHelpTemplate = helpFlag, helpTemplate }()
-
-	server := config.CreateCommand(runServer, version, commit, build)
-	// The help flag is added to the server's flags only when it runs.
-	flags := append(slices.Clone(server.Flags), cli.HelpFlag)
-
+// read from the server command's flags so that new server flags are
+// covered.
+func livetestCaseFlags(flags []cli.Flag) livetest.CaseFlags {
 	serverFlags := make([]livetest.ServerFlag, 0, len(flags))
 	for _, f := range flags {
 		doc, ok := f.(cli.DocGenerationFlag)

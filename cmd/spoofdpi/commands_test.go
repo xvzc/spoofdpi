@@ -11,11 +11,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
+	runcmd "github.com/xvzc/spoofdpi/internal/cmd/run"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/livetest"
 )
 
 func testExecutable() (string, error) { return "/nonexistent/spoofdpi", nil }
+
+// serverRunFunc runs the server with a loaded config.
+type serverRunFunc = func(ctx context.Context, configDir string, cfg *config.Config) error
 
 // failServer is a server run function for paths that must not start the
 // server.
@@ -24,6 +28,16 @@ func failServer(t *testing.T) serverRunFunc {
 		t.Error("the server was started")
 		return nil
 	}
+}
+
+// testRegistry returns the registry main builds, with a server command that
+// runs runServer.
+func testRegistry(runServer serverRunFunc) commandRegistry {
+	return newCommandRegistry(
+		func() *cli.Command { return config.CreateCommand(runServer, version, commit, build) },
+		runcmd.Flags,
+		testExecutable,
+	)
 }
 
 func TestSelectCommand(t *testing.T) {
@@ -169,7 +183,7 @@ func TestSelectCommand(t *testing.T) {
 		},
 	}
 
-	registry := newCommandRegistry(failServer(t), testExecutable)
+	registry := testRegistry(failServer(t))
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			got := registry.selectCommand(tc.args)
@@ -181,7 +195,7 @@ func TestSelectCommand(t *testing.T) {
 }
 
 func TestSelectCommand_ServerPathUsesServerCommand(t *testing.T) {
-	registry := newCommandRegistry(failServer(t), testExecutable)
+	registry := testRegistry(failServer(t))
 	server := config.CreateCommand(failServer(t), version, commit, build)
 	for _, args := range [][]string{
 		{"spoofdpi"}, {"spoofdpi", "foo"}, {"spoofdpi", "--desync-tls-fake-stutter", "1"},
@@ -210,7 +224,7 @@ func runServerPath(
 		cfg, configDir = c, dir
 		return nil
 	}
-	selected := newCommandRegistry(capture, testExecutable).selectCommand(args)
+	selected := testRegistry(capture).selectCommand(args)
 	require.True(t, selected.runsServer)
 	return runCapturing(t, selected.cmd, selected.args, &cfg, &configDir)
 }
@@ -293,7 +307,7 @@ func TestBareInvocationEqualsRun(t *testing.T) {
 // server, and returns what they print.
 func helpOutput(t *testing.T, args ...string) string {
 	t.Helper()
-	selected := newCommandRegistry(failServer(t), testExecutable).selectCommand(args)
+	selected := testRegistry(failServer(t)).selectCommand(args)
 	var out bytes.Buffer
 	selected.cmd.Writer = &out
 	require.NoError(t, selected.cmd.Run(context.Background(), selected.args))
@@ -376,7 +390,7 @@ func TestProbeHelp(t *testing.T) {
 
 func TestLivetestCaseFlags(t *testing.T) {
 	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
-	flags := livetestCaseFlags(failServer(t))
+	flags := livetestCaseFlags(runcmd.Flags())
 	assert.Same(t, helpFlag, cli.HelpFlag, "cli's help flag is kept")
 	assert.Equal(
 		t,
@@ -436,5 +450,24 @@ func TestLivetestCaseFlags(t *testing.T) {
 			_, inReserved := reserved[name]
 			assert.True(t, inAllowed != inReserved, name)
 		}
+	}
+}
+
+func TestSelectCommand_ServerFlagsOnlyForLivetest(t *testing.T) {
+	for _, args := range [][]string{
+		{"spoofdpi"},
+		{"spoofdpi", "run"},
+		{"spoofdpi", "probe"},
+		{"spoofdpi", "--help"},
+		{"spoofdpi", "livetest"},
+	} {
+		called := false
+		registry := newCommandRegistry(
+			func() *cli.Command { return config.CreateCommand(failServer(t), version, commit, build) },
+			func() []cli.Flag { called = true; return runcmd.Flags() },
+			testExecutable,
+		)
+		registry.selectCommand(args)
+		assert.Equal(t, args[len(args)-1] == "livetest", called, args)
 	}
 }

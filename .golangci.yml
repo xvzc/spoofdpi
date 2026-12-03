@@ -100,9 +100,10 @@ linters:
           files:
             - "**/internal/**"
             - "!**/internal/netconfig/**"
+            - "!**/internal/cmd/run/**"
           deny:
             - pkg: github.com/xvzc/spoofdpi/internal/netconfig
-              desc: only cmd/spoofdpi changes the OS network configuration
+              desc: only the server command (internal/cmd/run) changes the OS network configuration
     exhaustruct_v5:
       allow-empty: true
       ignore-patterns:
