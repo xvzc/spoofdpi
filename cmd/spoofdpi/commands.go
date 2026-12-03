@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/urfave/cli/v3"
+	"github.com/xvzc/spoofdpi/internal/cmd/probe"
 	"github.com/xvzc/spoofdpi/internal/livetest"
-	"github.com/xvzc/spoofdpi/internal/probe"
 )
 
 // subcommand is a command run as "spoofdpi <name> ...". Only the selected

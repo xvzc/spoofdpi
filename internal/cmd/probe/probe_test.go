@@ -1148,7 +1148,7 @@ func TestImportIsolation(t *testing.T) {
 				"probe imports %s", dep)
 		}
 	}
-	assert.Contains(t, deps, "github.com/xvzc/spoofdpi/internal/probe")
+	assert.Contains(t, deps, "github.com/xvzc/spoofdpi/internal/cmd/probe")
 }
 
 var localIP = net.IPv4(192, 0, 2, 1)
