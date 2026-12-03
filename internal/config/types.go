@@ -180,10 +180,14 @@ type DesyncOptions struct {
 	FakeTTL FakeTTLOptions
 	TLS     HTTPSOptions
 	UDP     UDPOptions
+	QUIC    QUICOptions
+	// SafeSNI is the server name that fakes carry when they must not name
+	// the real destination, such as the fake QUIC Initials.
+	SafeSNI string
 }
 
-// UnmarshalTOML reads the [desync] table: the fake-ttl-* keys and the tls
-// and udp sub-tables.
+// UnmarshalTOML reads the [desync] table: the fake-ttl-* and safe-sni keys
+// and the tls, udp and quic sub-tables.
 func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
@@ -199,13 +203,23 @@ func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 		}
 	}
 	if v, ok := m["udp"]; ok {
-		err = o.UDP.UnmarshalTOML(v)
+		if err = o.UDP.UnmarshalTOML(v); err != nil {
+			return err
+		}
+	}
+	if v, ok := m["quic"]; ok {
+		if err = o.QUIC.UnmarshalTOML(v); err != nil {
+			return err
+		}
+	}
+	if p := findFrom(m, "safe-sni", parseStringFn(checkHostname), &err); isOk(p, err) {
+		o.SafeSNI = *p
 	}
 	return err
 }
 
-// MarshalJSON flattens FakeTTL into fake-ttl-* keys and reuses the TLS
-// and UDP marshalers.
+// MarshalJSON flattens FakeTTL into fake-ttl-* keys and reuses the TLS,
+// UDP and QUIC marshalers.
 func (o DesyncOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		FakeTTLDefault uint8        `json:"fake-ttl-default"`
@@ -214,6 +228,8 @@ func (o DesyncOptions) MarshalJSON() ([]byte, error) {
 		FakeTTLOffset  int8         `json:"fake-ttl-offset"`
 		TLS            HTTPSOptions `json:"tls"`
 		UDP            UDPOptions   `json:"udp"`
+		QUIC           QUICOptions  `json:"quic"`
+		SafeSNI        string       `json:"safe-sni"`
 	}{
 		FakeTTLDefault: o.FakeTTL.Default,
 		FakeTTLMin:     o.FakeTTL.Min,
@@ -221,6 +237,8 @@ func (o DesyncOptions) MarshalJSON() ([]byte, error) {
 		FakeTTLOffset:  o.FakeTTL.Offset,
 		TLS:            o.TLS,
 		UDP:            o.UDP,
+		QUIC:           o.QUIC,
+		SafeSNI:        o.SafeSNI,
 	})
 }
 
@@ -806,6 +824,84 @@ func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
 		&err,
 	); data != nil {
 		o.FakePreflightData = data
+	}
+
+	return err
+}
+
+// ┌──────────────┐
+// │ QUIC OPTIONS │
+// └──────────────┘
+
+// QUICMode is what spoofdpi does with a QUIC flow.
+type QUICMode uint8
+
+var availableQUICModeValues = []string{"fake", "drop"}
+
+const (
+	// QUICModeFake sends fake packets before the flow's first datagram.
+	QUICModeFake QUICMode = iota
+	// QUICModeDrop drops the flow, so that browsers fall back to TCP.
+	QUICModeDrop
+)
+
+func (m QUICMode) String() string {
+	return availableQUICModeValues[m]
+}
+
+func (m QUICMode) MarshalText() ([]byte, error) {
+	return []byte(m.String()), nil
+}
+
+func mustParseQUICMode(s string) QUICMode {
+	switch s {
+	case "fake":
+		return QUICModeFake
+	case "drop":
+		return QUICModeDrop
+	default:
+		panic(fmt.Sprintf("cannot parse %q to QUICMode", s))
+	}
+}
+
+// QUICOptions configures the UDP flows whose first datagram is a QUIC
+// client Initial. They use these options instead of UDPOptions.
+type QUICOptions struct {
+	Skip          bool     `toml:"skip"           json:"skip"`
+	Mode          QUICMode `toml:"mode"           json:"mode"`
+	FakePreflight uint8    `toml:"fake-preflight" json:"fake-preflight"`
+}
+
+// UsesFakes reports whether QUIC flows get fake packets, which need the
+// raw packet sender. Skip wins over Mode.
+func (o QUICOptions) UsesFakes() bool {
+	return !o.Skip && o.Mode == QUICModeFake && o.FakePreflight > 0
+}
+
+func (o *QUICOptions) UnmarshalTOML(data any) (err error) {
+	m, ok := data.(map[string]any)
+	if !ok {
+		return fmt.Errorf("'quic' must be table type")
+	}
+
+	if p := findFrom(m, "skip", parseBoolFn(), &err); isOk(p, err) {
+		o.Skip = *p
+	}
+	if p := findFrom(
+		m,
+		"mode",
+		parseStringFn(checkOneOf(availableQUICModeValues...)),
+		&err,
+	); isOk(p, err) {
+		o.Mode = mustParseQUICMode(*p)
+	}
+	if p := findFrom(
+		m,
+		"fake-preflight",
+		parseIntFn[uint8](checkUint8),
+		&err,
+	); isOk(p, err) {
+		o.FakePreflight = *p
 	}
 
 	return err

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -403,6 +404,7 @@ func TestCreateCommand_EnumUsageMatchesValidator(t *testing.T) {
 		{flag: "app-mode", values: availableAppModeValues},
 		{flag: "dns-mode", values: availableDNSModeValues},
 		{flag: "desync-tls-split-mode", values: availableHTTPSModeValues},
+		{flag: "desync-quic-mode", values: availableQUICModeValues},
 	}
 
 	runFunc := func(ctx context.Context, configDir string, cfg *Config) error {
@@ -489,6 +491,52 @@ func TestDNSFlags(t *testing.T) {
 	} {
 		t.Run("rejects "+args[0]+" "+args[1], func(t *testing.T) {
 			_, err := run(args...)
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestCreateCommand_QUICFlags(t *testing.T) {
+	t.Run("set fields", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "",
+			"--desync-quic-skip",
+			"--desync-quic-mode", "drop",
+			"--desync-quic-fake-preflight", "7",
+			"--desync-safe-sni", "example.org",
+		)
+		assert.Equal(t,
+			QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 7}, cfg.Desync.QUIC)
+		assert.Equal(t, "example.org", cfg.Desync.SafeSNI)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("flags beat TOML", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[desync]
+safe-sni = "toml.example"
+
+[desync.quic]
+mode = "drop"
+fake-preflight = 1
+`,
+			"--desync-quic-mode", "fake",
+			"--desync-quic-fake-preflight", "9",
+			"--desync-safe-sni", "flag.example",
+		)
+		assert.Equal(t, QUICOptions{Mode: QUICModeFake, FakePreflight: 9}, cfg.Desync.QUIC)
+		assert.Equal(t, "flag.example", cfg.Desync.SafeSNI)
+	})
+
+	for _, args := range [][]string{
+		{"--desync-quic-mode", "block"},
+		{"--desync-quic-fake-preflight", "256"},
+		{"--desync-quic-fake-preflight", "-1"},
+		{"--desync-safe-sni", "192.0.2.1"},
+		{"--desync-safe-sni", ""},
+		{"--desync-safe-sni", "a_b.com"},
+	} {
+		t.Run("rejects "+strings.Join(args, " "), func(t *testing.T) {
+			_, _, err := runCmd(t, "", args...)
 			assert.Error(t, err)
 		})
 	}
