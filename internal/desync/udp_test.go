@@ -37,7 +37,7 @@ func TestUDPDesync_FakeCapability(t *testing.T) {
 			_, err := d.Desync(
 				context.Background(),
 				conn,
-				&config.UDPOptions{FakePreflight: 2, FakePacket: make([]byte, 8)},
+				&config.UDPOptions{FakePreflight: 2, FakePreflightData: make([]byte, 8)},
 				baseFakeTTL(),
 			)
 			require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestUDPDesync_FakesPerFamily(t *testing.T) {
 				hops,
 				nil,
 			)
-			opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
+			opts := &config.UDPOptions{FakePreflight: 2, FakePreflightData: []byte("quic")}
 
 			d.PreparePassiveLearning(addrsOf(remote.IP))
 			sniffer.handleUDP(
@@ -102,7 +102,7 @@ func TestUDPDesync_FakeTTLFromOptions(t *testing.T) {
 		local:  &net.UDPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000},
 		remote: &net.UDPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443},
 	}
-	opts := &config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)}
+	opts := &config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)}
 
 	for _, tc := range fakeTTLCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,7 +125,11 @@ func TestUDPDesyncer_Skip(t *testing.T) {
 		local:  &net.UDPAddr{IP: net.ParseIP("203.0.113.1"), Port: 50000},
 		remote: &net.UDPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443},
 	}
-	opts := &config.UDPOptions{Skip: true, FakePreflight: 2, FakePacket: []byte("quic")}
+	opts := &config.UDPOptions{
+		Skip:              true,
+		FakePreflight:     2,
+		FakePreflightData: []byte("quic"),
+	}
 
 	n, err := d.Desync(context.Background(), conn, opts, baseFakeTTL())
 
@@ -137,7 +141,7 @@ func TestUDPDesyncer_Skip(t *testing.T) {
 func TestUDPDesyncer_NilReceiver(t *testing.T) {
 	var d *UDPDesyncer
 	addrs := []netip.Addr{netip.MustParseAddr("203.0.113.7")}
-	opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
+	opts := &config.UDPOptions{FakePreflight: 2, FakePreflightData: []byte("quic")}
 
 	assert.NotPanics(t, func() { d.PreparePassiveLearning(addrs) })
 	n, err := d.Desync(context.Background(), nil, opts, baseFakeTTL())
@@ -150,7 +154,7 @@ func TestUDPDesync_SkipsFakesOnLocalLink(t *testing.T) {
 		local:  &net.UDPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000},
 		remote: &net.UDPAddr{IP: net.ParseIP("192.168.1.20"), Port: 443},
 	}
-	opts := &config.UDPOptions{FakePreflight: 2, FakePacket: make([]byte, 8)}
+	opts := &config.UDPOptions{FakePreflight: 2, FakePreflightData: make([]byte, 8)}
 
 	for _, tc := range []struct {
 		name      string
@@ -172,7 +176,7 @@ func TestUDPDesync_SkipsFakesOnLocalLink(t *testing.T) {
 }
 
 func TestUDPDesync_LogsWhyFakesAreSkipped(t *testing.T) {
-	opts := &config.UDPOptions{FakePreflight: 2, FakePacket: make([]byte, 8)}
+	opts := &config.UDPOptions{FakePreflight: 2, FakePreflightData: make([]byte, 8)}
 
 	for _, tc := range []struct {
 		name    string
@@ -233,7 +237,7 @@ func TestUDPDesync_UsesTheFlowAddresses(t *testing.T) {
 	_, err := d.Desync(
 		context.Background(),
 		conn,
-		&config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)},
+		&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
 		baseFakeTTL(),
 	)
 	require.NoError(t, err)

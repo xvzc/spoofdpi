@@ -438,7 +438,7 @@ func TestFromTomlFile(t *testing.T) {
 			[desync.tls]
 				disorder = true
 				fake-preflight = 5
-				fake-packet = [0x01, 0x02, 0x03]
+				fake-preflight-data = [0x01, 0x02, 0x03]
 				split-mode = "chunk:20"
 				skip = true
 
@@ -460,7 +460,7 @@ func TestFromTomlFile(t *testing.T) {
 				desync.tls = {
 					disorder = false,
 					fake-preflight = 2,
-					fake-packet = [0xAA, 0xBB],
+					fake-preflight-data = [0xAA, 0xBB],
 					split-mode = "chunk:10",
 					skip = true,
 				}
@@ -502,7 +502,7 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, uint8(100), cfg.Desync.FakeTTL.Default)
 		assert.True(t, cfg.Desync.TLS.Disorder)
 		assert.Equal(t, uint8(5), cfg.Desync.TLS.FakePreflight)
-		assert.Equal(t, []byte{0x01, 0x02, 0x03}, cfg.Desync.TLS.FakePacket)
+		assert.Equal(t, []byte{0x01, 0x02, 0x03}, cfg.Desync.TLS.FakePreflightData)
 		assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
 		assert.Equal(t, uint8(20), cfg.Desync.TLS.ChunkSize)
 		assert.True(t, cfg.Desync.TLS.Skip)
@@ -526,7 +526,7 @@ func TestFromTomlFile(t *testing.T) {
 
 		assert.False(t, rule.Config.Desync.TLS.Disorder)
 		assert.Equal(t, uint8(2), rule.Config.Desync.TLS.FakePreflight)
-		assert.Equal(t, []byte{0xAA, 0xBB}, rule.Config.Desync.TLS.FakePacket)
+		assert.Equal(t, []byte{0xAA, 0xBB}, rule.Config.Desync.TLS.FakePreflightData)
 		assert.Equal(t, HTTPSSplitModeChunk, rule.Config.Desync.TLS.SplitMode)
 		assert.Equal(t, uint8(10), rule.Config.Desync.TLS.ChunkSize)
 		assert.True(t, rule.Config.Desync.TLS.Skip)

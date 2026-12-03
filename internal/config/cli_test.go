@@ -45,7 +45,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, uint8(35), cfg.Desync.TLS.ChunkSize)
 				assert.False(t, cfg.Desync.TLS.Skip)
 				assert.Equal(t, uint8(0), cfg.Desync.UDP.FakePreflight)
-				assert.Equal(t, 64, len(cfg.Desync.UDP.FakePacket))
+				assert.Equal(t, 64, len(cfg.Desync.UDP.FakePreflightData))
 				assert.Equal(t, 0, cfg.App.FreebsdFIB, "freebsd-fib has no default")
 			},
 		},
@@ -70,12 +70,12 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--dns-qtype", "ipv6",
 				"--dns-cache",
 				"--desync-tls-fake-preflight", "10",
-				"--desync-tls-fake-packet", "0x16, 0x03",
+				"--desync-tls-fake-preflight-data", "0x16, 0x03",
 				"--desync-tls-disorder",
 				"--desync-tls-split-mode", "chunk:50",
 				"--desync-tls-skip",
 				"--desync-udp-fake-preflight", "5",
-				"--desync-udp-fake-packet", "0x01, 0x02",
+				"--desync-udp-fake-preflight-data", "0x01, 0x02",
 			},
 			assert: func(t *testing.T, cfg *Config) {
 				// General
@@ -103,7 +103,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 
 				// HTTPS
 				assert.Equal(t, uint8(10), cfg.Desync.TLS.FakePreflight)
-				assert.Equal(t, []byte{0x16, 0x03}, cfg.Desync.TLS.FakePacket)
+				assert.Equal(t, []byte{0x16, 0x03}, cfg.Desync.TLS.FakePreflightData)
 				assert.True(t, cfg.Desync.TLS.Disorder)
 				assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
 				assert.Equal(t, uint8(50), cfg.Desync.TLS.ChunkSize)
@@ -111,7 +111,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 
 				// UDP
 				assert.Equal(t, uint8(5), cfg.Desync.UDP.FakePreflight)
-				assert.Equal(t, []byte{0x01, 0x02}, cfg.Desync.UDP.FakePacket)
+				assert.Equal(t, []byte{0x01, 0x02}, cfg.Desync.UDP.FakePreflightData)
 			},
 		},
 		{
@@ -282,7 +282,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 [tls]
     disorder = true
     fake-preflight = 5
-    fake-packet = [0x01, 0x02, 0x03]
+    fake-preflight-data = [0x01, 0x02, 0x03]
     split-mode = "chunk:20"
     skip = true
 
@@ -304,7 +304,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
     tls = {
         disorder = false,
         fake-preflight = 2,
-        fake-packet = [0xAA, 0xBB],
+        fake-preflight-data = [0xAA, 0xBB],
         split-mode = "chunk:10",
         skip = true,
     }
@@ -340,11 +340,11 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 		"--dns-qtype", "ipv6",
 		"--desync-tls-disorder=false",
 		"--desync-tls-fake-preflight", "10",
-		"--desync-tls-fake-packet", "0xff,0xff",
+		"--desync-tls-fake-preflight-data", "0xff,0xff",
 		"--desync-tls-split-mode", "chunk:10",
 		"--desync-tls-skip=false",
 		"--desync-udp-fake-preflight", "20",
-		"--desync-udp-fake-packet", "0xcc,0xdd",
+		"--desync-udp-fake-preflight-data", "0xcc,0xdd",
 	}
 
 	err = cmd.Run(context.Background(), args)
@@ -372,15 +372,15 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	// HTTPS
 	assert.False(t, capturedCfg.Desync.TLS.Disorder)
 	assert.Equal(t, uint8(10), capturedCfg.Desync.TLS.FakePreflight)
-	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.Desync.TLS.FakePacket)
+	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.Desync.TLS.FakePreflightData)
 	assert.Equal(t, HTTPSSplitModeChunk, capturedCfg.Desync.TLS.SplitMode)
 	assert.Equal(t, uint8(10), capturedCfg.Desync.TLS.ChunkSize)
 	assert.False(t, capturedCfg.Desync.TLS.Skip)
 
 	// UDP
 	assert.Equal(t, uint8(20), capturedCfg.Desync.UDP.FakePreflight)
-	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePacket)
-	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePacket)
+	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePreflightData)
+	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePreflightData)
 
 	// Verify TOML-only fields are preserved
 	require.Len(t, capturedCfg.Rules, 1)

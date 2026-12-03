@@ -556,7 +556,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 			_, err := d.Desync(
 				context.Background(),
 				conn,
-				&config.UDPOptions{FakePreflight: 2, FakePacket: make([]byte, 8)},
+				&config.UDPOptions{FakePreflight: 2, FakePreflightData: make([]byte, 8)},
 				baseFakeTTL(),
 			)
 			require.NoError(t, err)
@@ -635,7 +635,7 @@ func desyncUDP(t *testing.T, d *UDPDesyncer, server string) int {
 	_, err := d.Desync(
 		context.Background(),
 		conn,
-		&config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)},
+		&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
 		baseFakeTTL(),
 	)
 	require.NoError(t, err)
@@ -686,12 +686,12 @@ func TestTLSDesyncer_NilReceiver(t *testing.T) {
 // if Skip did not override them.
 func skipHTTPSOptions() *config.HTTPSOptions {
 	return &config.HTTPSOptions{
-		Skip:          true,
-		Disorder:      true,
-		FakePreflight: 2,
-		FakePacket:    []byte(config.FakeClientHello),
-		SplitMode:     config.HTTPSSplitModeChunk,
-		ChunkSize:     3,
+		Skip:              true,
+		Disorder:          true,
+		FakePreflight:     2,
+		FakePreflightData: []byte(config.FakeClientHello),
+		SplitMode:         config.HTTPSSplitModeChunk,
+		ChunkSize:         3,
 	}
 }
 
@@ -971,7 +971,7 @@ func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
 					o.SplitMode = mode
 					o.Disorder = disorder
 					o.FakePreflight = 1
-					o.FakePacket = []byte(config.FakeClientHello)
+					o.FakePreflightData = []byte(config.FakeClientHello)
 				})
 
 				// The fake goes first, whole and in order, from the real
@@ -1011,7 +1011,7 @@ func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
 func TestPreflight_ShortFakeKeepsInnerCuts(t *testing.T) {
 	events, _ := stutterRun(t, func(o *config.HTTPSOptions) {
 		o.FakePreflight = 1
-		o.FakePacket = bytes.Repeat([]byte{0xAB}, 250)
+		o.FakePreflightData = bytes.Repeat([]byte{0xAB}, 250)
 	})
 
 	var lens []int
@@ -1026,7 +1026,7 @@ func TestPreflight_ShortFakeKeepsInnerCuts(t *testing.T) {
 func TestPreflight_EmptyFakeSendsNothing(t *testing.T) {
 	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
 		o.FakePreflight = 2
-		o.FakePacket = []byte{}
+		o.FakePreflightData = []byte{}
 	})
 
 	var real []byte
@@ -1137,7 +1137,7 @@ func stutterRunWith(
 	cursors.Put(TCPFlowCursorKey(sc.local, sc.remote), real)
 
 	opts := tlsOpts(0, 100)
-	opts.FakePacket = bytes.Repeat([]byte{0xAB}, 300)
+	opts.FakePreflightData = bytes.Repeat([]byte{0xAB}, 300)
 	mutate(opts)
 
 	msg := fakeMsg()
@@ -1230,10 +1230,10 @@ func TestStutter_CopiesSurroundTheRealSegment(t *testing.T) {
 	}
 }
 
-func TestStutter_CopiesIgnoreTheFakePacket(t *testing.T) {
+func TestStutter_CopiesIgnoreTheFakePreflightData(t *testing.T) {
 	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
 		o.FakeStutter = 1
-		o.FakePacket = []byte{}
+		o.FakePreflightData = []byte{}
 	})
 	assertStuttered(t, events, raw, 1, 1, 0, 0)
 }

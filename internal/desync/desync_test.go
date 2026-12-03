@@ -148,7 +148,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 		_, err := d.Desync(
 			context.Background(),
 			conn,
-			&config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)},
+			&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
 			baseFakeTTL(),
 		)
 		require.NoError(t, err)
@@ -197,7 +197,7 @@ func TestDesync_LocalLinkIgnoresRuleFakeTTL(t *testing.T) {
 		_, err := d.Desync(
 			context.Background(),
 			conn,
-			&config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)},
+			&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
 			fakeTTL,
 		)
 		require.NoError(t, err)
@@ -591,11 +591,11 @@ func newStubConn(remoteIP string) *stubConn {
 
 func tlsOpts(fakeCount, chunkSize uint8) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
-		FakePreflight: fakeCount,
-		FakePacket:    []byte(config.FakeClientHello),
-		SplitMode:     config.HTTPSSplitModeChunk,
-		ChunkSize:     chunkSize,
-		SynAckTimeout: 100 * time.Millisecond,
+		FakePreflight:     fakeCount,
+		FakePreflightData: []byte(config.FakeClientHello),
+		SplitMode:         config.HTTPSSplitModeChunk,
+		ChunkSize:         chunkSize,
+		SynAckTimeout:     100 * time.Millisecond,
 	}
 }
 

@@ -569,18 +569,18 @@ func renamedKey(m map[string]any, key, old string) string {
 }
 
 type HTTPSOptions struct {
-	Disorder      bool               `toml:"disorder"`
-	FakePreflight uint8              `toml:"fake-preflight"`
-	FakeStutter   uint8              `toml:"fake-stutter"`
-	FakePacket    []byte             `toml:"fake-packet"`
-	FakeSeqOffset int64              `toml:"fake-seq-offset"`
-	FakeAckOffset int64              `toml:"fake-ack-offset"`
-	FakeBadMD5Sig bool               `toml:"fake-bad-md5sig"`
-	SynAckTimeout time.Duration      `toml:"syn-ack-timeout"`
-	SplitMode     HTTPSSplitModeType `toml:"split-mode"`
-	ChunkSize     uint8              `toml:"-"`
-	Skip          bool               `toml:"skip"`
-	CustomSplit   []SegmentPlan      `toml:"custom-split"`
+	Disorder          bool               `toml:"disorder"`
+	FakePreflight     uint8              `toml:"fake-preflight"`
+	FakeStutter       uint8              `toml:"fake-stutter"`
+	FakePreflightData []byte             `toml:"fake-preflight-data"`
+	FakeSeqOffset     int64              `toml:"fake-seq-offset"`
+	FakeAckOffset     int64              `toml:"fake-ack-offset"`
+	FakeBadMD5Sig     bool               `toml:"fake-bad-md5sig"`
+	SynAckTimeout     time.Duration      `toml:"syn-ack-timeout"`
+	SplitMode         HTTPSSplitModeType `toml:"split-mode"`
+	ChunkSize         uint8              `toml:"-"`
+	Skip              bool               `toml:"skip"`
+	CustomSplit       []SegmentPlan      `toml:"custom-split"`
 }
 
 // UsesFakes reports whether fake packets are sent: before the Client
@@ -589,37 +589,37 @@ func (o HTTPSOptions) UsesFakes() bool {
 	return o.FakePreflight > 0 || o.FakeStutter > 0
 }
 
-// MarshalJSON omits FakePacket (a 64-byte buffer that's noise in trace
-// logs), surfaces fake-packet length separately, and renders
+// MarshalJSON omits FakePreflightData (a 64-byte buffer that's noise in trace
+// logs), surfaces the fake-preflight-data length separately, and renders
 // CustomSplit as a compact "N items" count for the same reason
 // MatchAttrs does — segment plans are static config the user defined,
 // not something to re-dump on every match trace.
 func (o HTTPSOptions) MarshalJSON() ([]byte, error) {
 	out := struct {
-		Disorder      bool               `json:"disorder"`
-		FakePreflight uint8              `json:"fake-preflight"`
-		FakeStutter   uint8              `json:"fake-stutter"`
-		FakePacketLen int                `json:"fake-packet-len,omitempty"`
-		FakeSeqOffset int64              `json:"fake-seq-offset"`
-		FakeAckOffset int64              `json:"fake-ack-offset"`
-		FakeBadMD5Sig bool               `json:"fake-bad-md5sig"`
-		SynAckTimeout string             `json:"syn-ack-timeout"`
-		SplitMode     HTTPSSplitModeType `json:"split-mode"`
-		ChunkSize     uint8              `json:"chunk-size"`
-		Skip          bool               `json:"skip"`
-		CustomSplit   string             `json:"custom-split,omitempty"`
+		Disorder             bool               `json:"disorder"`
+		FakePreflight        uint8              `json:"fake-preflight"`
+		FakeStutter          uint8              `json:"fake-stutter"`
+		FakePreflightDataLen int                `json:"fake-preflight-data-len,omitempty"`
+		FakeSeqOffset        int64              `json:"fake-seq-offset"`
+		FakeAckOffset        int64              `json:"fake-ack-offset"`
+		FakeBadMD5Sig        bool               `json:"fake-bad-md5sig"`
+		SynAckTimeout        string             `json:"syn-ack-timeout"`
+		SplitMode            HTTPSSplitModeType `json:"split-mode"`
+		ChunkSize            uint8              `json:"chunk-size"`
+		Skip                 bool               `json:"skip"`
+		CustomSplit          string             `json:"custom-split,omitempty"`
 	}{
-		Disorder:      o.Disorder,
-		FakePreflight: o.FakePreflight,
-		FakeStutter:   o.FakeStutter,
-		FakePacketLen: len(o.FakePacket),
-		FakeSeqOffset: o.FakeSeqOffset,
-		FakeAckOffset: o.FakeAckOffset,
-		FakeBadMD5Sig: o.FakeBadMD5Sig,
-		SynAckTimeout: o.SynAckTimeout.String(),
-		SplitMode:     o.SplitMode,
-		ChunkSize:     o.ChunkSize,
-		Skip:          o.Skip,
+		Disorder:             o.Disorder,
+		FakePreflight:        o.FakePreflight,
+		FakeStutter:          o.FakeStutter,
+		FakePreflightDataLen: len(o.FakePreflightData),
+		FakeSeqOffset:        o.FakeSeqOffset,
+		FakeAckOffset:        o.FakeAckOffset,
+		FakeBadMD5Sig:        o.FakeBadMD5Sig,
+		SynAckTimeout:        o.SynAckTimeout.String(),
+		SplitMode:            o.SplitMode,
+		ChunkSize:            o.ChunkSize,
+		Skip:                 o.Skip,
 	}
 	if n := len(o.CustomSplit); n > 0 {
 		out.CustomSplit = fmt.Sprintf("%d items", n)
@@ -660,13 +660,16 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		o.FakeStutter = *p
 	}
 
-	if fakePacket := findSliceFrom(
+	// TODO(deprecated): fake-packet was renamed to fake-preflight-data after
+	// v1.6.1; remove the fallback with --https-fake-packet and
+	// --udp-fake-packet (cli.go) and the note in docs/user-guide/tls.md.
+	if data := findSliceFrom(
 		m,
-		"fake-packet",
+		renamedKey(m, "fake-preflight-data", "fake-packet"),
 		parseByteFn(nil),
 		&err,
-	); fakePacket != nil {
-		o.FakePacket = fakePacket
+	); data != nil {
+		o.FakePreflightData = data
 	}
 
 	if p := findFrom(
@@ -753,23 +756,23 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 // └─────────────┘
 
 type UDPOptions struct {
-	Skip          bool   `toml:"skip"`
-	FakePreflight uint8  `toml:"fake-preflight"`
-	FakePacket    []byte `toml:"fake-packet"`
+	Skip              bool   `toml:"skip"`
+	FakePreflight     uint8  `toml:"fake-preflight"`
+	FakePreflightData []byte `toml:"fake-preflight-data"`
 }
 
-// MarshalJSON omits the raw FakePacket bytes (default is 64 zeros,
+// MarshalJSON omits the raw FakePreflightData bytes (default is 64 zeros,
 // dumped as base64 they're trace-log noise) but surfaces the length
 // so the user can tell whether a packet is configured.
 func (o UDPOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Skip          bool  `json:"skip"`
-		FakePreflight uint8 `json:"fake-preflight"`
-		FakePacketLen int   `json:"fake-packet-len,omitempty"`
+		Skip                 bool  `json:"skip"`
+		FakePreflight        uint8 `json:"fake-preflight"`
+		FakePreflightDataLen int   `json:"fake-preflight-data-len,omitempty"`
 	}{
-		Skip:          o.Skip,
-		FakePreflight: o.FakePreflight,
-		FakePacketLen: len(o.FakePacket),
+		Skip:                 o.Skip,
+		FakePreflight:        o.FakePreflight,
+		FakePreflightDataLen: len(o.FakePreflightData),
 	})
 }
 
@@ -793,8 +796,16 @@ func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
 	); isOk(p, err) {
 		o.FakePreflight = *p
 	}
-	if fp := findSliceFrom(m, "fake-packet", parseByteFn(nil), &err); fp != nil {
-		o.FakePacket = fp
+	// TODO(deprecated): fake-packet was renamed to fake-preflight-data after
+	// v1.6.1; remove the fallback with --udp-fake-packet (cli.go) and the
+	// note in docs/user-guide/udp.md.
+	if data := findSliceFrom(
+		m,
+		renamedKey(m, "fake-preflight-data", "fake-packet"),
+		parseByteFn(nil),
+		&err,
+	); data != nil {
+		o.FakePreflightData = data
 	}
 
 	return err
@@ -917,7 +928,7 @@ func (r *Rule) Clone() *Rule {
 
 // JSON returns the rule serialized for trace logging. Per-section
 // MarshalJSON handles enum-as-string, addr-as-"host:port",
-// duration-as-string, IPNet-as-CIDR, and elides large fake-packet
+// duration-as-string, IPNet-as-CIDR, and elides large fake-preflight-data
 // buffers in favor of a length, so the output is compact and
 // human-readable on a single line.
 func (r *Rule) JSON() []byte {

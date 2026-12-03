@@ -264,17 +264,17 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid https options",
 			input: map[string]any{
-				"disorder":       true,
-				"fake-preflight": int64(5),
-				"fake-packet":    []any{int64(0x01), int64(0x02)},
-				"split-mode":     "chunk:20",
-				"skip":           true,
+				"disorder":            true,
+				"fake-preflight":      int64(5),
+				"fake-preflight-data": []any{int64(0x01), int64(0x02)},
+				"split-mode":          "chunk:20",
+				"skip":                true,
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o HTTPSOptions) {
 				assert.True(t, o.Disorder)
 				assert.Equal(t, uint8(5), o.FakePreflight)
-				assert.Equal(t, []byte{0x01, 0x02}, o.FakePacket)
+				assert.Equal(t, []byte{0x01, 0x02}, o.FakePreflightData)
 				assert.Equal(t, HTTPSSplitModeChunk, o.SplitMode)
 				assert.Equal(t, uint8(20), o.ChunkSize)
 				assert.True(t, o.Skip)
@@ -605,20 +605,20 @@ func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
 	assert.JSONEq(t, want, string(b))
 }
 
-func TestHTTPSOptions_MarshalJSON_omitsFakePacketBytes(t *testing.T) {
+func TestHTTPSOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
 	o := HTTPSOptions{
-		Disorder:      false,
-		FakePreflight: 2,
-		FakePacket:    []byte{0x01, 0x02, 0x03},
-		SplitMode:     HTTPSSplitModeChunk,
-		ChunkSize:     8,
-		Skip:          false,
+		Disorder:          false,
+		FakePreflight:     2,
+		FakePreflightData: []byte{0x01, 0x02, 0x03},
+		SplitMode:         HTTPSSplitModeChunk,
+		ChunkSize:         8,
+		Skip:              false,
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	got := string(b)
-	assert.NotContains(t, got, "fake-packet\":")
-	assert.Contains(t, got, `"fake-packet-len":3`)
+	assert.NotContains(t, got, "fake-preflight-data\":")
+	assert.Contains(t, got, `"fake-preflight-data-len":3`)
 	assert.Contains(t, got, `"split-mode":"chunk"`)
 }
 
@@ -632,15 +632,15 @@ func TestUDPOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid udp options",
 			input: map[string]any{
-				"skip":           true,
-				"fake-preflight": int64(3),
-				"fake-packet":    []any{int64(0xAA), int64(0xBB)},
+				"skip":                true,
+				"fake-preflight":      int64(3),
+				"fake-preflight-data": []any{int64(0xAA), int64(0xBB)},
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o UDPOptions) {
 				assert.True(t, o.Skip)
 				assert.Equal(t, uint8(3), o.FakePreflight)
-				assert.Equal(t, []byte{0xAA, 0xBB}, o.FakePacket)
+				assert.Equal(t, []byte{0xAA, 0xBB}, o.FakePreflightData)
 			},
 		},
 		{
@@ -666,16 +666,16 @@ func TestUDPOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-func TestUDPOptions_MarshalJSON_omitsFakePacketBytes(t *testing.T) {
+func TestUDPOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
 	o := UDPOptions{
-		FakePreflight: 0,
-		FakePacket:    make([]byte, 64),
+		FakePreflight:     0,
+		FakePreflightData: make([]byte, 64),
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	got := string(b)
-	assert.NotContains(t, got, "fake-packet\":")
-	assert.Contains(t, got, `"fake-packet-len":64`)
+	assert.NotContains(t, got, "fake-preflight-data\":")
+	assert.Contains(t, got, `"fake-preflight-data-len":64`)
 }
 
 func TestRule_JSON_includesConfig(t *testing.T) {

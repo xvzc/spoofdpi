@@ -110,12 +110,12 @@ func (d *UDPDesyncer) Desync(
 
 	var totalSent int
 	for range opts.FakePreflight {
-		err := d.writeFake(rConn, oTTL, opts.FakePacket)
+		err := d.writeFake(rConn, oTTL, opts.FakePreflightData)
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to send fake packet")
 			continue
 		}
-		totalSent += len(opts.FakePacket)
+		totalSent += len(opts.FakePreflightData)
 	}
 
 	if totalSent > 0 {

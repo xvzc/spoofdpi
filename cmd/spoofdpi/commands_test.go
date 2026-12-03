@@ -397,19 +397,19 @@ func TestLivetestCaseFlags(t *testing.T) {
 	allowed, reserved := byName(flags.Allowed), byName(flags.Reserved)
 
 	for name, takesValue := range map[string]bool{
-		"desync-tls-fake-stutter":    true,
-		"desync-tls-fake-seq-offset": true,
-		"desync-tls-fake-packet":     true,
-		"desync-tls-disorder":        false,
-		"desync-udp-skip":            false,
-		"desync-udp-fake-preflight":  true,
-		"desync-fake-ttl-default":    true,
-		"https-disorder":             false,
-		"https-fake-count":           true,
-		"udp-fake-count":             true,
-		"udp-skip":                   false,
-		"default-fake-ttl":           true,
-		"dns-mode":                   true,
+		"desync-tls-fake-stutter":        true,
+		"desync-tls-fake-seq-offset":     true,
+		"desync-tls-fake-preflight-data": true,
+		"desync-tls-disorder":            false,
+		"desync-udp-skip":                false,
+		"desync-udp-fake-preflight":      true,
+		"desync-fake-ttl-default":        true,
+		"https-disorder":                 false,
+		"https-fake-count":               true,
+		"udp-fake-count":                 true,
+		"udp-skip":                       false,
+		"default-fake-ttl":               true,
+		"dns-mode":                       true,
 	} {
 		f, ok := allowed[name]
 		if assert.True(t, ok, "%s is allowed", name) {

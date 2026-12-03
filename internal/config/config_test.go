@@ -815,6 +815,59 @@ func TestFakePreflightRename(t *testing.T) {
 		assert.Contains(t, warns, "'fake-count' is ignored because 'fake-preflight' is set")
 	})
 
+	t.Run("deprecated fake-packet key still works and warns", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[https]
+fake-packet = [0x01]
+[udp]
+fake-packet = [0x02]
+`)
+		assert.Equal(t, []byte{1}, cfg.Desync.TLS.FakePreflightData)
+		assert.Equal(t, []byte{2}, cfg.Desync.UDP.FakePreflightData)
+		assert.Contains(
+			t,
+			warns,
+			"'fake-packet' is deprecated; rename to 'fake-preflight-data'",
+		)
+	})
+
+	t.Run(
+		"fake-packet key is ignored when fake-preflight-data is set",
+		func(t *testing.T) {
+			cfg, warns := runWithTOML(t, `
+[desync.tls]
+fake-preflight-data = [0x01]
+fake-packet = [0x09]
+[desync.udp]
+fake-preflight-data = [0x02]
+fake-packet = [0x09]
+`)
+			assert.Equal(t, []byte{1}, cfg.Desync.TLS.FakePreflightData)
+			assert.Equal(t, []byte{2}, cfg.Desync.UDP.FakePreflightData)
+			assert.Contains(
+				t,
+				warns,
+				"'fake-packet' is ignored because 'fake-preflight-data' is set",
+			)
+		},
+	)
+
+	t.Run("rule fake-packet key", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+desync.udp = { fake-packet = [0x05] }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, []byte{5}, cfg.Rules[0].Config.Desync.UDP.FakePreflightData)
+		assert.Contains(
+			t,
+			warns,
+			"rule 0: 'fake-packet' is deprecated; rename to 'fake-preflight-data'",
+		)
+	})
+
 	t.Run("rule", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, `
 [[rules]]
@@ -986,12 +1039,12 @@ func TestRenamedFlagsHiddenFromHelp(t *testing.T) {
 	for _, name := range []string{
 		"--desync-fake-ttl-default", "--desync-fake-ttl-offset",
 		"--desync-fake-ttl-min", "--desync-fake-ttl-max",
-		"--desync-tls-fake-preflight", "--desync-tls-fake-packet",
+		"--desync-tls-fake-preflight", "--desync-tls-fake-preflight-data",
 		"--desync-tls-disorder", "--desync-tls-split-mode", "--desync-tls-skip",
 		"--desync-tls-fake-stutter", "--desync-tls-fake-seq-offset",
 		"--desync-tls-fake-ack-offset", "--desync-tls-fake-bad-md5sig",
 		"--desync-tls-syn-ack-timeout",
-		"--desync-udp-fake-preflight", "--desync-udp-fake-packet", "--desync-udp-skip",
+		"--desync-udp-fake-preflight", "--desync-udp-fake-preflight-data", "--desync-udp-skip",
 		"--udp-idle-timeout", "--tcp-timeout",
 	} {
 		assert.Contains(t, out.String(), name)
@@ -1223,7 +1276,7 @@ skip = true
 		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
 		assert.False(t, cfg.Desync.TLS.Disorder)
 		assert.False(t, cfg.Desync.TLS.Skip)
-		assert.Equal(t, []byte{0xff, 0xee}, cfg.Desync.TLS.FakePacket)
+		assert.Equal(t, []byte{0xff, 0xee}, cfg.Desync.TLS.FakePreflightData)
 	})
 
 	t.Run("help lists tls flags only", func(t *testing.T) {
@@ -1818,11 +1871,11 @@ var desyncFlagCases = []struct {
 		check:   func(t *testing.T, c *Config) { assert.Equal(t, uint8(3), c.Desync.TLS.FakePreflight) },
 	},
 	{
-		name:    "tls fake-packet",
-		newArgs: []string{"--desync-tls-fake-packet", "0x01,0x02"},
+		name:    "tls fake-preflight-data",
+		newArgs: []string{"--desync-tls-fake-preflight-data", "0x01,0x02"},
 		oldFlag: "--https-fake-packet",
 		oldArgs: []string{"--https-fake-packet", "0x09"},
-		check:   func(t *testing.T, c *Config) { assert.Equal(t, []byte{1, 2}, c.Desync.TLS.FakePacket) },
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, []byte{1, 2}, c.Desync.TLS.FakePreflightData) },
 	},
 	{
 		name:    "tls disorder",
@@ -1853,11 +1906,11 @@ var desyncFlagCases = []struct {
 		check:   func(t *testing.T, c *Config) { assert.Equal(t, uint8(3), c.Desync.UDP.FakePreflight) },
 	},
 	{
-		name:    "udp fake-packet",
-		newArgs: []string{"--desync-udp-fake-packet", "0x01,0x02"},
+		name:    "udp fake-preflight-data",
+		newArgs: []string{"--desync-udp-fake-preflight-data", "0x01,0x02"},
 		oldFlag: "--udp-fake-packet",
 		oldArgs: []string{"--udp-fake-packet", "0x09"},
-		check:   func(t *testing.T, c *Config) { assert.Equal(t, []byte{1, 2}, c.Desync.UDP.FakePacket) },
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, []byte{1, 2}, c.Desync.UDP.FakePreflightData) },
 	},
 	{
 		name:    "udp skip",
@@ -1927,7 +1980,7 @@ fake-ttl-max = 90
 fake-ttl-offset = -9
 [desync.tls]
 fake-preflight = 8
-fake-packet = [0xaa]
+fake-preflight-data = [0xaa]
 disorder = BOOL
 split-mode = "sni"
 skip = BOOL
@@ -1938,7 +1991,7 @@ fake-bad-md5sig = BOOL
 syn-ack-timeout = 88
 [desync.udp]
 fake-preflight = 8
-fake-packet = [0xaa]
+fake-preflight-data = [0xaa]
 skip = BOOL
 `
 	// The new boolean flags set true, the old ones false.
@@ -1992,6 +2045,7 @@ func TestDesyncFlagsRemoved(t *testing.T) {
 	for _, name := range []string{
 		"--fake-ttl-default", "--fake-ttl-min", "--fake-ttl-max", "--fake-ttl-offset",
 		"--tls-fake-preflight", "--tls-fake-packet", "--tls-disorder",
+		"--desync-tls-fake-packet", "--desync-udp-fake-packet",
 		"--tls-split-mode", "--tls-skip", "--tls-fake-stutter",
 		"--tls-fake-seq-offset", "--tls-fake-ack-offset", "--tls-fake-bad-md5sig",
 		"--tls-syn-ack-timeout", "--tls-fake-count", "--udp-fake-preflight",

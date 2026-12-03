@@ -55,23 +55,23 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 					Max:     255,
 				},
 				TLS: HTTPSOptions{ //exhaustruct:enforce
-					Disorder:      false,
-					FakePreflight: 0,
-					FakeStutter:   0,
-					FakePacket:    []byte(FakeClientHello),
-					FakeSeqOffset: 0,
-					FakeAckOffset: 0,
-					FakeBadMD5Sig: false,
-					SynAckTimeout: 100 * time.Millisecond,
-					SplitMode:     HTTPSSplitModeSNI,
-					ChunkSize:     DefaultChunkSize,
-					CustomSplit:   nil,
-					Skip:          false,
+					Disorder:          false,
+					FakePreflight:     0,
+					FakeStutter:       0,
+					FakePreflightData: []byte(FakeClientHello),
+					FakeSeqOffset:     0,
+					FakeAckOffset:     0,
+					FakeBadMD5Sig:     false,
+					SynAckTimeout:     100 * time.Millisecond,
+					SplitMode:         HTTPSSplitModeSNI,
+					ChunkSize:         DefaultChunkSize,
+					CustomSplit:       nil,
+					Skip:              false,
 				},
 				UDP: UDPOptions{ //exhaustruct:enforce
-					Skip:          false,
-					FakePreflight: 0,
-					FakePacket:    make([]byte, 64),
+					Skip:              false,
+					FakePreflight:     0,
+					FakePreflightData: make([]byte, 64),
 				},
 			},
 			IPv6: true,
@@ -664,10 +664,13 @@ func udpFlags(
 	// The deprecated --udp-* flags keep the option names they had, so
 	// one of them points to a renamed --desync-udp-* flag.
 	add := overrideAdder(prefix, desyncUDPFlagPrefix, deprecated,
-		map[string]string{"fake-count": "fake-preflight"}, overrides)
-	preflight := "fake-preflight"
+		map[string]string{
+			"fake-count":  "fake-preflight",
+			"fake-packet": "fake-preflight-data",
+		}, overrides)
+	preflight, preflightData := "fake-preflight", "fake-preflight-data"
 	if deprecated {
-		preflight = "fake-count"
+		preflight, preflightData = "fake-count", "fake-packet"
 	}
 
 	return []cli.Flag{
@@ -692,18 +695,18 @@ func udpFlags(
 		},
 
 		&cli.StringFlag{
-			Name:   prefix + "fake-packet",
+			Name:   prefix + preflightData,
 			Hidden: deprecated,
 			Usage: `<byte_array>
-				Comma-separated hexadecimal byte array used for fake packet. 
-				(default: built-in fake packet)`,
-			Value:     MustParseHexCSV(defaultCfg.Desync.UDP.FakePacket),
+				Comma-separated hexadecimal byte array sent as the fake packets
+				before the first datagram. (default: 64 zero bytes)`,
+			Value:     MustParseHexCSV(defaultCfg.Desync.UDP.FakePreflightData),
 			OnlyOnce:  true,
 			Validator: checkHexBytesStr,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				pkt := MustParseBytes(v)
-				add(prefix+"fake-packet", func(cfg *Config) {
-					cfg.Desync.UDP.FakePacket = pkt
+				add(prefix+preflightData, func(cfg *Config) {
+					cfg.Desync.UDP.FakePreflightData = pkt
 				})
 				return nil
 			},
@@ -742,10 +745,13 @@ func tlsFlags(
 	// The deprecated --https-* flags keep the option names they had, so
 	// some of them point to a renamed --desync-tls-* flag.
 	add := overrideAdder(prefix, desyncTLSFlagPrefix, deprecated,
-		map[string]string{"fake-count": "fake-preflight"}, overrides)
-	preflight := "fake-preflight"
+		map[string]string{
+			"fake-count":  "fake-preflight",
+			"fake-packet": "fake-preflight-data",
+		}, overrides)
+	preflight, preflightData := "fake-preflight", "fake-preflight-data"
 	if deprecated {
-		preflight = "fake-count"
+		preflight, preflightData = "fake-count", "fake-packet"
 	}
 
 	flags := []cli.Flag{
@@ -770,18 +776,18 @@ func tlsFlags(
 		},
 
 		&cli.StringFlag{
-			Name:   prefix + "fake-packet",
+			Name:   prefix + preflightData,
 			Hidden: deprecated,
 			Usage: `<byte_array>
-				Comma-separated hexadecimal byte array used for fake Client Hello. 
-				(default: built-in fake packet)`,
+				Comma-separated hexadecimal byte array sent as the fake packets
+				before the Client Hello. (default: built-in fake Client Hello)`,
 			Value:     MustParseHexCSV([]byte(FakeClientHello)),
 			OnlyOnce:  true,
 			Validator: checkHexBytesStr,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				pkt := MustParseBytes(v)
-				add(prefix+"fake-packet", func(cfg *Config) {
-					cfg.Desync.TLS.FakePacket = pkt
+				add(prefix+preflightData, func(cfg *Config) {
+					cfg.Desync.TLS.FakePreflightData = pkt
 				})
 				return nil
 			},

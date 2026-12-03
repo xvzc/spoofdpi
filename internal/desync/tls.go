@@ -339,7 +339,7 @@ func (d *TLSDesyncer) sendPreflight(
 	cursor TCPFlowCursor,
 	opts *config.HTTPSOptions,
 ) (int, error) {
-	segments := applyCuts(opts.FakePacket, cuts)
+	segments := applyCuts(opts.FakePreflightData, cuts)
 	pieces := make([][]byte, 0, len(segments))
 	for _, s := range segments {
 		pieces = append(pieces, s.Packet)
