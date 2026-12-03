@@ -224,7 +224,7 @@ func (h *TCPHandler) handleTLS(
 		rConn,
 		tlsMsg,
 		&cfg.Desync.TLS,
-		&cfg.Desync.HopCount,
+		&cfg.Desync.FakeTTL,
 	); err != nil {
 		return err
 	}

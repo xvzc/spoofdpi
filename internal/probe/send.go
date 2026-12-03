@@ -20,7 +20,7 @@ type helloSender interface {
 		conn net.Conn,
 		msg *proto.TLSMessage,
 		opts *config.HTTPSOptions,
-		hopCount *config.HopCountOptions,
+		fakeTTL *config.FakeTTLOptions,
 	) (int, error)
 }
 
@@ -70,7 +70,7 @@ func sendHello(
 			return errCannotSetTTL
 		}
 	}
-	// No fake packets are sent, so no hop-count options are needed.
-	_, err := s.Desync(ctx, conn, msg, opts, &config.HopCountOptions{})
+	// No fake packets are sent, so no fake-ttl options are needed.
+	_, err := s.Desync(ctx, conn, msg, opts, &config.FakeTTLOptions{})
 	return err
 }

@@ -397,7 +397,7 @@ func (c *udpAssociateConn) openFlow(
 	c.addFlow(f)
 
 	// Send fake packets before real payload (UDP desync)
-	_, _ = c.h.desyncer.Desync(ctx, f.conn.Conn, &cfg.Desync.UDP, &cfg.Desync.HopCount)
+	_, _ = c.h.desyncer.Desync(ctx, f.conn.Conn, &cfg.Desync.UDP, &cfg.Desync.FakeTTL)
 
 	// f.conn is a connected UDP socket, so all responses come from the
 	// single remote, dstAddr.

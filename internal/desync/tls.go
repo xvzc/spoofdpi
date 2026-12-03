@@ -95,7 +95,7 @@ func (d *TLSDesyncer) Desync(
 	conn net.Conn,
 	msg *proto.TLSMessage,
 	httpsOpts *config.HTTPSOptions,
-	hopCount *config.HopCountOptions,
+	fakeTTL *config.FakeTTLOptions,
 ) (int, error) {
 	if d == nil {
 		return conn.Write(msg.Raw())
@@ -165,11 +165,11 @@ func (d *TLSDesyncer) Desync(
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
 		cursor = &real
-		policy := HopPolicy{ //exhaustruct:enforce
-			Default: hopCount.Default,
-			Min:     hopCount.Min,
-			Max:     hopCount.Max,
-			Offset:  hopCount.Offset,
+		policy := FakeTTLPolicy{ //exhaustruct:enforce
+			Default: fakeTTL.Default,
+			Offset:  fakeTTL.Offset,
+			Min:     fakeTTL.Min,
+			Max:     fakeTTL.Max,
 		}
 		oTTL := policy.TTL(est)
 		fakes = newFakeSender(
@@ -193,8 +193,7 @@ func (d *TLSDesyncer) Desync(
 			} else {
 				logger.Debug().
 					Int("len", n).
-					Stringer("hop_source", est.Source).
-					Uint8("hops", policy.Hops(est)).
+					EmbedObject(est).
 					Uint8("ttl", oTTL).
 					Msg("sent fake packets")
 			}

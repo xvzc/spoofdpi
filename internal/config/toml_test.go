@@ -425,7 +425,7 @@ func TestFromTomlFile(t *testing.T) {
 				udp-idle-timeout = 1000
 
 			[desync]
-				hop-count-default = 100
+				fake-ttl-default = 100
 
 			[dns]
 				addr = "8.8.8.8:53"
@@ -499,7 +499,7 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, "8.8.8.8:53", cfg.DNS.Addr.String())
 		assert.Equal(t, DNSModeHTTPS, cfg.DNS.Mode)
 		assert.Equal(t, "https://1.1.1.1/dns-query", cfg.DNS.HTTPSURL)
-		assert.Equal(t, uint8(100), cfg.Desync.HopCount.Default)
+		assert.Equal(t, uint8(100), cfg.Desync.FakeTTL.Default)
 		assert.True(t, cfg.Desync.TLS.Disorder)
 		assert.Equal(t, uint8(5), cfg.Desync.TLS.FakePreflight)
 		assert.Equal(t, []byte{0x01, 0x02, 0x03}, cfg.Desync.TLS.FakePacket)

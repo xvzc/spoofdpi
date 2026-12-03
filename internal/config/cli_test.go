@@ -30,7 +30,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.False(t, cfg.App.NoTUI)
 				assert.False(t, cfg.App.AutoConfigureNetwork)
 				assert.Equal(t, "127.0.0.1:8080", cfg.App.ListenAddr.String())
-				assert.Equal(t, uint8(8), cfg.Desync.HopCount.Default)
+				assert.Equal(t, uint8(7), cfg.Desync.FakeTTL.Default)
 				assert.Equal(t, int64(5000), cfg.DNS.Timeout.Milliseconds())
 				assert.Equal(t, int64(10000), cfg.Conn.TCPTimeout.Milliseconds())
 				assert.Equal(t, int64(120000), cfg.Conn.UDPIdleTimeout.Milliseconds())
@@ -60,7 +60,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--listen-addr", "127.0.0.1:9090",
 				"--gateway", "192.168.1.1",
 				"--ipv6",
-				"--hop-count-default", "128",
+				"--fake-ttl-default", "128",
 				"--dns-timeout", "6000",
 				"--tcp-timeout", "5000",
 				"--udp-idle-timeout", "5000",
@@ -86,7 +86,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				// Server
 				assert.Equal(t, "127.0.0.1:9090", cfg.App.ListenAddr.String())
 				assert.True(t, cfg.App.IPv6)
-				assert.Equal(t, uint8(128), cfg.Desync.HopCount.Default)
+				assert.Equal(t, uint8(128), cfg.Desync.FakeTTL.Default)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.TCPTimeout)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.UDPIdleTimeout)
 
@@ -269,7 +269,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
     listen-addr = "127.0.0.1:8080"
     tcp-timeout = 1000
     udp-idle-timeout = 1000
-    hop-count-default = 100
+    fake-ttl-default = 100
 
 [dns]
     addr = "8.8.8.8:53"
@@ -332,7 +332,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 		"--dns-timeout", "2000",
 		"--tcp-timeout", "2000",
 		"--udp-idle-timeout", "2000",
-		"--hop-count-default", "200",
+		"--fake-ttl-default", "200",
 		"--dns-addr", "1.1.1.1:53",
 		"--dns-cache=false",
 		"--dns-mode", "udp",
@@ -362,7 +362,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.DNS.Timeout)
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.Conn.TCPTimeout)
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.Conn.UDPIdleTimeout)
-	assert.Equal(t, uint8(200), capturedCfg.Desync.HopCount.Default)
+	assert.Equal(t, uint8(200), capturedCfg.Desync.FakeTTL.Default)
 
 	// DNS
 	assert.Equal(t, "1.1.1.1:53", capturedCfg.DNS.Addr.String())

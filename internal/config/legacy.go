@@ -10,7 +10,8 @@ import "fmt"
 // warning:
 //   - 'https' → 'desync.tls', as a whole table
 //   - 'udp' → 'desync.udp', as a whole table
-//   - 'connection.default-fake-ttl' → 'desync.hop-count-default', per key
+//   - 'connection.default-fake-ttl' → 'desync.fake-ttl-default', per key, with
+//     its value converted from a hop count to a TTL
 //
 // When both the old and the new name are set, the new one wins and a
 // warning says the old one is ignored. The ok result is false when m has
@@ -64,16 +65,33 @@ func legacyDesyncTable(m map[string]any, topLevel bool) (table any, ok bool) {
 	if conn, isTable := m["connection"].(map[string]any); isTable {
 		if old, has := conn["default-fake-ttl"]; has {
 			hasDesync = true
-			if _, set := merged["hop-count-default"]; set {
-				warnLegacyIgnored("connection.default-fake-ttl", "desync.hop-count-default")
+			if _, set := merged["fake-ttl-default"]; set {
+				warnLegacyIgnored("connection.default-fake-ttl", "desync.fake-ttl-default")
+			} else if n, isInt := old.(int64); isInt && n >= 1 {
+				ttl := legacyFakeTTLDefault(n)
+				AddWarnMsg(fmt.Sprintf(
+					"'connection.default-fake-ttl' is deprecated; "+
+						"set 'desync.fake-ttl-default' to N-1 (here: %d)", ttl))
+				merged["fake-ttl-default"] = ttl
 			} else {
-				warnLegacyRenamed("connection.default-fake-ttl", "desync.hop-count-default")
-				merged["hop-count-default"] = old
+				// Not a hop count to convert: DesyncOptions.UnmarshalTOML
+				// reports it under its new name.
+				warnLegacyRenamed("connection.default-fake-ttl", "desync.fake-ttl-default")
+				merged["fake-ttl-default"] = old
 			}
 		}
 	}
 
 	return merged, hasDesync
+}
+
+// legacyFakeTTLDefault returns the 'fake-ttl-default' that gives the fake
+// TTL that 'default-fake-ttl' = n gave in v1.6.1. There n was the hop count
+// assumed until the real one was learned, and the fake TTL was one less than
+// the hop count, at least 1: max(n, 2) - 1. 'fake-ttl-default' is the TTL
+// itself, with no offset applied.
+func legacyFakeTTLDefault(n int64) int64 {
+	return max(n, 2) - 1
 }
 
 func warnLegacyRenamed(oldName, newName string) {

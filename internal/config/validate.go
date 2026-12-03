@@ -174,7 +174,7 @@ func checkMatchAttrs(m MatchAttrs) error {
 // can only be detected once defaults+TOML+CLI are merged and rules are
 // eager-resolved.
 func (c *Config) Validate() error {
-	if err := checkHopCountRange(c.Desync.HopCount); err != nil {
+	if err := checkFakeTTLRange(c.Desync.FakeTTL); err != nil {
 		return err
 	}
 	if err := checkFreeBSDFIBSet(runtime.GOOS, c.App); err != nil {
@@ -184,7 +184,7 @@ func (c *Config) Validate() error {
 		if err := checkRule(rule); err != nil {
 			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
-		if err := checkHopCountRange(rule.Config.Desync.HopCount); err != nil {
+		if err := checkFakeTTLRange(rule.Config.Desync.FakeTTL); err != nil {
 			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
 	}
@@ -208,10 +208,12 @@ func checkFreeBSDFIBSet(goos string, o AppOptions) error {
 	)
 }
 
-func checkHopCountRange(o HopCountOptions) error {
+// checkFakeTTLRange returns an error when o.Min is greater than o.Max, which
+// would leave no TTL to choose. Each value's own range is checked on parsing.
+func checkFakeTTLRange(o FakeTTLOptions) error {
 	if o.Min > o.Max {
 		return fmt.Errorf(
-			"'hop-count-min' (%d) must not be greater than 'hop-count-max' (%d)",
+			"'fake-ttl-min' (%d) must not be greater than 'fake-ttl-max' (%d)",
 			o.Min, o.Max,
 		)
 	}

@@ -59,7 +59,7 @@ func (d *UDPDesyncer) Desync(
 	ctx context.Context,
 	rConn net.Conn,
 	opts *config.UDPOptions,
-	hopCount *config.HopCountOptions,
+	fakeTTL *config.FakeTTLOptions,
 ) (int, error) {
 	if d == nil || opts.Skip {
 		return 0, nil
@@ -100,11 +100,11 @@ func (d *UDPDesyncer) Desync(
 			Msg("server is on the local link, skipping fake packets")
 		return 0, nil
 	}
-	policy := HopPolicy{ //exhaustruct:enforce
-		Default: hopCount.Default,
-		Min:     hopCount.Min,
-		Max:     hopCount.Max,
-		Offset:  hopCount.Offset,
+	policy := FakeTTLPolicy{ //exhaustruct:enforce
+		Default: fakeTTL.Default,
+		Offset:  fakeTTL.Offset,
+		Min:     fakeTTL.Min,
+		Max:     fakeTTL.Max,
 	}
 	oTTL := policy.TTL(est)
 
@@ -122,8 +122,7 @@ func (d *UDPDesyncer) Desync(
 		logger.Debug().
 			Uint8("count", opts.FakePreflight).
 			Int("bytes", totalSent).
-			Stringer("hop_source", est.Source).
-			Uint8("hops", policy.Hops(est)).
+			EmbedObject(est).
 			Uint8("ttl", oTTL).
 			Msg("sent fake packets")
 	}

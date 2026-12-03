@@ -100,7 +100,7 @@ func (w *TLSAlertWatcher) report(
 	// The console format puts the fields after the message, so the hint
 	// can't follow them as one sentence; it is part of the message.
 	hint := tlsAlertMsg + "; if fake packets are on, they may have reached " +
-		"the server: try a lower desync.hop-count-offset (default -1)"
+		"the server: try a lower desync.fake-ttl-offset (default -1)"
 	if name != "" {
 		hint += ", or check with 'spoofdpi probe " + name + "'"
 	}

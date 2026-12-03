@@ -165,25 +165,24 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 // │ DESYNC OPTIONS │
 // └────────────────┘
 
-// HopCountOptions sets the hop count to the server, which sets the TTL of
-// fake packets. Default is assumed until the hop count is learned. The hop
-// count, learned or default, is clamped to [Min, Max], and Offset is then
-// added to it to give the TTL.
-type HopCountOptions struct {
-	Default uint8
-	Min     uint8
-	Max     uint8
-	Offset  int8
+// FakeTTLOptions sets the TTL of fake packets. The TTL is Default until the
+// hop count to the server is learned, and the learned hop count plus Offset
+// after. Either way, it is then clamped to [Min, Max].
+type FakeTTLOptions struct {
+	Default uint8 // TTL while the hop count is unknown
+	Offset  int8  // added to a learned hop count
+	Min     uint8 // lower bound of the TTL
+	Max     uint8 // upper bound of the TTL
 }
 
 // DesyncOptions groups the options that desynchronize traffic from DPI.
 type DesyncOptions struct {
-	HopCount HopCountOptions
-	TLS      HTTPSOptions
-	UDP      UDPOptions
+	FakeTTL FakeTTLOptions
+	TLS     HTTPSOptions
+	UDP     UDPOptions
 }
 
-// UnmarshalTOML reads the [desync] table: the hop-count-* keys and the tls
+// UnmarshalTOML reads the [desync] table: the fake-ttl-* keys and the tls
 // and udp sub-tables.
 func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
@@ -191,7 +190,7 @@ func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 		return fmt.Errorf("'desync' must be table type")
 	}
 
-	if err = o.HopCount.UnmarshalTOML(m); err != nil {
+	if err = o.FakeTTL.UnmarshalTOML(m); err != nil {
 		return err
 	}
 	if v, ok := m["tls"]; ok {
@@ -205,28 +204,28 @@ func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 	return err
 }
 
-// MarshalJSON flattens HopCount into hop-count-* keys and reuses the TLS
+// MarshalJSON flattens FakeTTL into fake-ttl-* keys and reuses the TLS
 // and UDP marshalers.
 func (o DesyncOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		HopCountDefault uint8        `json:"hop-count-default"`
-		HopCountMin     uint8        `json:"hop-count-min"`
-		HopCountMax     uint8        `json:"hop-count-max"`
-		HopCountOffset  int8         `json:"hop-count-offset"`
-		TLS             HTTPSOptions `json:"tls"`
-		UDP             UDPOptions   `json:"udp"`
+		FakeTTLDefault uint8        `json:"fake-ttl-default"`
+		FakeTTLMin     uint8        `json:"fake-ttl-min"`
+		FakeTTLMax     uint8        `json:"fake-ttl-max"`
+		FakeTTLOffset  int8         `json:"fake-ttl-offset"`
+		TLS            HTTPSOptions `json:"tls"`
+		UDP            UDPOptions   `json:"udp"`
 	}{
-		HopCountDefault: o.HopCount.Default,
-		HopCountMin:     o.HopCount.Min,
-		HopCountMax:     o.HopCount.Max,
-		HopCountOffset:  o.HopCount.Offset,
-		TLS:             o.TLS,
-		UDP:             o.UDP,
+		FakeTTLDefault: o.FakeTTL.Default,
+		FakeTTLMin:     o.FakeTTL.Min,
+		FakeTTLMax:     o.FakeTTL.Max,
+		FakeTTLOffset:  o.FakeTTL.Offset,
+		TLS:            o.TLS,
+		UDP:            o.UDP,
 	})
 }
 
-// UnmarshalTOML reads the hop-count-* keys of the [desync] table.
-func (o *HopCountOptions) UnmarshalTOML(data any) (err error) {
+// UnmarshalTOML reads the fake-ttl-* keys of the [desync] table.
+func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	v, ok := data.(map[string]any)
 	if !ok {
 		return fmt.Errorf("non-table type desync config")
@@ -234,7 +233,7 @@ func (o *HopCountOptions) UnmarshalTOML(data any) (err error) {
 
 	if p := findFrom(
 		v,
-		"hop-count-default",
+		"fake-ttl-default",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(
@@ -245,8 +244,8 @@ func (o *HopCountOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"hop-count-min",
-		parseIntFn[uint8](checkUint8),
+		"fake-ttl-min",
+		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(
 		p,
@@ -256,7 +255,7 @@ func (o *HopCountOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"hop-count-max",
+		"fake-ttl-max",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(p, err) {
@@ -264,7 +263,7 @@ func (o *HopCountOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"hop-count-offset",
+		"fake-ttl-offset",
 		parseIntFn[int8](checkInt8),
 		&err,
 	); isOk(

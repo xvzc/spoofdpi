@@ -144,7 +144,7 @@ func TestFakeDesyncer(t *testing.T) {
 			msg, err := buildClientHello("www.example.com")
 			require.NoError(t, err)
 			_, err = d.Desync(
-				context.Background(), client, msg, fakeOpts(v), &config.HopCountOptions{},
+				context.Background(), client, msg, fakeOpts(v), &config.FakeTTLOptions{},
 			)
 			require.NoError(t, err)
 

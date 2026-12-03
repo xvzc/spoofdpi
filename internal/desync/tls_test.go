@@ -384,7 +384,7 @@ func TestDesync_FakeCapability(t *testing.T) {
 			opts.SynAckTimeout = 0
 			msg := fakeMsg()
 
-			n, err := d.Desync(context.Background(), conn, msg, opts, baseConnOpts())
+			n, err := d.Desync(context.Background(), conn, msg, opts, baseFakeTTL())
 			require.NoError(t, err)
 
 			if tc.wantFakes {
@@ -478,7 +478,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 				&stubConn{local: local, remote: remote},
 				fakeMsg(),
 				opts,
-				baseConnOpts(),
+				baseFakeTTL(),
 			)
 			require.NoError(t, err)
 			assert.Equal(t, fakeMsg().Len(), n)
@@ -491,7 +491,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			assert.Equal(t, netip.MustParseAddr(addrs[0]), p.Src)
 			assert.Equal(t, netip.MustParseAddr(addrs[1]), p.Dst)
 			assert.Equal(t, uint8(11), p.HopLimit,
-				"12 hops learned from 52 left of 64, plus hop-count-offset -1")
+				"12 hops learned from 52 left of 64, plus fake-ttl-offset -1")
 			assert.True(t, l4ChecksumValid(p))
 
 			pkt := gopacket.NewPacket(p.L4, layers.LayerTypeTCP, gopacket.Default)
@@ -533,7 +533,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 				remote: &net.TCPAddr{IP: net.ParseIP(tc.remote), Port: 443},
 			}
 
-			n, err := d.Desync(context.Background(), conn, fakeMsg(), opts, baseConnOpts())
+			n, err := d.Desync(context.Background(), conn, fakeMsg(), opts, baseFakeTTL())
 			require.NoError(t, err)
 			assert.Equal(t, fakeMsg().Len(), n, "the real Client Hello is sent")
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
@@ -557,7 +557,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 				context.Background(),
 				conn,
 				&config.UDPOptions{FakePreflight: 2, FakePacket: make([]byte, 8)},
-				baseConnOpts(),
+				baseFakeTTL(),
 			)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantFakes, w.n > 0)
@@ -565,7 +565,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 	}
 }
 
-func TestDesync_FakeTTLFromConnOptions(t *testing.T) {
+func TestDesync_FakeTTLFromOptions(t *testing.T) {
 	for _, tc := range fakeTTLCases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &recordingWriter{}
@@ -578,7 +578,7 @@ func TestDesync_FakeTTLFromConnOptions(t *testing.T) {
 				newStubConn("203.0.113.1"),
 				fakeMsg(),
 				opts,
-				tc.hopCount,
+				tc.fakeTTL,
 			)
 			require.NoError(t, err)
 
@@ -615,7 +615,7 @@ func desyncTLS(t *testing.T, d *TLSDesyncer, server string) int {
 		newStubConn(server),
 		fakeMsg(),
 		opts,
-		baseConnOpts(),
+		baseFakeTTL(),
 	)
 	require.NoError(t, err)
 	return len(w.packets) - before
@@ -636,7 +636,7 @@ func desyncUDP(t *testing.T, d *UDPDesyncer, server string) int {
 		context.Background(),
 		conn,
 		&config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)},
-		baseConnOpts(),
+		baseFakeTTL(),
 	)
 	require.NoError(t, err)
 	return w.n - before
@@ -675,7 +675,7 @@ func TestTLSDesyncer_NilReceiver(t *testing.T) {
 		conn,
 		mustReadTLS(raw),
 		&config.HTTPSOptions{},
-		baseConnOpts(),
+		baseFakeTTL(),
 	)
 	require.NoError(t, err)
 	assert.Equal(t, len(raw), n)
@@ -708,7 +708,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 			conn,
 			mustReadTLS(raw),
 			skipHTTPSOptions(),
-			baseConnOpts(),
+			baseFakeTTL(),
 		)
 
 		require.NoError(t, err)
@@ -727,7 +727,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 			conn,
 			mustReadTLS(raw),
 			skipHTTPSOptions(),
-			baseConnOpts(),
+			baseFakeTTL(),
 		)
 
 		require.NoError(t, err)
@@ -814,7 +814,7 @@ func TestDesync_UsesLearnedCursorWithOffsets(t *testing.T) {
 	opts.FakeSeqOffset = -10000
 	opts.FakeAckOffset = 66000
 
-	_, err := d.Desync(context.Background(), conn, fakeMsg(), opts, baseConnOpts())
+	_, err := d.Desync(context.Background(), conn, fakeMsg(), opts, baseFakeTTL())
 	require.NoError(t, err)
 
 	require.NotEmpty(t, w.packets)
@@ -834,7 +834,7 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 	opts.SynAckTimeout = 0
 
 	_, err := d.Desync(
-		context.Background(), newStubConn("203.0.113.1"), fakeMsg(), opts, baseConnOpts(),
+		context.Background(), newStubConn("203.0.113.1"), fakeMsg(), opts, baseFakeTTL(),
 	)
 	require.NoError(t, err)
 
@@ -909,7 +909,7 @@ func TestDesync_WaitRules(t *testing.T) {
 
 			start := time.Now()
 			_, err := d.Desync(
-				context.Background(), newStubConn(tc.remote), fakeMsg(), opts, baseConnOpts(),
+				context.Background(), newStubConn(tc.remote), fakeMsg(), opts, baseFakeTTL(),
 			)
 			require.NoError(t, err)
 			elapsed := time.Since(start)
@@ -946,7 +946,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 				newStubConn("192.168.1.20"),
 				fakeMsg(),
 				opts,
-				baseConnOpts(),
+				baseFakeTTL(),
 			)
 			require.NoError(t, err)
 			assert.Equal(
@@ -1146,7 +1146,7 @@ func stutterRunWith(
 		eventConn{sc, log},
 		msg,
 		opts,
-		baseConnOpts(),
+		baseFakeTTL(),
 	)
 	require.NoError(t, err)
 
@@ -1354,7 +1354,7 @@ func TestStutter_Disabled(t *testing.T) {
 				eventConn{newStubConn(tc.remote), log},
 				msg,
 				opts,
-				baseConnOpts(),
+				baseFakeTTL(),
 			)
 			require.NoError(t, err)
 			var real []byte

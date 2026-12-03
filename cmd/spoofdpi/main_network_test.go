@@ -31,7 +31,7 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 		UDPIdleTimeout: time.Duration(0),
 	}
 
-	cfg.Desync.HopCount = config.HopCountOptions{
+	cfg.Desync.FakeTTL = config.FakeTTLOptions{
 		Default: uint8(64),
 	}
 
@@ -79,7 +79,7 @@ func TestCreateProxy_WithRules(t *testing.T) {
 		UDPIdleTimeout: time.Duration(0),
 	}
 
-	cfg.Desync.HopCount = config.HopCountOptions{
+	cfg.Desync.FakeTTL = config.FakeTTLOptions{
 		Default: uint8(64),
 	}
 

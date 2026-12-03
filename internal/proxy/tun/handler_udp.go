@@ -75,7 +75,7 @@ func (h *UDPHandler) Handle(
 	)
 	lConnWrapped := netutil.NewIdleTimeoutConn(lConn, timeout)
 
-	_, _ = h.desyncer.Desync(ctx, rConnWrapped, &cfg.Desync.UDP, &cfg.Desync.HopCount)
+	_, _ = h.desyncer.Desync(ctx, rConnWrapped, &cfg.Desync.UDP, &cfg.Desync.FakeTTL)
 
 	logger.Debug().
 		Str("local", rawConn.LocalAddr().String()).

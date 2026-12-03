@@ -982,70 +982,86 @@ func TestRenamedFlagsHiddenFromHelp(t *testing.T) {
 	assert.Contains(t, out.String(), "chunk:N")
 }
 
-func TestHopCountDefaultRename(t *testing.T) {
+func TestFakeTTLDefaultRename(t *testing.T) {
 	t.Run("new flag", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--hop-count-default", "12")
-		assert.Equal(t, uint8(12), cfg.Desync.HopCount.Default)
+		cfg, warns := runWithTOML(t, "", "--fake-ttl-default", "12")
+		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("deprecated flag still works and warns", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "", "--default-fake-ttl", "12")
-		assert.Equal(t, uint8(12), cfg.Desync.HopCount.Default)
+		assert.Equal(t, uint8(11), cfg.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"'--default-fake-ttl' is deprecated; use '--hop-count-default'",
+			"'--default-fake-ttl' is deprecated; use '--fake-ttl-default' with N-1 (here: 11)",
 		)
+	})
+
+	// v1.6.1 sent fakes with a TTL of max(N, 2) - 1 for a hop count N.
+	t.Run("deprecated flag keeps the v1.6.1 TTL", func(t *testing.T) {
+		for in, want := range map[string]uint8{"1": 1, "2": 1, "8": 7, "64": 63, "255": 254} {
+			cfg, _ := runWithTOML(t, "", "--default-fake-ttl", in)
+			assert.Equal(t, want, cfg.Desync.FakeTTL.Default, "N=%s", in)
+		}
 	})
 
 	// urfave/cli runs flag actions in map order, so check both orders.
 	for _, args := range [][]string{
-		{"--hop-count-default", "12", "--default-fake-ttl", "20"},
-		{"--default-fake-ttl", "20", "--hop-count-default", "12"},
+		{"--fake-ttl-default", "12", "--default-fake-ttl", "20"},
+		{"--default-fake-ttl", "20", "--fake-ttl-default", "12"},
 	} {
 		t.Run("new flag wins over deprecated flag", func(t *testing.T) {
 			cfg, _ := runWithTOML(t, "", args...)
-			assert.Equal(t, uint8(12), cfg.Desync.HopCount.Default)
+			assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		})
 	}
 
 	t.Run("deprecated flag overrides TOML", func(t *testing.T) {
 		cfg, _ := runWithTOML(
 			t,
-			"[desync]\nhop-count-default = 12\n",
+			"[desync]\nfake-ttl-default = 12\n",
 			"--default-fake-ttl",
 			"20",
 		)
-		assert.Equal(t, uint8(20), cfg.Desync.HopCount.Default)
+		assert.Equal(t, uint8(19), cfg.Desync.FakeTTL.Default)
 	})
 
 	t.Run("new TOML key", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[desync]\nhop-count-default = 12\n")
-		assert.Equal(t, uint8(12), cfg.Desync.HopCount.Default)
+		cfg, warns := runWithTOML(t, "[desync]\nfake-ttl-default = 12\n")
+		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("deprecated TOML key still works and warns", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[connection]\ndefault-fake-ttl = 12\n")
-		assert.Equal(t, uint8(12), cfg.Desync.HopCount.Default)
+		assert.Equal(t, uint8(11), cfg.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"'connection.default-fake-ttl' is deprecated; rename to 'desync.hop-count-default'",
+			"'connection.default-fake-ttl' is deprecated; "+
+				"set 'desync.fake-ttl-default' to N-1 (here: 11)",
 		)
+	})
+
+	t.Run("deprecated TOML key keeps the v1.6.1 TTL", func(t *testing.T) {
+		for in, want := range map[string]uint8{"1": 1, "2": 1, "8": 7, "64": 63, "255": 254} {
+			cfg, _ := runWithTOML(t, "[connection]\ndefault-fake-ttl = "+in+"\n")
+			assert.Equal(t, want, cfg.Desync.FakeTTL.Default, "N=%s", in)
+		}
 	})
 
 	t.Run("deprecated TOML key is ignored when the new one is set", func(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
-			"[desync]\nhop-count-default = 12\n[connection]\ndefault-fake-ttl = 20\n",
+			"[desync]\nfake-ttl-default = 12\n[connection]\ndefault-fake-ttl = 20\n",
 		)
-		assert.Equal(t, uint8(12), cfg.Desync.HopCount.Default)
+		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"'connection.default-fake-ttl' is ignored because 'desync.hop-count-default' is set",
+			"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
 		)
 	})
 
@@ -1057,11 +1073,12 @@ match = { domains = ["example.com"] }
 connection = { default-fake-ttl = 20 }
 `)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(20), cfg.Rules[0].Config.Desync.HopCount.Default)
+		assert.Equal(t, uint8(19), cfg.Rules[0].Config.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"rule 0: 'connection.default-fake-ttl' is deprecated; rename to 'desync.hop-count-default'",
+			"rule 0: 'connection.default-fake-ttl' is deprecated; "+
+				"set 'desync.fake-ttl-default' to N-1 (here: 19)",
 		)
 	})
 
@@ -1073,7 +1090,7 @@ connection = { default-fake-ttl = 20 }
 		)
 		cmd.Writer = &out
 		require.NoError(t, cmd.Run(context.Background(), []string{"spoofdpi", "--help"}))
-		assert.Contains(t, out.String(), "--hop-count-default")
+		assert.Contains(t, out.String(), "--fake-ttl-default")
 		assert.NotContains(t, out.String(), "--default-fake-ttl")
 	})
 }
@@ -1201,8 +1218,8 @@ func TestDesyncTOML(t *testing.T) {
 	t.Run("new sections", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, `
 [desync]
-hop-count-default = 12
-hop-count-offset = -2
+fake-ttl-default = 12
+fake-ttl-offset = -2
 
 [desync.tls]
 fake-preflight = 3
@@ -1214,8 +1231,8 @@ skip = true
 [connection]
 tcp-timeout = 1000
 `)
-		assert.Equal(t, uint8(12), cfg.Desync.HopCount.Default)
-		assert.Equal(t, int8(-2), cfg.Desync.HopCount.Offset)
+		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
+		assert.Equal(t, int8(-2), cfg.Desync.FakeTTL.Offset)
 		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
 		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
 		assert.True(t, cfg.Desync.UDP.Skip)
@@ -1226,7 +1243,7 @@ tcp-timeout = 1000
 	t.Run("released names still work and warn", func(t *testing.T) {
 		newCfg, _ := runWithTOML(t, `
 [desync]
-hop-count-default = 12
+fake-ttl-default = 11
 [desync.tls]
 fake-preflight = 3
 disorder = true
@@ -1246,7 +1263,8 @@ fake-preflight = 4
 		assert.ElementsMatch(t, []string{
 			"'[https]' is deprecated; rename to '[desync.tls]'",
 			"'[udp]' is deprecated; rename to '[desync.udp]'",
-			"'connection.default-fake-ttl' is deprecated; rename to 'desync.hop-count-default'",
+			"'connection.default-fake-ttl' is deprecated; " +
+				"set 'desync.fake-ttl-default' to N-1 (here: 11)",
 		}, warns)
 	})
 
@@ -1255,7 +1273,7 @@ fake-preflight = 4
 		func(t *testing.T) {
 			cfg, warns := runWithTOML(t, `
 [desync]
-hop-count-default = 12
+fake-ttl-default = 12
 
 [desync.tls]
 fake-preflight = 5
@@ -1275,7 +1293,7 @@ split-mode = "custom"
 fake-preflight = 4
 skip = true
 `)
-			assert.Equal(t, uint8(12), cfg.Desync.HopCount.Default)
+			assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 			assert.Equal(t, uint8(5), cfg.Desync.TLS.FakePreflight)
 			assert.Equal(t, uint8(35), cfg.Desync.TLS.ChunkSize,
 				"keys only in [https] are ignored too")
@@ -1286,7 +1304,7 @@ skip = true
 			assert.ElementsMatch(t, []string{
 				"'[https]' is ignored because '[desync.tls]' is set",
 				"'[udp]' is ignored because '[desync.udp]' is set",
-				"'connection.default-fake-ttl' is ignored because 'desync.hop-count-default' is set",
+				"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
 			}, warns)
 		},
 	)
@@ -1294,13 +1312,13 @@ skip = true
 	t.Run("[desync] without tls does not hide [https]", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, `
 [desync]
-hop-count-offset = -2
+fake-ttl-offset = -2
 
 [https]
 fake-preflight = 3
 `)
 		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
-		assert.Equal(t, int8(-2), cfg.Desync.HopCount.Offset)
+		assert.Equal(t, int8(-2), cfg.Desync.FakeTTL.Offset)
 		assert.Equal(
 			t,
 			[]string{"'[https]' is deprecated; rename to '[desync.tls]'"},
@@ -1320,10 +1338,10 @@ fake-preflight = 3
 fake-preflight = 3
 
 [connection]
-hop-count-default = 12
-hop-count-min = 3
-hop-count-max = 20
-hop-count-offset = -5
+fake-ttl-default = 12
+fake-ttl-min = 3
+fake-ttl-max = 20
+fake-ttl-offset = -5
 `)
 		assert.Equal(t, DefaultConfig().Desync, cfg.Desync)
 		assert.Empty(t, warns)
@@ -1351,14 +1369,14 @@ func TestDesyncTOML_Rules(t *testing.T) {
 
 	t.Run("inline and dotted forms", func(t *testing.T) {
 		for name, rule := range map[string]string{
-			"inline": `desync = { hop-count-offset = -3, tls = { disorder = true }, udp = { skip = true } }`,
-			"dotted": "desync.hop-count-offset = -3\ndesync.tls = { disorder = true }\ndesync.udp.skip = true",
+			"inline": `desync = { fake-ttl-offset = -3, tls = { disorder = true }, udp = { skip = true } }`,
+			"dotted": "desync.fake-ttl-offset = -3\ndesync.tls = { disorder = true }\ndesync.udp.skip = true",
 		} {
 			t.Run(name, func(t *testing.T) {
 				cfg, warns := runWithTOML(t, "[[rules]]\n"+match+"\n"+rule+"\n")
 				require.Len(t, cfg.Rules, 1)
 				got := cfg.Rules[0].Config.Desync
-				assert.Equal(t, int8(-3), got.HopCount.Offset)
+				assert.Equal(t, int8(-3), got.FakeTTL.Offset)
 				assert.True(t, got.TLS.Disorder)
 				assert.True(t, got.UDP.Skip)
 				assert.Empty(t, warns)
@@ -1369,7 +1387,7 @@ func TestDesyncTOML_Rules(t *testing.T) {
 	t.Run("inherits from the base config", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
 [desync]
-hop-count-offset = -5
+fake-ttl-offset = -5
 [desync.tls]
 fake-preflight = 3
 disorder = true
@@ -1379,7 +1397,7 @@ disorder = true
 desync = { tls = { disorder = false } }
 `)
 		got := cfg.Rules[0].Config.Desync
-		assert.Equal(t, int8(-5), got.HopCount.Offset)
+		assert.Equal(t, int8(-5), got.FakeTTL.Offset)
 		assert.Equal(t, uint8(3), got.TLS.FakePreflight)
 		assert.False(t, got.TLS.Disorder)
 	})
@@ -1408,28 +1426,29 @@ connection = { default-fake-ttl = 20, tcp-timeout = 1000 }
 		got := cfg.Rules[0].Config
 		assert.Equal(t, uint8(3), got.Desync.TLS.FakePreflight)
 		assert.Equal(t, uint8(4), got.Desync.UDP.FakePreflight)
-		assert.Equal(t, uint8(20), got.Desync.HopCount.Default)
+		assert.Equal(t, uint8(19), got.Desync.FakeTTL.Default)
 		assert.Equal(t, time.Second, got.Conn.TCPTimeout)
 		assert.ElementsMatch(t, []string{
 			"rule 0: 'https' is deprecated; rename to 'desync.tls'",
 			"rule 0: 'udp' is deprecated; rename to 'desync.udp'",
-			"rule 0: 'connection.default-fake-ttl' is deprecated; rename to 'desync.hop-count-default'",
+			"rule 0: 'connection.default-fake-ttl' is deprecated; " +
+				"set 'desync.fake-ttl-default' to N-1 (here: 19)",
 		}, warns)
 	})
 
 	t.Run("the new names win over the old ones", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
 https = { fake-count = 3, chunk-size = 9, split-mode = "custom" }
-desync = { hop-count-default = 12, tls = { fake-preflight = 5 } }
+desync = { fake-ttl-default = 12, tls = { fake-preflight = 5 } }
 connection = { default-fake-ttl = 20 }
 `)
 		got := cfg.Rules[0].Config.Desync
 		assert.Equal(t, uint8(5), got.TLS.FakePreflight)
 		assert.Equal(t, uint8(35), got.TLS.ChunkSize, "keys only in https are ignored too")
-		assert.Equal(t, uint8(12), got.HopCount.Default)
+		assert.Equal(t, uint8(12), got.FakeTTL.Default)
 		assert.ElementsMatch(t, []string{
 			"rule 0: 'https' is ignored because 'desync.tls' is set",
-			"rule 0: 'connection.default-fake-ttl' is ignored because 'desync.hop-count-default' is set",
+			"rule 0: 'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
 		}, warns)
 	})
 
@@ -1450,11 +1469,11 @@ udp = { fake-preflight = 4 }
 
 	t.Run("hop count and timeout keys come from different tables", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
-desync.hop-count-offset = -3
+desync.fake-ttl-offset = -3
 connection.tcp-timeout = 1000
 `)
 		got := cfg.Rules[0].Config
-		assert.Equal(t, int8(-3), got.Desync.HopCount.Offset)
+		assert.Equal(t, int8(-3), got.Desync.FakeTTL.Offset)
 		assert.Equal(t, time.Second, got.Conn.TCPTimeout)
 		assert.Empty(t, warns)
 	})
@@ -1462,7 +1481,7 @@ connection.tcp-timeout = 1000
 	t.Run("unreleased names are no longer read", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
 tls = { disorder = true }
-connection = { hop-count-offset = -3, hop-count-max = 12 }
+connection = { fake-ttl-offset = -3, fake-ttl-max = 12 }
 `)
 		assert.Equal(t, DefaultConfig().Desync, cfg.Rules[0].Config.Desync)
 		assert.Empty(t, warns)
@@ -1471,7 +1490,7 @@ connection = { hop-count-offset = -3, hop-count-max = 12 }
 	t.Run("hop count range is validated per rule", func(t *testing.T) {
 		_, _, err := runCmd(
 			t,
-			"[[rules]]\n"+match+"\ndesync = { hop-count-min = 20, hop-count-max = 10 }\n",
+			"[[rules]]\n"+match+"\ndesync = { fake-ttl-min = 20, fake-ttl-max = 10 }\n",
 		)
 		assert.Error(t, err)
 	})
@@ -1657,13 +1676,13 @@ desync.tls = { fake-seq-offset = -10000 }
 	})
 }
 
-func TestHopCountOptions(t *testing.T) {
+func TestFakeTTLOptions(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "")
-		assert.Equal(t, uint8(8), cfg.Desync.HopCount.Default)
-		assert.Equal(t, uint8(0), cfg.Desync.HopCount.Min)
-		assert.Equal(t, uint8(255), cfg.Desync.HopCount.Max)
-		assert.Equal(t, int8(-1), cfg.Desync.HopCount.Offset)
+		assert.Equal(t, uint8(7), cfg.Desync.FakeTTL.Default)
+		assert.Equal(t, uint8(1), cfg.Desync.FakeTTL.Min)
+		assert.Equal(t, uint8(255), cfg.Desync.FakeTTL.Max)
+		assert.Equal(t, int8(-1), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("rule inherits the default offset", func(t *testing.T) {
@@ -1671,84 +1690,86 @@ func TestHopCountOptions(t *testing.T) {
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-desync = { hop-count-max = 12 }
+desync = { fake-ttl-max = 12 }
 `)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, int8(-1), cfg.Rules[0].Config.Desync.HopCount.Offset)
+		assert.Equal(t, int8(-1), cfg.Rules[0].Config.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("zero offset overrides the default", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
 [desync]
-hop-count-offset = 0
+fake-ttl-offset = 0
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-desync = { hop-count-offset = -3 }
+desync = { fake-ttl-offset = -3 }
 `)
-		assert.Equal(t, int8(0), cfg.Desync.HopCount.Offset)
+		assert.Equal(t, int8(0), cfg.Desync.FakeTTL.Offset)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, int8(-3), cfg.Rules[0].Config.Desync.HopCount.Offset)
+		assert.Equal(t, int8(-3), cfg.Rules[0].Config.Desync.FakeTTL.Offset)
 
-		cfg, _ = runWithTOML(t, "", "--hop-count-offset", "0")
-		assert.Equal(t, int8(0), cfg.Desync.HopCount.Offset)
+		cfg, _ = runWithTOML(t, "", "--fake-ttl-offset", "0")
+		assert.Equal(t, int8(0), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("cli", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "",
-			"--hop-count-min", "3",
-			"--hop-count-max", "20",
-			"--hop-count-offset=-5",
+			"--fake-ttl-min", "3",
+			"--fake-ttl-max", "20",
+			"--fake-ttl-offset=-5",
 		)
-		assert.Equal(t, uint8(3), cfg.Desync.HopCount.Min)
-		assert.Equal(t, uint8(20), cfg.Desync.HopCount.Max)
-		assert.Equal(t, int8(-5), cfg.Desync.HopCount.Offset)
+		assert.Equal(t, uint8(3), cfg.Desync.FakeTTL.Min)
+		assert.Equal(t, uint8(20), cfg.Desync.FakeTTL.Max)
+		assert.Equal(t, int8(-5), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("cli negative offset as a separate argument", func(t *testing.T) {
-		cfg, _, err := runCmd(t, "", "--hop-count-offset", "-5")
+		cfg, _, err := runCmd(t, "", "--fake-ttl-offset", "-5")
 		require.NoError(t, err)
-		assert.Equal(t, int8(-5), cfg.Desync.HopCount.Offset)
+		assert.Equal(t, int8(-5), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
 [desync]
-hop-count-min = 3
-hop-count-max = 20
-hop-count-offset = -5
+fake-ttl-min = 3
+fake-ttl-max = 20
+fake-ttl-offset = -5
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-desync = { hop-count-max = 12 }
+desync = { fake-ttl-max = 12 }
 `)
-		assert.Equal(t, uint8(3), cfg.Desync.HopCount.Min)
-		assert.Equal(t, uint8(20), cfg.Desync.HopCount.Max)
-		assert.Equal(t, int8(-5), cfg.Desync.HopCount.Offset)
+		assert.Equal(t, uint8(3), cfg.Desync.FakeTTL.Min)
+		assert.Equal(t, uint8(20), cfg.Desync.FakeTTL.Max)
+		assert.Equal(t, int8(-5), cfg.Desync.FakeTTL.Offset)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(12), cfg.Rules[0].Config.Desync.HopCount.Max)
+		assert.Equal(t, uint8(12), cfg.Rules[0].Config.Desync.FakeTTL.Max)
 		assert.Equal(
 			t,
 			int8(-5),
-			cfg.Rules[0].Config.Desync.HopCount.Offset,
+			cfg.Rules[0].Config.Desync.FakeTTL.Offset,
 			"rule inherits",
 		)
 	})
 
 	t.Run("invalid values are rejected", func(t *testing.T) {
 		for _, args := range [][]string{
-			{"--hop-count-max", "0"},
-			{"--hop-count-max", "256"},
-			{"--hop-count-min", "-1"},
-			{"--hop-count-offset", "200"},
-			{"--hop-count-min", "20", "--hop-count-max", "10"},
+			{"--fake-ttl-default", "0"},
+			{"--fake-ttl-max", "0"},
+			{"--fake-ttl-max", "256"},
+			{"--fake-ttl-min", "0"},
+			{"--fake-ttl-min", "-1"},
+			{"--fake-ttl-offset", "200"},
+			{"--fake-ttl-min", "20", "--fake-ttl-max", "10"},
 		} {
 			_, _, err := runCmd(t, "", args...)
 			assert.Error(t, err, args)
 		}
-		_, _, err := runCmd(t, "[desync]\nhop-count-min = 20\nhop-count-max = 10\n")
+		_, _, err := runCmd(t, "[desync]\nfake-ttl-min = 20\nfake-ttl-max = 10\n")
 		assert.Error(t, err)
 	})
 }

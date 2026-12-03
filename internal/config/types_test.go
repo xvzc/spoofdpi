@@ -142,22 +142,22 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-func TestHopCountOptions_UnmarshalTOML(t *testing.T) {
+func TestFakeTTLOptions_UnmarshalTOML(t *testing.T) {
 	t.Run("reads the hop count keys", func(t *testing.T) {
-		var o HopCountOptions
+		var o FakeTTLOptions
 		err := o.UnmarshalTOML(map[string]any{
-			"hop-count-default": int64(64),
-			"hop-count-min":     int64(3),
-			"hop-count-max":     int64(20),
-			"hop-count-offset":  int64(-2),
-			"tcp-timeout":       int64(1000),
+			"fake-ttl-default": int64(64),
+			"fake-ttl-min":     int64(3),
+			"fake-ttl-max":     int64(20),
+			"fake-ttl-offset":  int64(-2),
+			"tcp-timeout":      int64(1000),
 		})
 		assert.NoError(t, err)
-		assert.Equal(t, HopCountOptions{Default: 64, Min: 3, Max: 20, Offset: -2}, o)
+		assert.Equal(t, FakeTTLOptions{Default: 64, Min: 3, Max: 20, Offset: -2}, o)
 	})
 
 	t.Run("invalid type", func(t *testing.T) {
-		var o HopCountOptions
+		var o FakeTTLOptions
 		assert.Error(t, o.UnmarshalTOML("invalid"))
 	})
 }
@@ -565,21 +565,21 @@ func TestConnOptions_MarshalJSON_durationsAsString(t *testing.T) {
 	assert.JSONEq(t, want, string(b))
 }
 
-func TestDesyncOptions_MarshalJSON_flattensHopCount(t *testing.T) {
+func TestDesyncOptions_MarshalJSON_flattensFakeTTL(t *testing.T) {
 	o := DesyncOptions{
-		HopCount: HopCountOptions{Default: 8, Min: 1, Max: 255, Offset: -1},
-		TLS:      HTTPSOptions{Skip: true},
-		UDP:      UDPOptions{Skip: true},
+		FakeTTL: FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1},
+		TLS:     HTTPSOptions{Skip: true},
+		UDP:     UDPOptions{Skip: true},
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 
 	var got map[string]json.RawMessage
 	assert.NoError(t, json.Unmarshal(b, &got))
-	assert.JSONEq(t, `8`, string(got["hop-count-default"]))
-	assert.JSONEq(t, `1`, string(got["hop-count-min"]))
-	assert.JSONEq(t, `255`, string(got["hop-count-max"]))
-	assert.JSONEq(t, `-1`, string(got["hop-count-offset"]))
+	assert.JSONEq(t, `8`, string(got["fake-ttl-default"]))
+	assert.JSONEq(t, `1`, string(got["fake-ttl-min"]))
+	assert.JSONEq(t, `255`, string(got["fake-ttl-max"]))
+	assert.JSONEq(t, `-1`, string(got["fake-ttl-offset"]))
 	tls, err := json.Marshal(o.TLS)
 	assert.NoError(t, err)
 	assert.JSONEq(t, string(tls), string(got["tls"]))
@@ -833,12 +833,12 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 	t.Run("reads hop count keys and the tls and udp tables", func(t *testing.T) {
 		o := DefaultConfig().Desync
 		err := o.UnmarshalTOML(map[string]any{
-			"hop-count-offset": int64(-3),
-			"tls":              map[string]any{"disorder": true},
-			"udp":              map[string]any{"fake-preflight": int64(4)},
+			"fake-ttl-offset": int64(-3),
+			"tls":             map[string]any{"disorder": true},
+			"udp":             map[string]any{"fake-preflight": int64(4)},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, int8(-3), o.HopCount.Offset)
+		assert.Equal(t, int8(-3), o.FakeTTL.Offset)
 		assert.True(t, o.TLS.Disorder)
 		assert.Equal(t, uint8(4), o.UDP.FakePreflight)
 	})
@@ -854,7 +854,7 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 			"not a table":        "x",
 			"tls is not a table": map[string]any{"tls": int64(1)},
 			"udp is not a table": map[string]any{"udp": int64(1)},
-			"invalid hop count":  map[string]any{"hop-count-max": int64(0)},
+			"invalid fake ttl":   map[string]any{"fake-ttl-max": int64(0)},
 		} {
 			o := DefaultConfig().Desync
 			assert.Error(t, o.UnmarshalTOML(in), name)

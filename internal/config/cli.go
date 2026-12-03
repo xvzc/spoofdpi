@@ -48,11 +48,11 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				Timeout:  5000 * time.Millisecond,
 			},
 			Desync: DesyncOptions{ //exhaustruct:enforce
-				HopCount: HopCountOptions{ //exhaustruct:enforce
-					Default: 8,
-					Min:     0,
-					Max:     255,
+				FakeTTL: FakeTTLOptions{ //exhaustruct:enforce
+					Default: 7,
 					Offset:  -1,
+					Min:     1,
+					Max:     255,
 				},
 				TLS: HTTPSOptions{ //exhaustruct:enforce
 					Disorder:      false,
@@ -145,27 +145,27 @@ func CreateCommand(
 			},
 
 			&cli.Int64Flag{
-				Name: "hop-count-default",
+				Name: "fake-ttl-default",
 				Usage: fmt.Sprintf(`
-				Hop count to the server assumed until it is learned. Fake packets
-				are sent with a TTL of the hop count plus --hop-count-offset.
+				TTL of fake packets until the hop count to the server is learned.
 				(default: %v)`,
-					defaultCfg.Desync.HopCount.Default,
+					defaultCfg.Desync.FakeTTL.Default,
 				),
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.HopCount.Default = n
+						cfg.Desync.FakeTTL.Default = n
 					})
 					return nil
 				},
 			},
 
-			// Deprecated name of --hop-count-default.
+			// Deprecated name of --fake-ttl-default; its value is converted, see
+			// legacyFakeTTLDefault.
 			//
-			// TODO(deprecated): renamed to --hop-count-default after v1.6.0;
+			// TODO(deprecated): renamed to --fake-ttl-default after v1.6.1;
 			// remove with the default-fake-ttl TOML key (legacy.go).
 			&cli.Int64Flag{
 				Name:      "default-fake-ttl",
@@ -173,63 +173,68 @@ func CreateCommand(
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-					AddWarnMsg("'--default-fake-ttl' is deprecated; use '--hop-count-default'")
-					n := uint8(v)
+					// v1.6.1's hop count, as the TTL it gave (see
+					// legacyFakeTTLDefault).
+					n := uint8(legacyFakeTTLDefault(v))
+					AddWarnMsg(fmt.Sprintf(
+						"'--default-fake-ttl' is deprecated; "+
+							"use '--fake-ttl-default' with N-1 (here: %d)", n))
 					deprecatedOverrides = append(deprecatedOverrides, func(cfg *Config) {
-						cfg.Desync.HopCount.Default = n
+						cfg.Desync.FakeTTL.Default = n
 					})
 					return nil
 				},
 			},
 
 			&cli.Int64Flag{
-				Name: "hop-count-min",
+				Name: "fake-ttl-min",
 				Usage: fmt.Sprintf(`
-				Lower bound of the hop count used for fake packets. (default: %v)`,
-					defaultCfg.Desync.HopCount.Min,
-				),
-				OnlyOnce:  true,
-				Validator: checkUint8,
-				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-					n := uint8(v)
-					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.HopCount.Min = n
-					})
-					return nil
-				},
-			},
-
-			&cli.Int64Flag{
-				Name: "hop-count-max",
-				Usage: fmt.Sprintf(`
-				Upper bound of the hop count used for fake packets. (default: %v)`,
-					defaultCfg.Desync.HopCount.Max,
+				Lower bound of the TTL of fake packets. (default: %v)`,
+					defaultCfg.Desync.FakeTTL.Min,
 				),
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.HopCount.Max = n
+						cfg.Desync.FakeTTL.Min = n
 					})
 					return nil
 				},
 			},
 
 			&cli.Int64Flag{
-				Name: "hop-count-offset",
+				Name: "fake-ttl-max",
 				Usage: fmt.Sprintf(`
-				Added to the hop count, learned or default, to set the TTL of fake
-				packets; use '--hop-count-offset=-N' for negative values.
+				Upper bound of the TTL of fake packets. (default: %v)`,
+					defaultCfg.Desync.FakeTTL.Max,
+				),
+				OnlyOnce:  true,
+				Validator: checkUint8NonZero,
+				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
+					n := uint8(v)
+					cliOverrides = append(cliOverrides, func(cfg *Config) {
+						cfg.Desync.FakeTTL.Max = n
+					})
+					return nil
+				},
+			},
+
+			&cli.Int64Flag{
+				Name: "fake-ttl-offset",
+				Usage: fmt.Sprintf(`
+				Added to the learned hop count to set the TTL of fake packets;
+				not applied to --fake-ttl-default. Use '--fake-ttl-offset=-N' for
+				negative values.
 				(default: %v)`,
-					defaultCfg.Desync.HopCount.Offset,
+					defaultCfg.Desync.FakeTTL.Offset,
 				),
 				OnlyOnce:  true,
 				Validator: checkInt8,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := int8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.HopCount.Offset = n
+						cfg.Desync.FakeTTL.Offset = n
 					})
 					return nil
 				},

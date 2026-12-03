@@ -1,10 +1,12 @@
 package desync
 
 import (
+	"bytes"
 	"net"
 	"net/netip"
 	"testing"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cache"
@@ -186,101 +188,117 @@ func addrsOf(ips ...net.IP) []netip.Addr {
 	return addrs
 }
 
-func TestHopPolicyTTL(t *testing.T) {
-	none := HopPolicy{Default: 8, Max: 255, Offset: -1}
+func TestFakeTTLPolicyTTL(t *testing.T) {
+	defaults := FakeTTLPolicy{Default: 7, Offset: -1, Min: 1, Max: 255}
+	other := func(hops uint8) HopEstimate {
+		return HopEstimate{Hops: hops, Source: HopSourceLearnedOther}
+	}
 
 	tcs := []struct {
 		name   string
-		policy HopPolicy
+		policy FakeTTLPolicy
 		est    HopEstimate
 		want   uint8
 	}{
-		{"learned hop count plus the default offset", none, learned(19), 18},
+		{"learned hop count plus the default offset", defaults, learned(19), 18},
+		{"hop count learned over the other protocol", defaults, other(19), 18},
+		{"unknown hop count uses the default", defaults, HopEstimate{}, 7},
 		{
-			"hop count learned over the other protocol",
-			none,
-			HopEstimate{Hops: 19, Source: HopSourceLearnedOther},
-			18,
-		},
-		{"registered default", none, HopEstimate{}, 7},
-		{
-			"registered default comes from the policy",
-			HopPolicy{Default: 12, Max: 255, Offset: -1},
+			"default comes from the policy",
+			FakeTTLPolicy{Default: 11, Offset: -1, Min: 1, Max: 255},
 			HopEstimate{},
 			11,
 		},
-		{"at least 1", none, learned(0), 1},
+		{
+			"offset is not applied to the default",
+			FakeTTLPolicy{Default: 11, Offset: -5, Min: 1, Max: 255},
+			HopEstimate{},
+			11,
+		},
 		{
 			"offset applies to learned counts",
-			HopPolicy{Default: 8, Max: 255, Offset: -5},
+			FakeTTLPolicy{Default: 7, Offset: -5, Min: 1, Max: 255},
 			learned(16),
 			11,
 		},
 		{
 			"offset applies to the other protocol's count",
-			HopPolicy{Default: 8, Max: 255, Offset: -5},
-			HopEstimate{Hops: 16, Source: HopSourceLearnedOther},
+			FakeTTLPolicy{Default: 7, Offset: -5, Min: 1, Max: 255},
+			other(16),
 			11,
 		},
 		{
-			"offset applies to the default",
-			HopPolicy{Default: 8, Max: 255, Offset: -5},
-			HopEstimate{},
-			3,
-		},
-		{
 			"zero offset sends fakes with the hop count",
-			HopPolicy{Default: 8, Max: 255},
+			FakeTTLPolicy{Default: 7, Min: 1, Max: 255},
 			learned(16),
 			16,
 		},
 		{
 			"positive offset",
-			HopPolicy{Default: 8, Max: 255, Offset: 2},
+			FakeTTLPolicy{Default: 7, Offset: 2, Min: 1, Max: 255},
 			learned(16),
 			18,
 		},
 		{
 			"max caps an overestimate",
-			HopPolicy{Default: 8, Max: 20, Offset: -1},
+			FakeTTLPolicy{Default: 7, Offset: -1, Min: 1, Max: 20},
 			learned(43),
-			19,
+			20,
 		},
 		{
 			"min raises a small count",
-			HopPolicy{Default: 8, Min: 10, Max: 255, Offset: -1},
+			FakeTTLPolicy{Default: 7, Offset: -1, Min: 10, Max: 255},
 			learned(5),
-			9,
+			10,
+		},
+		{
+			"min and max bound the TTL after the offset",
+			FakeTTLPolicy{Default: 7, Offset: -5, Min: 3, Max: 10},
+			learned(16),
+			10,
+		},
+		{
+			"min applies after a large negative offset",
+			FakeTTLPolicy{Default: 7, Offset: -100, Min: 3, Max: 255},
+			learned(16),
+			3,
+		},
+		{
+			"max applies after a positive offset",
+			FakeTTLPolicy{Default: 7, Offset: 10, Min: 1, Max: 200},
+			learned(250),
+			200,
 		},
 		{
 			"default is clamped too",
-			HopPolicy{Default: 8, Min: 10, Max: 255, Offset: -1},
+			FakeTTLPolicy{Default: 7, Offset: -1, Min: 10, Max: 255},
 			HopEstimate{},
-			9,
+			10,
 		},
 		{
-			"bounds apply before the offset",
-			HopPolicy{Default: 8, Min: 3, Max: 10, Offset: -5},
-			learned(16),
-			5,
+			"default is capped too",
+			FakeTTLPolicy{Default: 50, Offset: -1, Min: 1, Max: 30},
+			HopEstimate{},
+			30,
 		},
+		{"never 0 after a large negative offset", defaults, learned(0), 1},
 		{
-			"at least 1 after a large negative offset",
-			HopPolicy{Default: 8, Min: 3, Max: 255, Offset: -100},
+			"never 0 without a lower bound",
+			FakeTTLPolicy{Default: 7, Offset: -100, Max: 255},
 			learned(16),
 			1,
 		},
 		{
-			"at most 255 after a positive offset",
-			HopPolicy{Default: 8, Max: 255, Offset: 10},
-			learned(250),
-			255,
+			"never 0 for a zero policy",
+			FakeTTLPolicy{},
+			HopEstimate{},
+			1,
 		},
 		{
-			"zero max means no bound",
-			HopPolicy{Default: 8, Offset: -1},
-			learned(43),
-			42,
+			"at most 255 after a positive offset",
+			FakeTTLPolicy{Default: 7, Offset: 10, Min: 1, Max: 255},
+			learned(250),
+			255,
 		},
 	}
 
@@ -291,56 +309,49 @@ func TestHopPolicyTTL(t *testing.T) {
 	}
 }
 
-// TestHopPolicyTTL_DefaultOffsetKeepsTTL checks that the default offset of
-// -1 gives the TTLs the default offset of 0 gave before, for every hop
-// count, learned or not, and every hop count default and bounds.
-func TestHopPolicyTTL_DefaultOffsetKeepsTTL(t *testing.T) {
-	for _, bounds := range [][2]uint8{
-		{0, 255}, // the defaults
-		{0, 0},
-		{0, 1},
-		{0, 20},
-		{1, 1},
-		{3, 255},
-		{10, 15},
-		{11, 15},
-		{254, 255},
-		{255, 255},
-	} {
-		for _, def := range []uint8{1, 2, 8, 64, 255} {
-			before := HopPolicy{Default: def, Min: bounds[0], Max: bounds[1], Offset: 0}
-			after := before
-			after.Offset = -1
-
-			ests := []HopEstimate{{Source: HopSourceDefault}}
-			for hops := range 256 {
-				ests = append(ests,
-					HopEstimate{Hops: uint8(hops), Source: HopSourceLearned},
-					HopEstimate{Hops: uint8(hops), Source: HopSourceLearnedOther},
-				)
-			}
-			for _, est := range ests {
-				if !assert.Equal(t,
-					ttlBeforeOffsetChange(before, est), after.TTL(est),
-					"policy %+v, estimate %+v", after, est,
-				) {
-					return
-				}
-			}
-		}
+// TestFakeTTLPolicyTTL_DefaultsKeepHopCountTTLs checks that the default
+// policy gives the TTLs the default hop-count options gave (default 8,
+// bounds 0 to 255, offset -1), for every learned hop count and for an
+// unknown one.
+func TestFakeTTLPolicyTTL_DefaultsKeepHopCountTTLs(t *testing.T) {
+	// ttlFromHopCount is the hop-count formula: the hop count, learned or
+	// the default, clamped to [lower, upper], plus offset, within 1 to 255.
+	ttlFromHopCount := func(hops, lower, upper uint8, offset int8) uint8 {
+		clamped := min(max(int(hops), int(lower)), int(upper))
+		return uint8(min(max(clamped+int(offset), 1), 255))
 	}
+	policy := FakeTTLPolicy{Default: 7, Offset: -1, Min: 1, Max: 255}
+
+	for hops := range 256 {
+		want := ttlFromHopCount(uint8(hops), 0, 255, -1)
+		assert.Equal(t, want, policy.TTL(learned(uint8(hops))), "learned %d", hops)
+		assert.Equal(t, want, policy.TTL(HopEstimate{
+			Hops: uint8(hops), Source: HopSourceLearnedOther,
+		}), "learned over the other protocol %d", hops)
+	}
+	assert.Equal(t, ttlFromHopCount(8, 0, 255, -1), policy.TTL(HopEstimate{}))
 }
 
-func TestHopPolicyHops(t *testing.T) {
-	p := HopPolicy{Default: 8, Max: 255, Offset: -5}
+func TestHopEstimateMarshalZerologObject(t *testing.T) {
+	logOf := func(est HopEstimate) string {
+		var buf bytes.Buffer
+		logger := zerolog.New(&buf)
+		logger.Info().EmbedObject(est).Msg("")
+		return buf.String()
+	}
 
-	assert.Equal(t, uint8(16), p.Hops(learned(16)), "before the offset")
-	assert.Equal(
-		t,
-		uint8(16),
-		p.Hops(HopEstimate{Hops: 16, Source: HopSourceLearnedOther}),
+	assert.JSONEq(t,
+		`{"level":"info","hop_source":"learned","hops":12}`,
+		logOf(learned(12)),
 	)
-	assert.Equal(t, uint8(8), p.Hops(HopEstimate{}))
+	assert.JSONEq(t,
+		`{"level":"info","hop_source":"learned-other","hops":0}`,
+		logOf(HopEstimate{Source: HopSourceLearnedOther}),
+	)
+	assert.JSONEq(t,
+		`{"level":"info","hop_source":"default"}`,
+		logOf(HopEstimate{}),
+	)
 }
 
 func TestEstimateHops(t *testing.T) {

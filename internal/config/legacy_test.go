@@ -78,9 +78,10 @@ func TestLegacyDesyncTable(t *testing.T) {
 			},
 			topLevel:  true,
 			wantOK:    true,
-			wantTable: map[string]any{"hop-count-default": int64(9)},
+			wantTable: map[string]any{"fake-ttl-default": int64(8)},
 			wantWarns: []string{
-				"'connection.default-fake-ttl' is deprecated; rename to 'desync.hop-count-default'",
+				"'connection.default-fake-ttl' is deprecated; " +
+					"set 'desync.fake-ttl-default' to N-1 (here: 8)",
 			},
 		},
 		{
@@ -104,34 +105,34 @@ func TestLegacyDesyncTable(t *testing.T) {
 					"default-fake-ttl": int64(9),
 				},
 				"desync": map[string]any{
-					"tls":               tls,
-					"udp":               udp,
-					"hop-count-default": int64(5),
+					"tls":              tls,
+					"udp":              udp,
+					"fake-ttl-default": int64(5),
 				},
 			},
 			wantOK: true,
 			wantTable: map[string]any{
-				"tls":               tls,
-				"udp":               udp,
-				"hop-count-default": int64(5),
+				"tls":              tls,
+				"udp":              udp,
+				"fake-ttl-default": int64(5),
 			},
 			wantWarns: []string{
 				"'https' is ignored because 'desync.tls' is set",
 				"'udp' is ignored because 'desync.udp' is set",
-				"'connection.default-fake-ttl' is ignored because 'desync.hop-count-default' is set",
+				"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
 			},
 		},
 		{
 			name: "desync without tls does not hide https",
 			in: map[string]any{
 				"https":  tls,
-				"desync": map[string]any{"hop-count-offset": int64(-2)},
+				"desync": map[string]any{"fake-ttl-offset": int64(-2)},
 			},
 			topLevel: true,
 			wantOK:   true,
 			wantTable: map[string]any{
-				"tls":              tls,
-				"hop-count-offset": int64(-2),
+				"tls":             tls,
+				"fake-ttl-offset": int64(-2),
 			},
 			wantWarns: []string{"'[https]' is deprecated; rename to '[desync.tls]'"},
 		},
@@ -162,16 +163,22 @@ func TestLegacyDesyncTable(t *testing.T) {
 		in := map[string]any{
 			"https":      tls,
 			"connection": map[string]any{"default-fake-ttl": int64(9)},
-			"desync":     map[string]any{"hop-count-offset": int64(-2)},
+			"desync":     map[string]any{"fake-ttl-offset": int64(-2)},
 		}
 		want := map[string]any{
 			"https":      tls,
 			"connection": map[string]any{"default-fake-ttl": int64(9)},
-			"desync":     map[string]any{"hop-count-offset": int64(-2)},
+			"desync":     map[string]any{"fake-ttl-offset": int64(-2)},
 		}
 
 		legacyDesyncTable(in, true)
 
 		assert.Equal(t, want, in)
 	})
+}
+
+func TestLegacyFakeTTLDefault(t *testing.T) {
+	for n, want := range map[int64]int64{1: 1, 2: 1, 3: 2, 8: 7, 64: 63, 255: 254} {
+		assert.Equal(t, want, legacyFakeTTLDefault(n), "N=%d", n)
+	}
 }
