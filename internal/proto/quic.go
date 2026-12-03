@@ -413,3 +413,292 @@ func AppendQUICTransportParameter(b []byte, id uint64, value []byte) []byte {
 	b = AppendQUICVarint(b, uint64(len(value)))
 	return append(b, value...)
 }
+
+// ErrQUICConnectionClose is returned by QUICInitialCryptoFrames when the
+// payload carries a CONNECTION_CLOSE frame (RFC 9000, section 19.19).
+var ErrQUICConnectionClose = errors.New("QUIC Initial carries CONNECTION_CLOSE")
+
+// QUICOpenedInitial is a client Initial packet whose protection was
+// removed.
+type QUICOpenedInitial struct {
+	Version    uint32
+	DCID, SCID []byte
+	// PacketNumber is the packet number as encoded on the wire; see
+	// OpenQUICClientInitials.
+	PacketNumber uint64
+	// Payload is the decrypted frames. It does not alias the datagram.
+	Payload []byte
+}
+
+// OpenQUICClientInitials opens the client Initial packets of a UDP
+// datagram. It walks the coalesced long-header packets by their Length
+// field (RFC 9000, section 12.2) and skips those that are not a v1 or v2
+// Initial. It stops at a short-header packet, at a Retry packet, at a
+// packet of another version, and at trailing bytes that are zero padding
+// or too short for a long header. The keys of each Initial come from its
+// own Destination Connection ID (RFC 9001, section 5.2), which is the
+// client's first one only in the first flight: later Initials of a
+// connection that went through a Retry or a server response do not open.
+//
+// The packet number is returned as encoded. A client Initial is the first
+// packet of its number space for a server, so the largest acknowledged
+// packet number is 0 and the decoding of RFC 9000, appendix A.3 returns
+// the truncated value unchanged.
+//
+// It fails when no Initial opens, wrapping the first error met. It does
+// not modify datagram; the returned slices do not alias it.
+func OpenQUICClientInitials(datagram []byte) ([]QUICOpenedInitial, error) {
+	var opened []QUICOpenedInitial
+	var firstErr error
+	fail := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	rest := datagram
+	for len(rest) > 0 && rest[0]&quicLongHeaderBit != 0 {
+		pkt, size, err := splitQUICLongPacket(rest)
+		if err != nil {
+			fail(err)
+			break
+		}
+		if pkt.version != QUICVersion1 && pkt.version != QUICVersion2 {
+			break
+		}
+		if pkt.kind == QUICRetry {
+			break
+		}
+		if pkt.kind == QUICInitial {
+			initial, err := openQUICClientInitial(rest[:size], pkt)
+			if err != nil {
+				fail(err)
+			} else {
+				opened = append(opened, initial)
+			}
+		}
+		rest = rest[size:]
+	}
+
+	if len(opened) == 0 {
+		if firstErr == nil {
+			firstErr = errors.New("no QUIC Initial in datagram")
+		}
+		return nil, fmt.Errorf("open QUIC client Initial: %w", firstErr)
+	}
+	return opened, nil
+}
+
+// quicLongPacket is the unprotected part of a long header, with the
+// position of the protected rest of the packet.
+type quicLongPacket struct {
+	version    uint32
+	kind       QUICPacketType
+	dcid, scid []byte
+	// pnOffset is the offset of the packet number in the packet.
+	pnOffset int
+}
+
+// splitQUICLongPacket parses the long header at the start of b up to the
+// Length field and returns it with the size of the whole packet (RFC 9000,
+// section 17.2). A Retry packet has no Length: its size is all of b.
+func splitQUICLongPacket(b []byte) (quicLongPacket, int, error) {
+	var p quicLongPacket
+	if len(b) < 7 {
+		return p, 0, errors.New("QUIC long header truncated")
+	}
+	p.version = binary.BigEndian.Uint32(b[1:5])
+	if p.version != QUICVersion1 && p.version != QUICVersion2 {
+		return p, len(b), nil
+	}
+	p.kind = quicPacketTypeOf(p.version, b[0]>>4&0x03)
+
+	off := 5
+	cid := func() ([]byte, error) {
+		if off >= len(b) || int(b[off]) > QUICMaxCIDLen ||
+			off+1+int(b[off]) > len(b) {
+			return nil, errors.New("QUIC connection ID malformed")
+		}
+		id := b[off+1 : off+1+int(b[off])]
+		off += 1 + int(b[off])
+		return id, nil
+	}
+	var err error
+	if p.dcid, err = cid(); err != nil {
+		return p, 0, err
+	}
+	if p.scid, err = cid(); err != nil {
+		return p, 0, err
+	}
+	if p.kind == QUICRetry {
+		return p, len(b), nil
+	}
+	if p.kind == QUICInitial {
+		tokenLen, n, err := ReadQUICVarint(b[off:])
+		if err != nil {
+			return p, 0, err
+		}
+		off += n
+		if tokenLen > uint64(len(b)-off) {
+			return p, 0, errors.New("QUIC token truncated")
+		}
+		off += int(tokenLen)
+	}
+	length, n, err := ReadQUICVarint(b[off:])
+	if err != nil {
+		return p, 0, err
+	}
+	off += n
+	if length > uint64(len(b)-off) {
+		return p, 0, errors.New("QUIC packet shorter than its Length")
+	}
+	p.pnOffset = off
+	return p, off + int(length), nil
+}
+
+// openQUICClientInitial removes the header and payload protection of the
+// Initial packet pkt, which is exactly one packet (RFC 9001, section 5).
+func openQUICClientInitial(
+	pkt []byte,
+	p quicLongPacket,
+) (QUICOpenedInitial, error) {
+	sample := p.pnOffset + 4
+	if sample+quicSampleLen > len(pkt) {
+		return QUICOpenedInitial{}, errors.New("QUIC Initial too short to sample")
+	}
+	keys, err := QUICInitialKeysForVersion(p.version, p.dcid, false)
+	if err != nil {
+		return QUICOpenedInitial{}, err
+	}
+	hp, err := aes.NewCipher(keys.HP)
+	if err != nil {
+		return QUICOpenedInitial{}, err
+	}
+	block, err := aes.NewCipher(keys.Key)
+	if err != nil {
+		return QUICOpenedInitial{}, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return QUICOpenedInitial{}, err
+	}
+
+	// Unprotect a copy: the caller's datagram stays as it was.
+	buf := append([]byte(nil), pkt...)
+	mask := make([]byte, aes.BlockSize)
+	hp.Encrypt(mask, buf[sample:sample+quicSampleLen])
+	buf[0] ^= mask[0] & 0x0f
+	pnLen := int(buf[0]&0x03) + 1
+	if p.pnOffset+pnLen+quicTagLen > len(buf) {
+		return QUICOpenedInitial{}, errors.New(
+			"QUIC Initial shorter than its packet number",
+		)
+	}
+	var pn uint64
+	for i := range pnLen {
+		buf[p.pnOffset+i] ^= mask[1+i]
+		pn = pn<<8 | uint64(buf[p.pnOffset+i])
+	}
+
+	nonce := append([]byte(nil), keys.IV...)
+	for i := range 8 {
+		nonce[len(nonce)-1-i] ^= byte(pn >> (8 * i))
+	}
+	header := buf[:p.pnOffset+pnLen]
+	sealed := buf[len(header):]
+	payload, err := aead.Open(sealed[:0], nonce, sealed, header)
+	if err != nil {
+		return QUICOpenedInitial{}, fmt.Errorf("decrypt QUIC Initial: %w", err)
+	}
+	return QUICOpenedInitial{
+		Version:      p.version,
+		DCID:         append([]byte(nil), p.dcid...),
+		SCID:         append([]byte(nil), p.scid...),
+		PacketNumber: pn,
+		Payload:      payload[:len(payload):len(payload)],
+	}, nil
+}
+
+// QUICCryptoFrame is a CRYPTO frame (RFC 9000, section 19.6).
+type QUICCryptoFrame struct {
+	Offset uint64
+	Data   []byte
+}
+
+// QUICInitialCryptoFrames returns the CRYPTO frames of a decrypted
+// Initial payload, in order. It accepts the frames an Initial packet may
+// carry (RFC 9000, section 12.4, Table 3): PADDING, PING, ACK, CRYPTO and
+// CONNECTION_CLOSE. It returns ErrQUICConnectionClose at a CONNECTION_CLOSE
+// frame, and an error at any other frame type or at a truncated frame. The
+// Data of the frames alias payload.
+func QUICInitialCryptoFrames(payload []byte) ([]QUICCryptoFrame, error) {
+	var frames []QUICCryptoFrame
+	rest := payload
+	readVarint := func() (uint64, error) {
+		v, size, err := ReadQUICVarint(rest)
+		if err == nil {
+			rest = rest[size:]
+		}
+		return v, err
+	}
+	skipVarints := func(n uint64) error {
+		for range n {
+			if _, err := readVarint(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	for len(rest) > 0 {
+		frameType, size, err := ReadQUICVarint(rest)
+		if err != nil {
+			return nil, err
+		}
+		rest = rest[size:]
+		switch frameType {
+		case 0x00, 0x01: // PADDING, PING (RFC 9000, sections 19.1 and 19.2)
+		case 0x02, 0x03: // ACK (RFC 9000, section 19.3)
+			// Largest Acknowledged and ACK Delay.
+			if err := skipVarints(2); err != nil {
+				return nil, fmt.Errorf("QUIC ACK frame: %w", err)
+			}
+			rangeCount, err := readVarint()
+			if err != nil {
+				return nil, fmt.Errorf("QUIC ACK frame: %w", err)
+			}
+			// First ACK Range, then a Gap and an ACK Range Length per
+			// further range, then the ECN counts of type 0x03. A huge
+			// rangeCount ends at the truncated payload.
+			toSkip := 1 + 2*rangeCount
+			if frameType == 0x03 {
+				toSkip += 3
+			}
+			if err := skipVarints(toSkip); err != nil {
+				return nil, fmt.Errorf("QUIC ACK frame: %w", err)
+			}
+		case 0x06: // CRYPTO (RFC 9000, section 19.6)
+			offset, err := readVarint()
+			if err != nil {
+				return nil, fmt.Errorf("QUIC CRYPTO frame: %w", err)
+			}
+			length, err := readVarint()
+			if err != nil {
+				return nil, fmt.Errorf("QUIC CRYPTO frame: %w", err)
+			}
+			if length > uint64(len(rest)) {
+				return nil, errors.New("QUIC CRYPTO frame data truncated")
+			}
+			frames = append(frames, QUICCryptoFrame{
+				Offset: offset,
+				Data:   rest[:length:length],
+			})
+			rest = rest[length:]
+		case 0x1c: // CONNECTION_CLOSE (RFC 9000, section 19.19)
+			return frames, ErrQUICConnectionClose
+		default:
+			return nil, fmt.Errorf("QUIC frame type %#x not allowed in Initial", frameType)
+		}
+	}
+	return frames, nil
+}
