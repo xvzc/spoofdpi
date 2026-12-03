@@ -7,7 +7,7 @@ By defining rules, you can granularly control how spoofdpi handles connections t
 
 ## Structure
 
-The top-level `[[rules]]` array contains one table per rule. Each rule consists of matching criteria (`match`) and per-section overrides (`dns`, `tls`, `udp`, `connection`).
+The top-level `[[rules]]` array contains one table per rule. Each rule consists of matching criteria (`match`) and per-section overrides (`dns`, `desync`, `connection`).
 
 ## Rule Fields
 
@@ -42,7 +42,7 @@ TUN mode ignores the `ipv6` of rules (see [IPv6 in TUN Mode](app.md#ipv6-in-tun-
 
 ## Rule Selection
 
-Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `ipv6`, `tls`, `udp`, `connection` and `dns`, except for TUN TCP, where the connection to the server is made before the domain name is known (see below). When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
+Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `ipv6`, `desync`, `connection` and `dns`, except for TUN TCP, where the connection to the server is made before the domain name is known (see below). When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
 
 | Traffic                | Address                           | Domain name                                  |
 | :--------------------- | :-------------------------------- | :------------------------------------------- |
@@ -52,7 +52,7 @@ Each TCP connection, and each UDP datagram, uses exactly one rule. Its address i
 | TUN UDP                | Destination of the packets        | None                                         |
 | SOCKS5 `UDP ASSOCIATE` | Requested or resolved addresses   | Name the datagram is sent to, if any         |
 
-In TUN mode, spoofdpi connects to the server before it completes the application's TCP handshake, so that an application whose server cannot be reached sees its connection refused and can try another address. Only the destination address is known then, so the rule matched by the address alone gives the [`tcp-timeout`](connection.md#tcp-timeout) of the connection to the server. The rule selected with the SNI then applies to the Client Hello: its `tls` settings desync the Client Hello. Its `tcp-timeout` does not apply. A Client Hello without an SNI, as a client that connects to an IP address sends, keeps the rule matched by the address. Data that is not a Client Hello is relayed as it is.
+In TUN mode, spoofdpi connects to the server before it completes the application's TCP handshake, so that an application whose server cannot be reached sees its connection refused and can try another address. Only the destination address is known then, so the rule matched by the address alone gives the [`tcp-timeout`](connection.md#tcp-timeout) of the connection to the server. The rule selected with the SNI then applies to the Client Hello: its `desync` settings desync the Client Hello. Its `tcp-timeout` does not apply. A Client Hello without an SNI, as a client that connects to an IP address sends, keeps the rule matched by the address. Data that is not a Client Hello is relayed as it is.
 
 When a name resolves to several addresses, an address rule matches if any of them is in its `cidrs`, even one that is never connected to; this holds for a SOCKS5 `UDP ASSOCIATE` datagram sent to a name too, although it goes to one address. A datagram sent to an IP literal is matched by that address. In TUN mode, only the single destination address is matched.
 
@@ -79,7 +79,7 @@ Both `domains` and `cidrs` accept items with a `file:` prefix. The path after th
 [[rules]]
 name = "streaming"
 match = { domains = ["file:assets/streaming-domains.txt", "*.youtube.com"] }
-tls = { fake-preflight = 5 }
+desync.tls = { fake-preflight = 5 }
 ```
 
 **Path resolution**
@@ -111,7 +111,7 @@ UDP traffic is matched per datagram, by its destination, so one flow of datagram
 
 A SOCKS5 association selects and applies a rule for each datagram, and keeps one flow per client address and destination address and port. Names that resolve to the same address and port share that flow even when they select different rules:
 
-- Fake packets are sent only at the start of a flow, with the `udp` and `connection` settings of the rule its first datagram selects.
+- Fake packets are sent only at the start of a flow, with the `desync` settings of the rule its first datagram selects.
 - The flow's `udp-idle-timeout` follows the rule of its latest datagram.
 
 A SOCKS5 association keeps at most 256 flows; opening another closes the one used least recently. All of its flows close when the association ends.
@@ -129,46 +129,52 @@ Customize how domain names are resolved for matched traffic. The available field
 
 The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dns.md#record-types)). The `qtype` field is deprecated and ignored with a warning: for `qtype = "ipv4"`, set `ipv6 = false` in the rule instead; A and AAAA records are the default.
 
-## TLS Override (`tls`)
+## Desync Override (`desync`)
 
-Customize how TLS connections are established. The available fields mirror the global [TLS Configuration](tls.md). The previous name `https` still works but prints a deprecation warning; if a rule sets both, `https` is ignored.
+Customize how fake packets and fragmentation are applied to matched traffic. The available fields mirror the global [Desync Configuration](desync.md), with the `tls` and `udp` subtables mirroring [TLS](tls.md) and [UDP](udp.md). Write them as dotted keys, such as `desync.tls = { … }`, because a rule that sets `desync = { … }` inline cannot add `desync.tls` or `desync.udp` later.
 
-| Field             | Type   | Description                                                   |
-| :---------------- | :----- | :------------------------------------------------------------ |
-| `disorder`        | Bool   | Send Client Hello packets out of order.                       |
-| `fake-preflight`  | Int    | Number of fake packets to send before the Client Hello.       |
-| `fake-stutter`    | Int    | Number of fake copies to send with each segment.              |
-| `fake-packet`     | Array  | List of bytes for the fake packet (e.g., `[0x16]`).           |
-| `fake-seq-offset` | Int    | Offset added to the sequence number of fake packets.          |
-| `fake-ack-offset` | Int    | Offset added to the acknowledgment number of fake packets.    |
-| `fake-bad-md5sig` | Bool   | Add a TCP MD5 signature option with a random digest to fakes. |
-| `syn-ack-timeout` | Int    | Milliseconds to wait for the SYN/ACK before sending fakes.    |
-| `split-mode`      | String | Split strategy: `"sni"`, `"chunk:N"`, `"random"`, etc.        |
-| `custom-split`    | Array  | Segment plans for `split-mode = "custom"`.                    |
-| `skip`            | Bool   | If `true`, bypasses DPI modifications (standard TLS).         |
+| Field                    | Type | Description                                                   |
+| :----------------------- | :--- | :------------------------------------------------------------ |
+| `desync.fake-ttl-default` | Int  | TTL of fake packets until the hop count to the server is learned. |
+| `desync.fake-ttl-offset`  | Int  | Added to a learned hop count to give the TTL of fakes.        |
+| `desync.fake-ttl-min`     | Int  | Lower bound of the TTL of fake packets.                       |
+| `desync.fake-ttl-max`     | Int  | Upper bound of the TTL of fake packets.                       |
 
-## UDP Override (`udp`)
+### TLS (`desync.tls`)
 
-Customize how UDP traffic is sent to matched destinations. The available fields mirror the global [UDP Configuration](udp.md).
+| Field                 | Type   | Description                                                   |
+| :-------------------- | :----- | :------------------------------------------------------------ |
+| `disorder`            | Bool   | Send Client Hello packets out of order.                       |
+| `fake-preflight`      | Int    | Number of fake packets to send before the Client Hello.       |
+| `fake-stutter`        | Int    | Number of fake copies to send with each segment.              |
+| `fake-preflight-data` | Array  | List of bytes for the fake packet (e.g., `[0x16]`).           |
+| `fake-seq-offset`     | Int    | Offset added to the sequence number of fake packets.          |
+| `fake-ack-offset`     | Int    | Offset added to the acknowledgment number of fake packets.    |
+| `fake-bad-md5sig`     | Bool   | Add a TCP MD5 signature option with a random digest to fakes. |
+| `syn-ack-timeout`     | Int    | Milliseconds to wait for the SYN/ACK before sending fakes.    |
+| `split-mode`          | String | Split strategy: `"sni"`, `"chunk:N"`, `"random"`, etc.        |
+| `custom-split`        | Array  | Segment plans for `split-mode = "custom"`.                    |
+| `skip`                | Bool   | If `true`, bypasses DPI modifications (standard TLS).         |
 
-| Field            | Type  | Description                                                   |
-| :--------------- | :---- | :------------------------------------------------------------ |
-| `skip`           | Bool  | If `true`, bypasses DPI modifications (no fake packets).      |
-| `fake-preflight` | Int   | Number of fake packets to send before the real datagrams.     |
-| `fake-packet`    | Array | List of bytes for the fake packet (e.g., `[0x00, 0x01]`).     |
+### UDP (`desync.udp`)
+
+| Field                 | Type  | Description                                                   |
+| :-------------------- | :---- | :------------------------------------------------------------ |
+| `skip`                | Bool  | If `true`, bypasses DPI modifications (no fake packets).      |
+| `fake-preflight`      | Int   | Number of fake packets to send before the real datagrams.     |
+| `fake-preflight-data` | Array | List of bytes for the fake packet (e.g., `[0x00, 0x01]`).     |
+
+!!! note
+    The previous names `https` and `udp`, and `connection.default-fake-ttl`, still work in a rule but are deprecated. They are ignored when the rule sets the new name, `desync.tls`, `desync.udp` or `desync.fake-ttl-default`.
 
 ## Connection Override (`connection`)
 
 Customize the connection settings of matching connections. The available fields mirror the global [Connection Configuration](connection.md).
 
-| Field               | Type | Description                                                                     |
-| :------------------ | :--- | :------------------------------------------------------------------------------ |
-| `hop-count-default` | Int  | Hop count to the server assumed until it is learned.                            |
-| `hop-count-offset`  | Int  | Added to the hop count, learned or default, to give the TTL of fakes (`-1`).    |
-| `hop-count-min`     | Int  | Lower bound of the hop count used for fake packets.                             |
-| `hop-count-max`     | Int  | Upper bound of the hop count used for fake packets.                             |
-| `tcp-timeout`       | Int  | Milliseconds to wait for TCP connections.                                       |
-| `udp-idle-timeout`  | Int  | Milliseconds a UDP connection may stay idle before it closes.                   |
+| Field              | Type | Description                                                   |
+| :----------------- | :--- | :------------------------------------------------------------ |
+| `tcp-timeout`      | Int  | Milliseconds to wait for TCP connections.                     |
+| `udp-idle-timeout` | Int  | Milliseconds a UDP connection may stay idle before it closes. |
 
 ## Example
 
@@ -178,12 +184,21 @@ Customize the connection settings of matching connections. The available fields 
 name = "allow youtube"
 priority = 50
 match = { domains = ["*.youtube.com"] }
-tls = { disorder = true, fake-preflight = 7 }
+desync.tls = { disorder = true, fake-preflight = 7 }
 
 # Example B: Bypass DPI for local network traffic (Standard Connection)
 [[rules]]
 name = "skip local"
 priority = 51
 match = { cidrs = ["192.168.0.0/24"] }
-tls = { skip = true }
+desync.tls = { skip = true }
+
+# Example C: Fake packets that expire earlier, and none over UDP, for one site
+[[rules]]
+name = "tune fakes"
+priority = 52
+match = { domains = ["*.example.com"] }
+desync.fake-ttl-offset = -2
+desync.tls = { fake-preflight = 2 }
+desync.udp = { skip = true }
 ```

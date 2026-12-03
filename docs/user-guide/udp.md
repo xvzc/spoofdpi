@@ -1,6 +1,9 @@
 # UDP Configuration
 
-Settings for UDP packet manipulation and bypass techniques.
+Settings for UDP packet manipulation and bypass techniques. They belong to the `[desync.udp]` section, a subsection of [`[desync]`](desync.md).
+
+!!! note
+    This section was previously named `[udp]`, with `--udp-fake-count`, `--udp-fake-packet` and `--udp-skip` flags. The old names still work but are deprecated. If both `[udp]` and `[desync.udp]` are set, `[udp]` is ignored. On the command line, a `--desync-udp-*` flag takes precedence over the same old flag.
 
 ## `skip`
 
@@ -14,12 +17,12 @@ If set to `true`, UDP traffic will be processed without any DPI bypass technique
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --udp-skip
+$ spoofdpi --desync-udp-skip
 ```
 
 **TOML Config**
 ```toml
-[udp]
+[desync.udp]
 skip = true
 ```
 
@@ -34,7 +37,7 @@ skip = true
 Specifies the number of fake packets to be sent before actual UDP packets. `(default: 0)`
 
 !!! note
-    This option was previously named `fake-count` (`--udp-fake-count`). The old name still works but prints a deprecation warning. If both are set in the TOML config, `fake-count` is ignored.
+    This option was previously named `fake-count` (`--udp-fake-count`). The old name still works but is deprecated. If both are set in the TOML config, `fake-count` is ignored.
 
 Sending fake packets can trick DPI systems into inspecting invalid traffic, allowing real packets to pass through.
 
@@ -46,7 +49,7 @@ Fake packets are sent to IPv6 servers too, in every mode, when [`ipv6`](app.md#i
 
 Fake packets go out through a raw IP socket on every OS and follow the system's route to the internet, which needs no gateway: a default route through a point-to-point interface, such as PPP, works. In TUN mode, fake packets are pinned to the interface of the system's route of their IP version found at startup, as spoofdpi's own connections are: on Linux the socket is bound to the interface and marked, on macOS it is bound to the interface, and on FreeBSD it uses the FIB set by [`freebsd-fib`](app.md#freebsd-fib), whose default route of that IP version goes through that interface. In the HTTP and SOCKS5 modes, the system routes them. spoofdpi does not detect VPNs: fake packets that go into a VPN's tunnel do not reach the censor (see [Conflicts with a VPN](app.md#conflicts-with-a-vpn)).
 
-Fake packets share the flow of the real datagrams and rely on their TTL to expire before the server. If the hop count is overestimated, a fake can reach the server, and the server's reply to it is passed on to the application like any other.
+Fake packets share the flow of the real datagrams and rely on their TTL, set by the [`fake-ttl-*` options](desync.md), to expire before the server. If the hop count is overestimated, a fake can reach the server, and the server's reply to it is passed on to the application like any other.
 
 !!! note
     This feature requires root privileges and packet capture capabilities.
@@ -55,26 +58,29 @@ Fake packets share the flow of the real datagrams and rely on their TTL to expir
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --udp-fake-preflight 5
+$ spoofdpi --desync-udp-fake-preflight 5
 ```
 
 **TOML Config**
 ```toml
-[udp]
+[desync.udp]
 fake-preflight = 5
 ```
 
 ---
 
-## `fake-packet`
+## `fake-preflight-data`
 
 `type: byte array`
 
 ### Description
 
-Customizes the content of the fake packets used by `udp-fake-preflight`. `(default: 64 bytes of zeros)`
+Customizes the content of the fake packets used by [`fake-preflight`](#fake-preflight). `(default: 64 bytes of zeros)`
 
 The value should be a sequence of bytes representing the fake packet data.
+
+!!! note
+    This option was previously named `fake-packet` (`--udp-fake-packet`). The old name still works but is deprecated. If both are set in the TOML config, `fake-packet` is ignored.
 
 ### Usage
 
@@ -82,13 +88,13 @@ The value should be a sequence of bytes representing the fake packet data.
 Provide a comma-separated string of hexadecimal bytes (e.g., `0x00, 0x01, 0x02, ...`).
 
 ```console
-$ spoofdpi --udp-fake-packet "0x00, 0x01, 0x02, 0x03, 0x04"
+$ spoofdpi --desync-udp-fake-preflight-data "0x00, 0x01, 0x02, 0x03, 0x04"
 ```
 
 **TOML Config**
 Provide an array of integers (bytes).
 
 ```toml
-[udp]
-fake-packet = [0x00, 0x01, 0x02, 0x03, 0x04]
+[desync.udp]
+fake-preflight-data = [0x00, 0x01, 0x02, 0x03, 0x04]
 ```

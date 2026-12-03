@@ -13,7 +13,7 @@ There are two methods to configure spoofdpi, and both can be used together.
 | `spoofdpi livetest` | Tests DPI bypass options against real sites. See [Live Test](livetest.md). |
 | `spoofdpi probe` | Measures hop counts to sites, how a DPI blocks them and whether fake packets fool it, and how the servers handle fake packets. See [Probe](probe.md). |
 
-Without a command, spoofdpi runs `run`, so `spoofdpi --tls-disorder` and `spoofdpi run --tls-disorder` are equivalent. `spoofdpi --help` lists the commands, and `spoofdpi help <command>` or `spoofdpi <command> --help` shows the options of a command.
+Without a command, spoofdpi runs `run`, so `spoofdpi --desync-tls-disorder` and `spoofdpi run --desync-tls-disorder` are equivalent. `spoofdpi --help` lists the commands, and `spoofdpi help <command>` or `spoofdpi <command> --help` shows the options of a command.
 
 ## Configuration Priority
 spoofdpi applies settings in the following order:
@@ -35,15 +35,16 @@ If a specific path is not provided via a `--config` flag, spoofdpi will search f
 
 ## Options
 
-The configuration is organized into six main categories. Click on each category to view detailed options.
+The configuration is organized into seven main categories. Click on each category to view detailed options.
 
 | Category | Description |
 | :--- | :--- |
 | **[App](app.md)** | Application-level options (mode, address, logging, etc.). |
-| **[Connection](connection.md)** | Connection timeout and packet TTL settings. |
+| **[Connection](connection.md)** | Connection timeout settings. |
 | **[DNS](dns.md)** | DNS resolution options. |
-| **[TLS](tls.md)** | TLS packet manipulation options. |
-| **[UDP](udp.md)** | UDP packet manipulation options. |
+| **[Desync](desync.md)** | TTL of fake packets. |
+| **[TLS](tls.md)** | TLS packet manipulation options (`[desync.tls]`). |
+| **[UDP](udp.md)** | UDP packet manipulation options (`[desync.udp]`). |
 | **[Rules](rules.md)** | Rule-based routing and automatic bypass policies. |
 
 ## Example
@@ -55,7 +56,7 @@ The following two methods will achieve the exact same configuration.
 All settings are passed directly via flags.
 
 ```console
-$ spoofdpi --app-mode socks5 --dns-mode https --tls-disorder
+$ spoofdpi --app-mode socks5 --dns-mode https --desync-tls-disorder
 ```
 
 ### Method 2: Using a TOML Config File
@@ -69,7 +70,7 @@ mode = "socks5"
 [dns]
 mode = "https"
 
-[tls]
+[desync.tls]
 disorder = true
 ```
 
