@@ -1,6 +1,6 @@
 # Probe
 
-spoofdpi sends fake packets with a TTL low enough that they expire before the server, so the hop count it learns has to match the real path. `spoofdpi probe` measures the hop counts to sites on your network, shows them next to the hop count spoofdpi would learn, checks whether a DPI on the path blocks each site over QUIC, checks how it blocks the site's TLS connections and whether fake packets fool it, and checks how the server handles fake packets that reach it:
+spoofdpi sends fake packets with a TTL low enough that they expire before the server, so the hop count it learns has to match the real path. `spoofdpi probe` measures the hop counts to sites on your network, shows them next to the hop count spoofdpi would learn, checks whether a DPI on the path blocks each site over QUIC and whether a fake Initial fools it, checks how it blocks the site's TLS connections and whether fake packets fool it, and checks how the server handles fake packets that reach it:
 
 ```console
 $ sudo spoofdpi probe --url www.example.com --url example.org --url blocked.example
@@ -17,6 +17,7 @@ www.example.com (203.0.113.10)
   quic
     status      clear
     hops(udp)   11 actual / 11 learned
+    server      ok
 
 example.org (203.0.113.20)
   https
@@ -40,6 +41,9 @@ example.org (203.0.113.20)
   quic
     status      censored
     hops(udp)   10 actual / 9 learned (gap -1)
+    dpi
+      fake      ok
+    server      ok
 
 blocked.example (198.51.100.40)
   https
@@ -112,6 +116,29 @@ A `clear` target at the address shows that the block is gone, so the targets aft
 - A server that ignores Initials for names it does not serve gives `unknown (no reply)`.
 - A QUIC residual block that lasts longer than 60 seconds gives `?` for the later targets at the same address.
 - If the site's Initial is lost 3 times in a row while the `example.com` one gets through, the site shows as `censored`. With 3 tries this is rare.
+
+### QUIC Fake and Server Checks
+
+After the QUIC check, probe sends a fake Initial before a real one, as spoofdpi's [`[desync.quic]`](desync.md) fakes do: a QUIC v1 Initial for `www.google.com`, spoofdpi's default `safe-sni`, with a connection ID of its own and the size of the real Initial. It leaves from the socket of the real Initial, so the DPI sees it on the same flow, and needs no root.
+
+- `fake`, in the `dpi` subsection of the `quic` section, runs only for a `censored` site. The fake leaves with the actual UDP hop count minus 1 (at least 1), so that it dies before the server, then the site's Initial follows.
+- `server` runs for a `clear` or `censored` site. The fake leaves with TTL 64, so that it reaches the server, then the site's Initial follows for a `clear` site, or the `example.com` one for a `censored` site, as the DPI blocks the site's own. The server should take the fake for another connection and still answer the real Initial.
+
+Each sends the fake and the real Initial from a new socket, up to 3 times until the server answers the real Initial. Before each check, probe sends the `example.com` Initial until the server answers it, every 5 seconds for up to 60 seconds, so that a block the site's Initials left does not spoil the check.
+
+| Line | Value | Meaning |
+| :--- | :--- | :--- |
+| `fake` | `ok` | The server answered the site's Initial after the fake: the DPI took the fake for the flow's Initial. spoofdpi's QUIC fakes, with a TTL like this one, should get through. |
+| `fake` | `x` | The site's Initial was blocked as without the fake. |
+| `fake` | `unknown (<reason>)` | `hop count unknown` when the actual UDP hop count was not measured, `server on local link`, `fake reached server` when the server answered the fake although its TTL should have stopped it, or a failure on this host, such as `local error cannot set TTL`. |
+| `server` | `ok` | The server answered the real Initial after the fake: a fake that reaches it is harmless. |
+| `server` | `breaks (<what happened>)` | The real Initial got no answer after the fake: `no reply`, `unreachable` or `port unreachable`. |
+| `server` | `unknown (<reason>)` | `no QUIC v1` when the server answered with a Version Negotiation packet, including the `example.com` Initial of a `censored` site, or a failure on this host, such as `local error EMFILE`. |
+| `fake`, `server` | `?` | The `example.com` Initial was still not answered after 60 seconds. The `note` line says `residual block before the <check> check (not cleared after 60s)`; after a shorter wait it says `waited <N>s for residual block before the <check> check`. |
+
+A `clear` target whose `server` is `?` leaves its block to the next target at the address, which then waits as after a `censored` one.
+
+Where `www.google.com` is itself blocked, the DPI may block the flow because of the fake: `fake` can then show `x`, and `server` `breaks`, whatever the site and the server do.
 
 ## DPI Checks
 
@@ -264,7 +291,7 @@ Up to four targets are probed at the same time, except that targets at the same 
 The report has one block per `--url`, separated by blank lines. The block starts with the URL and the probed address, or why there is none: `resolve failed: <error>` or `no IPv4 address`. A section per protocol follows, `https` then `quic`:
 
 - `https`: the `status` line of the [DPI checks](#dpi-checks), a `note` line when there is no `dpi` subsection to hold it, the `hops(tcp)` line, a `dpi` subsection with what the DPI checks found, and a `server` line or subsection with what the [server check](#server-check) found.
-- `quic`: the `status` line of the [QUIC check](#quic-status), a `note` line, and the `hops(udp)` line.
+- `quic`: the `status` line of the [QUIC check](#quic-status), a `note` line, the `hops(udp)` line, a `dpi` subsection with the `fake` line and a `server` line, from the [QUIC fake and server checks](#quic-fake-and-server-checks).
 
 A line or section with nothing to show is left out.
 
@@ -310,7 +337,7 @@ Host names are resolved the way `spoofdpi run` resolves them, with the `[dns]` s
 
 ## Root and Packet Capture
 
-The learned hop counts, the `position` of a DPI that drops silently, and the `fake` and server checks need packet capture, which usually needs root, for example `sudo`. Without it, probe prints one warning, shows the learned hop counts as `-`, the position as `unknown (needs root)`, `fake` as `unknown (needs root)` and `server` as `unknown (needs root)`, and measures the rest. The actual hop counts, the QUIC check and the other DPI checks do not need root.
+The learned hop counts, the `position` of a DPI that drops silently, and the `fake` and server checks need packet capture, which usually needs root, for example `sudo`. Without it, probe prints one warning, shows the learned hop counts as `-`, the position as `unknown (needs root)`, `fake` as `unknown (needs root)` and `server` as `unknown (needs root)`, and measures the rest. The actual hop counts, the QUIC check with its `fake` and `server` lines, and the other DPI checks do not need root.
 
 When packet capture works but the fake packets cannot be sent, probe prints one warning of its own, without the advice to run as root, and shows `fake` and `server` as `unknown (fake packets unavailable)`. spoofdpi cannot send fake packets there either.
 
@@ -327,7 +354,7 @@ How long a target takes depends on the system:
 
 With the default options, the hop counts of a target usually take about 10 seconds on macOS, 5 rounds of `--timeout`, and less on Linux. A blocked server takes 5 times `--timeout` for each protocol before it is reported.
 
-The QUIC check, with `--timeout` T, takes two round trips for a `clear` site, about 3 T for a `censored` one, and up to 6 T, 12 seconds with the defaults, when neither Initial is answered.
+The QUIC check, with `--timeout` T, takes two round trips for a `clear` site, about 3 T for a `censored` one, and up to 6 T, 12 seconds with the defaults, when neither Initial is answered. Its `server` line adds two round trips, and the `fake` line of a `censored` site two more; each takes about 3 T more when the real Initial is not answered.
 
 The DPI checks of a clear site take a few round trips. A blocked site takes much longer, with `--timeout` T:
 
@@ -338,7 +365,7 @@ The DPI checks of a clear site take a few round trips. A blocked site takes much
 - The `fake` check makes up to 66 attempts: `ttl`, `bad_md5` and its two searches. With a DPI that resets, each takes a few round trips, so the check usually takes 5 to 15 seconds. With a DPI that drops silently, a search has at most 2 blocked attempts, at the change and past it, each of which waits T, so the check takes up to about 5 T more, 10 seconds with the defaults. If `ttl` is `x`, the check takes one attempt.
 - The server check makes up to 65 attempts: `bad_md5` and its two searches. An attempt the server drops takes a few round trips, or, with a TLS 1.2 server, up to the wait after its ServerHello. One that ends in `breaks (timeout)` takes T, so a search whose fakes all break that way takes 32 T, about a minute with the defaults. The check usually takes 5 to 30 seconds.
 - With root, a blocked site thus usually takes under a minute more than without, and about 2 minutes more when most attempts wait T.
-- A target at the address of one checked before may wait up to 60 seconds for a residual block, once for the QUIC check and once for the DPI checks.
+- A target at the address of one checked before may wait up to 60 seconds for a residual block, once for the QUIC check and once for the DPI checks. A target may also wait up to 60 seconds before each of its QUIC `fake` and `server` lines.
 
 Lower `--timeout` to make a run shorter.
 

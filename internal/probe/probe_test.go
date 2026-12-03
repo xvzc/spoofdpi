@@ -48,7 +48,7 @@ func clearPath(netip.AddrPort, string) attemptFunc {
 // clearQUIC answers every Initial of the QUIC check as a path without
 // DPI.
 func clearQUIC(netip.AddrPort) quicAttemptFunc {
-	return func(context.Context, string) quicAttemptResult {
+	return func(context.Context, quicSend) quicAttemptResult {
 		return quicAttemptResult{outcome: quicReply}
 	}
 }
@@ -106,7 +106,8 @@ func TestRun(t *testing.T) {
 			"    server      unknown (needs root)\n" +
 			"  quic\n" +
 			"    status      clear\n" +
-			"    hops(udp)   0 actual / - (not learned)\n"
+			"    hops(udp)   0 actual / - (not learned)\n" +
+			"    server      ok\n"
 	}
 	assert.Equal(t, ""+
 		block("a.test (203.0.113.1)")+
@@ -387,6 +388,7 @@ func TestRun_Interrupted(t *testing.T) {
 		"  quic\n"+
 		"    status      clear\n"+
 		"    hops(udp)   0 actual / - (not learned)\n"+
+		"    server      ok\n"+
 		"\n"+
 		"missing.test (resolve failed: no such host)\n",
 		stdout.String(), "the unfinished target has no block")
@@ -474,8 +476,8 @@ func (tl *timeline) dial(inner dialFunc) dialFunc {
 }
 
 func (tl *timeline) quicAttempts(server netip.AddrPort) quicAttemptFunc {
-	return func(_ context.Context, sni string) quicAttemptResult {
-		tl.record("quic " + server.Addr().String() + " " + sni)
+	return func(_ context.Context, s quicSend) quicAttemptResult {
+		tl.record("quic " + server.Addr().String() + " " + s.sni)
 		return quicAttemptResult{outcome: quicReply}
 	}
 }
@@ -621,7 +623,7 @@ func TestRun_InterruptedDuringQUIC(t *testing.T) {
 		if server.Addr() == netip.MustParseAddr("203.0.113.1") {
 			return clearQUIC(server)
 		}
-		return func(ctx context.Context, sni string) quicAttemptResult {
+		return func(ctx context.Context, _ quicSend) quicAttemptResult {
 			once.Do(func() { time.AfterFunc(100*time.Millisecond, cancel) })
 			<-ctx.Done()
 			return quicAttemptResult{outcome: quicNoReply}
@@ -736,9 +738,16 @@ func TestRun_Progress(t *testing.T) {
 	assert.Equal(t, map[int]int{0: 1, 1: 1}, done, "every target is done once")
 	assert.Equal(
 		t,
-		[]string{"resolving", "hops", "queued for checks", "quic", "dpi connect"},
-		phases[0][:5],
-		"the QUIC check comes before the DPI checks",
+		[]string{
+			"resolving",
+			"hops",
+			"queued for checks",
+			"quic",
+			"quic server",
+			"dpi connect",
+		},
+		phases[0][:6],
+		"the QUIC checks come before the DPI checks",
 	)
 	assert.Contains(t, phases[0], "dpi block")
 	assert.Equal(t, []string{"resolving"}, phases[1], "an unresolved target")
@@ -856,6 +865,7 @@ func TestRun_FakeAndServer(t *testing.T) {
 		"  quic\n"+
 		"    status      clear\n"+
 		"    hops(udp)   0 actual / - (not learned)\n"+
+		"    server      ok\n"+
 		"\n"+
 		"clear.test (203.0.113.2)\n"+
 		"  https\n"+
@@ -868,7 +878,8 @@ func TestRun_FakeAndServer(t *testing.T) {
 		"      bad_md5      drops\n"+
 		"  quic\n"+
 		"    status      clear\n"+
-		"    hops(udp)   0 actual / - (not learned)\n",
+		"    hops(udp)   0 actual / - (not learned)\n"+
+		"    server      ok\n",
 		stdout.String())
 	assert.NotContains(t, stderr.String(), "warning")
 	assert.Equal(t, int32(1), opened.Load(), "the fake stack is opened once")
@@ -1039,15 +1050,18 @@ func TestRun_QUICResidual(t *testing.T) {
 			blocked := false
 			unanswered := 0
 			d.quicAttempts = func(netip.AddrPort) quicAttemptFunc {
-				return func(_ context.Context, sni string) quicAttemptResult {
+				return func(_ context.Context, s quicSend) quicAttemptResult {
 					mu.Lock()
 					defer mu.Unlock()
-					sent = append(sent, sni)
+					sent = append(sent, s.sni)
 					switch {
-					case sni == "a.test":
-						// The Initial for a.test is blocked, and leaves a
-						// residual block.
+					case s.fakeTTL > 0:
+						// The last Initial of a.test, of its server check,
+						// leaves a residual block.
 						blocked = true
+						return quicAttemptResult{outcome: quicReply}
+					case s.sni == "a.test":
+						// The Initial for a.test is blocked.
 						return quicAttemptResult{outcome: quicNoReply}
 					case blocked && (tc.clearAfter < 0 || unanswered < tc.clearAfter):
 						unanswered++
@@ -1070,6 +1084,47 @@ func TestRun_QUICResidual(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRun_QUICServerResidual(t *testing.T) {
+	d := testDeps(hosts(map[string]string{
+		"a.test": "203.0.113.1", "a-alias.test": "203.0.113.1",
+	}), fakeTCP(1, nil), nil)
+	var mu sync.Mutex
+	benign := 0
+	d.quicAttempts = func(netip.AddrPort) quicAttemptFunc {
+		return func(_ context.Context, s quicSend) quicAttemptResult {
+			mu.Lock()
+			defer mu.Unlock()
+			if s.sni == benignSNI && s.fakeTTL == 0 {
+				// Only the benign Initial of a.test's QUIC check is
+				// answered: a residual block keeps its server check
+				// from running.
+				benign++
+				if benign > 1 {
+					return quicAttemptResult{outcome: quicNoReply}
+				}
+			}
+			return quicAttemptResult{outcome: quicReply}
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	opts := testOptions("a.test", "a-alias.test")
+	opts.MaxTTL = 2
+	require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
+	out := stdout.String()
+	first := out[:strings.Index(out, "a-alias.test (")]
+	second := out[strings.Index(out, "a-alias.test ("):]
+	assert.Contains(t, first, ""+
+		"  quic\n"+
+		"    status      clear\n"+
+		"    note        residual block before the server check (not cleared after 0s)\n")
+	assert.Contains(t, first, "    server      ?\n")
+	assert.Contains(t, second, ""+
+		"  quic\n"+
+		"    status      ?\n"+
+		"    note        residual block from a.test (not cleared after 0s)\n",
+		"a clear target whose server check was spoiled leaves its block to the next")
 }
 
 // TestImportIsolation keeps probe independent of the server: it measures

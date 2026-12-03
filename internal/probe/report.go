@@ -24,7 +24,9 @@ var localErrnoNames = map[syscall.Errno]string{
 // has the verdict of the DPI checks, the TCP hop counts, a dpi subsection
 // with what the DPI checks found and a server subsection with how the
 // server handles fake packets. The quic section has the verdict of the
-// QUIC check and the UDP hop counts.
+// QUIC check, the UDP hop counts, a dpi subsection with whether a fake
+// Initial fools the DPI and a server line with how the server handles a
+// fake Initial.
 func WriteReport(w io.Writer, results []Result) error {
 	var b strings.Builder
 	for i, r := range results {
@@ -129,7 +131,9 @@ func httpsSection(r Result) []line {
 }
 
 // quicSection returns the lines of the quic section: the status line with
-// the verdict of the QUIC check, its notes and the UDP hop counts.
+// the verdict of the QUIC check, its notes, the UDP hop counts, the dpi
+// subsection with the fake line and the server line, each when its check
+// ran.
 func quicSection(r Result) []line {
 	var lines []line
 	if status := quicStatusValue(r.QUIC); status != "" {
@@ -141,7 +145,45 @@ func quicSection(r Result) []line {
 	if cell, ok := udpCell(r); ok {
 		lines = append(lines, line{name: "hops(udp)", value: cell})
 	}
+	if fake := r.QUIC.DPI.Fake; fake.State != StepNotRun {
+		lines = append(lines, line{
+			name:     "dpi",
+			sub:      []line{{name: "fake", value: quicFakeValue(fake)}},
+			subWidth: nameWidth,
+		})
+	}
+	if s := r.QUIC.Server; s.State != StepNotRun {
+		lines = append(lines, line{name: "server", value: quicServerValue(s)})
+	}
 	return lines
+}
+
+// quicFakeValue returns the value of the fake line of the quic dpi
+// subsection.
+func quicFakeValue(f FakeVariantResult) string {
+	switch {
+	case f.State == StepSkipped:
+		return "?"
+	case f.Reason != "":
+		return "unknown (" + failureNote(f.Reason) + ")"
+	case f.Pass:
+		return "ok"
+	}
+	return "x"
+}
+
+// quicServerValue returns the value of the server line of the quic
+// section.
+func quicServerValue(s QUICServerResult) string {
+	switch {
+	case s.State == StepSkipped:
+		return "?"
+	case s.Reason != "":
+		return "unknown (" + failureNote(s.Reason) + ")"
+	case s.OK:
+		return "ok"
+	}
+	return "breaks (" + s.Break + ")"
 }
 
 // quicStatusValue returns the value of the status line of the quic

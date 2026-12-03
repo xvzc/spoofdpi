@@ -37,3 +37,18 @@ func ttlControl(ttl int) func(network, address string, c syscall.RawConn) error 
 		return sockErr
 	}
 }
+
+// setSocketTTL sets the IPv4 TTL of the packets conn, a socket of dialer,
+// sends from now on. netutil.SetTTL handles TCP connections only, and the
+// probe sends IPv4 only.
+func setSocketTTL(conn net.Conn, ttl int) error {
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return errCannotSetTTL
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return err
+	}
+	return ttlControl(ttl)("", "", raw)
+}

@@ -51,3 +51,16 @@ func TestDialer_UDPSetsTTL(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	assert.Equal(t, 7, socketTTL(t, conn.(*net.UDPConn)))
 }
+
+func TestSetSocketTTL(t *testing.T) {
+	addr := netip.MustParseAddrPort("127.0.0.1:9")
+	conn, err := dialer("udp4")(context.Background(), 3, addr)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	require.NoError(t, setSocketTTL(conn, 64))
+	assert.Equal(t, 64, socketTTL(t, conn.(*net.UDPConn)))
+
+	client, server := net.Pipe()
+	defer func() { _ = client.Close(); _ = server.Close() }()
+	assert.ErrorIs(t, setSocketTTL(client, 64), errCannotSetTTL, "not a socket")
+}

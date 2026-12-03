@@ -57,12 +57,42 @@ const (
 
 // QUICResult is the result of the QUIC check: whether the server answers
 // a QUIC v1 Initial for the target's host, compared with one for the
-// benign name.
+// benign name, and of the fake and server checks that follow it.
 type QUICResult struct {
 	Status QUICStatus
 	Reason string
-	// Notes are about the check as a whole, such as a residual block.
+	// Notes are about the checks as a whole, such as a residual block.
 	Notes []string
+	// DPI is what the checks of a censored site found about the DPI.
+	DPI QUICDPIResult
+	// Server is how the server handles a fake Initial that reaches it,
+	// for a clear or censored site.
+	Server QUICServerResult
+}
+
+// QUICDPIResult is what the checks of a site whose QUIC Initial is blocked
+// found about the DPI.
+type QUICDPIResult struct {
+	// Fake is the result of sending a fake Initial for www.google.com,
+	// with a TTL that dies before the server, before the site's Initial:
+	// Pass is set when the server answered the site's Initial.
+	Fake FakeVariantResult
+}
+
+// QUICServerResult is how the server handles a fake Initial that reaches
+// it: sent with TTL 64 before an Initial the DPI lets through, the site's
+// own for a clear site and one for the benign name otherwise, the server
+// must still answer that Initial.
+type QUICServerResult struct {
+	State StepState
+	// OK is set when the server answered the Initial after the fake.
+	OK bool
+	// Break says how that Initial went otherwise: "no reply",
+	// "unreachable" or "port unreachable".
+	Break string
+	// Reason, if set, says why the check has no result, such as
+	// "no QUIC v1" or "local error: <error>".
+	Reason string
 }
 
 // TCPStatus is the outcome of the TCP measurement.

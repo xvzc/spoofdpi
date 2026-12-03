@@ -47,3 +47,29 @@ func newQUICInitial(host string) (pkt, dcid, scid []byte, err error) {
 	}
 	return pkt, dcid, scid, nil
 }
+
+// quicFakeSNI is the server name of the fake Initials, spoofdpi's default
+// safe-sni.
+const quicFakeSNI = "www.google.com"
+
+// newQUICFakeInitial returns a fake client Initial for quicFakeSNI, of the
+// version, connection ID lengths and size of a client Initial of
+// newQUICInitial of size bytes, as spoofdpi crafts its fake Initials, and
+// its connection IDs dcid and scid.
+func newQUICFakeInitial(size int) (pkt, dcid, scid []byte, err error) {
+	pkt, err = proto.NewQUICFakeInitial(proto.QUICFakeSpec{
+		Version: proto.QUICVersion1,
+		SNI:     quicFakeSNI,
+		DCIDLen: quicInitialCIDLen,
+		SCIDLen: quicInitialCIDLen,
+		PadTo:   size,
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	h, err := proto.ParseQUICLongHeader(pkt)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("parse fake QUIC Initial: %w", err)
+	}
+	return pkt, h.DCID, h.SCID, nil
+}

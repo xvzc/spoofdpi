@@ -651,6 +651,100 @@ func TestWriteReport_QUIC(t *testing.T) {
 	}
 }
 
+func TestWriteReport_QUICFakeAndServer(t *testing.T) {
+	block := func(q QUICResult) string {
+		t.Helper()
+		return report(t, Result{
+			Target: target(t, "a.test"),
+			Addr:   netip.MustParseAddr("203.0.113.10"),
+			UDP:    UDPResult{Status: UDPMeasured, Hops: 8},
+			QUIC:   q,
+		})
+	}
+	section := func(status string, lines ...string) string {
+		return "" +
+			"a.test (203.0.113.10)\n" +
+			"  quic\n" +
+			"    status      " + status + "\n" +
+			"    hops(udp)   8 actual / -\n" +
+			strings.Join(lines, "")
+	}
+	censored := func(fake FakeVariantResult, server QUICServerResult) QUICResult {
+		return QUICResult{
+			Status: QUICCensored,
+			DPI:    QUICDPIResult{Fake: fake},
+			Server: server,
+		}
+	}
+	ok := QUICServerResult{State: StepDone, OK: true}
+	for _, tc := range []struct {
+		name string
+		q    QUICResult
+		want string
+	}{
+		{
+			name: "clear",
+			q:    QUICResult{Status: QUICClear, Server: ok},
+			want: section("clear", "    server      ok\n"),
+		},
+		{
+			name: "fake passes",
+			q:    censored(FakeVariantResult{State: StepDone, Pass: true}, ok),
+			want: section("censored",
+				"    dpi\n",
+				"      fake      ok\n",
+				"    server      ok\n"),
+		},
+		{
+			name: "fake blocked, server breaks",
+			q: censored(
+				FakeVariantResult{State: StepDone},
+				QUICServerResult{State: StepDone, Break: "no reply"}),
+			want: section("censored",
+				"    dpi\n",
+				"      fake      x\n",
+				"    server      breaks (no reply)\n"),
+		},
+		{
+			name: "unknown",
+			q: censored(
+				FakeVariantResult{State: StepDone, Reason: "hop count unknown"},
+				QUICServerResult{
+					State:  StepDone,
+					Reason: "local error: " + syscall.EMFILE.Error(),
+				}),
+			want: section("censored",
+				"    dpi\n",
+				"      fake      unknown (hop count unknown)\n",
+				"    server      unknown (local error EMFILE)\n"),
+		},
+		{
+			name: "no QUIC v1",
+			q: censored(
+				FakeVariantResult{State: StepDone, Reason: "fake reached server"},
+				QUICServerResult{State: StepDone, Reason: "no QUIC v1"}),
+			want: section("censored",
+				"    dpi\n",
+				"      fake      unknown (fake reached server)\n",
+				"    server      unknown (no QUIC v1)\n"),
+		},
+		{
+			name: "skipped",
+			q: censored(
+				FakeVariantResult{State: StepSkipped},
+				QUICServerResult{State: StepSkipped}),
+			want: section("censored",
+				"    dpi\n",
+				"      fake      ?\n",
+				"    server      ?\n"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, block(tc.q))
+		})
+	}
+}
+
 func TestWriteReport_BothSections(t *testing.T) {
 	got := report(t, Result{
 		Target:     target(t, "www.xvideos.com"),

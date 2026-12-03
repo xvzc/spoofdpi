@@ -37,3 +37,25 @@ func TestNewQUICInitial_LongName(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, pkt, proto.QUICMinInitialSize)
 }
+
+func TestNewQUICFakeInitial(t *testing.T) {
+	real, realDCID, _, err := newQUICInitial("www.example.org")
+	require.NoError(t, err)
+	pkt, dcid, scid, err := newQUICFakeInitial(len(real))
+	require.NoError(t, err)
+	assert.Len(t, pkt, len(real))
+
+	h, ok := proto.IsQUICClientInitial(pkt)
+	require.True(t, ok, "a client Initial")
+	assert.Equal(t, proto.QUICVersion1, h.Version)
+	assert.Equal(t, dcid, h.DCID)
+	assert.Equal(t, scid, h.SCID)
+	assert.Len(t, dcid, quicInitialCIDLen)
+	assert.Len(t, scid, quicInitialCIDLen)
+	assert.False(t, bytes.Equal(dcid, realDCID), "a connection ID of its own")
+
+	opened, err := proto.OpenQUICClientInitials(pkt)
+	require.NoError(t, err)
+	require.Len(t, opened, 1)
+	assert.True(t, bytes.Contains(opened[0].Payload, []byte(quicFakeSNI)))
+}
