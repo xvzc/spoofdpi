@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -44,6 +45,11 @@ type SOCKS5Request struct {
 	IP   net.IP
 	Port int
 }
+
+// ErrSOCKS5AddrType is the error of ReadSocks5Request for a request whose
+// address type is none of IPv4, domain name and IPv6. The rest of such a
+// request cannot be read, since its length depends on the address type.
+var ErrSOCKS5AddrType = errors.New("unsupported address type")
 
 // ReadSocks5Request parses the SOCKS5 request details.
 func ReadSocks5Request(conn net.Conn) (*SOCKS5Request, error) {
@@ -96,7 +102,7 @@ func ReadSocks5Request(conn net.Conn) (*SOCKS5Request, error) {
 		ip = net.IP(buf)
 
 	default:
-		return nil, fmt.Errorf("unsupported atyp: %d", atyp)
+		return nil, fmt.Errorf("%w: %d", ErrSOCKS5AddrType, atyp)
 	}
 
 	portBuf := make([]byte, 2)

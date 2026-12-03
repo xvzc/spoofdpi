@@ -267,6 +267,37 @@ func TestProxy_HandleConnection_RequestTimeout(t *testing.T) {
 	}
 }
 
+// A request with an unknown address type gets the "address type not
+// supported" reply before the connection closes, as RFC 1928 asks.
+func TestProxy_HandleConnection_UnknownAddrType(t *testing.T) {
+	p := &Proxy{logger: zerolog.Nop(), listenAddr: net.TCPAddr{}}
+	client, srv := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, client.SetDeadline(time.Now().Add(5*time.Second)))
+
+	done := make(chan struct{})
+	go func() {
+		p.handleConnection(context.Background(), srv)
+		close(done)
+	}()
+
+	_, err := client.Write([]byte{proto.SOCKSVersion, 1, proto.SOCKS5AuthNone})
+	require.NoError(t, err)
+	_, err = io.ReadFull(client, make([]byte, 2))
+	require.NoError(t, err)
+	_, err = client.Write([]byte{proto.SOCKSVersion, proto.SOCKS5CmdConnect, 0, 0x05})
+	require.NoError(t, err)
+
+	reply := make([]byte, 10)
+	_, err = io.ReadFull(client, reply)
+	require.NoError(t, err)
+	assert.Equal(t, byte(proto.SOCKSVersion), reply[0])
+	assert.Equal(t, byte(proto.SOCKS5RCodeAddrNotSupported), reply[1])
+	_, err = client.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, io.EOF)
+	<-done
+}
+
 // ipv6Rule returns a rule matching match whose ipv6 is ipv6, nil when the
 // rule inherits the global value, which is off.
 func ipv6Rule(match config.MatchAttrs, ipv6 *bool) *config.Rule {
