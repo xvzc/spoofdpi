@@ -19,8 +19,20 @@ Read the document for a task before you start it, and follow it.
 | `docs/developer-guide/writing-tests.md` | Test conventions, including which file a test goes in | add, change or move a test |
 | `docs/developer-guide/running-tests.md` | Make targets, test kinds, root and end-to-end runs | run tests, above all as root |
 | `docs/developer-guide/commit-messages.md` | Conventional commit format | write a commit message |
-| `docs/developer-guide/documentation.md` | MkDocs setup, when the docs must change | change behaviour, options or logs |
+| `docs/developer-guide/documentation.md` | MkDocs setup, when the docs must change | change behaviour or options |
 | `docs/user-guide/` | User-facing behaviour, one page per area | change what users see |
 
 Do not change `docs/developer-guide/` unless the user asks for it. When you think it
 needs a change, ask the user first.
+
+## Writing the User Guide
+
+Write `docs/user-guide/` for people who run spoofdpi, concisely and clearly.
+Cover each option's default, effect and requirements, the behaviour users can
+observe, and how to move from a deprecated name.
+
+Leave out:
+
+- How the code works. Explain it in a code comment instead.
+- What spoofdpi prints, such as logs, warnings and error messages. Describe the
+  behaviour or requirement behind them instead.
