@@ -78,7 +78,7 @@ livetest: case "t": ignored argument 1
 | `--auto-configure-network` | Always `false`, so that a config file cannot change the system proxy during a test. |
 | `--help`, `-h`, `--version`, `-v` | A case runs the server. |
 | Any flag spoofdpi does not have | Unknown; it may be a typo. |
-| An argument that is not an option or its value, such as `help`, `-` or `-5` | spoofdpi ignores it, and one that starts with `-` would end spoofdpi's option parsing. |
+| An argument that is not an option or its value, such as `help`, `-` or `-5` | spoofdpi does not take it. |
 
 Every spelling of a flag is recognized: `--name`, `-name`, `--name=value` and `-name=value`. When an ignored option takes a value, such as `--config FILE`, the value is dropped with it. An unknown flag is dropped alone, so a value after it is dropped as an argument, as `1` is in the example above. The value of an option a case may set is the next argument even if it starts with `-`, as in `--desync-tls-fake-seq-offset -10`.
 

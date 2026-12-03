@@ -192,6 +192,11 @@ func TestCommand_UsageErrors(t *testing.T) {
 			args:    []string{"--url", "http://a/", "extra"},
 			wantErr: "unexpected arguments",
 		},
+		{
+			name:    "help is not a command",
+			args:    []string{"help"},
+			wantErr: `unexpected arguments: ["help"]`,
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {

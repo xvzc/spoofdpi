@@ -107,9 +107,11 @@ func CreateCommand(
 
 	cmd := &cli.Command{
 		Name:        "spoofdpi",
-		Description: "Simple and fast anti-censorship tool to bypass DPI",
-		Copyright:   "Apache License, Version 2.0, January 2004",
-		ErrWriter:   io.Discard,
+		Usage:       "Run the server",
+		Description: "Runs the DPI-bypass proxy server.",
+		// The server takes options only, so the word "help" is not special.
+		HideHelpCommand: true,
+		ErrWriter:       io.Discard,
 		OnUsageError: func(ctx context.Context, cmd *cli.Command, err error, sub bool) error {
 			return err
 		},
@@ -470,6 +472,12 @@ func CreateCommand(
 				os.Exit(0)
 			}
 
+			// The server takes options only. Reject a stray word before
+			// loading the config, as it is most likely a mistyped command.
+			if cmd.NArg() > 0 {
+				return fmt.Errorf("unexpected argument %q", cmd.Args().First())
+			}
+
 			cfg, configDir, err := Load(cmd, slices.Concat(deprecatedOverrides, cliOverrides))
 			if err != nil {
 				return err
@@ -518,17 +526,17 @@ func determineRealHome() string {
 }
 
 func createHelpTemplate() string {
-	return fmt.Sprintf(`DESCRIPTION:
-  %s{{if .Copyright }}
-COPYRIGHT:
-  {{.Copyright}}{{end}}
+	return fmt.Sprintf(`NAME:
+  %s
 USAGE:
-  %s {{if .Flags}}%s{{end}}{{if .Commands}}
+  %s {{if .Flags}}%s{{end}}
+DESCRIPTION:
+  {{.Description}}{{if .Flags}}
 GLOBAL OPTIONS:
   {{range .VisibleFlags}}%s{{if .Aliases}}{{range .Aliases}}%s{{end}}{{end}} %s %s %s
 	{{end}}{{end}}
 	`,
-		"{{.Name}} - {{.Description}}",
+		"{{.Name}} - {{.Usage}}",
 		"{{.Name}}", // spoofdpi
 		"[global options]",
 		"--{{.Name}}", // --option

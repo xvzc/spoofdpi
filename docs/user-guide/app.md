@@ -165,7 +165,7 @@ When spoofdpi finds no usable IPv6 route (the system has none, or the routing ta
 $ spoofdpi --ipv6=false
 ```
 
-Write `--ipv6=false` with the `=`: `--ipv6 false` does not turn it off. Plain `--ipv6` sets it to `true`.
+Write `--ipv6=false` with the `=`. Plain `--ipv6` sets it to `true`.
 
 **TOML Config**
 ```toml

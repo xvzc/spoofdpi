@@ -55,14 +55,13 @@ func newCommand(
 	return &cli.Command{
 		Name:  "livetest",
 		Usage: "Test DPI-bypass options against real sites",
-		Description: `Runs spoofdpi once per case, sends requests to every --url through it,
-  and reports how many succeed. The baseline case ("config") runs first
-  with your config file; each --add adds a case.
-  --add takes "label:NAME, ARGS" or "ARGS". The label ends at the first
-  comma; ARGS are split on white space and quotes are not interpreted.
-  Flags in ARGS that livetest sets itself, such as --config, unknown flags
-  and arguments that are not option values are ignored with a warning.`,
+		Description: `Runs spoofdpi once per case and reports how many requests to each --url
+  succeed. The "config" case runs first with your config file; each --add
+  adds a case, as "label:NAME, ARGS" or "ARGS". Options livetest sets
+  itself, unknown options and other arguments in ARGS are ignored with a
+  warning.`,
 		CustomRootCommandHelpTemplate: helpTemplate,
+		HideHelpCommand:               true,
 		ErrWriter:                     io.Discard,
 		OnUsageError: func(ctx context.Context, cmd *cli.Command, err error, sub bool) error {
 			return err

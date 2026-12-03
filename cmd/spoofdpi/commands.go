@@ -69,30 +69,31 @@ type selectedCommand struct {
 	cmd        *cli.Command
 	args       []string
 	runsServer bool
+	// err is set when args name no command; cmd is nil then, and main
+	// reports err like a server error.
+	err error
 }
 
 // rootHelpArgs are the arguments that, given alone, show the root help.
-var rootHelpArgs = []string{"-h", "--help", "help"}
+var rootHelpArgs = []string{"-h", "--help"}
 
 // selectCommand picks the command for the program arguments args. A
-// subcommand is selected only when its name is exactly the first argument,
-// or the second after "help", which shows its help. The root help is
-// selected only when a help option is the only argument. Everything else
-// runs the server command with args unchanged.
+// subcommand is selected only when its name is exactly the first argument.
+// The root help is selected only when a help option is the only argument. A
+// first argument that is neither a subcommand nor an option is an unknown
+// command. Everything else runs the server command with args unchanged.
 func (r commandRegistry) selectCommand(args []string) selectedCommand {
 	if len(args) == 2 && slices.Contains(rootHelpArgs, args[1]) {
 		return selectedCommand{cmd: r.newRootHelp(), args: []string{args[0], "--help"}}
-	}
-	if len(args) == 3 && args[1] == "help" {
-		if sub, ok := r.subcommand(args[2]); ok {
-			return sub.selected([]string{sub.name, "--help"})
-		}
 	}
 	if len(args) > 1 {
 		if sub, ok := r.subcommand(args[1]); ok {
 			// The subcommand name takes the place of the program name,
 			// which cli.Command.Run skips.
 			return sub.selected(args[1:])
+		}
+		if !strings.HasPrefix(args[1], "-") {
+			return selectedCommand{err: fmt.Errorf("unknown command %q", args[1])}
 		}
 	}
 	return selectedCommand{cmd: r.newServer(), args: args, runsServer: true}
@@ -114,13 +115,17 @@ func (sub subcommand) selected(args []string) selectedCommand {
 	return selectedCommand{cmd: cmd, args: args, runsServer: sub.runsServer}
 }
 
-const rootHelpTemplate = `USAGE:
+const rootHelpTemplate = `DESCRIPTION:
+  {{.Name}} - Simple and fast anti-censorship tool to bypass DPI
+COPYRIGHT:
+  Apache License, Version 2.0, January 2004
+USAGE:
   {{.Name}} [command] [options]
 COMMANDS:
 %s
 
 Without a command, {{.Name}} runs 'serve'.
-Run '{{.Name}} help <command>' or '{{.Name}} <command> --help' for the options of a command.
+Run '{{.Name}} <command> --help' for the options of a command.
 `
 
 // newRootHelp returns a command that shows the subcommands. It does not

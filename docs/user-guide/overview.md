@@ -13,7 +13,7 @@ There are two methods to configure spoofdpi, and both can be used together.
 | `spoofdpi livetest` | Tests DPI bypass options against real sites. See [Live Test](livetest.md). |
 | `spoofdpi probe` | Measures hop counts to sites, how a DPI blocks them and whether fake packets fool it, and how the servers handle fake packets. See [Probe](probe.md). |
 
-Without a command, spoofdpi runs `serve`, so `spoofdpi --desync-tls-disorder` and `spoofdpi serve --desync-tls-disorder` are equivalent. `spoofdpi --help` lists the commands, and `spoofdpi help <command>` or `spoofdpi <command> --help` shows the options of a command.
+Without a command, spoofdpi runs `serve`, so `spoofdpi --desync-tls-disorder` and `spoofdpi serve --desync-tls-disorder` are equivalent. `spoofdpi --help` lists the commands, and `spoofdpi <command> --help` shows the options of a command.
 
 ## Configuration Priority
 spoofdpi applies settings in the following order:

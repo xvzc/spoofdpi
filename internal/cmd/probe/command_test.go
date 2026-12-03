@@ -25,6 +25,11 @@ func runCommand(t *testing.T, args ...string) (stdout, stderr string, err error)
 	return outBuf.String(), errBuf.String(), err
 }
 
+func TestCommand_HelpIsNotACommand(t *testing.T) {
+	_, _, err := runCommand(t, "help")
+	assert.EqualError(t, err, `unexpected arguments: ["help"]`)
+}
+
 func TestCommand_Help(t *testing.T) {
 	out, _, err := runCommand(t, "--help")
 	require.NoError(t, err)

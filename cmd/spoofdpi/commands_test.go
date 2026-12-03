@@ -97,48 +97,6 @@ func TestSelectCommand(t *testing.T) {
 			server:   false,
 		},
 		{
-			name:     "help",
-			args:     []string{"spoofdpi", "help"},
-			wantName: "spoofdpi",
-			wantArgs: []string{"spoofdpi", "--help"},
-			server:   false,
-		},
-		{
-			name:     "help serve",
-			args:     []string{"spoofdpi", "help", "serve"},
-			wantName: "spoofdpi serve",
-			wantArgs: []string{"serve", "--help"},
-			server:   true,
-		},
-		{
-			name:     "help livetest",
-			args:     []string{"spoofdpi", "help", "livetest"},
-			wantName: "spoofdpi livetest",
-			wantArgs: []string{"livetest", "--help"},
-			server:   false,
-		},
-		{
-			name:     "help probe",
-			args:     []string{"spoofdpi", "help", "probe"},
-			wantName: "spoofdpi probe",
-			wantArgs: []string{"probe", "--help"},
-			server:   false,
-		},
-		{
-			name:     "help with an unknown command is the server's",
-			args:     []string{"spoofdpi", "help", "foo"},
-			wantName: "spoofdpi",
-			wantArgs: []string{"spoofdpi", "help", "foo"},
-			server:   true,
-		},
-		{
-			name:     "help serve with more arguments is the server's",
-			args:     []string{"spoofdpi", "help", "serve", "x"},
-			wantName: "spoofdpi",
-			wantArgs: []string{"spoofdpi", "help", "serve", "x"},
-			server:   true,
-		},
-		{
 			name:     "help after a flag is the server's",
 			args:     []string{"spoofdpi", "--desync-tls-fake-stutter", "1", "--help"},
 			wantName: "spoofdpi",
@@ -150,13 +108,6 @@ func TestSelectCommand(t *testing.T) {
 			args:     []string{"spoofdpi", "--version"},
 			wantName: "spoofdpi",
 			wantArgs: []string{"spoofdpi", "--version"},
-			server:   true,
-		},
-		{
-			name:     "unknown command",
-			args:     []string{"spoofdpi", "foo"},
-			wantName: "spoofdpi",
-			wantArgs: []string{"spoofdpi", "foo"},
 			server:   true,
 		},
 		{
@@ -193,11 +144,47 @@ func TestSelectCommand(t *testing.T) {
 	}
 }
 
+func TestSelectCommand_UnknownCommand(t *testing.T) {
+	tcs := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"word", []string{"spoofdpi", "abcde"}, `unknown command "abcde"`},
+		{"old run name", []string{"spoofdpi", "run"}, `unknown command "run"`},
+		{
+			"word with options after it",
+			[]string{"spoofdpi", "abcde", "--clean"},
+			`unknown command "abcde"`,
+		},
+		{"help is not a command", []string{"spoofdpi", "help"}, `unknown command "help"`},
+		{
+			"help of a command",
+			[]string{"spoofdpi", "help", "serve"},
+			`unknown command "help"`,
+		},
+		{
+			"help of an unknown command",
+			[]string{"spoofdpi", "help", "foo"},
+			`unknown command "help"`,
+		},
+	}
+
+	registry := testRegistry(failServer(t))
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got := registry.selectCommand(tc.args)
+			require.EqualError(t, got.err, tc.want)
+			assert.Nil(t, got.cmd, "no command is built, so nothing runs")
+		})
+	}
+}
+
 func TestSelectCommand_ServerPathUsesServerCommand(t *testing.T) {
 	registry := testRegistry(failServer(t))
 	server := config.CreateCommand(failServer(t), version, commit, build)
 	for _, args := range [][]string{
-		{"spoofdpi"}, {"spoofdpi", "foo"}, {"spoofdpi", "--desync-tls-fake-stutter", "1"},
+		{"spoofdpi"}, {"spoofdpi", "--desync-tls-fake-stutter", "1"},
 	} {
 		got := registry.selectCommand(args)
 		assert.Equal(t, flagNames(server), flagNames(got.cmd), args)
@@ -242,6 +229,75 @@ func runCapturing(
 	t.Cleanup(func() { config.WarnMsgs = nil })
 	err := cmd.Run(context.Background(), args)
 	return *cfg, *configDir, append([]string(nil), config.WarnMsgs...), err
+}
+
+func TestServerRejectsPositionalArguments(t *testing.T) {
+	t.Setenv("SPOOFDPI_CONFIG", "")
+	tcs := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			"after serve",
+			[]string{"spoofdpi", "serve", "abcde"},
+			`unexpected argument "abcde"`,
+		},
+		{
+			"after serve flags",
+			[]string{"spoofdpi", "serve", "--clean", "abcde"},
+			`unexpected argument "abcde"`,
+		},
+		{
+			"after a flag",
+			[]string{"spoofdpi", "--clean", "abcde"},
+			`unexpected argument "abcde"`,
+		},
+		{"after --", []string{"spoofdpi", "--", "abcde"}, `unexpected argument "abcde"`},
+		{
+			"after serve --",
+			[]string{"spoofdpi", "serve", "--", "abcde"},
+			`unexpected argument "abcde"`,
+		},
+		{
+			"serve after --",
+			[]string{"spoofdpi", "--", "serve"},
+			`unexpected argument "serve"`,
+		},
+		{
+			"before the config is loaded",
+			[]string{"spoofdpi", "--config", "/nonexistent.toml", "abcde"},
+			`unexpected argument "abcde"`,
+		},
+		{
+			"value after an on/off option",
+			[]string{"spoofdpi", "--ipv6", "false"},
+			`unexpected argument "false"`,
+		},
+		{
+			"help after serve is not a command",
+			[]string{"spoofdpi", "serve", "help"},
+			`unexpected argument "help"`,
+		},
+		{
+			"h after a flag is not a command",
+			[]string{"spoofdpi", "--clean", "h"},
+			`unexpected argument "h"`,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, err := runServerPath(t, tc.args...)
+			assert.EqualError(t, err, tc.want)
+		})
+	}
+
+	t.Run("option values are not positional", func(t *testing.T) {
+		cfg, _, _, err := runServerPath(t,
+			"spoofdpi", "serve", "--clean", "--listen-addr", "127.0.0.1:1234")
+		require.NoError(t, err)
+		assert.NotNil(t, cfg)
+	})
 }
 
 func TestBareInvocationEqualsRun(t *testing.T) {
@@ -327,7 +383,11 @@ func serverFlagNames(t *testing.T) []string {
 }
 
 func TestRootHelp(t *testing.T) {
-	want := "USAGE:\n" +
+	want := "DESCRIPTION:\n" +
+		"  spoofdpi - Simple and fast anti-censorship tool to bypass DPI\n" +
+		"COPYRIGHT:\n" +
+		"  Apache License, Version 2.0, January 2004\n" +
+		"USAGE:\n" +
 		"  spoofdpi [command] [options]\n" +
 		"COMMANDS:\n" +
 		"  serve     Run the server\n" +
@@ -335,9 +395,9 @@ func TestRootHelp(t *testing.T) {
 		"  probe     Measure hop counts and DPI behavior of sites\n" +
 		"\n" +
 		"Without a command, spoofdpi runs 'serve'.\n" +
-		"Run 'spoofdpi help <command>' or 'spoofdpi <command> --help' for the options of a command.\n"
+		"Run 'spoofdpi <command> --help' for the options of a command.\n"
 
-	for _, arg := range []string{"--help", "-h", "help"} {
+	for _, arg := range []string{"--help", "-h"} {
 		t.Run(arg, func(t *testing.T) {
 			out := helpOutput(t, "spoofdpi", arg)
 			assert.Equal(t, want, out)
@@ -350,32 +410,29 @@ func TestRootHelp(t *testing.T) {
 
 func TestServerHelp(t *testing.T) {
 	serve := helpOutput(t, "spoofdpi", "serve", "--help")
+	assert.Contains(t, serve, "NAME:\n  spoofdpi serve - Run the server\n")
 	assert.Contains(
 		t,
 		serve,
-		"USAGE:\n  spoofdpi serve [global options]\nGLOBAL OPTIONS:\n",
+		"USAGE:\n  spoofdpi serve [global options]\nDESCRIPTION:\n  Runs the DPI-bypass proxy server.\nGLOBAL OPTIONS:\n",
 	)
+	assert.NotContains(t, serve, "COPYRIGHT")
 	for _, name := range serverFlagNames(t) {
 		assert.Regexp(t, `(?m)^  --`+name+`[ ,]`, serve)
 	}
 
 	// A help flag after a server flag is the server's detailed help.
 	bare := helpOutput(t, "spoofdpi", "--desync-tls-fake-stutter", "1", "--help")
-	assert.Contains(t, bare, "USAGE:\n  spoofdpi [global options]\nGLOBAL OPTIONS:\n")
+	assert.Contains(
+		t,
+		bare,
+		"USAGE:\n  spoofdpi [global options]\nDESCRIPTION:\n  Runs the DPI-bypass proxy server.\nGLOBAL OPTIONS:\n",
+	)
 	_, bareFlags, ok := strings.Cut(bare, "GLOBAL OPTIONS:\n")
 	require.True(t, ok)
 	_, serveFlags, ok := strings.Cut(serve, "GLOBAL OPTIONS:\n")
 	require.True(t, ok)
 	assert.Equal(t, bareFlags, serveFlags, "serve lists the same flags")
-}
-
-func TestHelpCommand(t *testing.T) {
-	for _, name := range []string{"serve", "livetest", "probe"} {
-		assert.Equal(t,
-			helpOutput(t, "spoofdpi", name, "--help"),
-			helpOutput(t, "spoofdpi", "help", name),
-			name)
-	}
 }
 
 func TestLivetestHelp(t *testing.T) {

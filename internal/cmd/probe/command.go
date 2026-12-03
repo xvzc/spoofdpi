@@ -54,23 +54,13 @@ func newCommand(stderr io.Writer) *cli.Command {
 	return &cli.Command{
 		Name:  "probe",
 		Usage: "Measure hop counts and DPI behavior of sites",
-		Description: `Measures the actual hop count to each --url, a host name or IPv4
-  address, over TCP and over UDP, both on port 443, and the hop count
-  spoofdpi learns from the server's SYN/ACK and UDP reply. UDP reaches the
-  server when it answers a QUIC probe with a Version Negotiation packet or
-  an ICMP port unreachable. Hop counts are numbers of routers, as spoofdpi
-  learns them. It then checks whether the server answers a QUIC v1 Initial
-  for the site, compared with one for example.com, for the quic section of
-  the report. Then, for the https section, it checks how a DPI blocks the
-  site's ClientHello: whether it resets the connection or drops it
-  silently, whether the ClientHello gets through in small chunks, with
-  disorder or after a fake ClientHello, and the hop the DPI is at, then how
-  the server handles fake ClientHellos that reach it. A blocked site can
-  take minutes. Host names are resolved to IPv4 with the [dns]
-  settings of the config file and the --dns-* options; rules are not
-  applied. The learned hop counts, the hop of a DPI that blocks silently,
-  and the fake checks need packet capture, usually root.`,
+		Description: `Measures, for each --url, the hop count over TCP and UDP, how a DPI
+  blocks the site over TLS and QUIC and which desync methods get past it,
+  and how the server handles fake packets. Host names are resolved with
+  the [dns] settings and the --dns-* options. Some checks need packet
+  capture, usually root. A blocked site can take minutes.`,
 		CustomRootCommandHelpTemplate: helpTemplate,
+		HideHelpCommand:               true,
 		ErrWriter:                     io.Discard,
 		OnUsageError: func(ctx context.Context, cmd *cli.Command, err error, sub bool) error {
 			return err

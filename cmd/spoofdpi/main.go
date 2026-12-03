@@ -24,11 +24,13 @@ func main() {
 		servecmd.Flags,
 		os.Executable,
 	).selectCommand(os.Args)
+	if selected.err != nil {
+		// It exits, so the nil selected.cmd is never run.
+		reportServerError(selected.err)
+	}
 	if err := selected.cmd.Run(context.Background(), selected.args); err != nil {
 		if selected.runsServer {
-			fmt.Println("application failed to start")
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			reportServerError(err)
 		}
 		fmt.Fprintf(os.Stderr, "%s: %v\n", selected.cmd.Name, err)
 		// An interrupted livetest or probe exits with the signal's status.
@@ -38,4 +40,11 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+// reportServerError prints err as a server error and exits.
+func reportServerError(err error) {
+	fmt.Println("application failed to start")
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
 }
