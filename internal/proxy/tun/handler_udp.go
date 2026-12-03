@@ -144,7 +144,12 @@ func (h *UDPHandler) Handle(
 			&cfg.Desync.FakeTTL,
 		)
 	} else {
-		_, _ = h.desyncer.Desync(ctx, rConnWrapped, &cfg.Desync.UDP, &cfg.Desync.FakeTTL)
+		_, _ = h.desyncer.DesyncPlain(
+			ctx,
+			rConnWrapped,
+			&cfg.Desync.UDP,
+			&cfg.Desync.FakeTTL,
+		)
 	}
 
 	// The held datagrams go in arrival order, before the relay forwards the

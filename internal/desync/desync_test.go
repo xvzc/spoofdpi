@@ -145,7 +145,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 		w := &udpWriter{}
 		d := NewUDPDesyncer(zerolog.Nop(), w, NewHopEstimator(), nil)
 
-		_, err := d.Desync(
+		_, err := d.DesyncPlain(
 			context.Background(),
 			conn,
 			&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
@@ -194,7 +194,7 @@ func TestDesync_LocalLinkIgnoresRuleFakeTTL(t *testing.T) {
 		w := &udpWriter{}
 		d := NewUDPDesyncer(zerolog.Nop(), w, hops, nil)
 
-		_, err := d.Desync(
+		_, err := d.DesyncPlain(
 			context.Background(),
 			conn,
 			&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},

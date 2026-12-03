@@ -640,7 +640,12 @@ func (c *udpAssociateConn) openFlow(
 
 	// Send fake packets before real payload (UDP desync)
 	if !isQUIC {
-		_, _ = c.h.desyncer.Desync(ctx, f.conn.Conn, &cfg.Desync.UDP, &cfg.Desync.FakeTTL)
+		_, _ = c.h.desyncer.DesyncPlain(
+			ctx,
+			f.conn.Conn,
+			&cfg.Desync.UDP,
+			&cfg.Desync.FakeTTL,
+		)
 	}
 
 	// f.conn is a connected UDP socket, so all responses come from the
