@@ -8,6 +8,10 @@ import (
 	"io"
 )
 
+// ErrSNINotFound is returned by SNIOffset and ClientHelloSNIOffset for a
+// well-formed Client Hello without a server_name extension.
+var ErrSNINotFound = errors.New("sni not found")
+
 type TLSMessageType byte
 
 const (
@@ -226,7 +230,7 @@ func ClientHelloSNIOffset(raw []byte) (start int, end int, err error) {
 		curr += extLen
 	}
 
-	return 0, 0, errors.New("sni not found")
+	return 0, 0, ErrSNINotFound
 }
 
 func ReadTLSMessage(r io.Reader) (*TLSMessage, error) {

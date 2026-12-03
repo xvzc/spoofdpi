@@ -66,6 +66,22 @@ func TestClientHelloSNIOffset(t *testing.T) {
 		assert.Equal(t, "example.com", string(record[start:end]))
 	})
 
+	t.Run("hello without server_name", func(t *testing.T) {
+		body := []byte{0x03, 0x03}
+		body = append(body, make([]byte, 32)...)    // random
+		body = append(body, 0)                      // session ID length
+		body = append(body, 0, 2, 0x13, 0x01)       // cipher suites
+		body = append(body, 1, 0)                   // compression methods
+		body = append(body, 0, 4, 0x00, 0x2b, 0, 0) // extensions: supported_versions
+		bare := append([]byte{0x01, 0, 0, byte(len(body))}, body...)
+		record := append([]byte{0x16, 0x03, 0x01, 0x00, byte(len(bare))}, bare...)
+
+		_, _, err := ClientHelloSNIOffset(bare)
+		assert.ErrorIs(t, err, ErrSNINotFound)
+		_, _, err = SNIOffset(record)
+		assert.ErrorIs(t, err, ErrSNINotFound)
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		_, _, err := ClientHelloSNIOffset(hello[:20])
 		assert.Error(t, err)
