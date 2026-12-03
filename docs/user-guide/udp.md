@@ -2,6 +2,11 @@
 
 Settings for UDP packet manipulation and bypass techniques. They belong to the `[desync.udp]` section, a subsection of [`[desync]`](desync.md).
 
+QUIC flows, UDP flows whose first datagram is a QUIC Initial, use [`[desync.quic]`](quic.md) instead and get none of the options below.
+
+!!! note
+    The `[desync.udp]` fakes used to apply to QUIC flows too. To fake them now, set [`desync.quic.fake-preflight`](quic.md#fake-preflight); to make browsers fall back to TCP, set [`desync.quic.mode = "drop"`](quic.md#mode).
+
 !!! note
     This section was previously named `[udp]`, with `--udp-fake-count`, `--udp-fake-packet` and `--udp-skip` flags. The old names still work but are deprecated. If both `[udp]` and `[desync.udp]` are set, `[udp]` is ignored. On the command line, a `--desync-udp-*` flag takes precedence over the same old flag.
 
