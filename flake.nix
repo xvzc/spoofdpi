@@ -30,7 +30,7 @@
           inherit version go;
           pname = "spoofdpi";
           src = self;
-          vendorHash = "sha256-EJBkjT/JqVap/vuL4yp3Jm+6lnHnnYtwmvi8uTvrZsE=";
+          vendorHash = "sha256-KGNIeUpkPq0TeX7VbdkpcOuhaPtwHdcwkXkW7nBkiO0=";
           subPackages = [ "cmd/spoofdpi" ];
           buildInputs = pkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.libpcap ];
           env.CGO_ENABLED = if pkgs.stdenv.isDarwin then "1" else "0";

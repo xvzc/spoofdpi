@@ -16,7 +16,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"golang.org/x/net/http2"
 )
 
 type httpsResolver struct {
@@ -39,11 +38,11 @@ func newHTTPSResolver(logger zerolog.Logger, cfg *config.RuntimeConfig) *httpsRe
 		ForceAttemptHTTP2:   true,
 	}
 
-	if err := http2.ConfigureTransport(tr); err != nil {
-		logger.Warn().
-			Err(err).
-			Msg("failed to configure http2 expressly, falling back to default / http/1.1")
-	}
+	// Offer HTTP/2 and HTTP/1.1, as NextProtos does, so that the resolver
+	// can reuse one HTTP/2 connection for its queries.
+	tr.Protocols = new(http.Protocols)
+	tr.Protocols.SetHTTP1(true)
+	tr.Protocols.SetHTTP2(true)
 
 	return &httpsResolver{
 		logger: logger,
