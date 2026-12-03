@@ -71,42 +71,10 @@ func (d *UDPDesyncer) Desync(
 		return 0, nil
 	}
 
-	dstIP := rConn.RemoteAddr().(*net.UDPAddr).IP
-	// A link-scoped destination is reached without a router, so no DPI can
-	// sit before it and fakes are pointless.
-	if netutil.IsLinkScoped(dstIP) {
-		logger.Debug().
-			Str("dst", dstIP.String()).
-			Msg("link-local or multicast destination, skipping fake packets")
+	oTTL, est, ok := d.fakeTTLFor(logger, rConn, fakeTTL)
+	if !ok {
 		return 0, nil
 	}
-	if d.caps != nil {
-		if err := d.caps.Check(dstIP); err != nil {
-			logger.Debug().
-				Str("dst", dstIP.String()).
-				Err(err).
-				Msg("skipping fake packets")
-			return 0, nil
-		}
-	}
-	est := d.hops.Lookup(ProtoUDP, dstIP)
-	// No TTL can stop a fake packet before a server on the local link, and
-	// no DPI can sit in between, so fakes are pointless and only risk the
-	// connection. It also reveals a wrong hop count when the server is not
-	// meant to be local.
-	if est.OnLocalLink() {
-		logger.Debug().
-			Str("dst", dstIP.String()).
-			Msg("server is on the local link, skipping fake packets")
-		return 0, nil
-	}
-	policy := FakeTTLPolicy{ //exhaustruct:enforce
-		Default: fakeTTL.Default,
-		Offset:  fakeTTL.Offset,
-		Min:     fakeTTL.Min,
-		Max:     fakeTTL.Max,
-	}
-	oTTL := policy.TTL(est)
 
 	var totalSent int
 	for range opts.FakePreflight {
@@ -128,6 +96,53 @@ func (d *UDPDesyncer) Desync(
 	}
 
 	return totalSent, nil
+}
+
+// fakeTTLFor applies the gates that every UDP fake shares and returns the
+// hop limit for fakes on the flow of rConn, with the hop estimate it comes
+// from. ok is false, after logging why at debug level, when fakes must not
+// be sent to the server.
+func (d *UDPDesyncer) fakeTTLFor(
+	logger zerolog.Logger,
+	rConn net.Conn,
+	fakeTTL *config.FakeTTLOptions,
+) (ttl uint8, est HopEstimate, ok bool) {
+	dstIP := rConn.RemoteAddr().(*net.UDPAddr).IP
+	// A link-scoped destination is reached without a router, so no DPI can
+	// sit before it and fakes are pointless.
+	if netutil.IsLinkScoped(dstIP) {
+		logger.Debug().
+			Str("dst", dstIP.String()).
+			Msg("link-local or multicast destination, skipping fake packets")
+		return 0, HopEstimate{}, false
+	}
+	if d.caps != nil {
+		if err := d.caps.Check(dstIP); err != nil {
+			logger.Debug().
+				Str("dst", dstIP.String()).
+				Err(err).
+				Msg("skipping fake packets")
+			return 0, HopEstimate{}, false
+		}
+	}
+	est = d.hops.Lookup(ProtoUDP, dstIP)
+	// No TTL can stop a fake packet before a server on the local link, and
+	// no DPI can sit in between, so fakes are pointless and only risk the
+	// connection. It also reveals a wrong hop count when the server is not
+	// meant to be local.
+	if est.OnLocalLink() {
+		logger.Debug().
+			Str("dst", dstIP.String()).
+			Msg("server is on the local link, skipping fake packets")
+		return 0, HopEstimate{}, false
+	}
+	policy := FakeTTLPolicy{ //exhaustruct:enforce
+		Default: fakeTTL.Default,
+		Offset:  fakeTTL.Offset,
+		Min:     fakeTTL.Min,
+		Max:     fakeTTL.Max,
+	}
+	return policy.TTL(est), est, true
 }
 
 // writeFake sends payload as a fake datagram with hop limit ttl on the
