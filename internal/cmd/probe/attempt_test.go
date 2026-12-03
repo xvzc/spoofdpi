@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -615,4 +616,102 @@ func TestFakeVariant_LargestOffset(t *testing.T) {
 	assert.Equal(t,
 		desync.TCPFlowCursor{Seq: 1000, Ack: 70000 + 1<<31},
 		real.Offset(0, ackVariant(maxOffset).ackOffset))
+}
+
+func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
+	tcs := []struct {
+		name string
+		opts *config.HTTPSOptions
+	}{
+		{name: "unsplit", opts: unsplitOpts()},
+		{name: "chunk 2", opts: chunkOpts(2)},
+		{name: "chunk 35", opts: chunkOpts(35)},
+		// On loopback a TTL of 1 still delivers, so the disordered chunks
+		// arrive at once.
+		{name: "disorder 5", opts: disorderOpts(5)},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := loopbackPair(t)
+			msg, err := buildClientHello("www.example.com")
+			require.NoError(t, err)
+
+			require.NoError(
+				t,
+				sendHello(context.Background(), newHelloSender(), client, msg, tc.opts),
+			)
+
+			got := make([]byte, msg.Len())
+			require.NoError(t, server.SetReadDeadline(time.Now().Add(5*time.Second)))
+			_, err = io.ReadFull(server, got)
+			require.NoError(t, err)
+			assert.Equal(t, msg.Raw(), got)
+			if tc.opts.Disorder {
+				assert.Equal(t, 64, socketTTL(t, client), "the TTL is restored")
+			}
+		})
+	}
+}
+
+func TestSendHello_DisorderNeedsTTL(t *testing.T) {
+	msg, err := buildClientHello("www.example.com")
+	require.NoError(t, err)
+	err = sendHello(
+		context.Background(),
+		newHelloSender(),
+		newFakeConn(),
+		msg,
+		disorderOpts(5),
+	)
+	assert.ErrorIs(t, err, errCannotSetTTL)
+}
+
+func TestChunkOpts(t *testing.T) {
+	o := chunkOpts(20)
+	assert.Equal(t, config.HTTPSSplitModeChunk, o.SplitMode)
+	assert.Equal(t, uint8(20), o.ChunkSize)
+	assert.False(t, o.Disorder)
+	assert.False(t, o.UsesFakes())
+	assert.True(t, disorderOpts(20).Disorder)
+	assert.Equal(t, config.HTTPSSplitModeNone, unsplitOpts().SplitMode)
+}
+
+func TestBuildClientHello(t *testing.T) {
+	msg, err := buildClientHello("www.example.com")
+	require.NoError(t, err)
+	assert.True(t, msg.IsClientHello())
+
+	raw := msg.Raw()
+	start, end, err := msg.ExtractSNIOffset()
+	require.NoError(t, err)
+	assert.Equal(t, "www.example.com", string(raw[start:end]))
+	assert.True(t, bytes.Contains(raw, []byte("\x02h2\x08http/1.1")), "ALPN is offered")
+	// The X25519MLKEM768 key share alone is over a kilobyte.
+	assert.Greater(t, len(raw), 1200)
+
+	again, err := buildClientHello("www.example.com")
+	require.NoError(t, err)
+	assert.NotEqual(t, raw, again.Raw(), "each ClientHello has fresh random values")
+}
+
+func TestBuildClientHello_IPLiteralHasNoSNI(t *testing.T) {
+	msg, err := buildClientHello("192.0.2.1")
+	require.NoError(t, err)
+	assert.True(t, msg.IsClientHello())
+	_, _, err = msg.ExtractSNIOffset()
+	assert.Error(t, err)
+	assert.False(t, bytes.Contains(msg.Raw(), []byte("192.0.2.1")))
+}
+
+func TestSessionID(t *testing.T) {
+	fake := []byte(config.FakeClientHello)
+	assert.Equal(t, fake[44:76], sessionID(fake))
+
+	msg, err := buildClientHello("www.example.com")
+	require.NoError(t, err)
+	assert.Len(t, sessionID(msg.Raw()), 32, "Go sends a session ID for TLS 1.3")
+	assert.NotEqual(t, sessionID(fake), sessionID(msg.Raw()))
+
+	assert.Nil(t, sessionID(fake[:43]), "too short for the length")
+	assert.Nil(t, sessionID(fake[:50]), "too short for the session ID")
 }
