@@ -1812,7 +1812,7 @@ desync.tls = { fake-seq-offset = -10000 }
 func TestFakeTTLOptions(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "")
-		assert.Equal(t, uint8(7), cfg.Desync.FakeTTL.Default)
+		assert.Equal(t, uint8(8), cfg.Desync.FakeTTL.Default)
 		assert.Equal(t, uint8(1), cfg.Desync.FakeTTL.Min)
 		assert.Equal(t, uint8(255), cfg.Desync.FakeTTL.Max)
 		assert.Equal(t, int8(-1), cfg.Desync.FakeTTL.Offset)

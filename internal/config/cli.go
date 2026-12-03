@@ -49,7 +49,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 			},
 			Desync: DesyncOptions{ //exhaustruct:enforce
 				FakeTTL: FakeTTLOptions{ //exhaustruct:enforce
-					Default: 7,
+					Default: 8,
 					Offset:  -1,
 					Min:     1,
 					Max:     255,

@@ -31,7 +31,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.False(t, cfg.App.NoTUI)
 				assert.False(t, cfg.App.AutoConfigureNetwork)
 				assert.Equal(t, "127.0.0.1:8080", cfg.App.ListenAddr.String())
-				assert.Equal(t, uint8(7), cfg.Desync.FakeTTL.Default)
+				assert.Equal(t, uint8(8), cfg.Desync.FakeTTL.Default)
 				assert.Equal(t, int64(5000), cfg.DNS.Timeout.Milliseconds())
 				assert.Equal(t, int64(10000), cfg.Conn.TCPTimeout.Milliseconds())
 				assert.Equal(t, int64(120000), cfg.Conn.UDPIdleTimeout.Milliseconds())

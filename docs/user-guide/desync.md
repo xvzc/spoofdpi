@@ -19,7 +19,7 @@ The defaults make fake packets expire at the last router before the server once 
 
 ### Description
 
-The TTL of fake packets until spoofdpi learns the hop count to the server. `(default: 7, min: 1, max: 255)`
+The TTL of fake packets until spoofdpi learns the hop count to the server. `(default: 8, min: 1, max: 255)`
 
 `fake-ttl-offset` is not added to this value, but [`fake-ttl-min` and `fake-ttl-max`](#fake-ttl-min-fake-ttl-max) still bound it.
 
