@@ -190,9 +190,10 @@ type QUICInitialPacket struct {
 
 // SealQUICInitial returns p as a protected QUIC v1 or v2 Initial packet
 // (RFC 9001, section 5), sealed with keys, which must be the keys of the
-// version of p. Its Length field is always a 2-byte varint. If padTo is positive, PADDING frames are added to the payload so
-// that the packet is padTo bytes, unless it is already longer. The payload
-// is always padded enough for the header protection sample.
+// version of p. Its Length field is always a 2-byte varint. If padTo is
+// positive, PADDING frames are added to the payload so that the packet is
+// padTo bytes, unless it is already longer. The payload is always padded
+// enough for the header protection sample.
 func SealQUICInitial(
 	p QUICInitialPacket,
 	keys QUICInitialKeys,
