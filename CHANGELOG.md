@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.1](https://github.com/xvzc/spoofdpi/compare/v1.6.0...v1.6.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **deps:** bump golang.org/x/net to v0.60.0 (GO-2026-6610) ([#424](https://github.com/xvzc/spoofdpi/issues/424)) ([7155514](https://github.com/xvzc/spoofdpi/commit/7155514b64ac7deacd6b5d735d3ad6221bfdbbb4))
+
 ## [1.6.0](https://github.com/xvzc/spoofdpi/compare/v1.5.6...v1.6.0) (2026-11-18)
 
 
