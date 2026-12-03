@@ -257,20 +257,20 @@ func TestParseQUICLongHeader(t *testing.T) {
 
 	vn := []byte{0x80, 0, 0, 0, 0, 2, 0xaa, 0xbb, 1, 0xcc}
 	vn = binary.BigEndian.AppendUint32(vn, QUICVersion1)
-	vn = binary.BigEndian.AppendUint32(vn, 0x6b3343cf)
+	vn = binary.BigEndian.AppendUint32(vn, QUICVersion2)
 	h, err = ParseQUICLongHeader(vn)
 	require.NoError(t, err)
 	assert.Equal(t, QUICLongHeader{
 		Type:              QUICVersionNegotiation,
 		DCID:              []byte{0xaa, 0xbb},
 		SCID:              []byte{0xcc},
-		SupportedVersions: []uint32{QUICVersion1, 0x6b3343cf},
+		SupportedVersions: []uint32{QUICVersion1, QUICVersion2},
 	}, h)
 
-	other := []byte{0xc0, 0x6b, 0x33, 0x43, 0xcf, 0, 0}
+	other := []byte{0xc0, 0xff, 0x00, 0x00, 0x1d, 0, 0}
 	h, err = ParseQUICLongHeader(other)
 	require.NoError(t, err)
-	assert.Equal(t, uint32(0x6b3343cf), h.Version, "other versions parse their CIDs")
+	assert.Equal(t, uint32(0xff00001d), h.Version, "other versions parse their CIDs")
 
 	long := append([]byte{0xc0, 0, 0, 0, 1, 21}, make([]byte, 21)...)
 	long = append(long, 0, 0, 0)
@@ -286,5 +286,130 @@ func TestParseQUICLongHeader(t *testing.T) {
 	} {
 		_, err := ParseQUICLongHeader(b)
 		assert.Error(t, err, name)
+	}
+}
+
+func TestQUICInitialKeysForVersion(t *testing.T) {
+	// RFC 9369, Appendix A.1.
+	dcid := unhex(t, rfc9001DCID)
+
+	client, err := QUICInitialKeysForVersion(QUICVersion2, dcid, false)
+	require.NoError(t, err)
+	assert.Equal(t, QUICInitialKeys{
+		Key: unhex(t, "8b1a0bc121284290a29e0971b5cd045d"),
+		IV:  unhex(t, "91f73e2351d8fa91660e909f"),
+		HP:  unhex(t, "45b95e15235d6f45a6b19cbcb0294ba9"),
+	}, client)
+
+	server, err := QUICInitialKeysForVersion(QUICVersion2, dcid, true)
+	require.NoError(t, err)
+	assert.Equal(t, QUICInitialKeys{
+		Key: unhex(t, "82db637861d55e1d011f19ea71d5d2a7"),
+		IV:  unhex(t, "dd13c276499c0249d3310652"),
+		HP:  unhex(t, "edf6d05c83121201b436e16877593c3a"),
+	}, server)
+
+	v1, err := QUICInitialKeysForVersion(QUICVersion1, dcid, false)
+	require.NoError(t, err)
+	v1Wrapper, err := QUICInitialKeysFor(dcid, false)
+	require.NoError(t, err)
+	assert.Equal(t, v1Wrapper, v1)
+
+	_, err = QUICInitialKeysForVersion(0xff00001d, dcid, false)
+	assert.Error(t, err, "draft-29 has no keys here")
+}
+
+func TestSealQUICInitial_V2(t *testing.T) {
+	dcid := unhex(t, rfc9001DCID)
+	keys, err := QUICInitialKeysForVersion(QUICVersion2, dcid, false)
+	require.NoError(t, err)
+
+	got, err := SealQUICInitial(QUICInitialPacket{
+		Version:      QUICVersion2,
+		DCID:         dcid,
+		PacketNumber: 2,
+		PNLen:        4,
+		Payload:      unhex(t, rfc9001A2Crypto),
+	}, keys, QUICMinInitialSize)
+	require.NoError(t, err)
+	assert.Len(t, got, QUICMinInitialSize)
+	// The protected header and the first 10 bytes of the payload (RFC 9369,
+	// Appendix A.2).
+	assert.Equal(t,
+		"d76b3343cf088394c8f03e5157080000449ea0c95e82ffe67b6abcdb4298b485",
+		hex.EncodeToString(got[:32]))
+
+	h, err := ParseQUICLongHeader(got)
+	require.NoError(t, err)
+	assert.Equal(t, QUICInitial, h.Type)
+	assert.Equal(t, QUICVersion2, h.Version)
+	assert.Equal(t, dcid, h.DCID)
+
+	_, err = SealQUICInitial(QUICInitialPacket{Version: 0xff00001d, PNLen: 1}, keys, 0)
+	assert.Error(t, err, "only v1 and v2 can be sealed")
+}
+
+func TestParseQUICLongHeader_V2Types(t *testing.T) {
+	tcs := []struct {
+		name     string
+		first    byte
+		expected QUICPacketType
+	}{
+		{name: "retry", first: 0xc0, expected: QUICRetry},
+		{name: "initial", first: 0xd0, expected: QUICInitial},
+		{name: "0-rtt", first: 0xe0, expected: QUIC0RTT},
+		{name: "handshake", first: 0xf0, expected: QUICHandshake},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			b := []byte{tc.first, 0x6b, 0x33, 0x43, 0xcf, 0, 0, 0}
+			h, err := ParseQUICLongHeader(b)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, h.Type)
+		})
+	}
+}
+
+func TestIsQUICClientInitial(t *testing.T) {
+	// datagram builds a long-header datagram of size bytes.
+	datagram := func(first byte, version uint32, dcidLen, size int) []byte {
+		b := []byte{first}
+		b = binary.BigEndian.AppendUint32(b, version)
+		b = append(b, byte(dcidLen))
+		b = append(b, make([]byte, dcidLen)...)
+		b = append(b, 0) // empty SCID
+		return append(b, make([]byte, size-len(b))...)
+	}
+
+	tcs := []struct {
+		name     string
+		b        []byte
+		expected bool
+	}{
+		{"v1", datagram(0xc0, QUICVersion1, 8, 1200), true},
+		{"v1 with a 20-byte DCID", datagram(0xc0, QUICVersion1, 20, 1252), true},
+		{"v2", datagram(0xd0, QUICVersion2, 8, 1200), true},
+		{"draft-29", datagram(0xc0, 0xff00001d, 8, 1200), false},
+		{"shorter than 1200 bytes", datagram(0xc0, QUICVersion1, 8, 1199), false},
+		{"DCID of 7 bytes", datagram(0xc0, QUICVersion1, 7, 1200), false},
+		{"DCID of 21 bytes", datagram(0xc0, QUICVersion1, 21, 1200), false},
+		{"short header", datagram(0x40, QUICVersion1, 8, 1200), false},
+		{"fixed bit clear", datagram(0x80, QUICVersion1, 8, 1200), false},
+		{"v1 handshake", datagram(0xe0, QUICVersion1, 8, 1200), false},
+		{"v1 retry", datagram(0xf0, QUICVersion1, 8, 1200), false},
+		{"v2 handshake", datagram(0xf0, QUICVersion2, 8, 1200), false},
+		{"v2 retry", datagram(0xc0, QUICVersion2, 8, 1200), false},
+		{"version negotiation", datagram(0xc0, 0, 8, 1200), false},
+		{"empty", nil, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			h, ok := IsQUICClientInitial(tc.b)
+			assert.Equal(t, tc.expected, ok)
+			if tc.expected {
+				assert.Equal(t, QUICInitial, h.Type)
+				assert.Equal(t, tc.b[1:5], binary.BigEndian.AppendUint32(nil, h.Version))
+			}
+		})
 	}
 }

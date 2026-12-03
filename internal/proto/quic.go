@@ -12,11 +12,13 @@ import (
 
 const (
 	QUICVersion1 uint32 = 0x00000001
+	// QUICVersion2 is QUIC version 2 (RFC 9369).
+	QUICVersion2 uint32 = 0x6b3343cf
 	// QUICMinInitialSize is the smallest datagram a client Initial may be
 	// sent in (RFC 9000, section 14.1).
 	QUICMinInitialSize = 1200
-	// QUICMaxCIDLen is the longest connection ID of QUIC v1 (RFC 9000,
-	// section 17.2).
+	// QUICMaxCIDLen is the longest connection ID of QUIC v1 and v2 (RFC
+	// 9000, section 17.2; RFC 9369 keeps it).
 	QUICMaxCIDLen = 20
 )
 
@@ -40,12 +42,24 @@ var quicV1InitialSalt = []byte{
 	0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a,
 }
 
+// quicV2InitialSalt is the salt the Initial secrets of QUIC v2 are
+// extracted with (RFC 9369, section 3.3.1).
+var quicV2InitialSalt = []byte{
+	0x0d, 0xed, 0xe3, 0xde, 0xf7, 0x00, 0xa6, 0xdb, 0x81, 0x93,
+	0x81, 0xbe, 0x6e, 0x26, 0x9d, 0xcb, 0xf9, 0xbd, 0x2e, 0xd9,
+}
+
+// quicMinClientDCIDLen is the shortest Destination Connection ID a client
+// picks for its first Initial (RFC 9000, section 7.2).
+const quicMinClientDCIDLen = 8
+
 // QUICPacketType is the type of a QUIC long-header packet.
 type QUICPacketType uint8
 
 const (
-	// QUICInitial to QUICRetry are the v1 long-header type bits 0b00 to
-	// 0b11.
+	// QUICInitial to QUICRetry are the packet types of a long header. The
+	// values are the v1 type bits 0b00 to 0b11; v2 uses other bits for
+	// the same types (see quicPacketTypeOf).
 	QUICInitial QUICPacketType = iota
 	QUIC0RTT
 	QUICHandshake
@@ -72,11 +86,39 @@ type QUICInitialKeys struct {
 	Key, IV, HP []byte
 }
 
-// QUICInitialKeysFor derives the QUIC v1 Initial keys of the client, or of
-// the server when server is set, from the Destination Connection ID of the
-// client's first Initial (RFC 9001, section 5.2).
+// QUICInitialKeysFor derives the QUIC v1 Initial keys; see
+// QUICInitialKeysForVersion.
 func QUICInitialKeysFor(dcid []byte, server bool) (QUICInitialKeys, error) {
-	initial, err := hkdf.Extract(sha256.New, dcid, quicV1InitialSalt)
+	return QUICInitialKeysForVersion(QUICVersion1, dcid, server)
+}
+
+// QUICInitialKeysForVersion derives the Initial keys of the client, or of
+// the server when server is set, from the Destination Connection ID of the
+// client's first Initial (RFC 9001, section 5.2). Version 2 changes the
+// salt and the "key", "iv" and "hp" labels (RFC 9369, section 3.3); the
+// "client in" and "server in" labels are the same. It fails for a version
+// other than v1 and v2.
+func QUICInitialKeysForVersion(
+	version uint32,
+	dcid []byte,
+	server bool,
+) (QUICInitialKeys, error) {
+	var salt []byte
+	var keyLabel, ivLabel, hpLabel string
+	switch version {
+	case QUICVersion1:
+		salt = quicV1InitialSalt
+		keyLabel, ivLabel, hpLabel = "quic key", "quic iv", "quic hp"
+	case QUICVersion2:
+		salt = quicV2InitialSalt
+		keyLabel, ivLabel, hpLabel = "quicv2 key", "quicv2 iv", "quicv2 hp"
+	default:
+		return QUICInitialKeys{}, fmt.Errorf(
+			"no Initial keys for QUIC version %#x",
+			version,
+		)
+	}
+	initial, err := hkdf.Extract(sha256.New, dcid, salt)
 	if err != nil {
 		return QUICInitialKeys{}, err
 	}
@@ -89,13 +131,13 @@ func QUICInitialKeysFor(dcid []byte, server bool) (QUICInitialKeys, error) {
 		return QUICInitialKeys{}, err
 	}
 	var keys QUICInitialKeys
-	if keys.Key, err = hkdfExpandLabel(secret, "quic key", 16); err != nil {
+	if keys.Key, err = hkdfExpandLabel(secret, keyLabel, 16); err != nil {
 		return QUICInitialKeys{}, err
 	}
-	if keys.IV, err = hkdfExpandLabel(secret, "quic iv", 12); err != nil {
+	if keys.IV, err = hkdfExpandLabel(secret, ivLabel, 12); err != nil {
 		return QUICInitialKeys{}, err
 	}
-	if keys.HP, err = hkdfExpandLabel(secret, "quic hp", 16); err != nil {
+	if keys.HP, err = hkdfExpandLabel(secret, hpLabel, 16); err != nil {
 		return QUICInitialKeys{}, err
 	}
 	return keys, nil
@@ -113,8 +155,29 @@ func hkdfExpandLabel(secret []byte, label string, n int) ([]byte, error) {
 	return hkdf.Expand(sha256.New, secret, string(info), n)
 }
 
-// QUICInitialPacket is the content of a QUIC v1 Initial packet.
+// quicPacketTypeOf maps the type bits of a long header to a packet type.
+// QUIC v1 uses the bits as they are (RFC 9000, section 17.2); v2 rotates
+// them: Initial is 0b01, 0-RTT 0b10, Handshake 0b11 and Retry 0b00 (RFC
+// 9369, section 3.2). version must be v1 or v2.
+func quicPacketTypeOf(version uint32, bits byte) QUICPacketType {
+	if version == QUICVersion2 {
+		return QUICPacketType((bits + 3) % 4)
+	}
+	return QUICPacketType(bits)
+}
+
+// quicTypeBitsOf is the inverse of quicPacketTypeOf.
+func quicTypeBitsOf(version uint32, t QUICPacketType) byte {
+	if version == QUICVersion2 {
+		return (byte(t) + 1) % 4
+	}
+	return byte(t)
+}
+
+// QUICInitialPacket is the content of a QUIC v1 or v2 Initial packet.
 type QUICInitialPacket struct {
+	// Version is QUICVersion1 or QUICVersion2; 0 means QUICVersion1.
+	Version           uint32
 	DCID, SCID, Token []byte
 	// PacketNumber is the full packet number; it is encoded in its PNLen
 	// low bytes.
@@ -125,9 +188,9 @@ type QUICInitialPacket struct {
 	Payload []byte
 }
 
-// SealQUICInitial returns p as a protected QUIC v1 Initial packet (RFC
-// 9001, section 5), sealed with keys. Its Length field is always a 2-byte
-// varint. If padTo is positive, PADDING frames are added to the payload so
+// SealQUICInitial returns p as a protected QUIC v1 or v2 Initial packet
+// (RFC 9001, section 5), sealed with keys, which must be the keys of the
+// version of p. Its Length field is always a 2-byte varint. If padTo is positive, PADDING frames are added to the payload so
 // that the packet is padTo bytes, unless it is already longer. The payload
 // is always padded enough for the header protection sample.
 func SealQUICInitial(
@@ -135,6 +198,13 @@ func SealQUICInitial(
 	keys QUICInitialKeys,
 	padTo int,
 ) ([]byte, error) {
+	version := p.Version
+	if version == 0 {
+		version = QUICVersion1
+	}
+	if version != QUICVersion1 && version != QUICVersion2 {
+		return nil, fmt.Errorf("cannot seal an Initial of QUIC version %#x", version)
+	}
 	if p.PNLen < 1 || p.PNLen > 4 {
 		return nil, fmt.Errorf("packet number length %d is not 1 to 4", p.PNLen)
 	}
@@ -143,9 +213,10 @@ func SealQUICInitial(
 	}
 
 	hdr := []byte{
-		quicLongHeaderBit | quicFixedBit | byte(QUICInitial)<<4 | byte(p.PNLen-1),
+		quicLongHeaderBit | quicFixedBit |
+			quicTypeBitsOf(version, QUICInitial)<<4 | byte(p.PNLen-1),
 	}
-	hdr = binary.BigEndian.AppendUint32(hdr, QUICVersion1)
+	hdr = binary.BigEndian.AppendUint32(hdr, version)
 	hdr = append(hdr, byte(len(p.DCID)))
 	hdr = append(hdr, p.DCID...)
 	hdr = append(hdr, byte(len(p.SCID)))
@@ -206,7 +277,8 @@ func SealQUICInitial(
 // QUICLongHeader is the version-independent long header (RFC 8999) of the
 // first packet in a datagram.
 type QUICLongHeader struct {
-	// Type is set for QUIC v1 packets and Version Negotiation.
+	// Type is set for QUIC v1 and v2 packets and Version Negotiation. For
+	// another version the type bits are unknown and Type is QUICInitial.
 	Type       QUICPacketType
 	Version    uint32
 	DCID, SCID []byte
@@ -216,9 +288,9 @@ type QUICLongHeader struct {
 
 // ParseQUICLongHeader parses the long header at the start of b. It does
 // not remove the header protection, nor decrypt. It fails on a short
-// header, a truncated packet, and, for v1, a connection ID longer than 20
-// bytes. The type of a version other than v1 is not known, and is left
-// QUICInitial.
+// header, a truncated packet, and, for v1 and v2, a connection ID longer
+// than 20 bytes. The type bits of a version other than v1 and v2 are not
+// known, and Type is left QUICInitial.
 func ParseQUICLongHeader(b []byte) (QUICLongHeader, error) {
 	if len(b) < 7 {
 		return QUICLongHeader{}, errors.New("QUIC packet too short")
@@ -256,16 +328,41 @@ func ParseQUICLongHeader(b []byte) (QUICLongHeader, error) {
 				binary.BigEndian.Uint32(rest),
 			)
 		}
-	case QUICVersion1:
+	case QUICVersion1, QUICVersion2:
 		if len(h.DCID) > QUICMaxCIDLen || len(h.SCID) > QUICMaxCIDLen {
 			return QUICLongHeader{}, errors.New("QUIC connection ID longer than 20 bytes")
 		}
-		h.Type = QUICPacketType(b[0] >> 4 & 0x03)
+		h.Type = quicPacketTypeOf(h.Version, b[0]>>4&0x03)
 		if h.Type != QUICRetry && len(rest) == 0 {
 			return QUICLongHeader{}, errors.New("QUIC packet truncated")
 		}
 	}
 	return h, nil
+}
+
+// IsQUICClientInitial reports whether b starts with a QUIC v1 or v2
+// client Initial, and returns its long header. It reads the header only
+// and does not decrypt. A client Initial is in a datagram of at least 1200
+// bytes (RFC 9000, section 14.1), has the fixed bit set (RFC 9000, section
+// 17.2) and, as the first Initial of a connection, a Destination
+// Connection ID of 8 to 20 bytes (RFC 9000, sections 7.2 and 17.2). Other
+// versions are not recognised, as their type bits are unknown.
+func IsQUICClientInitial(b []byte) (QUICLongHeader, bool) {
+	if len(b) < QUICMinInitialSize || b[0]&quicFixedBit == 0 {
+		return QUICLongHeader{}, false
+	}
+	h, err := ParseQUICLongHeader(b)
+	if err != nil {
+		return QUICLongHeader{}, false
+	}
+	if h.Version != QUICVersion1 && h.Version != QUICVersion2 {
+		return QUICLongHeader{}, false
+	}
+	if h.Type != QUICInitial ||
+		len(h.DCID) < quicMinClientDCIDLen || len(h.DCID) > QUICMaxCIDLen {
+		return QUICLongHeader{}, false
+	}
+	return h, true
 }
 
 // AppendQUICVarint appends v as a QUIC variable-length integer (RFC 9000,
