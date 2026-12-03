@@ -166,7 +166,7 @@ func CreateCommand(
 			// Deprecated name of --hop-count-default.
 			//
 			// TODO(deprecated): renamed to --hop-count-default after v1.6.0;
-			// remove with the default-fake-ttl TOML key (types.go).
+			// remove with the default-fake-ttl TOML key (legacy.go).
 			&cli.Int64Flag{
 				Name:      "default-fake-ttl",
 				Hidden:    true,
@@ -274,7 +274,7 @@ func CreateCommand(
 			}),
 			tlsFlags("tls-", false, defaultCfg, &cliOverrides),
 			// TODO(deprecated): --https-* were renamed to --tls-* after
-			// v1.6.0; remove with the [https] fallback (config.go), then
+			// v1.6.0; remove with the [https] fallback (legacy.go), then
 			// drop tlsFlags' deprecated parameter.
 			tlsFlags("https-", true, defaultCfg, &deprecatedOverrides),
 			[]cli.Flag{
@@ -693,7 +693,7 @@ func DNSFlags(override func(apply func(*DNSOptions))) []cli.Flag {
 	}
 }
 
-// tlsFlags builds the flags for the [tls] section, named prefix+<option>.
+// tlsFlags builds the flags for the [desync.tls] section, named prefix+<option>.
 // The deprecated --https-* names are built from the same definitions with
 // deprecated set: they are hidden from the help, warn when used, and their
 // overrides go to a separate list that Load applies before the --tls-*

@@ -20,7 +20,7 @@ func writeTOML(t *testing.T, dir, content string) string {
 }
 
 func TestLoadDNS_explicitPathDecodesOnlyDNS(t *testing.T) {
-	// The [tls] and [[rules]] values are invalid; LoadDNS must not
+	// The [desync] and [[rules]] values are invalid; LoadDNS must not
 	// look at them.
 	p := writeTOML(t, t.TempDir(), `
 [connection]
@@ -31,7 +31,7 @@ func TestLoadDNS_explicitPathDecodesOnlyDNS(t *testing.T) {
     https-url = "https://1.1.1.1/dns-query"
     timeout = 1500
 
-[tls]
+[desync.tls]
     split-mode = "bogus"
 
 [[rules]]
@@ -206,10 +206,12 @@ func TestResolveRules_inheritsFromBase(t *testing.T) {
 			"match": map[string]any{
 				"domains": []any{"example.com"},
 			},
-			"tls": map[string]any{
-				// Only override fake-preflight; other TLS fields should
-				// inherit from the base RuntimeConfig (eager-resolve at load).
-				"fake-preflight": int64(2),
+			"desync": map[string]any{
+				"tls": map[string]any{
+					// Only override fake-preflight; other TLS fields should
+					// inherit from the base RuntimeConfig (eager-resolve at load).
+					"fake-preflight": int64(2),
+				},
 			},
 		},
 	}
@@ -238,10 +240,10 @@ func TestResolveRules_inheritsFromBase(t *testing.T) {
 }
 
 // TestResolveRules_skipNotInheritedFromBase pins the rule that
-// tls.skip is NEVER inherited from base into a rule:
+// desync.tls.skip is NEVER inherited from base into a rule:
 // the override starts at skip=false regardless of what the static
 // config or CLI set, and only the rule's own TOML can flip it back
-// on. This keeps a global tls.skip=true from silently turning
+// on. This keeps a global desync.tls.skip=true from silently turning
 // otherwise-tuned override rules into no-ops.
 func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
 	tcs := []struct {
@@ -257,7 +259,7 @@ func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
 			wantSkip:  false,
 		},
 		{
-			name:      "base true, rule has no https section → false",
+			name:      "base true, rule has no tls section → false",
 			baseSkip:  true,
 			ruleHTTPS: nil,
 			wantSkip:  false,
@@ -298,7 +300,7 @@ func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
 				"match": map[string]any{"domains": []any{"example.com"}},
 			}
 			if tc.ruleHTTPS != nil {
-				item["https"] = tc.ruleHTTPS
+				item["desync"] = map[string]any{"tls": tc.ruleHTTPS}
 			}
 
 			rules, err := resolveRules([]map[string]any{item}, base)
@@ -367,14 +369,14 @@ func TestRulesFromMap(t *testing.T) {
 // so a regression that broke base→rule plumbing could slip through.
 func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	tomlContent := `
-[tls]
+[desync.tls]
     split-mode = "chunk:20"
     syn-ack-timeout = 50
 
 [[rules]]
     name = "partial-rule"
     match = { domains = ["example.com"] }
-    tls = { split-mode = "chunk:50", skip = true }
+    desync.tls = { split-mode = "chunk:50", skip = true }
 `
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "spoofdpi.toml")

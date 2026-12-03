@@ -411,7 +411,7 @@ func TestRule_UnmarshalTOML(t *testing.T) {
 			assert: func(t *testing.T, r Rule) {
 				assert.Equal(t, "rule2", r.Name)
 				// Rule.UnmarshalTOML deliberately ignores the config
-				// section keys (dns/https/udp/connection); resolveRules
+				// section keys (dns/desync/connection); resolveRules
 				// in load.go applies them on top of the base RuntimeConfig.
 				assert.Equal(t, time.Duration(0), r.Config.Conn.TCPTimeout)
 			},
@@ -827,4 +827,39 @@ ipv6 = false
 			}
 		})
 	}
+}
+
+func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
+	t.Run("reads hop count keys and the tls and udp tables", func(t *testing.T) {
+		o := DefaultConfig().Desync
+		err := o.UnmarshalTOML(map[string]any{
+			"hop-count-offset": int64(-3),
+			"tls":              map[string]any{"disorder": true},
+			"udp":              map[string]any{"fake-preflight": int64(4)},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int8(-3), o.HopCount.Offset)
+		assert.True(t, o.TLS.Disorder)
+		assert.Equal(t, uint8(4), o.UDP.FakePreflight)
+	})
+
+	t.Run("keeps the values of absent keys", func(t *testing.T) {
+		o := DefaultConfig().Desync
+		require.NoError(t, o.UnmarshalTOML(map[string]any{}))
+		assert.Equal(t, DefaultConfig().Desync, o)
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		for name, in := range map[string]any{
+			"not a table":        "x",
+			"tls is not a table": map[string]any{"tls": int64(1)},
+			"udp is not a table": map[string]any{"udp": int64(1)},
+			"invalid hop count":  map[string]any{"hop-count-max": int64(0)},
+		} {
+			o := DefaultConfig().Desync
+			assert.Error(t, o.UnmarshalTOML(in), name)
+		}
+		o := DefaultConfig().Desync
+		assert.EqualError(t, o.UnmarshalTOML(1), "'desync' must be table type")
+	})
 }

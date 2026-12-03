@@ -423,6 +423,8 @@ func TestFromTomlFile(t *testing.T) {
 			[connection]
 				tcp-timeout = 1000
 				udp-idle-timeout = 1000
+
+			[desync]
 				hop-count-default = 100
 
 			[dns]
@@ -433,7 +435,7 @@ func TestFromTomlFile(t *testing.T) {
 				qtype = "ipv4"
 				timeout = 1000
 
-			[tls]
+			[desync.tls]
 				disorder = true
 				fake-preflight = 5
 				fake-packet = [0x01, 0x02, 0x03]
@@ -455,7 +457,7 @@ func TestFromTomlFile(t *testing.T) {
 					block = true,
 					cache = false,
 				}
-				tls = {
+				desync.tls = {
 					disorder = false,
 					fake-preflight = 2,
 					fake-packet = [0xAA, 0xBB],

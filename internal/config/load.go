@@ -167,12 +167,12 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 			Config:   base,
 		}
 
-		// Override semantics: tls.skip is intentionally NOT inherited
-		// from base. Rules always start with skip=false; only the
-		// rule's own TOML can set it to true. This way a global
-		// tls.skip=true on the static config can leave non-matched
+		// Override semantics: desync.tls.skip and desync.udp.skip are
+		// intentionally NOT inherited from base. Rules always start with
+		// skip=false; only the rule's own TOML can set it to true. This way
+		// a global skip=true on the static config can leave non-matched
 		// traffic alone without silently turning rules into no-ops.
-		// The rule's HTTPS UnmarshalTOML below will overwrite this
+		// The rule's desync UnmarshalTOML below will overwrite this
 		// only if the rule explicitly sets skip.
 		r.Config.Desync.TLS.Skip = false
 		r.Config.Desync.UDP.Skip = false
@@ -211,43 +211,19 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 				return nil, fmt.Errorf("rule %d: dns: %w", i, err)
 			}
 		}
-		// 'https' is the deprecated name of 'tls'. When 'tls' is present,
-		// 'https' is ignored entirely.
-		//
-		// TODO(deprecated): renamed to 'tls' after v1.6.0; remove with the
-		// [https] fallback in Config.UnmarshalTOML (config.go).
-		if v, ok := item["tls"]; ok {
-			if _, dup := item["https"]; dup {
-				AddWarnMsg(fmt.Sprintf(
-					"rule %d: 'https' is ignored because 'tls' is set", i,
-				))
-			}
-			if err := unmarshalScoped(i, r.Config.Desync.TLS.UnmarshalTOML, v); err != nil {
-				return nil, fmt.Errorf("rule %d: tls: %w", i, err)
-			}
-		} else if v, ok := item["https"]; ok {
-			AddWarnMsg(fmt.Sprintf(
-				"rule %d: 'https' is deprecated; rename to 'tls'", i,
-			))
-			if err := unmarshalScoped(i, r.Config.Desync.TLS.UnmarshalTOML, v); err != nil {
-				return nil, fmt.Errorf("rule %d: https: %w", i, err)
-			}
-		}
-		if v, ok := item["udp"]; ok {
-			if err := unmarshalScoped(i, r.Config.Desync.UDP.UnmarshalTOML, v); err != nil {
-				return nil, fmt.Errorf("rule %d: udp: %w", i, err)
+		var desync any
+		var hasDesync bool
+		_ = scopeWarnings(fmt.Sprintf("rule %d", i), func() error {
+			desync, hasDesync = legacyDesyncTable(item, false)
+			return nil
+		})
+		if hasDesync {
+			if err := unmarshalScoped(i, r.Config.Desync.UnmarshalTOML, desync); err != nil {
+				return nil, fmt.Errorf("rule %d: desync: %w", i, err)
 			}
 		}
 		if v, ok := item["connection"]; ok {
 			if err := unmarshalScoped(i, r.Config.Conn.UnmarshalTOML, v); err != nil {
-				return nil, fmt.Errorf("rule %d: connection: %w", i, err)
-			}
-			// The hop count keys are still read from 'connection'.
-			if err := unmarshalScoped(
-				i,
-				r.Config.Desync.HopCount.UnmarshalTOML,
-				v,
-			); err != nil {
 				return nil, fmt.Errorf("rule %d: connection: %w", i, err)
 			}
 		}

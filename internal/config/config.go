@@ -45,33 +45,13 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 		err = c.App.UnmarshalTOML(v)
 	}
 	if v, ok := m["connection"]; ok && err == nil {
-		// The hop count keys are still read from [connection].
 		err = c.Conn.UnmarshalTOML(v)
-		if err == nil {
-			err = c.Desync.HopCount.UnmarshalTOML(v)
-		}
 	}
 	if v, ok := m["dns"]; ok && err == nil {
 		err = c.DNS.UnmarshalTOML(v)
 	}
-	// [https] is the deprecated name of [tls]. When [tls] is present,
-	// [https] is ignored entirely.
-	//
-	// TODO(deprecated): [https] was renamed to [tls] after v1.6.0. Remove
-	// the [https] fallback together with the rule 'https' key (load.go),
-	// the --https-* flags (cli.go) and the notes in docs/user-guide/tls.md
-	// and rules.md.
-	if v, ok := m["tls"]; ok && err == nil {
-		if _, dup := m["https"]; dup {
-			AddWarnMsg("'[https]' is ignored because '[tls]' is set")
-		}
-		err = c.Desync.TLS.UnmarshalTOML(v)
-	} else if v, ok := m["https"]; ok && err == nil {
-		AddWarnMsg("'[https]' is deprecated; rename to '[tls]'")
-		err = c.Desync.TLS.UnmarshalTOML(v)
-	}
-	if v, ok := m["udp"]; ok && err == nil {
-		err = c.Desync.UDP.UnmarshalTOML(v)
+	if v, ok := legacyDesyncTable(m, true); ok && err == nil {
+		err = c.Desync.UnmarshalTOML(v)
 	}
 
 	return

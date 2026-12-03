@@ -183,6 +183,28 @@ type DesyncOptions struct {
 	UDP      UDPOptions
 }
 
+// UnmarshalTOML reads the [desync] table: the hop-count-* keys and the tls
+// and udp sub-tables.
+func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
+	m, ok := data.(map[string]any)
+	if !ok {
+		return fmt.Errorf("'desync' must be table type")
+	}
+
+	if err = o.HopCount.UnmarshalTOML(m); err != nil {
+		return err
+	}
+	if v, ok := m["tls"]; ok {
+		if err = o.TLS.UnmarshalTOML(v); err != nil {
+			return err
+		}
+	}
+	if v, ok := m["udp"]; ok {
+		err = o.UDP.UnmarshalTOML(v)
+	}
+	return err
+}
+
 // MarshalJSON flattens HopCount into hop-count-* keys and reuses the TLS
 // and UDP marshalers.
 func (o DesyncOptions) MarshalJSON() ([]byte, error) {
@@ -203,23 +225,16 @@ func (o DesyncOptions) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalTOML reads the hop count keys from the [connection] table, where
-// they still live.
+// UnmarshalTOML reads the hop-count-* keys of the [desync] table.
 func (o *HopCountOptions) UnmarshalTOML(data any) (err error) {
 	v, ok := data.(map[string]any)
 	if !ok {
-		return fmt.Errorf("non-table type connection config")
+		return fmt.Errorf("non-table type desync config")
 	}
 
-	// default-fake-ttl is the deprecated name of hop-count-default. When
-	// both are present, the deprecated one is ignored.
-	//
-	// TODO(deprecated): renamed to hop-count-default after v1.6.0. Remove
-	// with the --default-fake-ttl flag (cli.go) and the note in
-	// docs/user-guide/connection.md.
 	if p := findFrom(
 		v,
-		renamedKey(v, "hop-count-default", "default-fake-ttl"),
+		"hop-count-default",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(
@@ -866,7 +881,7 @@ func (r *Rule) IPv4Only() bool {
 }
 
 // UnmarshalTOML decodes the standalone fields of a Rule. The per-section
-// config overrides (dns/tls/udp/connection) are NOT decoded here —
+// config overrides (dns/desync/connection) are NOT decoded here —
 // resolveRules in load.go handles them so it can pre-fill from the
 // finalized base RuntimeConfig before overlaying the rule's TOML.
 func (r *Rule) UnmarshalTOML(data any) (err error) {
