@@ -223,7 +223,7 @@ func checkTargets(values []string) error {
 
 // dnsOptions returns the DNS options probe resolves with, and the config
 // file they were read from ("" if none): the defaults overlaid with the
-// [dns] section of the config file that spoofdpi run would load, unless
+// [dns] section of the config file that spoofdpi serve would load, unless
 // clean is set, then with the given flag overrides. Lookups are always
 // IPv4, since only an IPv4 address is probed.
 func dnsOptions(

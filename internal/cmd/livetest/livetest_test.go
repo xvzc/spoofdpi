@@ -176,12 +176,12 @@ func TestRun(t *testing.T) {
 	assert.Less(t, iA, iAdd2, "cases run in --add order")
 
 	log := readLog(t, outDir, "config")
-	assert.Contains(t, log, "args: run --no-tui ")
+	assert.Contains(t, log, "args: serve --no-tui ")
 	assert.Contains(t, log, "--auto-configure-network=false")
 	assert.NotContains(t, log, "--clean", "baseline loads the user's config")
 
 	log = readLog(t, outDir, "a")
-	assert.Contains(t, log, "args: run --no-tui ")
+	assert.Contains(t, log, "args: serve --no-tui ")
 	assert.Contains(
 		t,
 		log,

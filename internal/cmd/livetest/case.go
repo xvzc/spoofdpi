@@ -83,10 +83,10 @@ func parseAdd(value, autoLabel string, filter argFilter) (testCase, error) {
 }
 
 // spoofdpiArgs returns the command line spoofdpi runs with for c. The
-// explicit "run" keeps spoofdpi on the server command whatever c.args are.
+// explicit "serve" keeps spoofdpi on the server command whatever c.args are.
 func spoofdpiArgs(opts Options, c testCase) []string {
 	args := []string{
-		"run",
+		"serve",
 		"--no-tui",
 		"--log-level", childLogLevel,
 		"--app-mode", opts.Mode,
@@ -241,7 +241,7 @@ type logStats struct {
 
 var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
-// These match messages spoofdpi logs (internal/cmd/run/server.go and, for a
+// These match messages spoofdpi logs (internal/cmd/serve/server.go and, for a
 // missing config file, internal/config/load.go).
 const (
 	startedMsg        = "server started"

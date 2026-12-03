@@ -46,7 +46,7 @@ func TestFakeEgress_NonRoot(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), *startTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "run", "--clean", "--no-tui",
+	out, err := exec.CommandContext(ctx, bin, "serve", "--clean", "--no-tui",
 		"--app-mode", "http", "--listen-addr", listenAddr(),
 		"--desync-tls-fake-preflight", "1").CombinedOutput()
 	if werr := os.WriteFile(logPath, out, 0o644); werr != nil {
@@ -158,7 +158,7 @@ func runFakeEgress(t *testing.T, tun bool) {
 	t.Logf("snapshot: %s", beforePath)
 	snapshotTime := time.Now()
 
-	args := []string{"run", "--clean", "--no-tui"}
+	args := []string{"serve", "--clean", "--no-tui"}
 	if tun {
 		args = append(args, "--app-mode", "tun", "--auto-configure-network")
 		args = append(args, tunArgs...)

@@ -1,6 +1,6 @@
 //go:build network
 
-package run
+package serve
 
 import (
 	"context"

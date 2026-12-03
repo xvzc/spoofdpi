@@ -34,7 +34,7 @@ Run it as root, for example with `sudo`, so that spoofdpi can send fake packets.
 
 ### Baseline
 
-The baseline case, labeled `config`, runs first. It runs spoofdpi with no extra options and loads your config file the same way `spoofdpi run` does: the file given with `--config`, or otherwise the first file found in the [default locations](overview.md#config-file-path). The line above the table shows the file it loaded, or `none (defaults)` when spoofdpi found none.
+The baseline case, labeled `config`, runs first. It runs spoofdpi with no extra options and loads your config file the same way `spoofdpi serve` does: the file given with `--config`, or otherwise the first file found in the [default locations](overview.md#config-file-path). The line above the table shows the file it loaded, or `none (defaults)` when spoofdpi found none.
 
 `--no-baseline` skips the baseline case. At least one `--add` is then required.
 

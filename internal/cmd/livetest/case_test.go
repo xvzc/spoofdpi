@@ -111,7 +111,7 @@ func TestParseAdds_Errors(t *testing.T) {
 func TestSpoofdpiArgs(t *testing.T) {
 	opts := Options{Mode: "http", Listen: "127.0.0.1:18080"}
 	common := []string{
-		"run", "--no-tui", "--log-level", "debug", "--app-mode", "http",
+		"serve", "--no-tui", "--log-level", "debug", "--app-mode", "http",
 		"--listen-addr", "127.0.0.1:18080", "--auto-configure-network=false",
 	}
 	added := testCase{label: "x", args: []string{"--desync-tls-fake-stutter", "1"}}

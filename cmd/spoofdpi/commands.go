@@ -43,7 +43,7 @@ func newCommandRegistry(
 		newServer: newServer,
 		subcommands: []subcommand{
 			{
-				name:       "run",
+				name:       "serve",
 				usage:      "Run the server",
 				build:      newServer,
 				runsServer: true,
@@ -119,12 +119,12 @@ const rootHelpTemplate = `USAGE:
 COMMANDS:
 %s
 
-Without a command, {{.Name}} runs 'run'.
+Without a command, {{.Name}} runs 'serve'.
 Run '{{.Name}} help <command>' or '{{.Name}} <command> --help' for the options of a command.
 `
 
 // newRootHelp returns a command that shows the subcommands. It does not
-// list the server's flags; "spoofdpi run --help" does.
+// list the server's flags; "spoofdpi serve --help" does.
 func (r commandRegistry) newRootHelp() *cli.Command {
 	return &cli.Command{
 		Name:                          "spoofdpi",

@@ -7,7 +7,7 @@ import (
 	"os"
 
 	"github.com/urfave/cli/v3"
-	runcmd "github.com/xvzc/spoofdpi/internal/cmd/run"
+	servecmd "github.com/xvzc/spoofdpi/internal/cmd/serve"
 )
 
 // Version and commit are set at build time.
@@ -18,10 +18,10 @@ var (
 )
 
 func main() {
-	info := runcmd.BuildInfo{Version: version, Commit: commit, Build: build}
+	info := servecmd.BuildInfo{Version: version, Commit: commit, Build: build}
 	selected := newCommandRegistry(
-		func() *cli.Command { return runcmd.NewCommand(info) },
-		runcmd.Flags,
+		func() *cli.Command { return servecmd.NewCommand(info) },
+		servecmd.Flags,
 		os.Executable,
 	).selectCommand(os.Args)
 	if err := selected.cmd.Run(context.Background(), selected.args); err != nil {

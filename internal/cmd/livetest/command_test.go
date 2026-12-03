@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
-	runcmd "github.com/xvzc/spoofdpi/internal/cmd/run"
+	servecmd "github.com/xvzc/spoofdpi/internal/cmd/serve"
 )
 
 // runCommand runs the livetest command with args after the command name.
@@ -254,7 +254,7 @@ func TestCaseFlagsFromServer(t *testing.T) {
 }
 
 func TestCaseFlagsFromServer_ServerFlags(t *testing.T) {
-	serverFlags := runcmd.Flags()
+	serverFlags := servecmd.Flags()
 	flags := caseFlagsFromServer(serverFlags)
 
 	byName := func(list []ServerFlag) map[string]ServerFlag {
