@@ -18,10 +18,10 @@ func TestParseAdds(t *testing.T) {
 		{
 			name: "label and args",
 			values: []string{
-				"label:stutter, --tls-fake-stutter 1  --tls-fake-seq-offset -10",
+				"label:stutter, --desync-tls-fake-stutter 1  --desync-tls-fake-seq-offset -10",
 			},
 			want: []testCase{{label: "stutter", args: []string{
-				"--tls-fake-stutter", "1", "--tls-fake-seq-offset", "-10",
+				"--desync-tls-fake-stutter", "1", "--desync-tls-fake-seq-offset", "-10",
 			}}},
 		},
 		{
@@ -31,29 +31,29 @@ func TestParseAdds(t *testing.T) {
 		},
 		{
 			name:   "commas after the first are kept",
-			values: []string{"label:pkt, --tls-fake-packet 0x16,0x03"},
+			values: []string{"label:pkt, --desync-tls-fake-preflight-data 0x16,0x03"},
 			want: []testCase{{label: "pkt", args: []string{
-				"--tls-fake-packet", "0x16,0x03",
+				"--desync-tls-fake-preflight-data", "0x16,0x03",
 			}}},
 		},
 		{
 			name:   "args without a label keep their commas",
-			values: []string{"--tls-fake-packet 0x16,0x03"},
+			values: []string{"--desync-tls-fake-preflight-data 0x16,0x03"},
 			want: []testCase{{label: "add-1", args: []string{
-				"--tls-fake-packet", "0x16,0x03",
+				"--desync-tls-fake-preflight-data", "0x16,0x03",
 			}}},
 		},
 		{
 			name: "automatic labels count every --add",
 			values: []string{
-				"--tls-fake-stutter 1",
-				"label:named, --tls-disorder",
-				"--tls-fake-preflight 2",
+				"--desync-tls-fake-stutter 1",
+				"label:named, --desync-tls-disorder",
+				"--desync-tls-fake-preflight 2",
 			},
 			want: []testCase{
-				{label: "add-1", args: []string{"--tls-fake-stutter", "1"}},
-				{label: "named", args: []string{"--tls-disorder"}},
-				{label: "add-3", args: []string{"--tls-fake-preflight", "2"}},
+				{label: "add-1", args: []string{"--desync-tls-fake-stutter", "1"}},
+				{label: "named", args: []string{"--desync-tls-disorder"}},
+				{label: "add-3", args: []string{"--desync-tls-fake-preflight", "2"}},
 			},
 		},
 	}
@@ -114,11 +114,11 @@ func TestSpoofdpiArgs(t *testing.T) {
 		"run", "--no-tui", "--log-level", "debug", "--app-mode", "http",
 		"--listen-addr", "127.0.0.1:18080", "--auto-configure-network=false",
 	}
-	added := testCase{label: "x", args: []string{"--tls-fake-stutter", "1"}}
+	added := testCase{label: "x", args: []string{"--desync-tls-fake-stutter", "1"}}
 	baseline := testCase{label: baselineLabel, baseline: true}
 
 	assert.Equal(t,
-		append(append([]string{}, common...), "--clean", "--tls-fake-stutter", "1"),
+		append(append([]string{}, common...), "--clean", "--desync-tls-fake-stutter", "1"),
 		spoofdpiArgs(opts, added))
 	assert.Equal(
 		t,
@@ -134,7 +134,7 @@ func TestSpoofdpiArgs(t *testing.T) {
 			append([]string{}, common...),
 			"--config",
 			"my.toml",
-			"--tls-fake-stutter",
+			"--desync-tls-fake-stutter",
 			"1",
 		),
 		spoofdpiArgs(opts, added),

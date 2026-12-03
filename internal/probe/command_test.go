@@ -98,8 +98,8 @@ func TestCommand_UsageErrors(t *testing.T) {
 		},
 		{
 			name:    "server flag",
-			args:    []string{"--url", "a.test", "--tls-fake-stutter", "1"},
-			wantErr: "flag provided but not defined: -tls-fake-stutter",
+			args:    []string{"--url", "a.test", "--desync-tls-fake-stutter", "1"},
+			wantErr: "flag provided but not defined: -desync-tls-fake-stutter",
 		},
 		{
 			name:    "bad dns mode",

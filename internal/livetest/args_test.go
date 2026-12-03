@@ -9,12 +9,12 @@ import (
 // testServerFlags mirror the kinds of flags the server command has; the
 // real list is checked in cmd/spoofdpi.
 var testServerFlags = []ServerFlag{
-	{Names: []string{"tls-fake-stutter"}, TakesValue: true},
-	{Names: []string{"tls-fake-seq-offset"}, TakesValue: true},
-	{Names: []string{"tls-fake-ack-offset"}, TakesValue: true},
-	{Names: []string{"tls-fake-packet"}, TakesValue: true},
-	{Names: []string{"tls-fake-preflight"}, TakesValue: true},
-	{Names: []string{"tls-disorder"}},
+	{Names: []string{"desync-tls-fake-stutter"}, TakesValue: true},
+	{Names: []string{"desync-tls-fake-seq-offset"}, TakesValue: true},
+	{Names: []string{"desync-tls-fake-ack-offset"}, TakesValue: true},
+	{Names: []string{"desync-tls-fake-preflight-data"}, TakesValue: true},
+	{Names: []string{"desync-tls-fake-preflight"}, TakesValue: true},
+	{Names: []string{"desync-tls-disorder"}},
 	{Names: []string{"https-disorder"}},
 	{Names: []string{"no-tui"}},
 	{Names: []string{"app-mode"}, TakesValue: true},
@@ -36,8 +36,13 @@ func TestSplitServerFlags(t *testing.T) {
 		return out
 	}
 	assert.Equal(t, []string{
-		"tls-fake-stutter", "tls-fake-seq-offset", "tls-fake-ack-offset",
-		"tls-fake-packet", "tls-fake-preflight", "tls-disorder", "https-disorder",
+		"desync-tls-fake-stutter",
+		"desync-tls-fake-seq-offset",
+		"desync-tls-fake-ack-offset",
+		"desync-tls-fake-preflight-data",
+		"desync-tls-fake-preflight",
+		"desync-tls-disorder",
+		"https-disorder",
 	}, names(testCaseFlags.Allowed))
 	assert.Equal(t, []string{
 		"no-tui", "app-mode", "listen-addr", "log-level", "clean", "config",
@@ -54,64 +59,69 @@ func TestArgFilter(t *testing.T) {
 	}{
 		{
 			name:     "allowed flags and values are kept",
-			args:     []string{"--tls-fake-stutter", "1", "--tls-disorder"},
-			wantKept: []string{"--tls-fake-stutter", "1", "--tls-disorder"},
+			args:     []string{"--desync-tls-fake-stutter", "1", "--desync-tls-disorder"},
+			wantKept: []string{"--desync-tls-fake-stutter", "1", "--desync-tls-disorder"},
 		},
 		{
 			name: "a value that starts with '-' is kept",
 			args: []string{
-				"--tls-fake-seq-offset",
+				"--desync-tls-fake-seq-offset",
 				"-10",
-				"--tls-fake-ack-offset",
+				"--desync-tls-fake-ack-offset",
 				"-1073741824",
 			},
 			wantKept: []string{
-				"--tls-fake-seq-offset",
+				"--desync-tls-fake-seq-offset",
 				"-10",
-				"--tls-fake-ack-offset",
+				"--desync-tls-fake-ack-offset",
 				"-1073741824",
 			},
 		},
 		{
 			name: "single dash and =v forms of allowed flags are kept",
 			args: []string{
-				"-tls-fake-stutter=1",
-				"-tls-disorder",
-				"--tls-fake-preflight=2",
+				"-desync-tls-fake-stutter=1",
+				"-desync-tls-disorder",
+				"--desync-tls-fake-preflight=2",
 			},
 			wantKept: []string{
-				"-tls-fake-stutter=1",
-				"-tls-disorder",
-				"--tls-fake-preflight=2",
+				"-desync-tls-fake-stutter=1",
+				"-desync-tls-disorder",
+				"--desync-tls-fake-preflight=2",
 			},
 		},
 		{
 			name:     "commas in a value are kept",
-			args:     []string{"--tls-fake-packet", "0x16,0x03"},
-			wantKept: []string{"--tls-fake-packet", "0x16,0x03"},
+			args:     []string{"--desync-tls-fake-preflight-data", "0x16,0x03"},
+			wantKept: []string{"--desync-tls-fake-preflight-data", "0x16,0x03"},
 		},
 		{
-			name:        "a bool flag does not take the next argument",
-			args:        []string{"--tls-disorder", "true", "--tls-fake-stutter", "1"},
-			wantKept:    []string{"--tls-disorder", "--tls-fake-stutter", "1"},
+			name: "a bool flag does not take the next argument",
+			args: []string{
+				"--desync-tls-disorder",
+				"true",
+				"--desync-tls-fake-stutter",
+				"1",
+			},
+			wantKept:    []string{"--desync-tls-disorder", "--desync-tls-fake-stutter", "1"},
 			wantIgnored: []string{"argument true"},
 		},
 		{
 			name: "arguments that are not values are dropped",
 			args: []string{
 				"help",
-				"--tls-disorder",
+				"--desync-tls-disorder",
 				"-",
 				"-5",
-				"--tls-fake-stutter",
+				"--desync-tls-fake-stutter",
 				"1",
-				"--tls-fake-preflight=2",
+				"--desync-tls-fake-preflight=2",
 			},
 			wantKept: []string{
-				"--tls-disorder",
-				"--tls-fake-stutter",
+				"--desync-tls-disorder",
+				"--desync-tls-fake-stutter",
 				"1",
-				"--tls-fake-preflight=2",
+				"--desync-tls-fake-preflight=2",
 			},
 			wantIgnored: []string{"argument help", "argument -", "argument -5"},
 		},
@@ -130,20 +140,20 @@ func TestArgFilter(t *testing.T) {
 		},
 		{
 			name:        "an unknown flag and its would-be value are both dropped",
-			args:        []string{"--tsl-x", "help", "--tls-disorder"},
-			wantKept:    []string{"--tls-disorder"},
+			args:        []string{"--tsl-x", "help", "--desync-tls-disorder"},
+			wantKept:    []string{"--desync-tls-disorder"},
 			wantIgnored: []string{"unknown flag --tsl-x", "argument help"},
 		},
 		{
 			name:        "-- is an unknown flag",
-			args:        []string{"--", "--tls-disorder"},
-			wantKept:    []string{"--tls-disorder"},
+			args:        []string{"--", "--desync-tls-disorder"},
+			wantKept:    []string{"--desync-tls-disorder"},
 			wantIgnored: []string{"unknown flag --"},
 		},
 		{
 			name:        "a reserved flag at the end has no value to drop",
-			args:        []string{"--tls-disorder", "--config"},
-			wantKept:    []string{"--tls-disorder"},
+			args:        []string{"--desync-tls-disorder", "--config"},
+			wantKept:    []string{"--desync-tls-disorder"},
 			wantIgnored: []string{"--config (set by livetest)"},
 		},
 	}
@@ -191,10 +201,14 @@ func TestArgFilter_ReservedFlags(t *testing.T) {
 	filter := newArgFilter(testCaseFlags)
 	for _, tc := range tcs {
 		t.Run(tc.wantIgnored, func(t *testing.T) {
-			args := append([]string{"--tls-fake-stutter", "1"}, tc.args...)
-			args = append(args, "--tls-disorder")
+			args := append([]string{"--desync-tls-fake-stutter", "1"}, tc.args...)
+			args = append(args, "--desync-tls-disorder")
 			kept, ignored := filter.filter(args)
-			assert.Equal(t, []string{"--tls-fake-stutter", "1", "--tls-disorder"}, kept)
+			assert.Equal(
+				t,
+				[]string{"--desync-tls-fake-stutter", "1", "--desync-tls-disorder"},
+				kept,
+			)
 			assert.Equal(t, []string{tc.wantIgnored}, ignored)
 		})
 	}
