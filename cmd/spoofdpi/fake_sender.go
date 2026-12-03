@@ -174,11 +174,7 @@ func captureEgresses(
 			Msg("failed to capture packets; fake packets are off for these families")
 		for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
 			if lost.Has(fam) && off[fam] == nil {
-				off[fam] = &desync.FakesOffError{
-					Family: fam,
-					Kind:   desync.FakesOffCaptureFailed,
-					Reason: fmt.Sprintf("capture failed on %s: %v", e.Iface.Name, err),
-				}
+				off[fam] = fmt.Errorf("capture failed on %s: %w", e.Iface.Name, err)
 			}
 		}
 	}
@@ -283,11 +279,7 @@ func fakesOffV4(startup startupNet) error {
 	if startup.Kind != netIPv6Only {
 		return nil
 	}
-	return &desync.FakesOffError{
-		Family: netutil.FamilyV4,
-		Kind:   desync.FakesOffIPv4Unavailable,
-		Reason: "no IPv4 route (IPv6-only network)",
-	}
+	return errors.New("no IPv4 route (IPv6-only network)")
 }
 
 // fakesOffV6 returns why fake packets are off for IPv6, or nil when they
@@ -299,19 +291,13 @@ func fakesOffV4(startup startupNet) error {
 // forward it; no IPv6 connection then reaches the desyncers, so there is
 // nothing for the gate to turn off.
 func fakesOffV6(startup startupNet, senderErr error) error {
-	off := func(kind, reason string) error {
-		return &desync.FakesOffError{Family: netutil.FamilyV6, Kind: kind, Reason: reason}
-	}
 	switch {
 	case startup.V6 == nil && startup.IPv6Off == ipv6OffNoRoute:
-		return off(desync.FakesOffIPv6Disabled, "no usable IPv6 route was found")
+		return errors.New("no usable IPv6 route was found")
 	case startup.V6 == nil:
-		return off(desync.FakesOffIPv6Disabled, "IPv6 is not enabled")
+		return errors.New("IPv6 is not enabled")
 	case senderErr != nil:
-		return off(
-			desync.FakesOffIPv6NoSender,
-			"the IPv6 sender did not open: "+senderErr.Error(),
-		)
+		return fmt.Errorf("the IPv6 sender did not open: %w", senderErr)
 	default:
 		return nil
 	}
@@ -403,10 +389,6 @@ func logFakePackets(
 func fakesState(fakesOff error) string {
 	if fakesOff == nil {
 		return "on"
-	}
-	var off *desync.FakesOffError
-	if errors.As(fakesOff, &off) {
-		return "off: " + off.Reason
 	}
 	return "off: " + fakesOff.Error()
 }

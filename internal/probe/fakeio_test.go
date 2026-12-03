@@ -142,7 +142,7 @@ func TestFakeDesyncer(t *testing.T) {
 				},
 				unlearnedHops{HopRegistry: &stubHops{}},
 				seqAcks,
-				desync.FakeCapability{},
+				nil,
 			)
 			msg, err := buildClientHello("www.example.com")
 			require.NoError(t, err)

@@ -26,7 +26,7 @@ type UDPDesyncer struct {
 }
 
 // NewUDPDesyncer returns a desyncer that sends fake packets with writer,
-// to the destinations caps allows; the zero caps allows every destination.
+// to the destinations caps allows; a nil caps allows every destination.
 func NewUDPDesyncer(
 	logger zerolog.Logger,
 	writer UDPFakeWriter,
@@ -72,9 +72,11 @@ func (d *UDPDesyncer) Desync(
 		logLinkScoped(logger, dstIP)
 		return 0, nil
 	}
-	if err := d.caps.CanFake(dstIP); err != nil {
-		logCannotFake(logger, dstIP, err)
-		return 0, nil
+	if d.caps != nil {
+		if err := d.caps.Check(dstIP); err != nil {
+			logCannotFake(logger, dstIP, err)
+			return 0, nil
+		}
 	}
 	est := d.hops.Lookup(ProtoUDP, dstIP)
 	if onLocalLink(est) {

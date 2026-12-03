@@ -25,8 +25,6 @@ func TestUDPDesync_FakeCapability(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			resetCannotFakeWarning(t)
-
 			w := &udpWriter{}
 			d := NewUDPDesyncer(zerolog.Nop(), w, stubHops{}, testCaps)
 			conn := udpConn{
@@ -62,7 +60,7 @@ func TestUDPDesync_FakesPerFamily(t *testing.T) {
 				zerolog.Nop(),
 				senders,
 				hops,
-				NewFakeCapability(nil, nil),
+				nil,
 			)
 			opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
 
@@ -107,7 +105,7 @@ func TestUDPDesync_FakeTTLFromConnOptions(t *testing.T) {
 	for _, tc := range fakeTTLCases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &udpWriter{}
-			d := NewUDPDesyncer(zerolog.Nop(), w, tc.hops, FakeCapability{})
+			d := NewUDPDesyncer(zerolog.Nop(), w, tc.hops, nil)
 
 			_, err := d.Desync(context.Background(), conn, opts, tc.conn)
 			require.NoError(t, err)
@@ -120,7 +118,7 @@ func TestUDPDesync_FakeTTLFromConnOptions(t *testing.T) {
 
 func TestUDPDesyncer_Skip(t *testing.T) {
 	w := &udpWriter{}
-	d := NewUDPDesyncer(zerolog.Nop(), w, stubHops{}, NewFakeCapability(nil, nil))
+	d := NewUDPDesyncer(zerolog.Nop(), w, stubHops{}, nil)
 	conn := udpConn{
 		local:  &net.UDPAddr{IP: net.ParseIP("203.0.113.1"), Port: 50000},
 		remote: &net.UDPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443},
@@ -163,7 +161,7 @@ func TestUDPDesync_SkipsFakesOnLocalLink(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &udpWriter{}
-			d := NewUDPDesyncer(zerolog.Nop(), w, tc.hops, FakeCapability{})
+			d := NewUDPDesyncer(zerolog.Nop(), w, tc.hops, nil)
 			_, err := d.Desync(context.Background(), conn, opts, baseConnOpts())
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantFakes, w.n)
@@ -177,7 +175,7 @@ func TestUDPDesync_UsesTheFlowAddresses(t *testing.T) {
 		remote: &net.UDPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443},
 	}
 	w := &udpWriter{}
-	d := NewUDPDesyncer(zerolog.Nop(), w, stubHops{}, FakeCapability{})
+	d := NewUDPDesyncer(zerolog.Nop(), w, stubHops{}, nil)
 
 	_, err := d.Desync(
 		context.Background(),

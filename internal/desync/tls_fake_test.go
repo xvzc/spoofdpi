@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
@@ -182,7 +181,7 @@ func stutterRunWith(
 		eventWriter{log: log, failAt: failAt, sent: &sent},
 		stubHops{hopLearned: true, hops: 10},
 		seqAckSource(seqAcks, ipv4Only),
-		FakeCapability{},
+		nil,
 	)
 	d.realPosition = realPosition
 	sc := newStubConn("203.0.113.1")
@@ -348,17 +347,20 @@ func TestStutter_Disabled(t *testing.T) {
 		remote string
 		caps   FakeCapability
 	}{
-		{"local link", 0, "203.0.113.1", FakeCapability{}},
-		{"link-scoped destination", 10, "169.254.1.1", FakeCapability{}},
+		{"local link", 0, "203.0.113.1", nil},
+		{"link-scoped destination", 10, "169.254.1.1", nil},
 		{
 			"cannot fake",
 			10,
 			"203.0.113.1",
-			NewFakeCapability(errors.New("no fakes here"), nil),
+			stubCapability{v4: errors.New("no fakes here")},
 		},
-		{"ipv6 fakes off", 10, "2001:db8::1", NewFakeCapability(nil, &FakesOffError{
-			Family: netutil.FamilyV6, Kind: FakesOffIPv6Disabled, Reason: "off for the test",
-		})},
+		{
+			"ipv6 fakes off",
+			10,
+			"2001:db8::1",
+			stubCapability{v6: errors.New("off for the test")},
+		},
 	}
 	for _, tc := range gated {
 		t.Run(tc.name, func(t *testing.T) {

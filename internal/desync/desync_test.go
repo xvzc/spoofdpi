@@ -23,24 +23,19 @@ import (
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
+// stubCapability answers v4 for IPv4 destinations and v6 for IPv6 ones.
+type stubCapability struct{ v4, v6 error }
+
+func (c stubCapability) Check(dst net.IP) error {
+	if netutil.FamilyOfIP(dst) == netutil.FamilyV4 {
+		return c.v4
+	}
+	return c.v6
+}
+
 // testCaps allows fakes to IPv4 servers only, as main wires it when IPv6
 // fakes are off.
-var testCaps = NewFakeCapability(
-	nil,
-	&FakesOffError{
-		Family: netutil.FamilyV6,
-		Kind:   FakesOffIPv6NoSender,
-		Reason: "the IPv6 sender did not open",
-	},
-)
-
-// resetCannotFakeWarning makes the next skipped fake warn again, as in a
-// new process.
-func resetCannotFakeWarning(t *testing.T) {
-	t.Helper()
-	cannotFakeWarned.Clear()
-	t.Cleanup(cannotFakeWarned.Clear)
-}
+var testCaps = stubCapability{v6: errors.New("the IPv6 sender did not open")}
 
 // familyAddrs are a local and a server address of each address family.
 var familyAddrs = map[string][2]string{
@@ -126,7 +121,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 
 	t.Run("tls", func(t *testing.T) {
 		w := &recordingWriter{}
-		d := NewTLSDesyncer(zerolog.Nop(), w, NewHopEstimator(), nil, FakeCapability{})
+		d := NewTLSDesyncer(zerolog.Nop(), w, NewHopEstimator(), nil, nil)
 		opts := tlsOpts(1, 100)
 		opts.SynAckTimeout = 0
 
@@ -150,7 +145,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 			remote: &net.UDPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443},
 		}
 		w := &udpWriter{}
-		d := NewUDPDesyncer(zerolog.Nop(), w, NewHopEstimator(), FakeCapability{})
+		d := NewUDPDesyncer(zerolog.Nop(), w, NewHopEstimator(), nil)
 
 		_, err := d.Desync(
 			context.Background(),
@@ -178,7 +173,7 @@ func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 
 	t.Run("tls", func(t *testing.T) {
 		w := &recordingWriter{}
-		d := NewTLSDesyncer(zerolog.Nop(), w, hops, nil, FakeCapability{})
+		d := NewTLSDesyncer(zerolog.Nop(), w, hops, nil, nil)
 		opts := tlsOpts(1, 100)
 		opts.SynAckTimeout = 0
 
@@ -199,7 +194,7 @@ func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 			remote: &net.UDPAddr{IP: net.ParseIP("192.168.1.20"), Port: 443},
 		}
 		w := &udpWriter{}
-		d := NewUDPDesyncer(zerolog.Nop(), w, hops, FakeCapability{})
+		d := NewUDPDesyncer(zerolog.Nop(), w, hops, nil)
 
 		_, err := d.Desync(
 			context.Background(),

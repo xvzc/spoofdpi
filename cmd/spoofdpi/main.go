@@ -367,7 +367,7 @@ func createProxy(
 		udpWriter desync.UDPFakeWriter
 		udpCaps   desync.FakeCapability
 	)
-	fakeCaps := desync.NewFakeCapability(fakesV4, fakesV6)
+	fakeCaps := newRawPacketCapability(fakesV4, fakesV6)
 	if tcpStack != nil {
 		tcpHops, tcpWriter, seqAcks = tcpStack.Hops, tcpStack.Writer, tcpStack
 		tcpCaps = fakeCaps

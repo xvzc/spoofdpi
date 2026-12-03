@@ -122,7 +122,7 @@ func newTestProxy(
 		NewHTTPHandler(logger, hosts, listenAddr),
 		NewHTTPSHandler(
 			logger,
-			desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
+			desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 			proxy.NewTLSAlertWatcher(),
 			hosts,
 			listenAddr,

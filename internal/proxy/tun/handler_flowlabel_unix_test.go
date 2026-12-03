@@ -84,7 +84,7 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	binder := &flowLabelBinder{}
 	h := NewTCPHandler(
 		zerolog.Nop(),
-		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, desync.FakeCapability{}),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
 		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		binder.BindDialer,
@@ -127,7 +127,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	binder := &flowLabelBinder{}
 	h := NewUDPHandler(
 		zerolog.Nop(),
-		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, desync.FakeCapability{}),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
 		binder.BindDialer,
 	)

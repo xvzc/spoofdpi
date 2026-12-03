@@ -76,7 +76,7 @@ type TLSDesyncer struct {
 }
 
 // NewTLSDesyncer returns a desyncer that sends fake packets with writer,
-// to the destinations caps allows; the zero caps allows every destination.
+// to the destinations caps allows; a nil caps allows every destination.
 func NewTLSDesyncer(
 	logger zerolog.Logger,
 	writer TCPFakeWriter,
@@ -156,9 +156,11 @@ func (d *TLSDesyncer) Desync(
 			logLinkScoped(logger, dstIP)
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
-		if err := d.caps.CanFake(dstIP); err != nil {
-			logCannotFake(logger, dstIP, err)
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
+		if d.caps != nil {
+			if err := d.caps.Check(dstIP); err != nil {
+				logCannotFake(logger, dstIP, err)
+				return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
+			}
 		}
 
 		// Wait for the SYN/ACK first: the sniffer learns the hop count from
