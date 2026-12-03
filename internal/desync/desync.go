@@ -1,3 +1,8 @@
+// Package desync desyncs DPI from the real flow: it sends fake packets that
+// DPI takes for part of the flow but the server never accepts, and,
+// for TLS, splits the Client Hello. It also learns, from the packets it
+// captures, the hop counts that set the TTL of the fakes and the TCP
+// sequence numbers that place them in the flow.
 package desync
 
 import (
@@ -6,6 +11,14 @@ import (
 	"net"
 	"net/netip"
 )
+
+// FakeCapability says which destinations fake packets can be sent to. A
+// desyncer with a nil FakeCapability sends them to every destination.
+type FakeCapability interface {
+	// Check returns nil when fake packets can be sent to dst, and why not
+	// otherwise.
+	Check(dst net.IP) error
+}
 
 // tcpEndpoints returns the endpoints of a TCP packet from src to dst, which
 // must be *net.TCPAddr. IPv4-mapped addresses are unmapped.

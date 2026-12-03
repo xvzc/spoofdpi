@@ -12,9 +12,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
-// seqAckEntryTTL is how long the sequence numbers learned from a SYN/ACK are
-// kept when no connection asks for them.
-const seqAckEntryTTL = 5 * time.Second
+// cursorEntryTTL is how long a learned cursor is kept when no connection
+// asks for it.
+const cursorEntryTTL = 5 * time.Second
 
 // EgressIface is an interface that the traffic of the address families in
 // Fams leaves the host through.
@@ -23,7 +23,7 @@ type EgressIface struct {
 	Fams  netutil.FamilySet
 }
 
-var _ SeqAckSource = (*TCPStack)(nil)
+var _ TCPFlowCursorSource = (*TCPStack)(nil)
 
 // SynAckCapture is a capture handle that runs one capture of SYN/ACKs in
 // the background, as capture.Live does.
@@ -44,8 +44,9 @@ type TCPStack struct {
 	// both stacks the same one, so that each protocol can fall back on the
 	// hop counts the other learned.
 	Hops *HopEstimator
-	// SeqAcks holds the sequence numbers the sniffers learn.
-	SeqAcks *TCPSeqAckStore
+	// Cursors holds the cursors the sniffers learn from the SYN/ACKs they
+	// capture.
+	Cursors *TCPFlowCursorStore
 
 	runID  string
 	logger zerolog.Logger
@@ -53,7 +54,7 @@ type TCPStack struct {
 
 // NewTCPStack returns a stack without sniffers, whose writer sends packets
 // through senders. The sniffers that Capture starts log under the trace ID
-// runID, and record hop counts in hops and sequence numbers in SeqAcks.
+// runID, and record hop counts in hops and cursors in Cursors.
 func NewTCPStack(
 	runID string,
 	logger zerolog.Logger,
@@ -63,7 +64,7 @@ func NewTCPStack(
 	return &TCPStack{
 		Writer:  senders,
 		Hops:    hops,
-		SeqAcks: NewTCPSeqAckStore(seqAckEntryTTL),
+		Cursors: NewTCPFlowCursorStore(cursorEntryTTL),
 		runID:   runID,
 		logger:  logger,
 	}
@@ -81,7 +82,7 @@ func (s *TCPStack) Capture(
 ) (captured netutil.FamilySet, err error) {
 	var sniffer *TCPSniffer
 	captured, err = startCapture(e, required, live, func(fams netutil.FamilySet) error {
-		sniffer = NewTCPSniffer(s.runID, s.logger, fams, s.Hops, s.SeqAcks)
+		sniffer = NewTCPSniffer(s.runID, s.logger, fams, s.Hops, s.Cursors)
 		return sniffer.StartCapturing(live)
 	})
 	if captured != 0 {
@@ -90,21 +91,21 @@ func (s *TCPStack) Capture(
 	return captured, err
 }
 
-// Wait returns the sequence numbers the sniffers learned for key, as
-// TCPSeqAckStore.Wait does. ok is false at once when no sniffer captures the
+// Wait returns the cursor the sniffers learned for key, as
+// TCPFlowCursorStore.Wait does. ok is false at once when no sniffer captures the
 // SYN/ACKs of the address family of key's destination, as waiting would
 // always time out.
 func (s *TCPStack) Wait(
 	ctx context.Context,
 	key netutil.NATKey,
 	timeout time.Duration,
-) (seqAck SeqAck, ok bool) {
+) (TCPFlowCursor, bool) {
 	dst := net.IP(key.DstIP[:])
 	captured := slices.ContainsFunc(s.Sniffers, func(sn *TCPSniffer) bool {
 		return sn.Captures(dst)
 	})
 	if !captured {
-		return SeqAck{}, false
+		return TCPFlowCursor{}, false
 	}
-	return s.SeqAcks.Wait(ctx, key, timeout)
+	return s.Cursors.Wait(ctx, key, timeout)
 }

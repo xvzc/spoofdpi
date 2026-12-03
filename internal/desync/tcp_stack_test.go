@@ -22,7 +22,7 @@ func TestNewTCPStack(t *testing.T) {
 	stack := NewTCPStack("", zerolog.Nop(), senders, hops)
 
 	assert.Empty(t, stack.Sniffers)
-	assert.NotNil(t, stack.SeqAcks)
+	assert.NotNil(t, stack.Cursors)
 	assert.Equal(
 		t,
 		senders,
@@ -49,8 +49,8 @@ func TestTCPStack_Capture(t *testing.T) {
 		assert.Equal(t, ipv4Only, captured)
 		require.Len(t, stack.Sniffers, 1)
 		assert.Same(t, hops, stack.Sniffers[0].hops)
-		assert.Same(t, stack.SeqAcks, stack.Sniffers[0].seqAcks,
-			"the sniffer learns into SeqAcks")
+		assert.Same(t, stack.Cursors, stack.Sniffers[0].cursors,
+			"the sniffer learns into Cursors")
 		assert.Equal(t, []netutil.FamilySet{ipv4Only}, l.starts)
 		assert.Equal(t, []string{"tcp"}, l.kinds)
 		assert.True(t, l.started())
@@ -100,7 +100,7 @@ func TestTCPStack_Capture(t *testing.T) {
 		assert.Equal(t, ipv4Only, capturedEth)
 		assert.Equal(t, ipv6Only, capturedGif)
 		require.Len(t, stack.Sniffers, 2)
-		assert.Same(t, stack.Sniffers[0].seqAcks, stack.Sniffers[1].seqAcks,
+		assert.Same(t, stack.Sniffers[0].cursors, stack.Sniffers[1].cursors,
 			"the sniffers share one store")
 		assert.Equal(t, []netutil.FamilySet{ipv4Only}, eth.starts)
 		assert.Equal(t, []netutil.FamilySet{ipv6Only}, gif.starts)
@@ -148,50 +148,50 @@ func TestTCPStack_Wait(t *testing.T) {
 	local := &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 50000}
 	v4 := &net.TCPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443}
 	v6 := &net.TCPAddr{IP: net.ParseIP("2001:db8::7"), Port: 443}
-	want := SeqAck{Seq: 1001, Ack: 7001}
+	cursor := TCPFlowCursor{Seq: 1001, Ack: 7001}
 
-	t.Run("a learned family gets the sequence numbers", func(t *testing.T) {
-		seqAcks := NewTCPSeqAckStore(time.Minute)
-		seqAcks.Put(SeqAckKey(local, v4), want)
-		s := seqAckSource(seqAcks, ipv4Only)
+	t.Run("a learned family gets the cursor", func(t *testing.T) {
+		cursors := NewTCPFlowCursorStore(time.Minute)
+		cursors.Put(TCPFlowCursorKey(local, v4), cursor)
+		s := cursorSource(cursors, ipv4Only)
 
-		got, ok := s.Wait(context.Background(), SeqAckKey(local, v4), time.Second)
+		got, ok := s.Wait(context.Background(), TCPFlowCursorKey(local, v4), time.Second)
 
 		require.True(t, ok)
-		assert.Equal(t, want, got)
+		assert.Equal(t, cursor, got)
 	})
 
 	t.Run("another family fails at once", func(t *testing.T) {
-		seqAcks := NewTCPSeqAckStore(time.Minute)
-		seqAcks.Put(SeqAckKey(local, v6), want)
-		s := seqAckSource(seqAcks, ipv4Only)
+		cursors := NewTCPFlowCursorStore(time.Minute)
+		cursors.Put(TCPFlowCursorKey(local, v6), cursor)
+		s := cursorSource(cursors, ipv4Only)
 
 		start := time.Now()
-		_, ok := s.Wait(context.Background(), SeqAckKey(local, v6), time.Minute)
+		_, ok := s.Wait(context.Background(), TCPFlowCursorKey(local, v6), time.Minute)
 
 		assert.False(t, ok)
 		assert.Less(t, time.Since(start), time.Second, "it does not wait")
 	})
 
 	t.Run("any sniffer's family is learned", func(t *testing.T) {
-		seqAcks := NewTCPSeqAckStore(time.Minute)
-		seqAcks.Put(SeqAckKey(local, v6), want)
+		cursors := NewTCPFlowCursorStore(time.Minute)
+		cursors.Put(TCPFlowCursorKey(local, v6), cursor)
 		s := &TCPStack{
-			SeqAcks:  seqAcks,
+			Cursors:  cursors,
 			Sniffers: []*TCPSniffer{{fams: ipv4Only}, {fams: ipv6Only}},
 		}
 
-		got, ok := s.Wait(context.Background(), SeqAckKey(local, v6), time.Second)
+		got, ok := s.Wait(context.Background(), TCPFlowCursorKey(local, v6), time.Second)
 
 		require.True(t, ok)
-		assert.Equal(t, want, got)
+		assert.Equal(t, cursor, got)
 	})
 
 	t.Run("a stack without sniffers fails at once", func(t *testing.T) {
 		s := NewTCPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
-		s.SeqAcks.Put(SeqAckKey(local, v4), want)
+		s.Cursors.Put(TCPFlowCursorKey(local, v4), cursor)
 
-		_, ok := s.Wait(context.Background(), SeqAckKey(local, v4), time.Minute)
+		_, ok := s.Wait(context.Background(), TCPFlowCursorKey(local, v4), time.Minute)
 
 		assert.False(t, ok)
 	})

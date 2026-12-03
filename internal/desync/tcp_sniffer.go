@@ -16,7 +16,7 @@ type TCPSniffer struct {
 	runID string
 
 	hops    *HopEstimator
-	seqAcks *TCPSeqAckStore
+	cursors *TCPFlowCursorStore
 
 	// fams is the set of the address families whose SYN/ACKs are captured.
 	fams netutil.FamilySet
@@ -27,14 +27,14 @@ func NewTCPSniffer(
 	logger zerolog.Logger,
 	fams netutil.FamilySet,
 	hops *HopEstimator,
-	seqAcks *TCPSeqAckStore,
+	cursors *TCPFlowCursorStore,
 ) *TCPSniffer {
 	return &TCPSniffer{
 		runID:   runID,
 		logger:  logger,
 		fams:    fams,
 		hops:    hops,
-		seqAcks: seqAcks,
+		cursors: cursors,
 	}
 }
 
@@ -57,8 +57,16 @@ func (ts *TCPSniffer) StartCapturing(live SynAckCapture) error {
 	})
 }
 
-// handleSynAck stores the hop count and the connection's sequence numbers
-// that the SYN/ACK sa reveals. It runs on the capture goroutine.
+// nextCursor returns the cursor of the client's next segment after the
+// handshake that the SYN/ACK sa belongs to: the SYN/ACK's Ack is the number
+// the client sends next, and the client acknowledges the server's SYN, which
+// takes one sequence number, with sa.Seq+1.
+func nextCursor(sa capture.SynAck) TCPFlowCursor {
+	return TCPFlowCursor{Seq: sa.Ack, Ack: sa.Seq + 1}
+}
+
+// handleSynAck stores the hop count that the SYN/ACK sa reveals and the
+// cursor it yields. It runs on the capture goroutine.
 func (ts *TCPSniffer) handleSynAck(ctx context.Context, sa capture.SynAck) {
 	logger := logging.WithLocalScope(ctx, ts.logger, "sniff")
 
@@ -74,13 +82,11 @@ func (ts *TCPSniffer) handleSynAck(ctx context.Context, sa capture.SynAck) {
 		return
 	}
 
-	// The SYN/ACK's Ack is the client's next sequence number, and the
-	// client acknowledges the server's SYN with Seq+1.
-	if ts.seqAcks != nil {
-		ts.seqAcks.Put(
-			netutil.NewNATKey(sa.Dst, int(sa.DstPort), sa.Src, int(sa.SrcPort)),
-			SeqAck{Seq: sa.Ack, Ack: sa.Seq + 1},
-		)
+	if ts.cursors != nil {
+		// The local host is the SYN/ACK's destination, so the key is built
+		// from its view, as TCPFlowCursorKey does for the desyncer.
+		key := netutil.NewNATKey(sa.Dst, int(sa.DstPort), sa.Src, int(sa.SrcPort))
+		ts.cursors.Put(key, nextCursor(sa))
 	}
 
 	// The ports tie the line to a connection: to is the local address of

@@ -61,7 +61,6 @@ func (k HopKey) Bytes() []byte { return k.IP.Bytes() }
 type HopEntry struct {
 	Hops    uint8 // the least sample in the window; 0 until Learned
 	Learned bool  // learned from a captured packet, not only registered
-	Warned  bool  // a warning about the destination was logged
 
 	window [hopWindowSize]uint8 // the most recent samples, a ring
 	count  uint8                // number of samples filled, up to hopWindowSize
@@ -125,6 +124,26 @@ func (e HopEstimate) Learned() bool {
 	return e.Source == HopSourceLearned || e.Source == HopSourceLearnedOther
 }
 
+// OnLocalLink reports whether e puts the server on the local link: a learned
+// hop count of 0.
+func (e HopEstimate) OnLocalLink() bool {
+	return e.Learned() && e.Hops == 0
+}
+
+// HopRegistry is where the desyncers register the destinations whose hop
+// count is to be learned, and get the hop counts learned. *HopEstimator
+// implements it. The interface exists so that a caller can change what the
+// desyncers are told: the probe wraps a HopEstimator so that Lookup reports
+// no hop count, and fakes are sent whatever hop count is learned, while
+// registering still lets the sniffers learn. Tests use stubs with fixed hop
+// counts.
+type HopRegistry interface {
+	// Register registers addrs for hop-count learning over p.
+	Register(p Proto, addrs []netip.Addr)
+	// Lookup returns the hop count to ip over p.
+	Lookup(p Proto, ip net.IP) HopEstimate
+}
+
 var _ HopRegistry = (*HopEstimator)(nil)
 
 // HopEstimator estimates the hop count to each destination, a protocol and
@@ -135,8 +154,8 @@ var _ HopRegistry = (*HopEstimator)(nil)
 // one learned over the other (see Lookup).
 type HopEstimator struct {
 	entries cache.Cache[HopKey, HopEntry]
-	// mu makes each read-modify-write of an entry atomic, so that Learn
-	// and MarkWarned do not lose each other's fields. Register only
+	// mu makes each read-modify-write of an entry atomic, so that
+	// concurrent Learns do not lose each other's samples. Register only
 	// inserts, and Lookup only reads.
 	mu sync.Mutex
 }
@@ -204,26 +223,6 @@ func (s *HopEstimator) Lookup(p Proto, ip net.IP) HopEstimate {
 		return HopEstimate{Hops: other.Hops, Source: HopSourceLearnedOther}
 	}
 	return HopEstimate{Source: HopSourceDefault}
-}
-
-// MarkWarned marks the destination ip over p as warned about, and reports
-// whether it was not yet. A destination missing from the store, never
-// registered or evicted, keeps no mark, so it is always reported as not
-// warned about.
-func (s *HopEstimator) MarkWarned(p Proto, ip net.IP) bool {
-	key := HopKey{Proto: p, IP: netutil.NewIPKey(ip)}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := s.entries.Get(key)
-	if !ok {
-		return true
-	}
-	if e.Warned {
-		return false
-	}
-	e.Warned = true
-	s.entries.Set(key, e, cache.Options().WithUpdateExistingOnly(true))
-	return true
 }
 
 // HopPolicy turns a hop count estimate into the TTL of fake packets.

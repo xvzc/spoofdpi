@@ -1,6 +1,7 @@
 package netutil
 
 import (
+	"net"
 	"net/netip"
 	"testing"
 
@@ -39,6 +40,27 @@ func TestNormalizeAddr(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, NormalizeAddr(tc.in))
+		})
+	}
+}
+
+func TestIsLinkScoped(t *testing.T) {
+	tcs := []struct {
+		ip   net.IP
+		want bool
+	}{
+		{net.ParseIP("169.254.1.1"), true},
+		{net.ParseIP("fe80::1"), true},
+		{net.ParseIP("224.0.0.251"), true},
+		{net.ParseIP("ff02::fb"), true},
+		{net.ParseIP("203.0.113.1"), false},
+		{net.ParseIP("2001:db8::1"), false},
+		{nil, false},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.ip.String(), func(t *testing.T) {
+			assert.Equal(t, tc.want, IsLinkScoped(tc.ip))
 		})
 	}
 }

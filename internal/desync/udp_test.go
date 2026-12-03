@@ -1,7 +1,9 @@
 package desync
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"testing"
@@ -165,6 +167,57 @@ func TestUDPDesync_SkipsFakesOnLocalLink(t *testing.T) {
 			_, err := d.Desync(context.Background(), conn, opts, baseConnOpts())
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantFakes, w.n)
+		})
+	}
+}
+
+func TestUDPDesync_LogsWhyFakesAreSkipped(t *testing.T) {
+	opts := &config.UDPOptions{FakePreflight: 2, FakePacket: make([]byte, 8)}
+
+	for _, tc := range []struct {
+		name    string
+		remote  string
+		hops    stubHops
+		caps    FakeCapability
+		wantMsg string
+		wantErr string
+	}{
+		{
+			"local link",
+			"192.168.1.20",
+			stubHops{hopLearned: true, hops: 0},
+			nil,
+			"server is on the local link, skipping fake packets", "",
+		},
+		{
+			"link-scoped destination",
+			"169.254.1.1",
+			stubHops{hopLearned: true, hops: 10},
+			nil,
+			"link-local or multicast destination, skipping fake packets", "",
+		},
+		{
+			"cannot fake",
+			"203.0.113.1",
+			stubHops{hopLearned: true, hops: 10},
+			stubCapability{v4: errors.New("no fakes here")},
+			"skipping fake packets", "no fakes here",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			w := &udpWriter{}
+			d := NewUDPDesyncer(zerolog.New(&logs), w, tc.hops, tc.caps)
+			conn := udpConn{
+				local:  &net.UDPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000},
+				remote: &net.UDPAddr{IP: net.ParseIP(tc.remote), Port: 443},
+			}
+
+			n, err := d.Desync(context.Background(), conn, opts, baseConnOpts())
+			require.NoError(t, err)
+			assert.Zero(t, n)
+			assert.Zero(t, w.n)
+			requireSkipLog(t, &logs, tc.remote, tc.wantMsg, tc.wantErr)
 		})
 	}
 }

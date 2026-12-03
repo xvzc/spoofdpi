@@ -1,14 +1,17 @@
 package desync
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -533,7 +536,7 @@ func TestStacks_Capture_IPv6Required(t *testing.T) {
 type writtenPacket struct {
 	ttl     uint8
 	payload []byte
-	seqAck  SeqAck
+	cursor  TCPFlowCursor
 	md5     bool
 }
 
@@ -545,7 +548,7 @@ func (w *recordingWriter) WriteTCP(seg inject.TCPSegment) error {
 	w.packets = append(w.packets, writtenPacket{
 		ttl:     seg.HopLimit,
 		payload: seg.Payload,
-		seqAck:  SeqAck{Seq: seg.Seq, Ack: seg.Ack},
+		cursor:  TCPFlowCursor{Seq: seg.Seq, Ack: seg.Ack},
 		md5:     seg.MD5Sig != nil,
 	})
 	return nil
@@ -559,8 +562,6 @@ type stubHops struct {
 }
 
 func (stubHops) Register(Proto, []netip.Addr) {}
-
-func (stubHops) MarkWarned(Proto, net.IP) bool { return true }
 
 func (s stubHops) Lookup(Proto, net.IP) HopEstimate {
 	if !s.hopLearned {
@@ -618,10 +619,10 @@ func mustReadTLS(raw []byte) *proto.TLSMessage {
 	return msg
 }
 
-// seqAckSource returns a SeqAckSource that gives the sequence numbers put in
-// seqAcks, for the connections of the families in fams.
-func seqAckSource(seqAcks *TCPSeqAckStore, fams netutil.FamilySet) *TCPStack {
-	return &TCPStack{SeqAcks: seqAcks, Sniffers: []*TCPSniffer{{fams: fams}}}
+// cursorSource returns a TCPFlowCursorSource that gives the cursors put in
+// cursors, for the connections of the families in fams.
+func cursorSource(cursors *TCPFlowCursorStore, fams netutil.FamilySet) *TCPStack {
+	return &TCPStack{Cursors: cursors, Sniffers: []*TCPSniffer{{fams: fams}}}
 }
 
 // captures reports whether a sniffer of s captures the SYN/ACKs of ip's
@@ -681,4 +682,101 @@ func l4ChecksumValid(p inject.Packet) bool {
 		sum = sum&0xffff + sum>>16
 	}
 	return sum == 0xffff
+}
+
+// skipEntry is a "skipping fake packets" log entry.
+type skipEntry struct {
+	Level   string `json:"level"`
+	Dst     string `json:"dst"`
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+// requireSkipLog checks that logs hold exactly one entry saying fake packets
+// are skipped, a debug one for dst with the message wantMsg and the error
+// wantErr ("" for none). Other entries, such as the real segments', are
+// ignored.
+func requireSkipLog(t *testing.T, logs *bytes.Buffer, dst, wantMsg, wantErr string) {
+	t.Helper()
+
+	var skips []skipEntry
+	lines := bufio.NewScanner(bytes.NewReader(logs.Bytes()))
+	for lines.Scan() {
+		var entry skipEntry
+		require.NoError(t, json.Unmarshal(lines.Bytes(), &entry))
+		if strings.HasSuffix(entry.Message, "skipping fake packets") {
+			skips = append(skips, entry)
+		}
+	}
+	require.NoError(t, lines.Err())
+	require.Len(t, skips, 1)
+	assert.Equal(t, "debug", skips[0].Level)
+	assert.Equal(t, dst, skips[0].Dst)
+	assert.Equal(t, wantMsg, skips[0].Message)
+	assert.Equal(t, wantErr, skips[0].Error)
+}
+
+func TestTCPEndpoints(t *testing.T) {
+	t.Run("ipv4-mapped source", func(t *testing.T) {
+		src, dst, err := tcpEndpoints(
+			&net.TCPAddr{IP: net.ParseIP("192.0.2.1").To16(), Port: 50000},
+			&net.TCPAddr{IP: net.ParseIP("203.0.113.1").To4(), Port: 443},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, netip.MustParseAddrPort("192.0.2.1:50000"), src)
+		assert.Equal(t, netip.MustParseAddrPort("203.0.113.1:443"), dst)
+	})
+
+	t.Run("zones are dropped", func(t *testing.T) {
+		src, _, err := tcpEndpoints(
+			&net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 50000, Zone: "en0"},
+			&net.TCPAddr{IP: net.ParseIP("2001:db8::2"), Port: 443},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, netip.MustParseAddrPort("[2001:db8::1]:50000"), src)
+	})
+
+	tcp := &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 50000}
+	udp := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 1}
+	tcs := []struct {
+		name     string
+		src, dst net.Addr
+		want     string
+	}{
+		{name: "src not tcp", src: udp, dst: tcp, want: "src is not *net.TCPAddr"},
+		{name: "dst not tcp", src: tcp, dst: udp, want: "dst is not *net.TCPAddr"},
+		{
+			name: "invalid addresses",
+			src:  &net.TCPAddr{Port: 1},
+			dst:  tcp,
+			want: "invalid addresses",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := tcpEndpoints(tc.src, tc.dst)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestUDPEndpoints(t *testing.T) {
+	t.Run("ipv4-mapped source", func(t *testing.T) {
+		src, dst, err := udpEndpoints(
+			&net.UDPAddr{IP: net.ParseIP("192.0.2.1").To16(), Port: 50000},
+			&net.UDPAddr{IP: net.ParseIP("203.0.113.1").To4(), Port: 443},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, netip.MustParseAddrPort("192.0.2.1:50000"), src)
+		assert.Equal(t, netip.MustParseAddrPort("203.0.113.1:443"), dst)
+	})
+
+	udp := &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 50000}
+	tcp := &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 1}
+	_, _, err := udpEndpoints(tcp, udp)
+	require.EqualError(t, err, "src is not *net.UDPAddr")
+	_, _, err = udpEndpoints(udp, tcp)
+	require.EqualError(t, err, "dst is not *net.UDPAddr")
+	_, _, err = udpEndpoints(udp, &net.UDPAddr{Port: 1})
+	require.ErrorContains(t, err, "invalid addresses")
 }

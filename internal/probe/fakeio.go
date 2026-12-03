@@ -24,7 +24,7 @@ type fakeLog struct {
 	// sent is the number of fake packets sent.
 	sent int
 	// first is the sequence numbers of the first one sent.
-	first desync.SeqAck
+	first desync.TCPFlowCursor
 	// pieces are the sequence numbers and payload lengths of those sent.
 	pieces []fakePiece
 	// err is the first error a fake packet failed with.
@@ -33,7 +33,7 @@ type fakeLog struct {
 
 // fakePiece is the sequence numbers and payload length of a fake packet.
 type fakePiece struct {
-	desync.SeqAck
+	desync.TCPFlowCursor
 	length int
 }
 
@@ -151,14 +151,14 @@ func (w recordingWriter) WriteTCP(seg inject.TCPSegment) error {
 		}
 		return err
 	}
-	seqAck := desync.SeqAck{Seq: seg.Seq, Ack: seg.Ack}
+	cursor := desync.TCPFlowCursor{Seq: seg.Seq, Ack: seg.Ack}
 	if w.log.sent == 0 {
-		w.log.first = seqAck
+		w.log.first = cursor
 	}
 	w.log.sent++
 	w.log.pieces = append(
 		w.log.pieces,
-		fakePiece{SeqAck: seqAck, length: len(seg.Payload)},
+		fakePiece{TCPFlowCursor: cursor, length: len(seg.Payload)},
 	)
 	return nil
 }

@@ -25,40 +25,20 @@ type Segment struct {
 	Lazy   bool
 }
 
-// TCPFakeWriter sends the fake TCP segments desyncers build.
-type TCPFakeWriter interface {
-	WriteTCP(seg inject.TCPSegment) error
-}
-
-var _ TCPFakeWriter = inject.Senders{}
-
-// SeqAckSource gives the sequence numbers learned from the SYN/ACKs of TCP
-// connections. *TCPStack implements it in production. The interface exists
-// so that tests outside desync, which cannot make a TCPStack learn without
-// opening a capture handle, can give the desyncer a *TCPSeqAckStore that
-// they fill themselves, or a stub.
-type SeqAckSource interface {
-	// Wait returns the sequence numbers learned for key, as
-	// TCPSeqAckStore.Wait does. ok is false when none are learned; a source
-	// that does not learn them for the destination of key returns at once.
-	Wait(ctx context.Context, key netutil.NATKey, timeout time.Duration) (SeqAck, bool)
-}
-
-// HopRegistry is where the desyncers register the destinations whose hop
-// count is to be learned, and get the hop counts learned. *HopEstimator
-// implements it. The interface exists so that a caller can change what the
-// desyncers are told: the probe wraps a HopEstimator so that Lookup reports
-// no hop count, and fakes are sent whatever hop count is learned, while
-// registering still lets the sniffers learn. Tests use stubs with fixed hop
-// counts.
-type HopRegistry interface {
-	// Register registers addrs for hop-count learning over p.
-	Register(p Proto, addrs []netip.Addr)
-	// Lookup returns the hop count to ip over p.
-	Lookup(p Proto, ip net.IP) HopEstimate
-	// MarkWarned marks the destination ip over p as warned about, and
-	// reports whether it was not yet.
-	MarkWarned(p Proto, ip net.IP) bool
+// TCPFlowCursorSource gives the cursors learned for TCP connections.
+// *TCPStack implements it in production. The interface exists so that tests
+// outside desync, which cannot make a TCPStack learn without opening a
+// capture handle, can give the desyncer a *TCPFlowCursorStore that they fill
+// themselves, or a stub.
+type TCPFlowCursorSource interface {
+	// Wait returns the cursor learned for key, as TCPFlowCursorStore.Wait
+	// does. ok is false when none is learned; a source that does not capture
+	// the SYN/ACKs of the destination of key returns at once.
+	Wait(
+		ctx context.Context,
+		key netutil.NATKey,
+		timeout time.Duration,
+	) (TCPFlowCursor, bool)
 }
 
 // TLSDesyncer splits the data into chunks and optionally
@@ -67,7 +47,7 @@ type TLSDesyncer struct {
 	logger  zerolog.Logger
 	writer  TCPFakeWriter
 	hops    HopRegistry
-	seqAcks SeqAckSource
+	cursors TCPFlowCursorSource
 	caps    FakeCapability
 
 	// realPosition returns where, among the n sends of a stuttered
@@ -81,14 +61,14 @@ func NewTLSDesyncer(
 	logger zerolog.Logger,
 	writer TCPFakeWriter,
 	hops HopRegistry,
-	seqAcks SeqAckSource,
+	cursors TCPFlowCursorSource,
 	caps FakeCapability,
 ) *TLSDesyncer {
 	return &TLSDesyncer{
 		logger:  logger,
 		writer:  writer,
 		hops:    hops,
-		seqAcks: seqAcks,
+		cursors: cursors,
 		caps:    caps,
 
 		realPosition: rand.IntN,
@@ -145,34 +125,46 @@ func (d *TLSDesyncer) Desync(
 	// cuts are planned once, before them.
 	cuts, segments := split(logger, msg.Raw(), httpsOpts)
 
-	// seqAck tracks the connection's next sequence numbers while segments
+	// cursor tracks the connection's next sequence numbers while segments
 	// are sent; fakes sends the fake packets. Both are nil when no fake
 	// packets are sent.
-	var seqAck *SeqAck
+	var cursor *TCPFlowCursor
 	var fakes *fakeSender
 	if httpsOpts.UsesFakes() && d.hops != nil && d.writer != nil {
 		dstIP := conn.RemoteAddr().(*net.TCPAddr).IP
-		if linkScoped(dstIP) {
-			logLinkScoped(logger, dstIP)
+		// A link-scoped destination is reached without a router, so no
+		// DPI can sit before it and fakes are pointless.
+		if netutil.IsLinkScoped(dstIP) {
+			logger.Debug().
+				Str("dst", dstIP.String()).
+				Msg("link-local or multicast destination, skipping fake packets")
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
 		if d.caps != nil {
 			if err := d.caps.Check(dstIP); err != nil {
-				logCannotFake(logger, dstIP, err)
+				logger.Debug().
+					Str("dst", dstIP.String()).
+					Err(err).
+					Msg("skipping fake packets")
 				return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 			}
 		}
 
 		// Wait for the SYN/ACK first: the sniffer learns the hop count from
 		// it too, so the TTL read after it is fresher.
-		real := d.learnSeqAck(ctx, logger, conn, httpsOpts)
+		real := d.learnCursor(ctx, logger, conn, httpsOpts)
 		est := d.hops.Lookup(ProtoTCP, dstIP)
-		if onLocalLink(est) {
-			first := d.hops.MarkWarned(ProtoTCP, dstIP)
-			logLocalLink(logger, dstIP, first, zerolog.DebugLevel)
+		// No TTL can stop a fake packet before a server on the local link,
+		// and no DPI can sit in between, so fakes are pointless and only
+		// risk the connection. It also reveals a wrong hop count when the
+		// server is not meant to be local.
+		if est.OnLocalLink() {
+			logger.Debug().
+				Str("dst", dstIP.String()).
+				Msg("server is on the local link, skipping fake packets")
 			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
-		seqAck = &real
+		cursor = &real
 		policy := HopPolicy{ //exhaustruct:enforce
 			Default: connOpts.HopCountDefault,
 			Min:     connOpts.HopCountMin,
@@ -187,7 +179,7 @@ func (d *TLSDesyncer) Desync(
 			fakeMSS(conn, httpsOpts.FakeBadMD5Sig),
 			httpsOpts.FakeBadMD5Sig,
 		)
-		fakeStart := fakeSeqAck(real, httpsOpts)
+		fakeStart := real.Offset(httpsOpts.FakeSeqOffset, httpsOpts.FakeAckOffset)
 		logger.Trace().
 			Uint32("seq", fakeStart.Seq).
 			Uint32("ack", fakeStart.Ack).
@@ -209,51 +201,41 @@ func (d *TLSDesyncer) Desync(
 		}
 	}
 
-	return d.sendSegments(ctx, conn, logger, segments, seqAck, fakes, httpsOpts)
+	return d.sendSegments(ctx, conn, logger, segments, cursor, fakes, httpsOpts)
 }
 
-// learnSeqAck returns the connection's next sequence numbers, learned
-// from its SYN/ACK. If they are not learned, it returns random ones chosen
+// learnCursor returns the connection's next cursor, learned from its
+// SYN/ACK. If it is not learned, it returns a random one chosen
 // once for the connection, so that the segments of each fake still line up.
 //
 // It waits up to opts.SynAckTimeout for the sniffer to process the
-// SYN/ACK, or not at all when the SeqAckSource does not learn the sequence
-// numbers of the server.
-func (d *TLSDesyncer) learnSeqAck(
+// SYN/ACK, or not at all when the TCPFlowCursorSource does not capture the
+// SYN/ACKs of the server.
+func (d *TLSDesyncer) learnCursor(
 	ctx context.Context,
 	logger zerolog.Logger,
 	conn net.Conn,
 	opts *config.HTTPSOptions,
-) SeqAck {
+) TCPFlowCursor {
 	local, lok := conn.LocalAddr().(*net.TCPAddr)
 	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
-	if d.seqAcks == nil || !lok || !rok {
-		return randomSeqAck()
+	if d.cursors == nil || !lok || !rok {
+		return randomCursor()
 	}
 
 	start := time.Now()
-	sa, ok := d.seqAcks.Wait(ctx, SeqAckKey(local, remote), opts.SynAckTimeout)
+	cursor, ok := d.cursors.Wait(ctx, TCPFlowCursorKey(local, remote), opts.SynAckTimeout)
 	logger.Trace().
 		Bool("learned", ok).
 		Dur("waited", time.Since(start)).
 		Msg("waited for syn/ack")
 	if !ok {
-		sa = randomSeqAck()
+		return randomCursor()
 	}
-	return sa
+	return cursor
 }
 
-// fakeSeqAck adds opts.FakeSeqOffset and opts.FakeAckOffset to the
-// connection's real sequence numbers. The uint32 conversion of a negative
-// offset wraps, which is what we want (mod 2^32).
-func fakeSeqAck(real SeqAck, opts *config.HTTPSOptions) SeqAck {
-	return SeqAck{
-		Seq: real.Seq + uint32(opts.FakeSeqOffset),
-		Ack: real.Ack + uint32(opts.FakeAckOffset),
-	}
-}
-
-// sendSegments sends the segmented Client Hello sequentially. If seqAck is
+// sendSegments sends the segmented Client Hello sequentially. If cursor is
 // not nil, it is advanced by every byte written so that it always holds the
 // connection's next sequence numbers. If fakes is not nil and stutter is
 // enabled in opts, each segment goes out with opts.FakeStutter fake copies
@@ -263,7 +245,7 @@ func (d *TLSDesyncer) sendSegments(
 	conn net.Conn,
 	logger zerolog.Logger,
 	segments []Segment,
-	seqAck *SeqAck,
+	cursor *TCPFlowCursor,
 	fakes *fakeSender,
 	opts *config.HTTPSOptions,
 ) (int, error) {
@@ -281,18 +263,18 @@ func (d *TLSDesyncer) sendSegments(
 	}
 
 	defaultTTL := getDefaultTTL()
-	stuttering := fakes != nil && seqAck != nil && opts.FakeStutter > 0
+	stuttering := fakes != nil && cursor != nil && opts.FakeStutter > 0
 
 	total, stuttered := 0, 0
 	var stutterErr error
 	// stutter sends count copies of chunk, which starts at real, at its
 	// sequence numbers plus fake-seq-offset and fake-ack-offset, until a
 	// copy fails; after that, no more copies are sent.
-	stutter := func(chunk []byte, real SeqAck, count int) {
+	stutter := func(chunk []byte, real TCPFlowCursor, count int) {
 		if stutterErr != nil || count == 0 {
 			return
 		}
-		fakeSeq := fakeSeqAck(real, opts)
+		fakeSeq := real.Offset(opts.FakeSeqOffset, opts.FakeAckOffset)
 		for range count {
 			n, err := fakes.write(chunk, fakeSeq)
 			if err != nil {
@@ -309,9 +291,9 @@ func (d *TLSDesyncer) sendSegments(
 			before = d.realPosition(copies + 1)
 			after = copies - before
 		}
-		var start SeqAck
-		if seqAck != nil {
-			start = *seqAck
+		var start TCPFlowCursor
+		if cursor != nil {
+			start = *cursor
 		}
 		stutter(chunk.Packet, start, before)
 
@@ -321,8 +303,8 @@ func (d *TLSDesyncer) sendSegments(
 
 		n, err := conn.Write(chunk.Packet)
 		total += n
-		if seqAck != nil {
-			seqAck.Seq += uint32(n)
+		if cursor != nil {
+			*cursor = cursor.Advance(n)
 		}
 		if err != nil {
 			return total, err
@@ -348,14 +330,14 @@ func (d *TLSDesyncer) sendSegments(
 }
 
 // sendPreflight sends opts.FakePreflight copies of the fake Client Hello
-// with fakes, each from seqAck and cut by cuts, the cuts of the real one.
+// with fakes, each from cursor and cut by cuts, the cuts of the real one.
 // The pieces go out in order, whatever opts.Disorder says. Fakes do not
 // consume the connection's sequence space.
 func (d *TLSDesyncer) sendPreflight(
 	ctx context.Context,
 	fakes *fakeSender,
 	cuts []cut,
-	seqAck SeqAck,
+	cursor TCPFlowCursor,
 	opts *config.HTTPSOptions,
 ) (int, error) {
 	segments := applyCuts(opts.FakePacket, cuts)
@@ -366,7 +348,7 @@ func (d *TLSDesyncer) sendPreflight(
 
 	var total int
 	for range opts.FakePreflight {
-		n, err := fakes.writeChunks(pieces, seqAck)
+		n, err := fakes.writeChunks(pieces, cursor)
 		total += n
 		if err != nil {
 			return total, err
@@ -685,4 +667,148 @@ func genPatternMask() uint64 {
 	ret |= uint64(bits.RotateLeft8(0b00000001, int(seed))) << 56
 
 	return ret
+}
+
+// TCPFakeWriter sends the fake TCP segments desyncers build. inject.Senders
+// implements it in production. The interface exists so that a caller can
+// wrap the senders: the probe replaces the TTL the desyncer picks with the
+// one it tries, and records the fakes sent. Tests record the segments
+// instead of sending them.
+type TCPFakeWriter interface {
+	WriteTCP(seg inject.TCPSegment) error
+}
+
+var _ TCPFakeWriter = inject.Senders{}
+
+// fakeSender writes the fake packets of one connection, at the sequence
+// numbers it is given: with the fake TTL, split to fit the path MTU, and
+// with a bad MD5 signature if asked for.
+type fakeSender struct {
+	writer TCPFakeWriter
+	conn   net.Conn
+	ttl    uint8
+
+	// mss is the largest payload of one fake packet: the connection's MSS,
+	// less the room for the options fakes carry, so that no fake exceeds
+	// the path MTU. Without options, fakes are split where the kernel
+	// splits the real data. See fakeMSS.
+	mss int
+
+	// badMD5Sig adds a TCP MD5 signature option with a random digest to
+	// every fake.
+	badMD5Sig bool
+}
+
+// fallbackMSS is used when the connection's MSS cannot be read. It is low
+// enough for paths with a reduced MTU, such as VPNs and PPPoE.
+const fallbackMSS = 1200
+
+// minFakeMSS is the smallest payload of one fake packet.
+const minFakeMSS = 64
+
+// fakeMSS returns the largest payload of one fake packet on conn: its MSS,
+// less the room for the MD5 signature option if fakes carry one.
+func fakeMSS(conn net.Conn, badMD5Sig bool) int {
+	mss := connMSS(conn)
+	if badMD5Sig {
+		mss -= inject.MD5SigOptionLen
+	}
+	// Real kernels report MSS values far above this, but write must always
+	// make progress.
+	return max(mss, minFakeMSS)
+}
+
+// connMSS returns conn's MSS, or fallbackMSS if it cannot be read.
+func connMSS(conn net.Conn) int {
+	mss, err := netutil.MSS(conn)
+	if err != nil || mss <= 0 {
+		return fallbackMSS
+	}
+	return mss
+}
+
+// md5Digest returns a random digest for the MD5 signature option of one
+// fake packet.
+func md5Digest() *[inject.MD5SigDigestLen]byte {
+	var digest [inject.MD5SigDigestLen]byte
+	for i := range digest {
+		digest[i] = byte(rand.Uint32())
+	}
+	return &digest
+}
+
+func newFakeSender(
+	writer TCPFakeWriter,
+	conn net.Conn,
+	ttl uint8,
+	mss int,
+	badMD5Sig bool,
+) *fakeSender {
+	return &fakeSender{
+		writer:    writer,
+		conn:      conn,
+		ttl:       ttl,
+		mss:       mss,
+		badMD5Sig: badMD5Sig,
+	}
+}
+
+// write sends payload as fake packets starting at cursor, split into pieces
+// of at most f.mss bytes with consecutive sequence numbers.
+func (f *fakeSender) write(
+	payload []byte,
+	cursor TCPFlowCursor,
+) (int, error) {
+	var total int
+	for len(payload) > 0 {
+		piece := payload[:min(len(payload), f.mss)]
+		if err := f.writePiece(piece, cursor); err != nil {
+			return total, err
+		}
+		total += len(piece)
+		cursor = cursor.Advance(len(piece))
+		payload = payload[len(piece):]
+	}
+
+	return total, nil
+}
+
+// writePiece sends piece as one fake packet at cursor.
+func (f *fakeSender) writePiece(piece []byte, cursor TCPFlowCursor) error {
+	src, dst, err := tcpEndpoints(f.conn.LocalAddr(), f.conn.RemoteAddr())
+	if err != nil {
+		return err
+	}
+	seg := inject.TCPSegment{
+		Src:      src,
+		Dst:      dst,
+		Seq:      cursor.Seq,
+		Ack:      cursor.Ack,
+		HopLimit: f.ttl,
+		Payload:  piece,
+	}
+	if f.badMD5Sig {
+		seg.MD5Sig = md5Digest()
+	}
+	return f.writer.WriteTCP(seg)
+}
+
+// writeChunks writes chunks one after another from cursor, advancing it by
+// the length of each chunk. It stops at the first chunk that fails, and
+// returns the bytes written until then.
+func (f *fakeSender) writeChunks(
+	chunks [][]byte,
+	cursor TCPFlowCursor,
+) (int, error) {
+	var total int
+	for _, chunk := range chunks {
+		n, err := f.write(chunk, cursor)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		cursor = cursor.Advance(len(chunk))
+	}
+
+	return total, nil
 }

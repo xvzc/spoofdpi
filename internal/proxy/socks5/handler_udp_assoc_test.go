@@ -692,8 +692,6 @@ func (unlearnedHops) Lookup(desync.Proto, net.IP) desync.HopEstimate {
 	return desync.HopEstimate{Source: desync.HopSourceDefault}
 }
 
-func (unlearnedHops) MarkWarned(desync.Proto, net.IP) bool { return true }
-
 func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 	const nameA, nameB = "a.test", "b.test"
 	const short, long = 400 * time.Millisecond, time.Hour

@@ -8,10 +8,14 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
 // UDPFakeWriter sends the fake UDP datagrams desyncers build.
+// inject.Senders implements it in production. The interface exists so that
+// tests can record the datagrams instead of sending them, as TCPFakeWriter
+// lets them do for TCP.
 type UDPFakeWriter interface {
 	WriteUDP(d inject.UDPDatagram) error
 }
@@ -68,20 +72,32 @@ func (d *UDPDesyncer) Desync(
 	}
 
 	dstIP := rConn.RemoteAddr().(*net.UDPAddr).IP
-	if linkScoped(dstIP) {
-		logLinkScoped(logger, dstIP)
+	// A link-scoped destination is reached without a router, so no DPI can
+	// sit before it and fakes are pointless.
+	if netutil.IsLinkScoped(dstIP) {
+		logger.Debug().
+			Str("dst", dstIP.String()).
+			Msg("link-local or multicast destination, skipping fake packets")
 		return 0, nil
 	}
 	if d.caps != nil {
 		if err := d.caps.Check(dstIP); err != nil {
-			logCannotFake(logger, dstIP, err)
+			logger.Debug().
+				Str("dst", dstIP.String()).
+				Err(err).
+				Msg("skipping fake packets")
 			return 0, nil
 		}
 	}
 	est := d.hops.Lookup(ProtoUDP, dstIP)
-	if onLocalLink(est) {
-		first := d.hops.MarkWarned(ProtoUDP, dstIP)
-		logLocalLink(logger, dstIP, first, zerolog.TraceLevel)
+	// No TTL can stop a fake packet before a server on the local link, and
+	// no DPI can sit in between, so fakes are pointless and only risk the
+	// connection. It also reveals a wrong hop count when the server is not
+	// meant to be local.
+	if est.OnLocalLink() {
+		logger.Debug().
+			Str("dst", dstIP.String()).
+			Msg("server is on the local link, skipping fake packets")
 		return 0, nil
 	}
 	policy := HopPolicy{ //exhaustruct:enforce

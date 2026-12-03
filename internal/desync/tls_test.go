@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
@@ -288,7 +292,7 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 
 	d := &TLSDesyncer{}
 	_, err := d.sendPreflight(
-		context.Background(), f, cuts, SeqAck{Seq: 1000, Ack: 5000}, opts)
+		context.Background(), f, cuts, TCPFlowCursor{Seq: 1000, Ack: 5000}, opts)
 	require.NoError(t, err)
 
 	// The 658-byte fake is cut where the 517-byte real record is cut, and
@@ -299,8 +303,8 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 		want := uint32(1000)
 		for i, wantLen := range wantLens {
 			p := w.packets[c*len(wantLens)+i]
-			assert.Equal(t, want, p.seqAck.Seq, "copy %d segment %d", c, i)
-			assert.Equal(t, uint32(5000), p.seqAck.Ack)
+			assert.Equal(t, want, p.cursor.Seq, "copy %d segment %d", c, i)
+			assert.Equal(t, uint32(5000), p.cursor.Ack)
 			assert.Len(t, p.payload, wantLen, "copy %d segment %d", c, i)
 			want += uint32(len(p.payload))
 		}
@@ -419,10 +423,9 @@ func TestDesync_CannotFakeLogsEachSkipAtDebug(t *testing.T) {
 		var e map[string]any
 		require.NoError(t, json.Unmarshal(lines.Bytes(), &e))
 		// Only the skips count: split logs its segments at debug level too.
-		if e["message"] != "skipping fake packets" {
-			continue
+		if e["message"] == "skipping fake packets" {
+			entries = append(entries, e)
 		}
-		entries = append(entries, e)
 	}
 	require.NoError(t, lines.Err())
 	require.Len(t, entries, 4)
@@ -452,14 +455,14 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 
 			hops := newTestHopEstimator()
-			seqAcks := NewTCPSeqAckStore(time.Minute)
-			sniffer := &TCPSniffer{logger: zerolog.Nop(), hops: hops, seqAcks: seqAcks}
+			cursors := NewTCPFlowCursorStore(time.Minute)
+			sniffer := &TCPSniffer{logger: zerolog.Nop(), hops: hops, cursors: cursors}
 			senders, v4, v6 := testSenders()
 			d := NewTLSDesyncer(
 				zerolog.Nop(),
 				senders,
 				hops,
-				seqAckSource(seqAcks, bothFams),
+				cursorSource(cursors, bothFams),
 				nil,
 			)
 			opts := tlsOpts(1, 100)
@@ -502,7 +505,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 
 // TestDesync_SkipsFakesToLinkScoped checks that no fake packets go to a
 // link-local or multicast destination of either family, though no hop
-// count is learned for it, and that the skip logs at debug level only.
+// count is learned for it.
 func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 	tcs := []struct {
 		name, local, remote string
@@ -534,7 +537,6 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, fakeMsg().Len(), n, "the real Client Hello is sent")
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
-			assert.NotContains(t, logs.String(), `"level":"warn"`)
 		})
 
 		t.Run("udp/"+tc.name, func(t *testing.T) {
@@ -559,7 +561,6 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 			)
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantFakes, w.n > 0)
-			assert.NotContains(t, logs.String(), `"level":"warn"`)
 		})
 	}
 }
@@ -587,29 +588,6 @@ func TestDesync_FakeTTLFromConnOptions(t *testing.T) {
 			}
 		})
 	}
-}
-
-// localLinkWarnings returns the dst of each warning in log that fake
-// packets were skipped for a server on the local link.
-func localLinkWarnings(t *testing.T, log *bytes.Buffer) []string {
-	t.Helper()
-
-	var dsts []string
-	lines := bufio.NewScanner(bytes.NewReader(log.Bytes()))
-	for lines.Scan() {
-		var entry struct {
-			Level   string `json:"level"`
-			Message string `json:"message"`
-			Dst     string `json:"dst"`
-		}
-		require.NoError(t, json.Unmarshal(lines.Bytes(), &entry))
-		if entry.Level == "warn" &&
-			entry.Message == "server is on the local link, skipping fake packets" {
-			dsts = append(dsts, entry.Dst)
-		}
-	}
-	require.NoError(t, lines.Err())
-	return dsts
 }
 
 // hopEstimatorWith returns an estimator that learned hops for each server over p.
@@ -662,87 +640,6 @@ func desyncUDP(t *testing.T, d *UDPDesyncer, server string) int {
 	)
 	require.NoError(t, err)
 	return w.n - before
-}
-
-func TestDesync_WarnsOncePerLocalLinkDestination(t *testing.T) {
-	const serverA, serverB = "192.168.1.20", "192.168.1.21"
-
-	t.Run("tls", func(t *testing.T) {
-		var log bytes.Buffer
-		d := NewTLSDesyncer(
-			zerolog.New(&log),
-			&recordingWriter{},
-			hopEstimatorWith(ProtoTCP, 0, serverA, serverB),
-			nil,
-			nil,
-		)
-
-		for _, server := range []string{serverA, serverA, serverB, serverA, serverB} {
-			assert.Zero(t, desyncTLS(t, d, server), "fakes are skipped")
-		}
-		assert.Equal(t, []string{serverA, serverB}, localLinkWarnings(t, &log))
-	})
-
-	t.Run("udp", func(t *testing.T) {
-		var log bytes.Buffer
-		d := NewUDPDesyncer(
-			zerolog.New(&log),
-			&udpWriter{},
-			hopEstimatorWith(ProtoUDP, 0, serverA, serverB),
-			nil,
-		)
-
-		for _, server := range []string{serverA, serverA, serverB, serverA, serverB} {
-			assert.Zero(t, desyncUDP(t, d, server), "fakes are skipped")
-		}
-		assert.Equal(t, []string{serverA, serverB}, localLinkWarnings(t, &log))
-	})
-}
-
-func TestDesync_NoLocalLinkWarningWhenFakesAreSent(t *testing.T) {
-	const server = "203.0.113.1"
-
-	for _, tc := range []struct {
-		name  string
-		store func(p Proto) *HopEstimator
-	}{
-		{"learned one hop away", func(p Proto) *HopEstimator {
-			return hopEstimatorWith(p, 1, server)
-		}},
-		{"registered, not learned", func(p Proto) *HopEstimator {
-			store := NewHopEstimator()
-			store.Register(p, addrsOf(net.ParseIP(server)))
-			return store
-		}},
-		{"not in the store", func(Proto) *HopEstimator {
-			return NewHopEstimator()
-		}},
-	} {
-		t.Run(tc.name+"/tls", func(t *testing.T) {
-			var log bytes.Buffer
-			d := NewTLSDesyncer(
-				zerolog.New(&log),
-				&recordingWriter{},
-				tc.store(ProtoTCP),
-				nil,
-				nil,
-			)
-			assert.NotZero(t, desyncTLS(t, d, server))
-			assert.Empty(t, localLinkWarnings(t, &log))
-		})
-
-		t.Run(tc.name+"/udp", func(t *testing.T) {
-			var log bytes.Buffer
-			d := NewUDPDesyncer(
-				zerolog.New(&log),
-				&udpWriter{},
-				tc.store(ProtoUDP),
-				nil,
-			)
-			assert.NotZero(t, desyncUDP(t, d, server))
-			assert.Empty(t, localLinkWarnings(t, &log))
-		})
-	}
 }
 
 // writeRecorder is a net.Conn that records what is written to it.
@@ -879,97 +776,38 @@ func tlsRecord(payload []byte) []byte {
 		payload...)
 }
 
-func TestFakeSeqAck(t *testing.T) {
-	tcs := []struct {
-		name     string
-		seq, ack int64
-		real     SeqAck
-		want     SeqAck
-	}{
-		{
-			"offset 0 keeps the real numbers",
-			0,
-			0,
-			SeqAck{Seq: 5000, Ack: 7000},
-			SeqAck{Seq: 5000, Ack: 7000},
-		},
-		{
-			"negative offsets",
-			-10000,
-			-1000,
-			SeqAck{Seq: 20000, Ack: 30000},
-			SeqAck{Seq: 10000, Ack: 29000},
-		},
-		{
-			"negative offset wraps",
-			-10000,
-			0,
-			SeqAck{Seq: 5000, Ack: 1},
-			SeqAck{Seq: 1<<32 - 5000, Ack: 1},
-		},
-		{
-			"positive offset",
-			66000,
-			66000,
-			SeqAck{Seq: 5000, Ack: 5000},
-			SeqAck{Seq: 71000, Ack: 71000},
-		},
-		{
-			"positive offset wraps",
-			1 << 31,
-			0,
-			SeqAck{Seq: 1 << 31, Ack: 1},
-			SeqAck{Seq: 0, Ack: 1},
-		},
-		{
-			"largest offsets",
-			1<<32 - 1,
-			-(1<<32 - 1),
-			SeqAck{Seq: 5, Ack: 5},
-			SeqAck{Seq: 4, Ack: 6},
-		},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			opts := &config.HTTPSOptions{FakeSeqOffset: tc.seq, FakeAckOffset: tc.ack}
-			assert.Equal(t, tc.want, fakeSeqAck(tc.real, opts))
-		})
-	}
-}
-
 func TestSendSegments_AdvancesSeq(t *testing.T) {
 	d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
-	seqAck := &SeqAck{Seq: 1000, Ack: 5000}
+	cursor := &TCPFlowCursor{Seq: 1000, Ack: 5000}
 
 	n, err := d.sendSegments(
 		context.Background(),
 		newStubConn("203.0.113.1"),
 		zerolog.Nop(),
 		[]Segment{{Packet: []byte("abc")}, {Packet: []byte("defgh")}},
-		seqAck,
+		cursor,
 		nil,
 		&config.HTTPSOptions{},
 	)
 	require.NoError(t, err)
 	assert.Equal(t, 8, n)
-	assert.Equal(t, SeqAck{Seq: 1008, Ack: 5000}, *seqAck)
+	assert.Equal(t, TCPFlowCursor{Seq: 1008, Ack: 5000}, *cursor)
 }
 
-func TestDesync_UsesLearnedSeqAckWithOffsets(t *testing.T) {
+func TestDesync_UsesLearnedCursorWithOffsets(t *testing.T) {
 	w := &recordingWriter{}
-	seqAcks := NewTCPSeqAckStore(time.Minute)
+	cursors := NewTCPFlowCursorStore(time.Minute)
 	d := NewTLSDesyncer(
 		zerolog.Nop(),
 		w,
 		stubHops{},
-		seqAckSource(seqAcks, ipv4Only),
+		cursorSource(cursors, ipv4Only),
 		nil,
 	)
 	conn := newStubConn("203.0.113.1")
-	seqAcks.Put(
-		SeqAckKey(conn.local, conn.remote),
-		SeqAck{Seq: 20000, Ack: 30000},
+	cursors.Put(
+		TCPFlowCursorKey(conn.local, conn.remote),
+		TCPFlowCursor{Seq: 20000, Ack: 30000},
 	)
 
 	opts := tlsOpts(1, 100)
@@ -980,7 +818,7 @@ func TestDesync_UsesLearnedSeqAckWithOffsets(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotEmpty(t, w.packets)
-	assert.Equal(t, SeqAck{Seq: 10000, Ack: 96000}, w.packets[0].seqAck)
+	assert.Equal(t, TCPFlowCursor{Seq: 10000, Ack: 96000}, w.packets[0].cursor)
 }
 
 func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
@@ -989,7 +827,7 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 		zerolog.Nop(),
 		w,
 		stubHops{},
-		seqAckSource(NewTCPSeqAckStore(time.Minute), ipv4Only),
+		cursorSource(NewTCPFlowCursorStore(time.Minute), ipv4Only),
 		nil,
 	)
 	opts := tlsOpts(1, 100)
@@ -1003,9 +841,9 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 	require.Greater(t, len(w.packets), 1)
 	for i := 1; i < len(w.packets); i++ {
 		prev, cur := w.packets[i-1], w.packets[i]
-		assert.Equal(t, prev.seqAck.Seq+uint32(len(prev.payload)), cur.seqAck.Seq,
+		assert.Equal(t, prev.cursor.Seq+uint32(len(prev.payload)), cur.cursor.Seq,
 			"segments of one fake are contiguous even with random numbers")
-		assert.Equal(t, prev.seqAck.Ack, cur.seqAck.Ack)
+		assert.Equal(t, prev.cursor.Ack, cur.cursor.Ack)
 	}
 }
 
@@ -1063,7 +901,7 @@ func TestDesync_WaitRules(t *testing.T) {
 				zerolog.Nop(),
 				&recordingWriter{},
 				stubHops{hopLearned: tc.hopLearned},
-				seqAckSource(NewTCPSeqAckStore(time.Minute), tc.fams),
+				cursorSource(NewTCPFlowCursorStore(time.Minute), tc.fams),
 				nil,
 			)
 			opts := tlsOpts(tc.fakeCount, 100)
@@ -1120,4 +958,685 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
 		})
 	}
+}
+
+func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
+	for _, mode := range []config.HTTPSSplitModeType{
+		config.HTTPSSplitModeSNI,
+		config.HTTPSSplitModeRandom,
+	} {
+		for _, disorder := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s disorder=%v", mode, disorder), func(t *testing.T) {
+				events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+					o.SplitMode = mode
+					o.Disorder = disorder
+					o.FakePreflight = 1
+					o.FakePacket = []byte(config.FakeClientHello)
+				})
+
+				// The fake goes first, whole and in order, from the real
+				// start, then the real segments.
+				var fakeCuts, realCuts []int
+				var fake, real []byte
+				for _, e := range events {
+					if e.fake {
+						require.Empty(t, real, "every fake precedes the real data")
+						require.Equal(t, uint32(1000+len(fake)), e.cursor.Seq)
+						if len(fake) > 0 {
+							fakeCuts = append(fakeCuts, len(fake))
+						}
+						fake = append(fake, e.payload...)
+						continue
+					}
+					if len(e.payload) == 0 {
+						continue
+					}
+					if len(real) > 0 {
+						realCuts = append(realCuts, len(real))
+					}
+					real = append(real, e.payload...)
+				}
+				require.Equal(t, raw, real)
+				require.Equal(t, []byte(config.FakeClientHello), fake)
+				require.Less(t, len(raw), len(fake))
+				require.NotEmpty(t, realCuts)
+				assert.Equal(t, realCuts, fakeCuts)
+			})
+		}
+	}
+}
+
+// The fake of TestPreflight_CutLikeTheRealClientHello is longer than the
+// real Client Hello; a shorter one keeps only the cuts inside it.
+func TestPreflight_ShortFakeKeepsInnerCuts(t *testing.T) {
+	events, _ := stutterRun(t, func(o *config.HTTPSOptions) {
+		o.FakePreflight = 1
+		o.FakePacket = bytes.Repeat([]byte{0xAB}, 250)
+	})
+
+	var lens []int
+	for _, e := range events {
+		if e.fake {
+			lens = append(lens, len(e.payload))
+		}
+	}
+	assert.Equal(t, []int{100, 100, 50}, lens, "chunk:100 cuts at 100 and 200")
+}
+
+func TestPreflight_EmptyFakeSendsNothing(t *testing.T) {
+	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+		o.FakePreflight = 2
+		o.FakePacket = []byte{}
+	})
+
+	var real []byte
+	for _, e := range events {
+		require.False(t, e.fake)
+		real = append(real, e.payload...)
+	}
+	assert.Equal(t, raw, real)
+}
+
+// event is a packet put on the wire: a crafted fake, or a real write.
+type event struct {
+	fake    bool
+	cursor  TCPFlowCursor                 // fakes only
+	md5     bool                          // fakes only
+	digest  *[inject.MD5SigDigestLen]byte // fakes with md5 only
+	ttl     uint8                         // fakes only
+	payload []byte
+}
+
+type eventLog struct{ events []event }
+
+// eventWriter records crafted fakes. If failAt > 0, the failAt-th fake
+// (1-based) fails, and later ones are recorded again, so that a test sees
+// any fake sent after the failure.
+type eventWriter struct {
+	log    *eventLog
+	failAt int
+	sent   *int
+}
+
+func (w eventWriter) WriteTCP(seg inject.TCPSegment) error {
+	if w.failAt > 0 {
+		*w.sent++
+		if *w.sent == w.failAt {
+			return errors.New("injected writer failure")
+		}
+	}
+	w.log.events = append(w.log.events, event{
+		fake:    true,
+		cursor:  TCPFlowCursor{Seq: seg.Seq, Ack: seg.Ack},
+		md5:     seg.MD5Sig != nil,
+		digest:  seg.MD5Sig,
+		ttl:     seg.HopLimit,
+		payload: seg.Payload,
+	})
+	return nil
+}
+
+type eventConn struct {
+	*stubConn
+	log *eventLog
+}
+
+func (c eventConn) Write(b []byte) (int, error) {
+	c.log.events = append(c.log.events, event{payload: append([]byte(nil), b...)})
+	return len(b), nil
+}
+
+// realLast puts the real segment after all of its copies.
+func realLast(n int) int { return n - 1 }
+
+// stutterRun runs Desync over the built-in Client Hello split into
+// 100-byte chunks, with the real numbers learned as {1000, 5000}, a
+// 300-byte fake packet of 0xAB, and each real segment sent after its
+// copies.
+func stutterRun(t *testing.T, mutate func(*config.HTTPSOptions)) ([]event, []byte) {
+	t.Helper()
+	return stutterRunWith(
+		t,
+		TCPFlowCursor{Seq: 1000, Ack: 5000},
+		0,
+		realLast,
+		nil,
+		mutate,
+	)
+}
+
+// stutterRunWith is stutterRun with the learned numbers, the writer's
+// failAt and the position of each real segment among its sends given. If
+// logs is not nil, the desyncer logs to it.
+func stutterRunWith(
+	t *testing.T,
+	real TCPFlowCursor,
+	failAt int,
+	realPosition func(n int) int,
+	logs *bytes.Buffer,
+	mutate func(*config.HTTPSOptions),
+) ([]event, []byte) {
+	t.Helper()
+
+	logger := zerolog.Nop()
+	if logs != nil {
+		logger = zerolog.New(logs)
+	}
+	log := &eventLog{}
+	var sent int
+	cursors := NewTCPFlowCursorStore(time.Minute)
+	d := NewTLSDesyncer(
+		logger,
+		eventWriter{log: log, failAt: failAt, sent: &sent},
+		stubHops{hopLearned: true, hops: 10},
+		cursorSource(cursors, ipv4Only),
+		nil,
+	)
+	d.realPosition = realPosition
+	sc := newStubConn("203.0.113.1")
+	cursors.Put(TCPFlowCursorKey(sc.local, sc.remote), real)
+
+	opts := tlsOpts(0, 100)
+	opts.FakePacket = bytes.Repeat([]byte{0xAB}, 300)
+	mutate(opts)
+
+	msg := fakeMsg()
+	_, err := d.Desync(
+		context.Background(),
+		eventConn{sc, log},
+		msg,
+		opts,
+		baseConnOpts(),
+	)
+	require.NoError(t, err)
+
+	return log.events, msg.Raw()
+}
+
+// realSegments returns the 100-byte chunks of raw.
+func realSegments(raw []byte) [][]byte {
+	var out [][]byte
+	for len(raw) > 0 {
+		n := min(100, len(raw))
+		out = append(out, raw[:n])
+		raw = raw[n:]
+	}
+	return out
+}
+
+// assertStuttered asserts that events are, for each 100-byte segment of
+// raw, n copies of it with the given offsets added to its numbers and the
+// real segment once at position realAt among them.
+func assertStuttered(
+	t *testing.T,
+	events []event,
+	raw []byte,
+	n, realAt int,
+	seqOffset, ackOffset uint32,
+) {
+	t.Helper()
+
+	segments := realSegments(raw)
+	require.Len(t, events, len(segments)*(n+1), "n copies + 1 real per segment")
+
+	offset := 0
+	for k, segment := range segments {
+		sends := events[k*(n+1) : (k+1)*(n+1)]
+		for i, e := range sends {
+			assert.Equal(t, segment, e.payload, "segment %d send %d", k, i)
+			if i == realAt {
+				assert.False(t, e.fake, "segment %d send %d is the real one", k, i)
+				continue
+			}
+			require.True(t, e.fake, "segment %d send %d is a copy", k, i)
+			assert.Equal(t, TCPFlowCursor{
+				Seq: uint32(1000+offset) + seqOffset,
+				Ack: 5000 + ackOffset,
+			}, e.cursor, "segment %d send %d", k, i)
+		}
+		offset += len(segment)
+	}
+}
+
+func TestStutter_CopiesSurroundTheRealSegment(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		realAt int
+	}{
+		{"real first", 0},
+		{"real in the middle", 1},
+		{"real last", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var drawn []int
+			pick := func(n int) int {
+				drawn = append(drawn, n)
+				return tc.realAt
+			}
+			events, raw := stutterRunWith(
+				t,
+				TCPFlowCursor{Seq: 1000, Ack: 5000},
+				0,
+				pick,
+				nil,
+				func(o *config.HTTPSOptions) { o.FakeStutter = 2 },
+			)
+
+			assertStuttered(t, events, raw, 2, tc.realAt, 0, 0)
+			segments := len(realSegments(raw))
+			assert.Equal(t, slices.Repeat([]int{3}, segments), drawn,
+				"one position among 3 sends per segment")
+		})
+	}
+}
+
+func TestStutter_CopiesIgnoreTheFakePacket(t *testing.T) {
+	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+		o.FakeStutter = 1
+		o.FakePacket = []byte{}
+	})
+	assertStuttered(t, events, raw, 1, 1, 0, 0)
+}
+
+func TestStutter_AfterPreflight(t *testing.T) {
+	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+		o.FakePreflight = 1
+		o.FakeStutter = 1
+	})
+
+	// Preflight: the 300-byte fake split into 100-byte chunks, from 1000.
+	for i := range 3 {
+		e := events[i]
+		require.True(t, e.fake)
+		assert.Equal(t, uint32(1000+100*i), e.cursor.Seq)
+		assert.Equal(t, bytes.Repeat([]byte{0xAB}, 100), e.payload)
+	}
+	// Then a copy of each real segment before it, with the same TTL.
+	assertStuttered(t, events[3:], raw, 1, 1, 0, 0)
+	for _, e := range events[3:] {
+		if e.fake {
+			assert.Equal(t, events[0].ttl, e.ttl)
+		}
+	}
+	assert.NotZero(t, events[0].ttl)
+}
+
+func TestStutter_CursorOffsets(t *testing.T) {
+	t.Run("offsets apply to every copy", func(t *testing.T) {
+		events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+			o.FakeStutter = 2
+			o.FakeSeqOffset = -10
+			o.FakeAckOffset = -1073741824
+		})
+		assertStuttered(t, events, raw, 2, 2, uint32(1<<32-10), uint32(1<<32-1073741824))
+	})
+
+	t.Run("preflight and stutter share the offsets", func(t *testing.T) {
+		events, _ := stutterRun(t, func(o *config.HTTPSOptions) {
+			o.FakePreflight = 1
+			o.FakeStutter = 1
+			o.FakeSeqOffset = -10000
+		})
+		assert.Equal(t, uint32(1000+(1<<32)-10000), events[0].cursor.Seq, "preflight")
+		assert.Equal(t, uint32(1000+(1<<32)-10000), events[3].cursor.Seq, "first copy")
+	})
+}
+
+func TestStutter_Disabled(t *testing.T) {
+	t.Run("zero copies", func(t *testing.T) {
+		var drawn int
+		pick := func(n int) int { drawn++; return 0 }
+		events, raw := stutterRunWith(t, TCPFlowCursor{Seq: 1000, Ack: 5000}, 0, pick, nil,
+			func(o *config.HTTPSOptions) { o.FakePreflight = 1 })
+		segments := len(realSegments(raw))
+		require.Len(t, events, 3+segments)
+		for _, e := range events[3:] {
+			assert.False(t, e.fake)
+		}
+		assert.Zero(t, drawn, "no position drawn")
+	})
+
+	gated := []struct {
+		name    string
+		hops    uint8
+		remote  string
+		caps    FakeCapability
+		wantMsg string
+		wantErr string
+	}{
+		{
+			"local link",
+			0,
+			"203.0.113.1",
+			nil,
+			"server is on the local link, skipping fake packets",
+			"",
+		},
+		{
+			"link-scoped destination",
+			10,
+			"169.254.1.1",
+			nil,
+			"link-local or multicast destination, skipping fake packets", "",
+		},
+		{
+			"cannot fake",
+			10,
+			"203.0.113.1",
+			stubCapability{v4: errors.New("no fakes here")},
+			"skipping fake packets", "no fakes here",
+		},
+		{
+			"ipv6 fakes off",
+			10,
+			"2001:db8::1",
+			stubCapability{v6: errors.New("off for the test")},
+			"skipping fake packets", "off for the test",
+		},
+	}
+	for _, tc := range gated {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &eventLog{}
+			var logs bytes.Buffer
+			d := NewTLSDesyncer(
+				zerolog.New(&logs),
+				eventWriter{log: log},
+				stubHops{hopLearned: true, hops: tc.hops},
+				nil,
+				tc.caps,
+			)
+			opts := tlsOpts(0, 100)
+			opts.FakeStutter = 2
+			opts.SynAckTimeout = 0
+			msg := fakeMsg()
+			_, err := d.Desync(
+				context.Background(),
+				eventConn{newStubConn(tc.remote), log},
+				msg,
+				opts,
+				baseConnOpts(),
+			)
+			require.NoError(t, err)
+			var real []byte
+			for _, e := range log.events {
+				require.False(t, e.fake)
+				real = append(real, e.payload...)
+			}
+			assert.Equal(t, msg.Raw(), real)
+			requireSkipLog(t, &logs, tc.remote, tc.wantMsg, tc.wantErr)
+		})
+	}
+}
+
+func TestStutter_WithDisorder(t *testing.T) {
+	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+		o.FakeStutter = 1
+		o.Disorder = true
+	})
+
+	// Every real segment, lazy or not, is preceded by its copy, and the
+	// real bytes still go out once each, in order.
+	assertStuttered(t, events, raw, 1, 1, 0, 0)
+}
+
+func TestStutter_WriterError(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		realAt       int
+		failAt       int
+		wantLastFake int // index in the events of the last copy sent
+	}{
+		// Copies go before each real segment: the 3rd copy, the first
+		// one of the second segment, fails.
+		{"failure before a real segment", 2, 3, 1},
+		// Each real segment goes between its two copies: the 2nd copy,
+		// the one after the first segment, fails.
+		{"failure after a real segment", 1, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			realAt := func(int) int { return tc.realAt }
+			events, raw := stutterRunWith(t, TCPFlowCursor{Seq: 1000, Ack: 5000}, tc.failAt,
+				realAt, &logs, func(o *config.HTTPSOptions) { o.FakeStutter = 2 })
+
+			// Stutter stops at the failure: the writer would accept later
+			// copies, but none is sent. Every real segment is sent.
+			var fakes, lastFake int
+			var got []byte
+			for i, e := range events {
+				if e.fake {
+					fakes++
+					lastFake = i
+				} else {
+					got = append(got, e.payload...)
+				}
+			}
+			assert.Equal(t, tc.failAt-1, fakes, "only the copies before the failure")
+			assert.Equal(t, tc.wantLastFake, lastFake)
+			assert.Equal(t, raw, got)
+			assert.Equal(t, 1, strings.Count(logs.String(), "failed to send stutter fakes"))
+			assert.Contains(t, logs.String(), `"level":"warn"`)
+			assert.NotContains(t, logs.String(), "sent stutter fakes")
+		})
+	}
+}
+
+func TestStutter_SeqWrapAround(t *testing.T) {
+	start := uint32(0xFFFFFFC0)
+	events, raw := stutterRunWith(
+		t,
+		TCPFlowCursor{Seq: start, Ack: 5000},
+		0,
+		realLast,
+		nil,
+		func(o *config.HTTPSOptions) {
+			o.FakePreflight = 1
+			o.FakeStutter = 1
+			o.FakeSeqOffset = -10
+		},
+	)
+
+	// Preflight: the 300-byte fake in three pieces from start-10.
+	for k := range 3 {
+		assert.Equal(
+			t,
+			start-10+uint32(100*k),
+			events[k].cursor.Seq,
+			"preflight piece %d",
+			k,
+		)
+	}
+	assert.Equal(t, uint32(0x24-10+100), events[2].cursor.Seq, "wraps past 2^32")
+
+	// Stutter: each segment's sequence number minus 10.
+	rest := events[3:]
+	segments := len(realSegments(raw))
+	for k := range segments {
+		assert.Equal(t, start+uint32(100*k)-10, rest[2*k].cursor.Seq, "segment %d", k)
+	}
+	assert.Equal(t, uint32(0x24-10), rest[2].cursor.Seq, "wraps past 2^32")
+}
+
+func TestFakeSender_SplitsByMSS(t *testing.T) {
+	newSender := func(log *eventLog) *fakeSender {
+		return newFakeSender(
+			eventWriter{log: log},
+			newStubConn("203.0.113.1"),
+			8,
+			50,
+			false,
+		)
+	}
+	pieces := func(events []event) (seqs []uint32, lens []int) {
+		for _, e := range events {
+			seqs = append(seqs, e.cursor.Seq)
+			lens = append(lens, len(e.payload))
+		}
+		return seqs, lens
+	}
+	segment := make([]byte, 120)
+	for i := range segment {
+		segment[i] = byte(i)
+	}
+
+	t.Run("write", func(t *testing.T) {
+		log := &eventLog{}
+		n, err := newSender(log).write(
+			segment, TCPFlowCursor{Seq: 2000, Ack: 5000})
+		require.NoError(t, err)
+		assert.Equal(t, 120, n)
+		seqs, lens := pieces(log.events)
+		assert.Equal(t, []uint32{2000, 2050, 2100}, seqs)
+		assert.Equal(t, []int{50, 50, 20}, lens)
+		var copied []byte
+		for _, e := range log.events {
+			copied = append(copied, e.payload...)
+		}
+		assert.Equal(t, segment, copied, "the pieces are the payload's bytes")
+	})
+
+	t.Run("writeChunks", func(t *testing.T) {
+		log := &eventLog{}
+		n, err := newSender(log).writeChunks(
+			[][]byte{segment}, TCPFlowCursor{Seq: 1000, Ack: 5000})
+		require.NoError(t, err)
+		assert.Equal(t, 120, n)
+		seqs, lens := pieces(log.events)
+		assert.Equal(t, []uint32{1000, 1050, 1100}, seqs)
+		assert.Equal(t, []int{50, 50, 20}, lens)
+	})
+
+	t.Run("short payloads are one packet", func(t *testing.T) {
+		log := &eventLog{}
+		_, err := newSender(log).write(
+			segment[:50], TCPFlowCursor{Seq: 2000, Ack: 5000})
+		require.NoError(t, err)
+		assert.Len(t, log.events, 1)
+	})
+}
+
+func TestFakeSender_WriteChunks(t *testing.T) {
+	chunks := [][]byte{
+		bytes.Repeat([]byte{1}, 30),
+		bytes.Repeat([]byte{2}, 10),
+		bytes.Repeat([]byte{3}, 20),
+	}
+	newSender := func(log *eventLog, failAt int) *fakeSender {
+		var sent int
+		return newFakeSender(eventWriter{log: log, failAt: failAt, sent: &sent},
+			newStubConn("203.0.113.1"), 8, fallbackMSS, false)
+	}
+
+	t.Run("chunks follow each other from cursor", func(t *testing.T) {
+		log := &eventLog{}
+		n, err := newSender(log, 0).writeChunks(
+			chunks, TCPFlowCursor{Seq: 0xFFFFFFF0, Ack: 5000})
+		require.NoError(t, err)
+		assert.Equal(t, 60, n)
+		require.Len(t, log.events, 3)
+		for i, want := range []uint32{0xFFFFFFF0, 0x0E, 0x18} {
+			assert.Equal(
+				t,
+				TCPFlowCursor{Seq: want, Ack: 5000},
+				log.events[i].cursor,
+				"chunk %d",
+				i,
+			)
+			assert.Equal(t, chunks[i], log.events[i].payload, "chunk %d", i)
+		}
+	})
+
+	t.Run("stops at the first failure", func(t *testing.T) {
+		log := &eventLog{}
+		n, err := newSender(log, 2).writeChunks(
+			chunks, TCPFlowCursor{Seq: 1000, Ack: 5000})
+		require.Error(t, err)
+		assert.Equal(t, 30, n, "the bytes written before the failure")
+		require.Len(t, log.events, 1, "no chunk after the failing one")
+		assert.Equal(t, chunks[0], log.events[0].payload)
+	})
+
+	t.Run("no chunks", func(t *testing.T) {
+		log := &eventLog{}
+		n, err := newSender(log, 0).writeChunks(
+			nil, TCPFlowCursor{Seq: 1000, Ack: 5000})
+		require.NoError(t, err)
+		assert.Zero(t, n)
+		assert.Empty(t, log.events)
+	})
+}
+
+func TestConnMSS(t *testing.T) {
+	t.Run("fallback when it cannot be read", func(t *testing.T) {
+		assert.Equal(t, fallbackMSS, connMSS(newStubConn("203.0.113.1")))
+	})
+
+	t.Run("real tcp connection", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		defer func() { _ = ln.Close() }()
+		go func() {
+			if c, err := ln.Accept(); err == nil {
+				defer func() { _ = c.Close() }()
+				time.Sleep(100 * time.Millisecond)
+			}
+		}()
+
+		conn, err := net.Dial("tcp", ln.Addr().String())
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+
+		mss := connMSS(conn)
+		assert.Positive(t, mss)
+		assert.NotEqual(t, fallbackMSS, mss, "read from the socket")
+	})
+}
+
+func TestFakeSender_BadMD5Sig(t *testing.T) {
+	t.Run("every fake carries the option", func(t *testing.T) {
+		events, _ := stutterRun(t, func(o *config.HTTPSOptions) {
+			o.FakePreflight = 1
+			o.FakeStutter = 1
+			o.FakeBadMD5Sig = true
+		})
+		var fakes int
+		for _, e := range events {
+			if e.fake {
+				fakes++
+				assert.True(t, e.md5)
+			}
+		}
+		assert.Positive(t, fakes)
+	})
+
+	t.Run("off by default", func(t *testing.T) {
+		events, _ := stutterRun(t, func(o *config.HTTPSOptions) { o.FakeStutter = 1 })
+		for _, e := range events {
+			assert.False(t, e.md5)
+		}
+	})
+
+	t.Run("each piece gets a new digest", func(t *testing.T) {
+		log := &eventLog{}
+		f := newFakeSender(
+			eventWriter{log: log},
+			newStubConn("203.0.113.1"),
+			8,
+			minFakeMSS,
+			true,
+		)
+		_, err := f.write(
+			make([]byte, 2*minFakeMSS), TCPFlowCursor{Seq: 1, Ack: 2})
+		require.NoError(t, err)
+		require.Len(t, log.events, 2)
+		require.NotNil(t, log.events[0].digest)
+		require.NotNil(t, log.events[1].digest)
+		assert.NotEqual(t, *log.events[0].digest, *log.events[1].digest)
+	})
+
+	t.Run("pieces leave room for the option", func(t *testing.T) {
+		assert.Equal(t, fallbackMSS, fakeMSS(newStubConn("203.0.113.1"), false))
+		assert.Equal(t, fallbackMSS-inject.MD5SigOptionLen,
+			fakeMSS(newStubConn("203.0.113.1"), true))
+	})
 }

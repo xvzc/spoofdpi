@@ -1,6 +1,7 @@
 package netutil
 
 import (
+	"net"
 	"net/netip"
 
 	"github.com/xvzc/spoofdpi/internal/ipv6"
@@ -17,4 +18,11 @@ func NormalizeAddr(a netip.Addr) netip.Addr {
 	}
 
 	return a
+}
+
+// IsLinkScoped reports whether ip is a link-local unicast or a multicast
+// address, of either family. Such an address is on the local link, or is
+// reached without a router in between.
+func IsLinkScoped(ip net.IP) bool {
+	return ip.IsLinkLocalUnicast() || ip.IsMulticast()
 }

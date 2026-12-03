@@ -31,8 +31,6 @@ func (s *stubHops) Lookup(desync.Proto, net.IP) desync.HopEstimate {
 	return desync.HopEstimate{Hops: 0, Source: desync.HopSourceLearned}
 }
 
-func (s *stubHops) MarkWarned(desync.Proto, net.IP) bool { return true }
-
 // stubWriter records the fake segments it is asked to send, and fails
 // them with err.
 type stubWriter struct {
@@ -91,10 +89,10 @@ func TestRecordingWriter(t *testing.T) {
 		inject.TCPSegment{Seq: 2, Ack: 2, HopLimit: 5, Payload: []byte("b")}))
 	assert.Equal(t, fakeLog{
 		sent:  2,
-		first: desync.SeqAck{Seq: 1, Ack: 2},
+		first: desync.TCPFlowCursor{Seq: 1, Ack: 2},
 		pieces: []fakePiece{
-			{SeqAck: desync.SeqAck{Seq: 1, Ack: 2}, length: 1},
-			{SeqAck: desync.SeqAck{Seq: 2, Ack: 2}, length: 1},
+			{TCPFlowCursor: desync.TCPFlowCursor{Seq: 1, Ack: 2}, length: 1},
+			{TCPFlowCursor: desync.TCPFlowCursor{Seq: 2, Ack: 2}, length: 1},
 		},
 	}, *log)
 
@@ -126,12 +124,11 @@ func TestFakeDesyncer(t *testing.T) {
 				got <- buf[:n]
 			}()
 
-			real := desync.SeqAck{Seq: 1000, Ack: 70000}
-			seqAcks := desync.NewTCPSeqAckStore(time.Second)
-			seqAcks.Put(desync.SeqAckKey(
-				client.LocalAddr().(*net.TCPAddr),
-				client.RemoteAddr().(*net.TCPAddr),
-			), real)
+			real := desync.TCPFlowCursor{Seq: 1000, Ack: 70000}
+			cursors := desync.NewTCPFlowCursorStore(time.Second)
+			local := client.LocalAddr().(*net.TCPAddr)
+			remote := client.RemoteAddr().(*net.TCPAddr)
+			cursors.Put(desync.TCPFlowCursorKey(local, remote), real)
 			w := &stubWriter{}
 			log := &fakeLog{}
 			d := desync.NewTLSDesyncer(
@@ -141,7 +138,7 @@ func TestFakeDesyncer(t *testing.T) {
 					log:           log,
 				},
 				unlearnedHops{HopRegistry: &stubHops{}},
-				seqAcks,
+				cursors,
 				nil,
 			)
 			msg, err := buildClientHello("www.example.com")
@@ -155,11 +152,11 @@ func TestFakeDesyncer(t *testing.T) {
 			sent := w.sent[0]
 			assert.Equal(t, uint8(7), sent.HopLimit)
 			assert.Equal(t, []byte(config.FakeClientHello), sent.Payload)
-			seqAck := desync.SeqAck{Seq: sent.Seq, Ack: sent.Ack}
-			assert.Equal(t, fakeSeqAck(real, v), seqAck)
+			cursor := desync.TCPFlowCursor{Seq: sent.Seq, Ack: sent.Ack}
+			assert.Equal(t, real.Offset(v.seqOffset, v.ackOffset), cursor)
 			assert.Equal(t, v.badMD5, sent.MD5Sig != nil)
-			assert.Equal(t, fakeLog{sent: 1, first: seqAck, pieces: []fakePiece{
-				{SeqAck: seqAck, length: len(sent.Payload)},
+			assert.Equal(t, fakeLog{sent: 1, first: cursor, pieces: []fakePiece{
+				{TCPFlowCursor: cursor, length: len(sent.Payload)},
 			}}, *log)
 			assert.Equal(t, msg.Raw()[:10], (<-got)[:10], "the real ClientHello follows")
 		})

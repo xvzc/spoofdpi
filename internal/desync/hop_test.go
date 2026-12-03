@@ -3,8 +3,6 @@ package desync
 import (
 	"net"
 	"net/netip"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -158,60 +156,6 @@ func TestHopSource_String(t *testing.T) {
 	assert.Equal(t, "learned", HopSourceLearned.String())
 	assert.Equal(t, "learned-other", HopSourceLearnedOther.String())
 	assert.Equal(t, "default", HopSourceDefault.String())
-}
-
-func TestHopEstimator_MarkWarned(t *testing.T) {
-	server := net.ParseIP("203.0.113.1")
-
-	s := newTestHopEstimator()
-	s.Register(ProtoTCP, addrsOf(server))
-	s.Register(ProtoUDP, addrsOf(server))
-	s.Learn(ProtoTCP, server, ttlOf(0))
-
-	assert.True(t, s.MarkWarned(ProtoTCP, server), "first warning")
-	assert.False(t, s.MarkWarned(ProtoTCP, server), "already warned")
-
-	s.Learn(ProtoTCP, server, ttlOf(0))
-	s.Register(ProtoTCP, addrsOf(server))
-	assert.False(t, s.MarkWarned(ProtoTCP, server),
-		"learning and registering again keep the mark")
-	assert.Equal(t, HopEstimate{Hops: 0, Source: HopSourceLearned},
-		s.Lookup(ProtoTCP, server), "the mark does not change the hop count")
-
-	assert.True(t, s.MarkWarned(ProtoUDP, server), "each protocol has its own mark")
-
-	other := net.ParseIP("203.0.113.2")
-	assert.True(t, s.MarkWarned(ProtoTCP, other), "a missing destination keeps no mark")
-	assert.True(t, s.MarkWarned(ProtoTCP, other))
-	assert.False(t, s.entries.Has(HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(other)}),
-		"marking does not insert")
-}
-
-func TestHopEstimator_MarkWarnedOnceConcurrently(t *testing.T) {
-	server := net.ParseIP("203.0.113.1")
-
-	s := newTestHopEstimator()
-	s.Register(ProtoTCP, addrsOf(server))
-
-	var firsts atomic.Int32
-	var wg sync.WaitGroup
-	for i := range 32 {
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			if s.MarkWarned(ProtoTCP, server) {
-				firsts.Add(1)
-			}
-		}()
-		go func() {
-			defer wg.Done()
-			s.Learn(ProtoTCP, server, ttlOf(uint8(i)))
-		}()
-	}
-	wg.Wait()
-
-	assert.Equal(t, int32(1), firsts.Load())
-	assert.False(t, s.MarkWarned(ProtoTCP, server), "no Learn dropped the mark")
 }
 
 func TestHopEstimator_RegisterAddrKeyMatchesLearnedIP(t *testing.T) {
@@ -430,4 +374,22 @@ func TestHopEntry_Latest(t *testing.T) {
 		assert.Equal(t, 20+i, e.Latest())
 	}
 	assert.Equal(t, uint8(23), e.Hops, "the least sample in the window")
+}
+
+func TestHopEstimate_OnLocalLink(t *testing.T) {
+	tcs := []struct {
+		est  HopEstimate
+		want bool
+	}{
+		{HopEstimate{Hops: 0, Source: HopSourceLearned}, true},
+		{HopEstimate{Hops: 0, Source: HopSourceLearnedOther}, true},
+		{HopEstimate{Hops: 1, Source: HopSourceLearned}, false},
+		{HopEstimate{Hops: 0, Source: HopSourceDefault}, false},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.est.Source.String(), func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.est.OnLocalLink())
+		})
+	}
 }
