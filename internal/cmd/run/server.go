@@ -79,7 +79,7 @@ func runApp(
 
 	logger.Info().Str("version", info.Version).Msg("spoofdpi")
 	// livetest reads this message, and the dir field, to report the config
-	// file its baseline case loaded (internal/livetest/case.go). When no file
+	// file its baseline case loaded (internal/cmd/livetest/case.go). When no file
 	// is found, config.Load adds a warning to config.WarnMsgs instead.
 	if configDir != "" {
 		logger.Info().
@@ -197,7 +197,7 @@ func runApp(
 	}
 
 	// livetest waits for this message to know that spoofdpi is ready
-	// (internal/livetest/case.go), so it comes after the network jobs: TUN
+	// (internal/cmd/livetest/case.go), so it comes after the network jobs: TUN
 	// mode has no traffic before its routes exist.
 	logger.Info().Msgf("server started on %s", srv.Addr())
 

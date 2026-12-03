@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
+	runcmd "github.com/xvzc/spoofdpi/internal/cmd/run"
 )
 
 // runCommand runs the livetest command with args after the command name.
@@ -228,5 +230,82 @@ func TestCommand_Help(t *testing.T) {
 	assert.NotContains(t, stdout, "--log-level")
 	for _, flag := range []string{"--desync-tls-", "--app-mode", "--listen-addr", "--no-tui"} {
 		assert.NotContains(t, stdout, flag)
+	}
+}
+
+func TestCaseFlagsFromServer(t *testing.T) {
+	flags := caseFlagsFromServer([]cli.Flag{
+		&cli.IntFlag{Name: "desync-tls-fake-stutter"},
+		&cli.BoolFlag{Name: "https-disorder"},
+		&cli.StringFlag{Name: "config", Aliases: []string{"c"}},
+		&cli.BoolFlag{Name: "help", Aliases: []string{"h"}},
+	})
+
+	assert.Equal(t, CaseFlags{
+		Allowed: []ServerFlag{
+			{Names: []string{"desync-tls-fake-stutter"}, TakesValue: true},
+			{Names: []string{"https-disorder"}, TakesValue: false},
+		},
+		Reserved: []ServerFlag{
+			{Names: []string{"config", "c"}, TakesValue: true},
+			{Names: []string{"help", "h"}, TakesValue: false},
+		},
+	}, flags)
+}
+
+func TestCaseFlagsFromServer_ServerFlags(t *testing.T) {
+	serverFlags := runcmd.Flags()
+	flags := caseFlagsFromServer(serverFlags)
+
+	byName := func(list []ServerFlag) map[string]ServerFlag {
+		m := map[string]ServerFlag{}
+		for _, f := range list {
+			for _, name := range f.Names {
+				m[name] = f
+			}
+		}
+		return m
+	}
+	allowed, reserved := byName(flags.Allowed), byName(flags.Reserved)
+
+	for name, takesValue := range map[string]bool{
+		"desync-tls-fake-stutter":        true,
+		"desync-tls-fake-seq-offset":     true,
+		"desync-tls-fake-preflight-data": true,
+		"desync-tls-disorder":            false,
+		"desync-udp-skip":                false,
+		"desync-udp-fake-preflight":      true,
+		"desync-fake-ttl-default":        true,
+		"https-disorder":                 false,
+		"https-fake-count":               true,
+		"udp-fake-count":                 true,
+		"udp-skip":                       false,
+		"default-fake-ttl":               true,
+		"dns-mode":                       true,
+	} {
+		f, ok := allowed[name]
+		if assert.True(t, ok, "%s is allowed", name) {
+			assert.Equal(t, takesValue, f.TakesValue, name)
+		}
+	}
+	for name, takesValue := range map[string]bool{
+		"no-tui": false, "app-mode": true, "listen-addr": true, "log-level": true,
+		"clean": false, "config": true, "c": true, "auto-configure-network": false,
+		"help": false, "h": false, "version": false, "v": false,
+	} {
+		assert.NotContains(t, allowed, name)
+		f, ok := reserved[name]
+		if assert.True(t, ok, "%s is reserved", name) {
+			assert.Equal(t, takesValue, f.TakesValue, name)
+		}
+	}
+
+	// Every server flag is in one of the lists.
+	for _, f := range serverFlags {
+		for _, name := range f.Names() {
+			_, inAllowed := allowed[name]
+			_, inReserved := reserved[name]
+			assert.True(t, inAllowed != inReserved, name)
+		}
 	}
 }

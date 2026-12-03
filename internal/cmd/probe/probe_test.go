@@ -1140,7 +1140,7 @@ func TestImportIsolation(t *testing.T) {
 
 	deps := strings.Fields(string(out))
 	for _, pkg := range []string{
-		"internal/proxy", "internal/livetest",
+		"internal/proxy", "internal/cmd/livetest",
 	} {
 		for _, dep := range deps {
 			assert.False(t,

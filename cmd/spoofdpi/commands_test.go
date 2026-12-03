@@ -13,7 +13,6 @@ import (
 	"github.com/urfave/cli/v3"
 	runcmd "github.com/xvzc/spoofdpi/internal/cmd/run"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/livetest"
 )
 
 func testExecutable() (string, error) { return "/nonexistent/spoofdpi", nil }
@@ -386,71 +385,6 @@ func TestProbeHelp(t *testing.T) {
 	assert.Contains(t, out, "--url ")
 	assert.Contains(t, out, "--dns-mode ")
 	assert.NotContains(t, out, "--desync-tls-fake-stutter")
-}
-
-func TestLivetestCaseFlags(t *testing.T) {
-	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
-	flags := livetestCaseFlags(runcmd.Flags())
-	assert.Same(t, helpFlag, cli.HelpFlag, "cli's help flag is kept")
-	assert.Equal(
-		t,
-		helpTemplate,
-		cli.RootCommandHelpTemplate,
-		"cli's help template is kept",
-	)
-
-	byName := func(list []livetest.ServerFlag) map[string]livetest.ServerFlag {
-		m := map[string]livetest.ServerFlag{}
-		for _, f := range list {
-			for _, name := range f.Names {
-				m[name] = f
-			}
-		}
-		return m
-	}
-	allowed, reserved := byName(flags.Allowed), byName(flags.Reserved)
-
-	for name, takesValue := range map[string]bool{
-		"desync-tls-fake-stutter":        true,
-		"desync-tls-fake-seq-offset":     true,
-		"desync-tls-fake-preflight-data": true,
-		"desync-tls-disorder":            false,
-		"desync-udp-skip":                false,
-		"desync-udp-fake-preflight":      true,
-		"desync-fake-ttl-default":        true,
-		"https-disorder":                 false,
-		"https-fake-count":               true,
-		"udp-fake-count":                 true,
-		"udp-skip":                       false,
-		"default-fake-ttl":               true,
-		"dns-mode":                       true,
-	} {
-		f, ok := allowed[name]
-		if assert.True(t, ok, "%s is allowed", name) {
-			assert.Equal(t, takesValue, f.TakesValue, name)
-		}
-	}
-	for name, takesValue := range map[string]bool{
-		"no-tui": false, "app-mode": true, "listen-addr": true, "log-level": true,
-		"clean": false, "config": true, "c": true, "auto-configure-network": false,
-		"help": false, "h": false, "version": false, "v": false,
-	} {
-		assert.NotContains(t, allowed, name)
-		f, ok := reserved[name]
-		if assert.True(t, ok, "%s is reserved", name) {
-			assert.Equal(t, takesValue, f.TakesValue, name)
-		}
-	}
-
-	// Every server flag is in one of the lists.
-	server := config.CreateCommand(failServer(t), version, commit, build)
-	for _, f := range server.Flags {
-		for _, name := range f.Names() {
-			_, inAllowed := allowed[name]
-			_, inReserved := reserved[name]
-			assert.True(t, inAllowed != inReserved, name)
-		}
-	}
 }
 
 func TestSelectCommand_ServerFlagsOnlyForLivetest(t *testing.T) {

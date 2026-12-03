@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/urfave/cli/v3"
+	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
 	"github.com/xvzc/spoofdpi/internal/cmd/probe"
-	"github.com/xvzc/spoofdpi/internal/livetest"
 )
 
 // subcommand is a command run as "spoofdpi <name> ...". Only the selected
@@ -52,7 +52,7 @@ func newCommandRegistry(
 				name:  "livetest",
 				usage: "Test DPI-bypass options against real sites",
 				build: func() *cli.Command {
-					return livetest.NewCommand(executable, livetestCaseFlags(serverFlags()))
+					return livetest.NewCommand(executable, serverFlags())
 				},
 			},
 			{
@@ -62,21 +62,6 @@ func newCommandRegistry(
 			},
 		},
 	}
-}
-
-// livetestCaseFlags returns the server flags a livetest case may set,
-// read from the server command's flags so that new server flags are
-// covered.
-func livetestCaseFlags(flags []cli.Flag) livetest.CaseFlags {
-	serverFlags := make([]livetest.ServerFlag, 0, len(flags))
-	for _, f := range flags {
-		doc, ok := f.(cli.DocGenerationFlag)
-		serverFlags = append(serverFlags, livetest.ServerFlag{
-			Names:      f.Names(),
-			TakesValue: ok && doc.TakesValue(),
-		})
-	}
-	return livetest.SplitServerFlags(serverFlags)
 }
 
 // selectedCommand is the command to run and the arguments to run it with.

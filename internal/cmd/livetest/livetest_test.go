@@ -334,7 +334,7 @@ func TestImportIsolation(t *testing.T) {
 				"livetest imports %s", dep)
 		}
 	}
-	assert.Contains(t, deps, "github.com/xvzc/spoofdpi/internal/livetest")
+	assert.Contains(t, deps, "github.com/xvzc/spoofdpi/internal/cmd/livetest")
 }
 
 // writeScript writes a shell script that stands in for spoofdpi.

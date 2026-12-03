@@ -93,7 +93,7 @@ func loadTOML(cmd *cli.Command, cfg *Config) (string, any, []map[string]any, err
 	}
 	if configPath == "" {
 		// livetest reads this message to report that spoofdpi found no
-		// config file (internal/livetest/case.go).
+		// config file (internal/cmd/livetest/case.go).
 		AddWarnMsg(configNotFoundMsg)
 		AddWarnMsg(
 			" please try 'sudo -E spoofdpi' if you expect a configuration to be loaded",

@@ -7,7 +7,7 @@ import (
 )
 
 // testServerFlags mirror the kinds of flags the server command has; the
-// real list is checked in cmd/spoofdpi.
+// real list is checked in command_test.go.
 var testServerFlags = []ServerFlag{
 	{Names: []string{"desync-tls-fake-stutter"}, TakesValue: true},
 	{Names: []string{"desync-tls-fake-seq-offset"}, TakesValue: true},

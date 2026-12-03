@@ -22,10 +22,28 @@ OPTIONS:
 `
 
 // NewCommand returns the livetest command. executable returns the spoofdpi
-// binary each case runs, normally the running binary itself. caseFlags are
-// the server flags a case may set.
-func NewCommand(executable func() (string, error), caseFlags CaseFlags) *cli.Command {
-	return newCommand(executable, caseFlags, os.Stderr)
+// binary each case runs, normally the running binary itself. serverFlags
+// are the server command's flags, from which the flags a case may set are
+// read so that new server flags are covered.
+func NewCommand(
+	executable func() (string, error),
+	serverFlags []cli.Flag,
+) *cli.Command {
+	return newCommand(executable, caseFlagsFromServer(serverFlags), os.Stderr)
+}
+
+// caseFlagsFromServer returns the server flags a case may set and the ones
+// livetest controls, read from the server command's flags.
+func caseFlagsFromServer(flags []cli.Flag) CaseFlags {
+	serverFlags := make([]ServerFlag, 0, len(flags))
+	for _, f := range flags {
+		doc, ok := f.(cli.DocGenerationFlag)
+		serverFlags = append(serverFlags, ServerFlag{
+			Names:      f.Names(),
+			TakesValue: ok && doc.TakesValue(),
+		})
+	}
+	return SplitServerFlags(serverFlags)
 }
 
 // newCommand is NewCommand with the writer for progress and warnings.

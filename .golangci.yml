@@ -104,6 +104,15 @@ linters:
           deny:
             - pkg: github.com/xvzc/spoofdpi/internal/netconfig
               desc: only the server command (internal/cmd/run) changes the OS network configuration
+        cli:
+          list-mode: lax
+          files:
+            - "**/internal/**"
+            - "!**/internal/cmd/**"
+            - "!**/internal/config/**"
+          deny:
+            - pkg: github.com/urfave/cli/v3
+              desc: only the commands (internal/cmd) and config parse the command line
     exhaustruct_v5:
       allow-empty: true
       ignore-patterns:
