@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"slices"
-	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -17,11 +16,13 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 type HTTPSHandler struct {
 	logger     zerolog.Logger
 	desyncer   *desync.TLSDesyncer
+	alerts     *server.TLSAlertWatcher
 	resolver   dns.Resolver
 	ruleSet    *rule.RuleSet
 	listenAddr net.TCPAddr
@@ -31,6 +32,7 @@ type HTTPSHandler struct {
 func NewHTTPSHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
+	alerts *server.TLSAlertWatcher,
 	resolver dns.Resolver,
 	ruleSet *rule.RuleSet,
 	listenAddr net.TCPAddr,
@@ -39,6 +41,7 @@ func NewHTTPSHandler(
 	return &HTTPSHandler{
 		logger:     logger,
 		desyncer:   desyncer,
+		alerts:     alerts,
 		resolver:   resolver,
 		ruleSet:    ruleSet,
 		listenAddr: listenAddr,
@@ -68,6 +71,7 @@ type httpsConn struct {
 	matched *config.Rule
 	cfg     *config.RuntimeConfig
 	rConn   net.Conn
+	sni     string
 }
 
 func (c *httpsConn) serve(ctx context.Context) error {
@@ -193,6 +197,8 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 
+	c.sni = server.SNI(tlsMsg)
+
 	n, err := c.h.desyncer.Desync(ctx, c.rConn, tlsMsg, &c.cfg.HTTPS, &c.cfg.Conn)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
@@ -204,14 +210,7 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 }
 
 func (c *httpsConn) tunnel(ctx context.Context) error {
-	resCh := make(chan netutil.TransferResult, 2)
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	startedAt := time.Now()
-	go netutil.TunnelConns(ctx, resCh, c.conn, c.rConn, netutil.TunnelDirOut)
-	go netutil.TunnelConns(ctx, resCh, c.rConn, c.conn, netutil.TunnelDirIn)
+	inspectReply := c.h.alerts.Inspector(c.logger, c.rConn, c.sni, c.req.ExtractHost())
 
 	handleErrs := func(errs []error) error {
 		if len(errs) == 0 {
@@ -223,12 +222,14 @@ func (c *httpsConn) tunnel(ctx context.Context) error {
 		return errs[0]
 	}
 
-	return netutil.WaitForTunnelCompletion(
+	return netutil.RelayBidirectional(
 		ctx,
 		c.logger,
-		resCh,
-		startedAt,
-		netutil.DescribeRoute(c.conn, c.rConn),
-		handleErrs,
+		c.conn,
+		c.rConn,
+		netutil.RelayOptions{
+			OnFirstReply: inspectReply,
+			HandleErrs:   handleErrs,
+		},
 	)
 }

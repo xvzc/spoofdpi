@@ -17,9 +17,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/packet"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 // clientHelloSNI returns the server name in config.FakeClientHello.
@@ -119,6 +119,7 @@ func TestTCPHandler_Handle_Block(t *testing.T) {
 			h := NewTCPHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				server.NewTLSAlertWatcher(),
 				rs,
 				&config.RuntimeConfig{},
 			)
@@ -157,12 +158,12 @@ func TestTCPHandler_Handle_Block(t *testing.T) {
 
 // hopRegistrar records the addresses registered for hop-count learning.
 type hopRegistrar struct {
-	packet.HopReader
+	desync.HopReader
 	mu         sync.Mutex
 	registered [][]net.IP
 }
 
-func (r *hopRegistrar) Register(_ packet.Proto, addrs []net.IP) {
+func (r *hopRegistrar) Register(_ desync.Proto, addrs []net.IP) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.registered = append(r.registered, addrs)
@@ -300,6 +301,7 @@ func TestTCPHandler_Handle_AppliedConfig(t *testing.T) {
 			h := NewTCPHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil),
+				server.NewTLSAlertWatcher(),
 				rs,
 				&config.RuntimeConfig{},
 			)

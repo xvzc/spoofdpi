@@ -21,11 +21,13 @@ type TCPHandler struct {
 	ruleSet  *rule.RuleSet
 	cfg      *config.RuntimeConfig
 	desyncer *desync.TLSDesyncer
+	alerts   *server.TLSAlertWatcher
 }
 
 func NewTCPHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
+	alerts *server.TLSAlertWatcher,
 	ruleSet *rule.RuleSet,
 	cfg *config.RuntimeConfig,
 ) *TCPHandler {
@@ -34,6 +36,7 @@ func NewTCPHandler(
 		ruleSet:  ruleSet,
 		cfg:      cfg,
 		desyncer: desyncer,
+		alerts:   alerts,
 	}
 }
 
@@ -93,22 +96,12 @@ func (h *TCPHandler) Handle(
 		Str("remote", rConn.RemoteAddr().String()).
 		Msg("new remote conn")
 
-	resCh := make(chan netutil.TransferResult, 2)
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	startedAt := time.Now()
-	go netutil.TunnelConns(ctx, resCh, lBufferedConn, rConn, netutil.TunnelDirOut)
-	go netutil.TunnelConns(ctx, resCh, rConn, lBufferedConn, netutil.TunnelDirIn)
-
-	err = netutil.WaitForTunnelCompletion(
+	err = netutil.RelayBidirectional(
 		ctx,
 		logger,
-		resCh,
-		startedAt,
-		netutil.DescribeRoute(lConn, rConn),
-		nil,
+		lBufferedConn,
+		rConn,
+		netutil.RelayOptions{},
 	)
 	if err != nil {
 		logger.Error().Err(err).Msg("error handling request")
@@ -173,23 +166,12 @@ func (h *TCPHandler) handleTLS(
 	}
 
 	// Tunnel rest
-	resCh := make(chan netutil.TransferResult, 2)
+	// dst.Host is the SNI here.
+	inspectReply := h.alerts.Inspector(logger, rConn, dst.Host, "")
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	startedAt := time.Now()
-	go netutil.TunnelConns(ctx, resCh, lConn, rConn, netutil.TunnelDirOut)
-	go netutil.TunnelConns(ctx, resCh, rConn, lConn, netutil.TunnelDirIn)
-
-	return netutil.WaitForTunnelCompletion(
-		ctx,
-		logger,
-		resCh,
-		startedAt,
-		netutil.DescribeRoute(lConn, rConn),
-		nil,
-	)
+	return netutil.RelayBidirectional(ctx, logger, lConn, rConn, netutil.RelayOptions{
+		OnFirstReply: inspectReply,
+	})
 }
 
 // selectRule selects the rule for dst, matching name as its domain name
