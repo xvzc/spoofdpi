@@ -50,20 +50,22 @@ type DialOptions struct {
 	AttemptDelay time.Duration
 }
 
-// DialFastest connects to dst with Happy Eyeballs (RFC 8305) and returns
-// the first successful conn. It tries the addresses of dst alternating
-// between IPv4 and IPv6, starting with the family of the first address and
-// keeping their order within each family. Each attempt starts
-// o.AttemptDelay after the previous one, or as soon as an attempt fails.
-// Once a conn is returned, the other attempts are cancelled, and every one
-// of them that was established is closed.
+// DialFastest connects to port at addrs with Happy Eyeballs (RFC 8305) and
+// returns the first successful conn. It tries addrs alternating between
+// IPv4 and IPv6, starting with the family of the first address and keeping
+// their order within each family. An IPv6 link-local address in addrs
+// carries the zone, such as an interface name, that it is dialed with.
+// Each attempt starts o.AttemptDelay after the previous one, or as soon as
+// an attempt fails. Once a conn is returned, the other attempts are
+// cancelled, and every one of them that was established is closed.
 func DialFastest(
 	ctx context.Context,
-	dst *Destination,
 	network string,
+	addrs []netip.Addr,
+	port int,
 	o DialOptions,
 ) (net.Conn, error) {
-	if len(dst.Addrs) == 0 {
+	if len(addrs) == 0 {
 		return nil, fmt.Errorf("no addresses provided to dial")
 	}
 
@@ -71,7 +73,7 @@ func DialFastest(
 	if attemptDelay == 0 {
 		attemptDelay = defaultAttemptDelay
 	}
-	addrs := interleaveFamilies(dst.Addrs)
+	addrs = interleaveFamilies(addrs)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -123,7 +125,7 @@ func DialFastest(
 				defer attempts.Done()
 				defer func() { <-sem }() // Return semaphore
 
-				res := dialAttempt(ctx, dst, ip, network, o)
+				res := dialAttempt(ctx, network, ip, port, o)
 				if res.err != nil {
 					failed <- struct{}{}
 				}
@@ -163,20 +165,20 @@ func DialFastest(
 	}
 }
 
-// dialAttempt dials ip, one of the addresses of dst, on the port of dst, and
-// with its zone only when ip is link-local. It closes a conn established
-// after ctx is done, as DialFastest has returned or is returning without it.
+// dialAttempt dials ip on port, with its zone only when ip is link-local. It
+// closes a conn established after ctx is done, as DialFastest has returned or
+// is returning without it.
 func dialAttempt(
 	ctx context.Context,
-	dst *Destination,
-	ip netip.Addr,
 	network string,
+	ip netip.Addr,
+	port int,
 	o DialOptions,
 ) dialResult {
 	if !ipv6.NeedsZone(ip) {
 		ip = ip.WithZone("")
 	}
-	targetAddr := net.JoinHostPort(ip.String(), strconv.Itoa(dst.Port))
+	targetAddr := net.JoinHostPort(ip.String(), strconv.Itoa(port))
 	dialer := &net.Dialer{}
 	if o.Timeout > 0 {
 		dialer.Deadline = time.Now().Add(o.Timeout)

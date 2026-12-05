@@ -66,7 +66,7 @@ func TestBuildQUICClientHello(t *testing.T) {
 
 	record := append([]byte{0x16, 0x03, 0x01, byte(len(hello) >> 8), byte(len(hello))},
 		hello...)
-	start, end, err := proto.NewFakeTLSMessage(record).ExtractSNIOffset()
+	start, end, err := proto.SNIOffset(record)
 	require.NoError(t, err)
 	assert.Equal(t, "www.example.org", string(record[start:end]))
 

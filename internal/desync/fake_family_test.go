@@ -72,7 +72,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 				baseConnOpts(),
 			)
 			require.NoError(t, err)
-			assert.Equal(t, len(config.FakeClientHello), n)
+			assert.Equal(t, fakeMsg().Len(), n)
 
 			used, unused := familySenders(remote.IP, v4, v6)
 			assert.Empty(t, unused.Packets())
@@ -177,7 +177,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 
 			n, err := d.Desync(context.Background(), conn, fakeMsg(), opts, baseConnOpts())
 			require.NoError(t, err)
-			assert.Equal(t, len(config.FakeClientHello), n, "the real Client Hello is sent")
+			assert.Equal(t, fakeMsg().Len(), n, "the real Client Hello is sent")
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
 			assert.NotContains(t, logs.String(), `"level":"warn"`)
 		})

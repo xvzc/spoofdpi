@@ -111,12 +111,10 @@ func TestDialFastest_ControlRunsAfterBind(t *testing.T) {
 		}
 		return nil
 	}
-	dst := &Destination{
-		Addrs: []netip.Addr{netip.IPv6Loopback()},
-		Port:  ln.Addr().(*net.TCPAddr).Port,
-	}
+	addrs := []netip.Addr{netip.IPv6Loopback()}
+	port := ln.Addr().(*net.TCPAddr).Port
 
-	conn, err := DialFastest(context.Background(), dst, "tcp", DialOptions{
+	conn, err := DialFastest(context.Background(), "tcp", addrs, port, DialOptions{
 		Bind:    bind,
 		Control: NoAutoFlowLabelControl(zerolog.Nop()),
 	})

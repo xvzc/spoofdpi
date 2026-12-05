@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 // ┌─────────────────┐
@@ -521,7 +520,7 @@ type HTTPSOptions struct {
 	Disorder      bool               `toml:"disorder"`
 	FakePreflight uint8              `toml:"fake-preflight"`
 	FakeStutter   uint8              `toml:"fake-stutter"`
-	FakePacket    *proto.TLSMessage  `toml:"fake-packet"`
+	FakePacket    []byte             `toml:"fake-packet"`
 	FakeSeqOffset int64              `toml:"fake-seq-offset"`
 	FakeAckOffset int64              `toml:"fake-ack-offset"`
 	FakeBadMD5Sig bool               `toml:"fake-bad-md5sig"`
@@ -561,7 +560,7 @@ func (o HTTPSOptions) MarshalJSON() ([]byte, error) {
 		Disorder:      o.Disorder,
 		FakePreflight: o.FakePreflight,
 		FakeStutter:   o.FakeStutter,
-		FakePacketLen: fakePacketLen(o.FakePacket),
+		FakePacketLen: len(o.FakePacket),
 		FakeSeqOffset: o.FakeSeqOffset,
 		FakeAckOffset: o.FakeAckOffset,
 		FakeBadMD5Sig: o.FakeBadMD5Sig,
@@ -574,13 +573,6 @@ func (o HTTPSOptions) MarshalJSON() ([]byte, error) {
 		out.CustomSplit = fmt.Sprintf("%d items", n)
 	}
 	return json.Marshal(out)
-}
-
-func fakePacketLen(m *proto.TLSMessage) int {
-	if m == nil {
-		return 0
-	}
-	return len(m.Raw())
 }
 
 func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
@@ -622,7 +614,7 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		parseByteFn(nil),
 		&err,
 	); fakePacket != nil {
-		o.FakePacket = proto.NewFakeTLSMessage(fakePacket)
+		o.FakePacket = fakePacket
 	}
 
 	if p := findFrom(

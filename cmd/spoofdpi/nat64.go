@@ -10,8 +10,8 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/dns64"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/server/tun"
 )
 
 // discoverNAT64 returns the usable NAT64 prefixes of the network, found
@@ -40,7 +40,7 @@ func discoverNAT64(
 }
 
 // nat64Discovery gives the NAT64 prefixes of the network to the NAT64
-// translator and TUN mode, which createServer sets up one after the
+// translator and TUN mode, which createProxy sets up one after the
 // other. It looks them up once, at the first call of prefixes, and logs
 // each prefix that a consumer uses once.
 type nat64Discovery struct {
@@ -124,7 +124,7 @@ func noNAT64Warning(cfg *config.Config) string {
 // tunNAT64Prefixes returns the NAT64 prefixes of the network that TUN mode
 // routes into the TUN with IPv6, so that IPv4-only sites reached through
 // NAT64 go through spoofdpi too: those that discovery finds, as chosen by
-// tun.SelectNAT64Prefixes, which it logs. It returns none without
+// netconfig.SelectNAT64Prefixes, which it logs. It returns none without
 // discovering them unless ipv6Capture tells that TUN mode routes IPv6 into
 // the TUN.
 func tunNAT64Prefixes(
@@ -135,7 +135,7 @@ func tunNAT64Prefixes(
 	if !ipv6Capture {
 		return nil
 	}
-	selected := tun.SelectNAT64Prefixes(logger, discovery.prefixes())
+	selected := netconfig.SelectNAT64Prefixes(logger, discovery.prefixes())
 	discovery.logUsed(selected)
 	return selected
 }

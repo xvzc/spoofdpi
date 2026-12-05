@@ -25,11 +25,11 @@ type internalResolver interface {
 }
 
 // cacheKey identifies a cached answer: the name and the options that
-// decide which answer a lookup gets. Rules can resolve the same name with
-// different DNS options, and must not be served each other's answers, for
-// example a DoH rule an answer obtained over plain UDP, or a rule with
-// ipv6 off the IPv6 addresses of a lookup for a rule with ipv6 on. The
-// qtype follows the ipv6 option (config.DNSOptions.QType).
+// decide which answer a lookup gets. The same name can be looked up with
+// different options, and a lookup must not be served an answer obtained
+// with other options: for example a DoH lookup an answer obtained over
+// plain UDP, or an IPv4-only lookup the IPv6 addresses of a lookup for
+// both families.
 type cacheKey struct {
 	domain string
 	mode   config.DNSModeType
@@ -60,17 +60,6 @@ const partialAnswerTTL = 30 * time.Second
 // process.
 const maxCacheTTL = 24 * time.Hour
 
-// Resolver looks up the addresses of a domain name with the given options.
-type Resolver interface {
-	Resolve(
-		ctx context.Context,
-		opts *config.DNSOptions,
-		domain string,
-	) ([]netip.Addr, error)
-}
-
-var _ Resolver = (*Client)(nil)
-
 // Client is the top-level DNS resolver. It holds the three backends and a
 // shared cache; the options of each lookup are passed to Resolve.
 //
@@ -90,31 +79,17 @@ type Client struct {
 	systemTTL time.Duration
 }
 
-// NewClient creates a Client. opts is only used for the startup log; each
-// lookup uses the options passed to Resolve. translator, nil on a network
-// with IPv4, makes the DNS servers reachable through NAT64 on an IPv6-only
-// network. The answers are returned as the servers give them; the callers
-// turn them into the addresses to dial (server.NAT64Answer).
+// NewClient creates a Client. Each lookup uses the options passed to
+// Resolve. translator, nil on a network with IPv4, makes the DNS servers
+// reachable through NAT64 on an IPv6-only network. The answers are returned as the servers give them; the callers
+// turn them into the addresses to dial (proxy.HostResolver.Resolve).
 func NewClient(
 	logger zerolog.Logger,
-	opts *config.DNSOptions,
 	translator *nat64.Translator,
 ) *Client {
 	https := newHTTPSResolver(logger, translator)
 	udp := newUDPResolver(logger, translator)
 	system := newSystemResolver(logger)
-
-	logger.Info().Msg("dns info")
-	logger.Info().Msgf(" query type '%s'", opts.QType.String())
-	logger.Info().Msgf(" resolvers")
-	for _, info := range []struct{ name, dst string }{
-		{"udp", opts.Addr.String()},
-		{"https", opts.HTTPSURL},
-		{"system", "builtin"},
-		{"cache", "dynamic"},
-	} {
-		logger.Info().Str("dst", info.dst).Msgf("  %s", info.name)
-	}
 
 	return &Client{
 		logger: logger,
@@ -131,8 +106,9 @@ func NewClient(
 
 // Resolve returns the addresses of domain, looked up as opts says, or as
 // cached from an earlier lookup with the same options. An IP literal is
-// returned as is. The lookup is bounded by opts.Timeout (an unset, zero
-// Timeout leaves it unbounded).
+// returned as is. The addresses of a name are unmapped and stripped of
+// zones, in a slice that the caller owns. The lookup is bounded by
+// opts.Timeout (an unset, zero Timeout leaves it unbounded).
 func (c *Client) Resolve(
 	ctx context.Context,
 	opts *config.DNSOptions,
@@ -152,7 +128,7 @@ func (c *Client) Resolve(
 	}
 	if addrs, ok := c.cache.Get(key); ok {
 		logger.Debug().Str("domain", domain).Msg("cache hit")
-		return addrs, nil
+		return canonicalAnswer(addrs), nil
 	}
 	logger.Debug().Str("domain", domain).Msg("cache miss")
 
@@ -186,7 +162,20 @@ func (c *Client) Resolve(
 		_ = c.cache.Set(key, addrs, cache.Options().WithTTL(cacheTTL))
 	}
 
-	return addrs, nil
+	return canonicalAnswer(addrs), nil
+}
+
+// canonicalAnswer returns a new slice of addrs, unmapped and stripped of
+// zones, so that a caller does not share the cached answer.
+//
+// TODO: keep the zone of a link-local answer so that it can be dialed; see
+// the TODO in systemResolver.resolve.
+func canonicalAnswer(addrs []netip.Addr) []netip.Addr {
+	canonical := make([]netip.Addr, len(addrs))
+	for i, a := range addrs {
+		canonical[i] = a.Unmap().WithZone("")
+	}
+	return canonical
 }
 
 func (c *Client) pick(mode config.DNSModeType) internalResolver {

@@ -95,15 +95,11 @@ func nat64DialContext(
 		if err != nil {
 			return nil, err
 		}
-		dst := &netutil.Destination{
-			Host:  host,
-			Addrs: nat64DialAddrs(translator, resolved),
-			Port:  port,
-		}
-		if len(dst.Addrs) == 0 {
+		addrs := nat64DialAddrs(translator, resolved)
+		if len(addrs) == 0 {
 			return nil, fmt.Errorf("no address for %s", host)
 		}
-		return netutil.DialFastest(ctx, dst, network, netutil.DialOptions{})
+		return netutil.DialFastest(ctx, network, addrs, port, netutil.DialOptions{})
 	}
 }
 
