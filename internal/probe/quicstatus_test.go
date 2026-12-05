@@ -1,8 +1,13 @@
 package probe
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"net"
 	"net/netip"
+	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -61,30 +66,44 @@ func TestJudgeQUIC(t *testing.T) {
 		judgeQUIC(quicOut(quicNoReply), quicOut(quicUnreachable)))
 }
 
-// scriptedQUIC answers the Initials of the QUIC check from scripts of
-// outcomes per server name, the last one repeating, and records them.
+// scriptedQUIC answers the Initials of the QUIC checks from scripts of
+// outcomes per quicSend key, the last one repeating, and records the keys.
 type scriptedQUIC struct {
 	mu      sync.Mutex
 	scripts map[string][]quicOutcome
-	sent    []string
-	servers []netip.AddrPort
+	// answersFake is set when the server answers the fake Initials.
+	answersFake bool
+	sent        []string
+	servers     []netip.AddrPort
 }
 
 func (s *scriptedQUIC) attempts(server netip.AddrPort) quicAttemptFunc {
 	s.mu.Lock()
 	s.servers = append(s.servers, server)
 	s.mu.Unlock()
-	return func(_ context.Context, sni string) quicAttemptResult {
+	return func(_ context.Context, q quicSend) quicAttemptResult {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.sent = append(s.sent, sni)
-		script := s.scripts[sni]
+		key := q.key()
+		s.sent = append(s.sent, key)
+		script := s.scripts[key]
 		o := script[0]
 		if len(script) > 1 {
-			s.scripts[sni] = script[1:]
+			s.scripts[key] = script[1:]
 		}
-		return quicOut(o)
+		r := quicOut(o)
+		r.answeredFake = q.fakeTTL > 0 && s.answersFake
+		return r
 	}
+}
+
+// key is the key of the script of q: its server name, after "fake <TTL> "
+// when it sends a fake Initial.
+func (q quicSend) key() string {
+	if q.fakeTTL == 0 {
+		return q.sni
+	}
+	return fmt.Sprintf("fake %d %s", q.fakeTTL, q.sni)
 }
 
 func (s *scriptedQUIC) count(sni string) int {
@@ -126,7 +145,8 @@ func TestQUICTry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &scriptedQUIC{scripts: map[string][]quicOutcome{"a.test": tc.script}}
-			got := quicTry(context.Background(), s.attempts(netip.AddrPort{}), "a.test")
+			got := quicTry(
+				context.Background(), s.attempts(netip.AddrPort{}), quicSend{sni: "a.test"})
 			assert.Equal(t, tc.want, got.outcome)
 			assert.Equal(t, tc.tries, s.count("a.test"))
 		})
@@ -143,36 +163,54 @@ func quicProber(s *scriptedQUIC) *Prober {
 	return p
 }
 
+// fakeBenign is the key of the server check's Initials of a censored site.
+var fakeBenign = fmt.Sprintf("fake %d %s", restoredTTL, benignSNI)
+
 func TestMeasureQUIC(t *testing.T) {
 	addr := netip.MustParseAddr("203.0.113.1")
 	s := &scriptedQUIC{scripts: map[string][]quicOutcome{
-		benignSNI: {quicReply},
-		"a.test":  {quicNoReply},
+		benignSNI:  {quicReply},
+		"a.test":   {quicNoReply},
+		fakeBenign: {quicReply},
 	}}
 	got := quicProber(s).measureQUIC(
-		context.Background(), target(t, "a.test"), addr, "", targetProgress{})
-	assert.Equal(t, QUICResult{Status: QUICCensored}, got)
+		context.Background(), target(t, "a.test"), addr, UDPResult{}, "", targetProgress{})
+	assert.Equal(t, QUICResult{
+		Status: QUICCensored,
+		DPI: QUICDPIResult{
+			Fake: FakeVariantResult{State: StepDone, Reason: "hop count unknown"},
+		},
+		Server: QUICServerResult{State: StepDone, OK: true},
+	}, got)
 	assert.Equal(t,
-		[]string{benignSNI, "a.test", "a.test", "a.test"}, s.sent, "benign first")
+		[]string{benignSNI, "a.test", "a.test", "a.test", benignSNI, fakeBenign},
+		s.sent, "benign first; the server check after its residual check")
 	assert.Equal(t, []netip.AddrPort{netip.AddrPortFrom(addr, 443)}, s.servers)
 }
 
 func TestMeasureQUIC_Residual(t *testing.T) {
 	addr := netip.MustParseAddr("203.0.113.1")
+	fakeSite := fmt.Sprintf("fake %d a.test", restoredTTL)
 	t.Run("cleared at once", func(t *testing.T) {
 		s := &scriptedQUIC{scripts: map[string][]quicOutcome{
 			benignSNI: {quicReply},
 			"a.test":  {quicReply},
+			fakeSite:  {quicReply},
 		}}
 		got := quicProber(s).measureQUIC(
-			context.Background(), target(t, "a.test"), addr, "b.test", targetProgress{})
-		assert.Equal(t, QUICResult{Status: QUICClear}, got, "no note")
+			context.Background(),
+			target(t, "a.test"), addr, UDPResult{}, "b.test", targetProgress{})
+		assert.Equal(t, QUICResult{
+			Status: QUICClear,
+			Server: QUICServerResult{State: StepDone, OK: true},
+		}, got, "no note")
 	})
 
 	t.Run("cleared after waiting", func(t *testing.T) {
 		s := &scriptedQUIC{scripts: map[string][]quicOutcome{
 			benignSNI: {quicNoReply, quicNoReply, quicReply},
 			"a.test":  {quicReply},
+			fakeSite:  {quicReply},
 		}}
 		var mu sync.Mutex
 		var phases []string
@@ -182,13 +220,16 @@ func TestMeasureQUIC_Residual(t *testing.T) {
 			phases = append(phases, e.phase)
 		}}
 		got := quicProber(s).measureQUIC(
-			context.Background(), target(t, "a.test"), addr, "b.test", progress)
+			context.Background(), target(t, "a.test"), addr, UDPResult{}, "b.test", progress)
 		assert.Equal(t, QUICClear, got.Status)
 		require.Len(t, got.Notes, 1)
 		assert.Regexp(t, `^waited \d+s for residual block from b.test$`, got.Notes[0])
-		assert.Equal(t, 3, s.count(benignSNI), "one benign Initial per round")
-		assert.Contains(t, phases, "waiting for residual block")
-		assert.Equal(t, "quic", phases[len(phases)-1], "back to the check after the wait")
+		assert.Equal(t, 4, s.count(benignSNI),
+			"one benign Initial per round, and one before the server check")
+		last := slices.Index(phases, "quic server") - 1
+		require.Positive(t, last)
+		assert.Equal(t, "waiting for residual block", phases[last-1])
+		assert.Equal(t, "quic", phases[last], "back to the check after the wait")
 	})
 
 	t.Run("not cleared", func(t *testing.T) {
@@ -197,7 +238,8 @@ func TestMeasureQUIC_Residual(t *testing.T) {
 			"a.test":  {quicReply},
 		}}
 		got := quicProber(s).measureQUIC(
-			context.Background(), target(t, "a.test"), addr, "b.test", targetProgress{})
+			context.Background(),
+			target(t, "a.test"), addr, UDPResult{}, "b.test", targetProgress{})
 		assert.Equal(t, QUICResult{
 			Status: QUICSkipped,
 			Notes:  []string{"residual block from b.test (not cleared after 0s)"},
@@ -211,7 +253,8 @@ func TestMeasureQUIC_Residual(t *testing.T) {
 			"a.test":  {quicNoReply},
 		}}
 		got := quicProber(s).measureQUIC(
-			context.Background(), target(t, "a.test"), addr, "b.test", targetProgress{})
+			context.Background(),
+			target(t, "a.test"), addr, UDPResult{}, "b.test", targetProgress{})
 		assert.Equal(t, QUICUnknown, got.Status)
 		assert.Equal(t, 1, s.count(benignSNI))
 	})
@@ -221,13 +264,13 @@ func TestMeasureQUIC_Interrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := testProber(nil, nil)
 	p.quicAttempts = func(netip.AddrPort) quicAttemptFunc {
-		return func(context.Context, string) quicAttemptResult {
+		return func(context.Context, quicSend) quicAttemptResult {
 			cancel()
 			return quicOut(quicNoReply)
 		}
 	}
 	got := p.measureQUIC(ctx, target(t, "a.test"),
-		netip.MustParseAddr("203.0.113.1"), "", targetProgress{})
+		netip.MustParseAddr("203.0.113.1"), UDPResult{}, "", targetProgress{})
 	assert.Equal(t, QUICResult{}, got)
 }
 
@@ -294,7 +337,7 @@ func TestQUICAttempt(t *testing.T) {
 		{name: "closed port", server: closedUDPPort, want: quicPortUnreachable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := p.quicAttempt(tc.server(t))(context.Background(), "a.test")
+			got := p.quicAttempt(tc.server(t))(context.Background(), quicSend{sni: "a.test"})
 			assert.Equal(t, tc.want, got.outcome)
 		})
 	}
@@ -323,7 +366,7 @@ func TestQUICAttempt_IgnoresVersionNegotiationListingV1(t *testing.T) {
 	})
 	p := testProber(nil, dialer("udp4"))
 	p.cfg.Timeout = 100 * time.Millisecond
-	got := p.quicAttempt(addr)(context.Background(), "a.test")
+	got := p.quicAttempt(addr)(context.Background(), quicSend{sni: "a.test"})
 	assert.Equal(t, quicNoReply, got.outcome)
 }
 
@@ -338,7 +381,7 @@ func TestQUICAttempt_SendsInitial(t *testing.T) {
 	})
 	p := testProber(nil, dialer("udp4"))
 	p.cfg.Timeout = 100 * time.Millisecond
-	p.quicAttempt(addr)(context.Background(), "a.test")
+	p.quicAttempt(addr)(context.Background(), quicSend{sni: "a.test"})
 
 	req := <-got
 	assert.Len(t, req, proto.QUICMinInitialSize)
@@ -346,4 +389,249 @@ func TestQUICAttempt_SendsInitial(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, proto.QUICInitial, h.Type)
 	assert.Equal(t, proto.QUICVersion1, h.Version)
+}
+
+func TestQUICTry_AnsweredFake(t *testing.T) {
+	s := &scriptedQUIC{
+		scripts:     map[string][]quicOutcome{"fake 5 a.test": {quicNoReply, quicReply}},
+		answersFake: true,
+	}
+	got := quicTry(context.Background(), s.attempts(netip.AddrPort{}),
+		quicSend{sni: "a.test", fakeTTL: 5})
+	assert.Equal(t, quicReply, got.outcome)
+	assert.True(t, got.answeredFake)
+	assert.Equal(t, 2, s.count("fake 5 a.test"), "stops at the first answer")
+}
+
+// recordQUIC returns a server that records the datagrams it gets, in
+// order, and answers those reply picks with a QUIC v1 Initial.
+func recordQUIC(
+	t *testing.T,
+	reply func(i int) bool,
+) (netip.AddrPort, func() [][]byte) {
+	t.Helper()
+	var mu sync.Mutex
+	var got [][]byte
+	addr := quicServer(t, func(req []byte) [][]byte {
+		mu.Lock()
+		got = append(got, bytes.Clone(req))
+		i := len(got) - 1
+		mu.Unlock()
+		if !reply(i) {
+			return nil
+		}
+		return answerQUIC(proto.QUICInitial)(req)
+	})
+	return addr, func() [][]byte {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
+}
+
+func TestQUICAttempt_SendsFakeFirst(t *testing.T) {
+	addr, received := recordQUIC(t, func(i int) bool { return i == 1 })
+	p := testProber(nil, dialer("udp4"))
+	p.cfg.Timeout = 300 * time.Millisecond
+	// Loopback is 0 hops away, so the fake with TTL 1 arrives too.
+	got := p.quicAttempt(addr)(context.Background(), quicSend{sni: "a.test", fakeTTL: 1})
+	assert.Equal(t, quicReply, got.outcome)
+	assert.False(t, got.answeredFake)
+
+	dgrams := received()
+	require.Len(t, dgrams, 2)
+	fake, real := dgrams[0], dgrams[1]
+	assert.Len(t, fake, len(real), "the fake has the size of the real Initial")
+	fh, ok := proto.IsQUICClientInitial(fake)
+	require.True(t, ok)
+	rh, ok := proto.IsQUICClientInitial(real)
+	require.True(t, ok)
+	assert.NotEqual(t, rh.DCID, fh.DCID)
+	assert.Len(t, fh.DCID, len(rh.DCID))
+	assert.Len(t, fh.SCID, len(rh.SCID))
+	open := func(b []byte) []byte {
+		opened, err := proto.OpenQUICClientInitials(b)
+		require.NoError(t, err)
+		require.Len(t, opened, 1)
+		return opened[0].Payload
+	}
+	assert.True(t, bytes.Contains(open(fake), []byte(quicFakeSNI)))
+	assert.True(t, bytes.Contains(open(real), []byte("a.test")))
+}
+
+func TestQUICAttempt_AnsweredFake(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fakeTTL int
+		reply   func(i int) bool
+		want    quicOutcome
+	}{
+		{"both answered", 1, func(int) bool { return true }, quicReply},
+		{"only the fake answered", 1, func(i int) bool { return i == 0 }, quicNoReply},
+		{"fake that should reach the server", restoredTTL, func(i int) bool { return i == 0 }, quicNoReply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addr, _ := recordQUIC(t, tc.reply)
+			p := testProber(nil, dialer("udp4"))
+			p.cfg.Timeout = 200 * time.Millisecond
+			got := p.quicAttempt(addr)(context.Background(),
+				quicSend{sni: "a.test", fakeTTL: tc.fakeTTL})
+			assert.Equal(t, tc.want, got.outcome)
+			assert.True(t, got.answeredFake)
+		})
+	}
+}
+
+func TestQUICAttempt_FakeAnsweredAfterReal(t *testing.T) {
+	var mu sync.Mutex
+	var fake []byte
+	addr := quicServer(t, func(req []byte) [][]byte {
+		mu.Lock()
+		defer mu.Unlock()
+		if fake == nil {
+			fake = bytes.Clone(req)
+			return nil
+		}
+		// The real Initial is answered first, then the fake.
+		return append(
+			answerQUIC(proto.QUICInitial)(req),
+			answerQUIC(proto.QUICInitial)(fake)...)
+	})
+	p := testProber(nil, dialer("udp4"))
+	p.cfg.Timeout = time.Second
+	got := p.quicAttempt(addr)(context.Background(), quicSend{sni: "a.test", fakeTTL: 1})
+	assert.Equal(t, quicReply, got.outcome)
+	assert.True(t, got.answeredFake, "the grace after the real answer")
+}
+
+// scriptedConn is a UDP socket whose writes are recorded, and whose write
+// errors and reads come from scripts, in order. A read past its script
+// times out.
+type scriptedConn struct {
+	*net.UDPConn
+	writeErrs []error
+	reads     []func(writes [][]byte) ([]byte, error)
+	writes    [][]byte
+}
+
+func (c *scriptedConn) Write(b []byte) (int, error) {
+	if len(c.writeErrs) > 0 {
+		err := c.writeErrs[0]
+		c.writeErrs = c.writeErrs[1:]
+		if err != nil {
+			return 0, err
+		}
+	}
+	c.writes = append(c.writes, bytes.Clone(b))
+	return len(b), nil
+}
+
+func (c *scriptedConn) Read(b []byte) (int, error) {
+	if len(c.reads) == 0 {
+		return 0, os.ErrDeadlineExceeded
+	}
+	read := c.reads[0]
+	c.reads = c.reads[1:]
+	d, err := read(c.writes)
+	return copy(b, d), err
+}
+
+// readErr is a read of a scriptedConn that fails with err.
+func readErr(err error) func([][]byte) ([]byte, error) {
+	return func([][]byte) ([]byte, error) { return nil, err }
+}
+
+// readAnswer is a read of a scriptedConn that answers the i-th write, or
+// the last one when i is negative.
+func readAnswer(i int) func([][]byte) ([]byte, error) {
+	return func(writes [][]byte) ([]byte, error) {
+		if i < 0 {
+			i = len(writes) - 1
+		}
+		return answerQUIC(proto.QUICInitial)(writes[i])[1], nil
+	}
+}
+
+func TestQUICAttempt_ScriptedSocket(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		fakeTTL      int
+		writeErrs    []error
+		reads        []func([][]byte) ([]byte, error)
+		want         quicOutcome
+		answeredFake bool
+		writes       int
+	}{
+		{
+			name:    "unreachable after a dying fake is skipped",
+			fakeTTL: 3,
+			reads:   []func([][]byte) ([]byte, error){readErr(syscall.EHOSTUNREACH), readAnswer(1)},
+			want:    quicReply,
+			writes:  2,
+		},
+		{
+			name:    "unreachable after a fake that reaches the server",
+			fakeTTL: restoredTTL,
+			reads:   []func([][]byte) ([]byte, error){readErr(syscall.EHOSTUNREACH), readAnswer(1)},
+			want:    quicUnreachable,
+			writes:  2,
+		},
+		{
+			name:   "unreachable without a fake",
+			reads:  []func([][]byte) ([]byte, error){readErr(syscall.EHOSTUNREACH), readAnswer(0)},
+			want:   quicUnreachable,
+			writes: 1,
+		},
+		{
+			name:         "fake answered after the real Initial",
+			fakeTTL:      3,
+			reads:        []func([][]byte) ([]byte, error){readAnswer(1), readAnswer(0)},
+			want:         quicReply,
+			answeredFake: true,
+			writes:       2,
+		},
+		{
+			name:      "real Initial written again after a dying fake's ICMP",
+			fakeTTL:   3,
+			writeErrs: []error{nil, syscall.EHOSTUNREACH},
+			reads:     []func([][]byte) ([]byte, error){readAnswer(-1)},
+			want:      quicReply,
+			writes:    2,
+		},
+		{
+			name:      "real Initial not written again after a fake that reaches the server",
+			fakeTTL:   restoredTTL,
+			writeErrs: []error{nil, syscall.EHOSTUNREACH},
+			want:      quicUnreachable,
+			writes:    1,
+		},
+		{
+			name:      "written again once",
+			fakeTTL:   3,
+			writeErrs: []error{nil, syscall.EHOSTUNREACH, syscall.ENETUNREACH},
+			want:      quicUnreachable,
+			writes:    1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &scriptedConn{writeErrs: tc.writeErrs, reads: tc.reads}
+			p := testProber(
+				nil,
+				func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
+					c, err := dialer("udp4")(ctx, ttl, addr)
+					if err != nil {
+						return nil, err
+					}
+					conn.UDPConn = c.(*net.UDPConn)
+					return conn, nil
+				},
+			)
+			p.cfg.Timeout = time.Second
+			got := p.quicAttempt(netip.MustParseAddrPort("127.0.0.1:9"))(
+				context.Background(), quicSend{sni: "a.test", fakeTTL: tc.fakeTTL})
+			assert.Equal(t, tc.want, got.outcome)
+			assert.Equal(t, tc.answeredFake, got.answeredFake)
+			assert.Len(t, conn.writes, tc.writes)
+		})
+	}
 }

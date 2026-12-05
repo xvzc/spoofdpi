@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -423,4 +424,222 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	// Package default inherited (no one set it)
 	assert.False(t, rule.Config.Desync.TLS.Disorder,
 		"rule inherits disorder=false from package default")
+}
+
+func TestLoad_QUICDefaults(t *testing.T) {
+	cfg, warns := runWithTOML(t, "")
+	assert.Equal(
+		t,
+		QUICOptions{Skip: false, Mode: QUICModeFake, FakePreflight: 0},
+		cfg.Desync.QUIC,
+	)
+	assert.Equal(t, "www.google.com", cfg.Desync.SafeSNI)
+	assert.Empty(t, warns)
+}
+
+func TestLoad_QUICTOML(t *testing.T) {
+	t.Run("sets the options", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[desync]
+safe-sni = "example.org"
+
+[desync.quic]
+skip = true
+mode = "drop"
+fake-preflight = 4
+`)
+		assert.Equal(t,
+			QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 4}, cfg.Desync.QUIC)
+		assert.Equal(t, "example.org", cfg.Desync.SafeSNI)
+	})
+
+	t.Run("skip with drop is valid", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "[desync.quic]\nskip = true\nmode = \"drop\"\n")
+		assert.True(t, cfg.Desync.QUIC.Skip)
+		assert.False(t, cfg.Desync.QUIC.UsesFakes())
+	})
+
+	for name, toml := range map[string]string{
+		"invalid mode":       "[desync.quic]\nmode = \"block\"\n",
+		"fake-preflight 256": "[desync.quic]\nfake-preflight = 256\n",
+		"safe-sni IP":        "[desync]\nsafe-sni = \"192.0.2.1\"\n",
+		"safe-sni empty":     "[desync]\nsafe-sni = \"\"\n",
+		"safe-sni too long": "[desync]\nsafe-sni = \"" +
+			strings.Repeat("a.", 127) + "\"\n",
+		"safe-sni bad label":      "[desync]\nsafe-sni = \"-a.com\"\n",
+		"rule invalid mode":       "[[rules]]\nmatch = { domains = [\"a.com\"] }\ndesync.quic = { mode = \"x\" }\n",
+		"rule safe-sni bad label": "[[rules]]\nmatch = { domains = [\"a.com\"] }\ndesync.safe-sni = \"a_b\"\n",
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			_, _, err := runCmd(t, toml)
+			assert.Error(t, err)
+		})
+	}
+
+	t.Run("a rule overrides desync.quic and desync.safe-sni", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[desync]
+safe-sni = "base.example"
+
+[desync.quic]
+mode = "drop"
+fake-preflight = 1
+
+[[rules]]
+match = { domains = ["a.com"] }
+desync.quic = { fake-preflight = 5 }
+desync.safe-sni = "rule.example"
+
+[[rules]]
+match = { domains = ["b.com"] }
+`)
+		require.Len(t, cfg.Rules, 2)
+		assert.Equal(t, QUICOptions{Mode: QUICModeDrop, FakePreflight: 5},
+			cfg.Rules[0].Config.Desync.QUIC, "mode is inherited")
+		assert.Equal(t, "rule.example", cfg.Rules[0].Config.Desync.SafeSNI)
+		assert.Equal(t, cfg.Desync.QUIC, cfg.Rules[1].Config.Desync.QUIC)
+		assert.Equal(t, "base.example", cfg.Rules[1].Config.Desync.SafeSNI)
+	})
+}
+
+func TestResolveRules_QUICSkipNotInheritedFromBase(t *testing.T) {
+	base := DefaultConfig().RuntimeConfig
+	base.Desync.QUIC = QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 2}
+	match := map[string]any{"domains": []any{"example.com"}}
+
+	rules, err := resolveRules([]map[string]any{
+		{"match": match},
+		{"match": match, "desync": map[string]any{"quic": map[string]any{"skip": true}}},
+	}, base)
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+	assert.False(t, rules[0].Config.Desync.QUIC.Skip)
+	assert.Equal(t, QUICModeDrop, rules[0].Config.Desync.QUIC.Mode)
+	assert.True(t, rules[1].Config.Desync.QUIC.Skip, "the rule's own skip applies")
+}
+
+// udpFakesWithoutQUICMsg is the warning for UDP fakes without QUIC fakes,
+// without its "rule N: " prefix.
+const udpFakesWithoutQUICMsg = "QUIC flows use [desync.quic] and get no [desync.udp] fakes; " +
+	"set 'desync.quic.fake-preflight' (or 'desync.quic.mode = \"drop\"')"
+
+func TestLoad_warnsUDPFakesWithoutQUIC(t *testing.T) {
+	const msg = udpFakesWithoutQUICMsg
+	const rule = "[[rules]]\nmatch = { domains = [\"a.com\"] }\n"
+
+	tcs := []struct {
+		name  string
+		toml  string
+		args  []string
+		warns []string
+	}{
+		{
+			name:  "base udp fakes, quic unset",
+			toml:  "[desync.udp]\nfake-preflight = 2\n",
+			warns: []string{msg},
+		},
+		{
+			name:  "base udp fakes by flag",
+			args:  []string{"--desync-udp-fake-preflight", "2"},
+			warns: []string{msg},
+		},
+		{
+			name: "quic fake-preflight set in TOML",
+			toml: "[desync.udp]\nfake-preflight = 2\n[desync.quic]\nfake-preflight = 3\n",
+		},
+		{
+			name: "quic fake-preflight explicitly 0 in TOML",
+			toml: "[desync.udp]\nfake-preflight = 2\n[desync.quic]\nfake-preflight = 0\n",
+		},
+		{
+			name: "quic fake-preflight set by flag",
+			toml: "[desync.udp]\nfake-preflight = 2\n",
+			args: []string{"--desync-quic-fake-preflight", "0"},
+		},
+		{
+			name: "base quic mode set",
+			toml: "[desync.udp]\nfake-preflight = 2\n[desync.quic]\nmode = \"drop\"\n",
+		},
+		{
+			name: "quic mode set by flag",
+			toml: "[desync.udp]\nfake-preflight = 2\n",
+			args: []string{"--desync-quic-mode", "drop"},
+		},
+		{
+			name: "rule sets quic skip",
+			toml: rule + "desync.udp = { fake-preflight = 2 }\n" +
+				"desync.quic = { skip = true }\n",
+		},
+		{
+			name:  "legacy [udp] fake-count",
+			toml:  "[udp]\nfake-count = 2\n",
+			warns: []string{msg},
+		},
+		{
+			name:  "legacy rule udp fake-count",
+			toml:  rule + "udp = { fake-count = 2 }\n",
+			warns: []string{"rule 0: " + msg},
+		},
+		{
+			name:  "legacy --udp-fake-count flag",
+			args:  []string{"--udp-fake-count", "2"},
+			warns: []string{msg},
+		},
+		{
+			name: "udp skipped",
+			toml: "[desync.udp]\nfake-preflight = 2\nskip = true\n",
+		},
+		{
+			name:  "base udp skipped, rule has fakes",
+			toml:  "[desync.udp]\nfake-preflight = 2\nskip = true\n" + rule,
+			warns: []string{"rule 0: " + msg},
+		},
+		{
+			name: "quic skip set by flag",
+			toml: "[desync.udp]\nfake-preflight = 2\n",
+			args: []string{"--desync-quic-skip"},
+		},
+		{
+			name: "udp fakes off",
+			toml: "[desync.quic]\nmode = \"drop\"\n",
+		},
+		{
+			name:  "rule udp fakes, quic unset",
+			toml:  rule + "desync.udp = { fake-preflight = 2 }\n",
+			warns: []string{"rule 0: " + msg},
+		},
+		{
+			name: "rule udp fakes, rule sets quic fake-preflight",
+			toml: rule + "desync.udp = { fake-preflight = 2 }\n" +
+				"desync.quic = { fake-preflight = 0 }\n",
+		},
+		{
+			name: "rule udp fakes, base sets quic fake-preflight",
+			toml: "[desync.quic]\nfake-preflight = 0\n" + rule +
+				"desync.udp = { fake-preflight = 2 }\n",
+		},
+		{
+			name:  "rule inheriting base udp fakes does not repeat the warning",
+			toml:  "[desync.udp]\nfake-preflight = 2\n" + rule,
+			warns: []string{msg},
+		},
+		{
+			name: "rule udp value differs from a non-zero base",
+			toml: "[desync.udp]\nfake-preflight = 2\n" + rule +
+				"desync.udp = { fake-preflight = 3 }\n",
+			warns: []string{msg, "rule 0: " + msg},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, warns := runWithTOML(t, tc.toml, tc.args...)
+			var got []string
+			for _, w := range warns {
+				if strings.Contains(w, msg) {
+					got = append(got, w)
+				}
+			}
+			assert.Equal(t, tc.warns, got)
+		})
+	}
 }

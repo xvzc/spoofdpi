@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/proto"
+	"github.com/xvzc/spoofdpi/internal/proto/quictest"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
@@ -1073,8 +1075,8 @@ func TestUdpAssociateHandler_SelectRule_WholeAnswer(t *testing.T) {
 		)
 		c := newUdpAssociateConn(h, nil, nil)
 		c.logger = zerolog.Nop()
-		dstAddr, _, cfg, ok := c.selectRule(context.Background(), "dual.test:443")
-		return dstAddr, cfg, ok
+		dstAddr, _, resolved, ok := c.selectRule(context.Background(), "dual.test:443")
+		return dstAddr, resolved.Config, ok
 	}
 
 	t.Run("the higher-priority rule for the IPv4 address applies", func(t *testing.T) {
@@ -1339,4 +1341,517 @@ func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
 			assert.Equal(t, wantRules, matchedRules(t, logs.String()))
 		})
 	}
+}
+
+// startUDPRecorder runs a loopback UDP server that sends each datagram it
+// receives to the returned channel, and replies nothing.
+func startUDPRecorder(t *testing.T) (*net.UDPAddr, <-chan []byte) {
+	t.Helper()
+
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	received := make(chan []byte, 64)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, _, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			received <- bytes.Clone(buf[:n])
+		}
+	}()
+
+	return conn.LocalAddr().(*net.UDPAddr), received
+}
+
+// receiveN returns the next n datagrams that a recorder received.
+func receiveN(t *testing.T, received <-chan []byte, n int) [][]byte {
+	t.Helper()
+	var got [][]byte
+	for range n {
+		select {
+		case d := <-received:
+			got = append(got, d)
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "datagram not received", "%d of %d", len(got), n)
+		}
+	}
+	return got
+}
+
+// assertNoneReceived asserts that a recorder receives nothing for d.
+func assertNoneReceived(t *testing.T, received <-chan []byte, d time.Duration) {
+	t.Helper()
+	select {
+	case got := <-received:
+		assert.Fail(t, "datagram received", "%d bytes", len(got))
+	case <-time.After(d):
+	}
+}
+
+// sendAll sends each datagram to dst through the relay, in order.
+func (a *udpAssociation) sendAll(t *testing.T, dst *net.UDPAddr, datagrams [][]byte) {
+	t.Helper()
+	for _, d := range datagrams {
+		a.send(t, dst, string(d))
+	}
+}
+
+// quicTestSafeSNI is the safe SNI of the fakes that the QUIC tests send.
+const quicTestSafeSNI = "safe.test"
+
+// quicConfig returns a config that sends fakes fake QUIC Initials.
+func quicConfig(fakes uint8) *config.RuntimeConfig {
+	cfg := &config.RuntimeConfig{}
+	cfg.Desync.QUIC.FakePreflight = fakes
+	cfg.Desync.SafeSNI = quicTestSafeSNI
+	return cfg
+}
+
+// quicRule returns a rule of priority that matches match and sends fakes
+// fake QUIC Initials.
+func quicRule(
+	name string,
+	priority uint16,
+	match config.MatchAttrs,
+	fakes uint8,
+) *config.Rule {
+	r := &config.Rule{Name: name, Priority: priority, Match: &match}
+	r.Config = *quicConfig(fakes)
+	return r
+}
+
+// newQUICUdpAssociateHandler returns a handler that relays datagrams and
+// counts the fakes it sends on the returned writer.
+func newQUICUdpAssociateHandler(
+	t *testing.T,
+	base *config.RuntimeConfig,
+	rules ...*config.Rule,
+) (*UdpAssociateHandler, *countingFakeWriter) {
+	t.Helper()
+	h := newRelayingUdpAssociateHandler(t, base, rules...)
+	writer := &countingFakeWriter{}
+	h.desyncer = desync.NewUDPDesyncer(zerolog.Nop(), writer, unlearnedHops{}, nil)
+	return h, writer
+}
+
+func TestUdpAssociateHandler_Handle_QUICRule(t *testing.T) {
+	const sni, name = "quic.test", "name.test"
+
+	// The SNI rule outranks the address rule, and sends 3 fakes; the
+	// address rule sends 1 and the name rule 2.
+	sniRule := quicRule("sni", 20, config.MatchAttrs{Domains: []string{sni}}, 3)
+	addrRule := quicRule("addr", 10, config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}}, 1)
+	nameRule := quicRule("name", 10, config.MatchAttrs{Domains: []string{name}}, 2)
+
+	t.Run("split flight to an IP literal gets the SNI rule", func(t *testing.T) {
+		h, writer := newQUICUdpAssociateHandler(t, quicConfig(0), sniRule, addrRule)
+		h.quicHelloWait = time.Hour
+		a := startUdpAssociation(t, h)
+		dst, received := startUDPRecorder(t)
+		flight := quictest.NewFlight(t, quictest.FlightOptions{Datagrams: 2, SNI: sni})
+
+		a.sendAll(t, dst, flight.Datagrams)
+
+		assert.Equal(t, flight.Datagrams, receiveN(t, received, 2))
+		assert.Equal(t, int32(3), writer.writes.Load())
+	})
+
+	t.Run("flight to a name keeps the name rule without holding", func(t *testing.T) {
+		h, writer := newQUICUdpAssociateHandler(t, quicConfig(0), sniRule, nameRule)
+		h.quicHelloWait = time.Hour
+		dst, received := startUDPRecorder(t)
+		h.hosts.Names = &stubResolver{names: map[string]net.IP{name: dst.IP}}
+		a := startUdpAssociation(t, h)
+		flight := quictest.NewFlight(t, quictest.FlightOptions{Datagrams: 2, SNI: sni})
+
+		// The first datagram, which does not complete the ClientHello, is
+		// forwarded at once.
+		a.sendToName(t, name, dst.Port, string(flight.Datagrams[0]))
+		assert.Equal(t, flight.Datagrams[:1], receiveN(t, received, 1))
+		a.sendToName(t, name, dst.Port, string(flight.Datagrams[1]))
+		assert.Equal(t, flight.Datagrams[1:], receiveN(t, received, 1))
+
+		assert.Equal(t, int32(2), writer.writes.Load())
+	})
+
+	t.Run("timeout uses the address rule and forwards the held", func(t *testing.T) {
+		h, writer := newQUICUdpAssociateHandler(t, quicConfig(0), sniRule, addrRule)
+		h.quicHelloWait = 50 * time.Millisecond
+		a := startUdpAssociation(t, h)
+		dst, received := startUDPRecorder(t)
+		flight := quictest.NewFlight(t, quictest.FlightOptions{Datagrams: 2, SNI: sni})
+
+		a.send(t, dst, string(flight.Datagrams[0]))
+		assert.Equal(t, flight.Datagrams[:1], receiveN(t, received, 1))
+		assert.Equal(t, int32(1), writer.writes.Load())
+
+		// The rest of the flight is forwarded directly, under the same rule.
+		a.send(t, dst, string(flight.Datagrams[1]))
+		assert.Equal(t, flight.Datagrams[1:], receiveN(t, received, 1))
+		assert.Equal(t, int32(1), writer.writes.Load())
+	})
+}
+
+func TestUdpAssociateHandler_Handle_QUICHeldOrder(t *testing.T) {
+	flight := quictest.NewFlight(t, quictest.FlightOptions{
+		Datagrams: 3, SNI: "quic.test",
+	})
+	sent := append(slices.Clone(flight.Datagrams), []byte("later 1"), []byte("later 2"))
+
+	t.Run("held datagrams reach upstream before later ones", func(t *testing.T) {
+		h, _ := newQUICUdpAssociateHandler(t, quicConfig(1))
+		h.quicHelloWait = time.Hour
+		a := startUdpAssociation(t, h)
+		dst, received := startUDPRecorder(t)
+
+		a.sendAll(t, dst, sent)
+
+		assert.Equal(t, sent, receiveN(t, received, len(sent)))
+	})
+
+	// The timer ends the hold at some point of the flight, or after it,
+	// while the relay loop handles the datagrams that arrive.
+	t.Run("timer fires while datagrams arrive", func(t *testing.T) {
+		dst, received := startUDPRecorder(t)
+		for i := range 20 {
+			h, _ := newQUICUdpAssociateHandler(t, quicConfig(1))
+			h.quicHelloWait = time.Duration(i) * 50 * time.Microsecond
+			a := startUdpAssociation(t, h)
+
+			a.sendAll(t, dst, sent)
+
+			require.Equal(t, sent, receiveN(t, received, len(sent)), "wait %s",
+				h.quicHelloWait)
+			a.end()
+		}
+	})
+}
+
+func TestUdpAssociateHandler_Handle_QUICDrop(t *testing.T) {
+	const idle = 300 * time.Millisecond
+
+	// The flow idles out after the timeout of the rule that drops it, not
+	// that of the address.
+	base := quicConfig(3)
+	base.Conn.UDPIdleTimeout = time.Hour
+	sniRule := quicRule("sni", 20, config.MatchAttrs{Domains: []string{"quic.test"}}, 3)
+	sniRule.Config.Desync.QUIC.Mode = config.QUICModeDrop
+	sniRule.Config.Conn.UDPIdleTimeout = idle
+	h, writer := newQUICUdpAssociateHandler(t, base, sniRule)
+	h.quicHelloWait = time.Hour
+	a := startUdpAssociation(t, h)
+	dst, received := startUDPRecorder(t)
+	flight := quictest.NewFlight(
+		t,
+		quictest.FlightOptions{Datagrams: 2, SNI: "quic.test"},
+	)
+
+	a.sendAll(t, dst, flight.Datagrams)
+	a.send(t, dst, "later")
+
+	assertNoneReceived(t, received, idle/2)
+	assert.Zero(t, writer.writes.Load())
+	// The flow idles out like any other.
+	assert.Eventually(t, func() bool {
+		return !a.hasFlow(dst)
+	}, 5*time.Second, 10*time.Millisecond)
+	assertNoneReceived(t, received, 0)
+}
+
+func TestUdpAssociateHandler_Handle_QUICSkip(t *testing.T) {
+	// Skip wins over the drop mode and the fakes.
+	base := quicConfig(3)
+	base.Desync.QUIC.Skip = true
+	base.Desync.QUIC.Mode = config.QUICModeDrop
+	h, writer := newQUICUdpAssociateHandler(t, base)
+	h.quicHelloWait = time.Hour
+	a := startUdpAssociation(t, h)
+	dst, received := startUDPRecorder(t)
+	flight := quictest.NewFlight(
+		t,
+		quictest.FlightOptions{Datagrams: 2, SNI: "quic.test"},
+	)
+
+	a.sendAll(t, dst, flight.Datagrams)
+
+	assert.Equal(t, flight.Datagrams, receiveN(t, received, 2))
+	assert.Zero(t, writer.writes.Load())
+}
+
+// A QUIC flow gets the fakes of [desync.quic], never those of [desync.udp],
+// which other flows still get.
+func TestUdpAssociateHandler_Handle_QUICIgnoresUDPDesync(t *testing.T) {
+	base := quicConfig(0)
+	base.Desync.UDP.FakePreflight = 2
+	h, writer := newQUICUdpAssociateHandler(t, base)
+	h.quicHelloWait = time.Hour
+	a := startUdpAssociation(t, h)
+	quicDst, quicReceived := startUDPRecorder(t)
+	udpDst, udpReceived := startUDPRecorder(t)
+	flight := quictest.NewFlight(
+		t,
+		quictest.FlightOptions{Datagrams: 1, SNI: "quic.test"},
+	)
+
+	a.sendAll(t, quicDst, flight.Datagrams)
+	assert.Equal(t, flight.Datagrams, receiveN(t, quicReceived, 1))
+	assert.Zero(t, writer.writes.Load())
+
+	a.send(t, udpDst, "not quic")
+	assert.Equal(t, [][]byte{[]byte("not quic")}, receiveN(t, udpReceived, 1))
+	assert.Equal(t, int32(2), writer.writes.Load())
+}
+
+// Evicting a flow that holds its datagrams stops its hold: its timer
+// writes nothing after the eviction.
+func TestUdpAssociateHandler_Handle_QUICEvictedWhileHeld(t *testing.T) {
+	const wait = 100 * time.Millisecond
+
+	h, writer := newQUICUdpAssociateHandler(t, quicConfig(3))
+	h.quicHelloWait = wait
+	h.maxFlows = 1
+	a := startUdpAssociation(t, h)
+	heldDst, heldReceived := startUDPRecorder(t)
+	otherDst, otherReceived := startUDPRecorder(t)
+	flight := quictest.NewFlight(
+		t,
+		quictest.FlightOptions{Datagrams: 2, SNI: "quic.test"},
+	)
+
+	a.send(t, heldDst, string(flight.Datagrams[0]))
+	require.Eventually(t, func() bool {
+		return a.hasFlow(heldDst)
+	}, 5*time.Second, 10*time.Millisecond)
+	held := a.flow(heldDst)
+
+	// A flow to another destination evicts the held one.
+	a.send(t, otherDst, "other")
+	require.Equal(t, [][]byte{[]byte("other")}, receiveN(t, otherReceived, 1))
+	require.False(t, a.hasFlow(heldDst))
+
+	held.mu.Lock()
+	assert.Nil(t, held.hold, "the evicted flow still holds")
+	held.mu.Unlock()
+	assertNoneReceived(t, heldReceived, 3*wait)
+	assert.Zero(t, writer.writes.Load(), "fakes sent after the eviction")
+
+	a.end()
+	assert.Zero(t, goroutinesIn(udpAssocFile), "goroutines outlived the association")
+}
+
+// A QUIC flow to an IP literal idles out after the timeout of the SNI rule,
+// though each later datagram selects the address rule.
+func TestUdpAssociateHandler_Handle_QUICKeepsSNIRuleTimeout(t *testing.T) {
+	const short, long = 300 * time.Millisecond, time.Hour
+
+	tcs := []struct {
+		name        string
+		sniTimeout  time.Duration
+		addrTimeout time.Duration
+		wantEvicted bool
+	}{
+		{"long SNI timeout outlasts a short address timeout", long, short, false},
+		{"short SNI timeout outruns a long address timeout", short, long, true},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			sniRule := quicRule(
+				"sni",
+				20,
+				config.MatchAttrs{Domains: []string{"quic.test"}},
+				0,
+			)
+			sniRule.Config.Conn.UDPIdleTimeout = tc.sniTimeout
+			addrRule := quicRule(
+				"addr",
+				10,
+				config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}},
+				0,
+			)
+			addrRule.Config.Conn.UDPIdleTimeout = tc.addrTimeout
+			h, _ := newQUICUdpAssociateHandler(t, quicConfig(0), sniRule, addrRule)
+			h.quicHelloWait = time.Hour
+			a := startUdpAssociation(t, h)
+			dst, received := startUDPRecorder(t)
+			flight := quictest.NewFlight(t, quictest.FlightOptions{
+				Datagrams: 2, SNI: "quic.test",
+			})
+
+			a.sendAll(t, dst, flight.Datagrams)
+			require.Equal(t, flight.Datagrams, receiveN(t, received, 2))
+			a.send(t, dst, "later")
+			require.Equal(t, [][]byte{[]byte("later")}, receiveN(t, received, 1))
+
+			if tc.wantEvicted {
+				assert.Eventually(t, func() bool {
+					return !a.hasFlow(dst)
+				}, 5*time.Second, 10*time.Millisecond)
+				return
+			}
+			assert.Never(t, func() bool {
+				return !a.hasFlow(dst)
+			}, 2*short, 10*time.Millisecond)
+		})
+	}
+}
+
+// forwardingFakeWriter records each fake and sends it to its destination
+// over a UDP socket, so that the destination receives the fakes and the
+// real datagrams in the order they are sent.
+type forwardingFakeWriter struct {
+	conn *net.UDPConn
+
+	mu    sync.Mutex
+	fakes [][]byte
+}
+
+func (w *forwardingFakeWriter) WriteUDP(d inject.UDPDatagram) error {
+	w.mu.Lock()
+	w.fakes = append(w.fakes, bytes.Clone(d.Payload))
+	w.mu.Unlock()
+	_, err := w.conn.WriteToUDPAddrPort(d.Payload, d.Dst)
+	return err
+}
+
+func (w *forwardingFakeWriter) sent() [][]byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.fakes)
+}
+
+func TestUdpAssociateHandler_Handle_QUICFakesBeforeHeld(t *testing.T) {
+	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	writer := &forwardingFakeWriter{conn: conn}
+
+	h := newRelayingUdpAssociateHandler(t, quicConfig(2))
+	h.desyncer = desync.NewUDPDesyncer(zerolog.Nop(), writer, unlearnedHops{}, nil)
+	h.quicHelloWait = time.Hour
+	a := startUdpAssociation(t, h)
+	dst, received := startUDPRecorder(t)
+	flight := quictest.NewFlight(
+		t,
+		quictest.FlightOptions{Datagrams: 2, SNI: "quic.test"},
+	)
+
+	a.sendAll(t, dst, flight.Datagrams)
+
+	got := receiveN(t, received, 4)
+	fakes := writer.sent()
+	require.Len(t, fakes, 2)
+	assert.Equal(t, append(fakes, flight.Datagrams...), got)
+}
+
+// A QUIC flow to an IPv4 literal on an IPv6-only network reselects its rule
+// with the NAT64 address it is dialed at, which IPv4 rules match, as the
+// first datagram's selection did.
+func TestUdpAssociateHandler_Handle_QUICNAT64Literal(t *testing.T) {
+	const sni = "quic.test"
+
+	tcs := []struct {
+		name         string
+		addrPriority uint16
+		wantFakes    int32
+	}{
+		{"higher-priority IPv4 rule keeps the flow", 30, 2},
+		{"higher-priority SNI rule takes the flow", 10, 3},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6loopback})
+			if err != nil {
+				t.Skipf("no IPv6 loopback: %v", err)
+			}
+			t.Cleanup(func() { _ = recorder.Close() })
+			received := make(chan []byte, 8)
+			go func() {
+				buf := make([]byte, 2048)
+				for {
+					n, _, err := recorder.ReadFromUDP(buf)
+					if err != nil {
+						return
+					}
+					received <- bytes.Clone(buf[:n])
+				}
+			}()
+
+			// ::/96 turns 0.0.0.1 into ::1.
+			p, err := nat64.ParsePrefix("::/96")
+			require.NoError(t, err)
+			translator := nat64.NewTranslator([]nat64.Prefix{p})
+			rules := nat64RuleSet(
+				t,
+				translator,
+				quicRule(
+					"v4",
+					tc.addrPriority,
+					config.MatchAttrs{CIDRs: []string{"0.0.0.0/8"}},
+					2,
+				),
+				quicRule("sni", 20, config.MatchAttrs{Domains: []string{sni}}, 3),
+			)
+			writer := &countingFakeWriter{}
+			hops := desync.NewHopEstimator()
+			h := NewUdpAssociateHandler(
+				zerolog.Nop(),
+				desync.NewUDPDesyncer(zerolog.Nop(), writer, hops, nil),
+				&proxy.HostResolver{
+					Selector:   &proxy.RuleSelector{Rules: rules, Base: quicConfig(0)},
+					Names:      &stubResolver{},
+					Translator: translator,
+				},
+			)
+			h.quicHelloWait = time.Hour
+			a := startUdpAssociation(t, h)
+			requested := &net.UDPAddr{
+				IP:   net.IPv4(0, 0, 0, 1),
+				Port: recorder.LocalAddr().(*net.UDPAddr).Port,
+			}
+			flight := quictest.NewFlight(t, quictest.FlightOptions{Datagrams: 2, SNI: sni})
+
+			a.sendAll(t, requested, flight.Datagrams)
+
+			assert.Equal(t, flight.Datagrams, receiveN(t, received, 2))
+			assert.Equal(t, tc.wantFakes, writer.writes.Load())
+			_, _, registered := hops.Learn(desync.ProtoUDP, net.IPv6loopback, 64-5)
+			assert.True(t, registered, "the NAT64 address is registered for hop counts")
+		})
+	}
+}
+
+// A flow that relayInbound closed before its hold starts gets no hold and
+// no timer.
+func TestUdpAssociateConn_StartQUICHold_ClosedFlow(t *testing.T) {
+	h := newRelayingUdpAssociateHandler(t, quicConfig(0))
+	h.quicHelloWait = time.Nanosecond
+	c := newUdpAssociateConn(h, nil, nil)
+	c.logger = zerolog.Nop()
+	f := &udpFlow{closed: true}
+	flight := quictest.NewFlight(
+		t,
+		quictest.FlightOptions{Datagrams: 2, SNI: "quic.test"},
+	)
+	hdr, ok := proto.IsQUICClientInitial(flight.Datagrams[0])
+	require.True(t, ok)
+
+	c.startQUICHold(
+		context.Background(),
+		f,
+		flight.Datagrams[0],
+		hdr,
+		&net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443},
+		proxy.ResolvedHost{Config: quicConfig(0)},
+	)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	assert.Nil(t, f.hold)
+	assert.Nil(t, f.quicCfg, "the hold ended on a closed flow")
 }

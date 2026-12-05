@@ -21,15 +21,22 @@
 //
 // It then runs the QUIC check of its quic section (see QUICResult):
 // whether the server answers a QUIC v1 Initial for the site, compared with
-// one for a benign name. Then it runs the DPI checks of its dpi subsection
-// (see DPIResult): how a ClientHello is blocked, whether it gets through
-// in small chunks, with spoofdpi's disorder or after spoofdpi's fake
-// packets, and the hop the DPI is at. The server check of its server
-// subsection (see ServerResult) then sends the fake packets so that they
-// reach the server, to see whether it drops them.
+// one for a benign name. For a censored site, the fake check of the quic
+// dpi subsection sends a fake Initial for another name, with a TTL that
+// dies before the server, before the site's Initial, to see whether it
+// fools the DPI. For a clear or censored site, the quic server check sends
+// the fake so that it reaches the server, to see whether the server still
+// answers the Initial after it. Then it runs the DPI checks of its dpi
+// subsection (see DPIResult): how a ClientHello is blocked, whether it
+// gets through in small chunks, with spoofdpi's disorder or after
+// spoofdpi's fake packets, and the hop the DPI is at. The server check of
+// its server subsection (see ServerResult) then sends the fake packets so
+// that they reach the server, to see whether it drops them.
 //
 // The learned hop counts, the hop of a DPI that blocks silently, and the
-// fake and server checks need packet capture, usually root.
+// fake and server checks of the https section need packet capture, usually
+// root. The QUIC fake and server checks send their fake Initials from the
+// socket of the real one, so they do not.
 //
 // Hop counts are numbers of routers, the unit spoofdpi learns them in. Only
 // IPv4 is probed.
@@ -79,7 +86,7 @@ type deps struct {
 	// attempts returns the attempts of the DPI checks of a target; nil
 	// means the real ones.
 	attempts func(server netip.AddrPort, host string) attemptFunc
-	// quicAttempts returns the attempt of the QUIC check of a target; nil
+	// quicAttempts returns the attempt of the QUIC checks of a target; nil
 	// means the real one.
 	quicAttempts func(server netip.AddrPort) quicAttemptFunc
 	residual     residualWait
@@ -92,7 +99,7 @@ type deps struct {
 // rewritten in place that shows the progress. Up to maxConcurrentTargets
 // targets run at a time, except that targets at the same address run one
 // after another: first the hop counts of all of them, then, per target,
-// its QUIC check and its DPI checks. It returns an
+// its QUIC checks and its DPI checks. It returns an
 // error when the probe cannot run, for example because opts is invalid;
 // the measurements do not change it. SIGINT, SIGTERM and SIGHUP, or
 // cancelling ctx, stop the probe; Run then reports the targets that
@@ -210,15 +217,16 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 			}
 			progress(i).phase("queued for checks")
 		}
-		// Then, per target, the QUIC check, which is short, before the DPI
-		// checks, whose blocked ClientHellos can escalate a block.
+		// Then, per target, the QUIC checks before the DPI checks, whose
+		// blocked ClientHellos can escalate a block.
 		prevQUIC, prevTLS := "", ""
 		for _, i := range group {
 			t := targets[i]
 			if !acquire() {
 				return
 			}
-			results[i].QUIC = p.measureQUIC(ctx, t, addrs[i], prevQUIC, progress(i))
+			results[i].QUIC = p.measureQUIC(
+				ctx, t, addrs[i], results[i].UDP, prevQUIC, progress(i))
 			if ctx.Err() != nil {
 				<-slots
 				return
@@ -230,12 +238,14 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 				return
 			}
 			// prevQUIC is the last target whose QUIC Initial was blocked,
-			// or that a residual block skipped: it may still be there. A
-			// clear target shows that it is gone.
-			switch results[i].QUIC.Status {
-			case QUICCensored, QUICSkipped:
+			// or that a residual block skipped or spoiled: it may still be
+			// there. A clear target without one shows that it is gone.
+			switch quic := results[i].QUIC; {
+			case quic.Status == QUICCensored, quic.Status == QUICSkipped:
 				prevQUIC = t.Input
-			case QUICClear:
+			case quic.Status == QUICClear && quic.Server.State == StepSkipped:
+				prevQUIC = t.Input
+			case quic.Status == QUICClear:
 				prevQUIC = ""
 			}
 			// prevTLS is the last target whose ClientHello was blocked, or

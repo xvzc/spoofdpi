@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,7 +29,7 @@ const configNotFoundMsg = "config file not found"
 func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, error) {
 	cfg := DefaultConfig()
 
-	configPath, rawRules, err := loadTOML(cmd, cfg)
+	configPath, rawBase, rawRules, err := loadTOML(cmd, cfg)
 	if err != nil {
 		return nil, "", err
 	}
@@ -56,6 +57,15 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 	}
 	cfg.Rules = rules
 
+	warnUDPFakesWithoutQUIC(
+		cfg,
+		setsAnyQUIC(rawBase) || slices.ContainsFunc(
+			[]string{"skip", "mode", "fake-preflight"},
+			func(opt string) bool { return cmd.IsSet(desyncQUICFlagPrefix + opt) },
+		),
+		rawRules,
+	)
+
 	if err := cfg.Validate(); err != nil {
 		return nil, "", err
 	}
@@ -68,17 +78,18 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 // The decode-into-defaults trick preserves cfg's pre-populated values
 // for any TOML key that's absent. Raw [[rules]] entries are extracted
 // from the same decoded map so no second file read is needed. Returns the
-// path of the decoded file (or "" if none was loaded) and the captured raw
-// rules. A search that finds no file adds a warning; --clean, which skips
-// the search, does not.
-func loadTOML(cmd *cli.Command, cfg *Config) (string, []map[string]any, error) {
+// path of the decoded file (or "" if none was loaded), the raw top-level
+// [desync] table (nil if there is none) and the captured raw rules. A
+// search that finds no file adds a warning; --clean, which skips the
+// search, does not.
+func loadTOML(cmd *cli.Command, cfg *Config) (string, any, []map[string]any, error) {
 	if cmd.Bool("clean") {
-		return "", nil, nil
+		return "", nil, nil, nil
 	}
 
 	configPath, err := findConfigFile(cmd.String("config"))
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	if configPath == "" {
 		// livetest reads this message to report that spoofdpi found no
@@ -87,15 +98,15 @@ func loadTOML(cmd *cli.Command, cfg *Config) (string, []map[string]any, error) {
 		AddWarnMsg(
 			" please try 'sudo -E spoofdpi' if you expect a configuration to be loaded",
 		)
-		return "", nil, nil
+		return "", nil, nil, nil
 	}
 
 	m, err := fromTomlFile(configPath, cfg)
 	if err != nil {
-		return "", nil, fmt.Errorf("error parsing '%s': %w", configPath, err)
+		return "", nil, nil, fmt.Errorf("error parsing '%s': %w", configPath, err)
 	}
 
-	return configPath, rulesFromMap(m), nil
+	return configPath, m["desync"], rulesFromMap(m), nil
 }
 
 // LoadDNS builds DNSOptions from the defaults overlaid with the [dns]
@@ -167,7 +178,7 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 			Config:   base,
 		}
 
-		// Override semantics: desync.tls.skip and desync.udp.skip are
+		// Override semantics: desync.tls.skip, desync.udp.skip and desync.quic.skip are
 		// intentionally NOT inherited from base. Rules always start with
 		// skip=false; only the rule's own TOML can set it to true. This way
 		// a global skip=true on the static config can leave non-matched
@@ -176,6 +187,7 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 		// only if the rule explicitly sets skip.
 		r.Config.Desync.TLS.Skip = false
 		r.Config.Desync.UDP.Skip = false
+		r.Config.Desync.QUIC.Skip = false
 
 		if v, ok := item["name"].(string); ok {
 			r.Name = v
@@ -233,6 +245,56 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 	}
 	warnBlockRemoved(blockRules)
 	return rules, nil
+}
+
+// setsAnyQUIC reports whether a raw 'desync' table sets any quic key, to
+// any value.
+func setsAnyQUIC(desync any) bool {
+	table, _ := desync.(map[string]any)
+	quic, _ := table["quic"].(map[string]any)
+	return len(quic) > 0
+}
+
+// warnUDPFakesWithoutQUIC warns, once for the base config and once for each
+// rule, that sends [desync.udp] fakes without configuring QUIC at all.
+//
+// QUIC flows used the [desync.udp] options before [desync.quic] existed, so
+// such a config used to fake them. Now they follow [desync.quic], whose
+// fake-preflight defaults to 0: upgrading silently stops those fakes. The
+// default stays 0 because fake QUIC Initials are a new technique that the
+// user must opt in to, so the warning is the only notice. Any [desync.quic]
+// key or --desync-quic-* flag, even skip or an explicit 0, shows that the
+// user knows the section and needs no warning. Only the raw config and
+// flags can tell that from the defaults.
+//
+// A scope has UDP fakes when its udp is not skipped and its fake-preflight
+// is above 0.
+//
+// baseSet is whether the base config sets any quic option, in TOML or by
+// flag; rules inherit it. A rule is warned about only when its own
+// desync.udp.fake-preflight differs from the base's, as it would repeat the
+// base warning otherwise. rawRules are the raw rule tables, in the order of
+// cfg.Rules.
+func warnUDPFakesWithoutQUIC(cfg *Config, baseSet bool, rawRules []map[string]any) {
+	const msg = "QUIC flows use [desync.quic] and get no [desync.udp] fakes; " +
+		"set 'desync.quic.fake-preflight' (or 'desync.quic.mode = \"drop\"')"
+
+	usesFakes := func(o UDPOptions) bool { return !o.Skip && o.FakePreflight > 0 }
+
+	base := cfg.Desync.UDP
+	if usesFakes(base) && !baseSet {
+		AddWarnMsg(msg)
+	}
+	for i, rule := range cfg.Rules {
+		udp := rule.Config.Desync.UDP
+		if !usesFakes(udp) || (usesFakes(base) && udp.FakePreflight == base.FakePreflight) {
+			continue
+		}
+		if baseSet || setsAnyQUIC(rawRules[i]["desync"]) {
+			continue
+		}
+		AddWarnMsg(fmt.Sprintf("rule %d: %s", i, msg))
+	}
 }
 
 // warnBlockRemoved adds one warning for the rules, given by ruleLabel,

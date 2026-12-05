@@ -399,8 +399,9 @@ func fakeSenderError(err error) error {
 	if errors.Is(err, inject.ErrNeedsRoot) {
 		return fmt.Errorf(
 			"fake packet sender: %w; run as root, or set desync.tls.fake-preflight, "+
-				"desync.tls.fake-stutter and desync.udp.fake-preflight to 0, globally and in "+
-				"every [[rules]] entry that sets them",
+				"desync.tls.fake-stutter, desync.udp.fake-preflight and "+
+				"desync.quic.fake-preflight to 0, globally and in every [[rules]] "+
+				"entry that sets them",
 			err,
 		)
 	}

@@ -45,6 +45,40 @@ func checkOneOf(allowed ...string) func(string) error {
 	}
 }
 
+// hostnameLabelPattern matches one DNS label: letters, digits and hyphens,
+// without a leading or trailing hyphen.
+var hostnameLabelPattern = regexp.MustCompile(
+	`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`,
+)
+
+// maxHostnameLen is the longest DNS name, without a trailing dot.
+const maxHostnameLen = 253
+
+// checkHostname returns an error unless v is a DNS host name: at most 253
+// characters, in labels of 1 to 63 letters, digits and hyphens. An IP
+// literal is not a host name, as it would not do as a TLS server name.
+func checkHostname(v string) error {
+	if v == "" {
+		return errors.New("host name must not be empty")
+	}
+	if len(v) > maxHostnameLen {
+		return fmt.Errorf("host name is longer than %d characters", maxHostnameLen)
+	}
+	if net.ParseIP(v) != nil {
+		return fmt.Errorf("'%s' is an IP address, not a host name", v)
+	}
+	for label := range strings.SplitSeq(v, ".") {
+		if !hostnameLabelPattern.MatchString(label) {
+			return fmt.Errorf(
+				"'%s' is not a valid host name: label '%s' must be 1-63 letters, "+
+					"digits or hyphens, not starting or ending with a hyphen",
+				v, label,
+			)
+		}
+	}
+	return nil
+}
+
 func int64Range(mini, maxi int64) func(int64) error {
 	return func(v int64) error {
 		if v < mini || v > maxi {

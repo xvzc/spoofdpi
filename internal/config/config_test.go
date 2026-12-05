@@ -154,6 +154,48 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 			expect: true,
 		},
 		{
+			name: "global quic fakes",
+			config: Config{
+				RuntimeConfig: RuntimeConfig{
+					Desync: DesyncOptions{QUIC: QUICOptions{FakePreflight: 1}},
+				},
+			},
+			expect: true,
+		},
+		{
+			name: "rule quic fakes",
+			config: Config{
+				Rules: []Rule{
+					{
+						Config: RuntimeConfig{
+							Desync: DesyncOptions{QUIC: QUICOptions{FakePreflight: 1}},
+						},
+					},
+				},
+			},
+			expect: true,
+		},
+		{
+			name: "quic drop needs no raw socket",
+			config: Config{
+				RuntimeConfig: RuntimeConfig{
+					Desync: DesyncOptions{
+						QUIC: QUICOptions{Mode: QUICModeDrop, FakePreflight: 1},
+					},
+				},
+			},
+			expect: false,
+		},
+		{
+			name: "skipped quic fakes",
+			config: Config{
+				RuntimeConfig: RuntimeConfig{
+					Desync: DesyncOptions{QUIC: QUICOptions{Skip: true, FakePreflight: 1}},
+				},
+			},
+			expect: false,
+		},
+		{
 			name: "https fake count alone is not UDP",
 			config: Config{
 				RuntimeConfig: RuntimeConfig{
@@ -742,7 +784,7 @@ func TestFakePreflightRename(t *testing.T) {
 		)
 		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
 		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
-		assert.Empty(t, warns)
+		assert.Empty(t, withoutQUICWarning(warns))
 	})
 
 	t.Run("deprecated flags still work and warn", func(t *testing.T) {
@@ -796,7 +838,7 @@ func TestFakePreflightRename(t *testing.T) {
 		)
 		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
 		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
-		assert.Empty(t, warns)
+		assert.Empty(t, withoutQUICWarning(warns))
 	})
 
 	t.Run("deprecated toml keys still work and warn", func(t *testing.T) {
@@ -1216,6 +1258,18 @@ func runCmd(t *testing.T, toml string, args ...string) (*Config, []string, error
 	return captured, warns, err
 }
 
+// withoutQUICWarning drops the warning about UDP fakes without QUIC fakes
+// from warns, for tests of other warnings whose config sets udp fake-preflight.
+func withoutQUICWarning(warns []string) []string {
+	var kept []string
+	for _, w := range warns {
+		if !strings.Contains(w, udpFakesWithoutQUICMsg) {
+			kept = append(kept, w)
+		}
+	}
+	return kept
+}
+
 // runWithTOML is runCmd for runs that must succeed.
 func runWithTOML(t *testing.T, toml string, args ...string) (*Config, []string) {
 	t.Helper()
@@ -1316,7 +1370,7 @@ tcp-timeout = 1000
 		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
 		assert.True(t, cfg.Desync.UDP.Skip)
 		assert.Equal(t, time.Second, cfg.Conn.TCPTimeout)
-		assert.Empty(t, warns)
+		assert.Empty(t, withoutQUICWarning(warns))
 	})
 
 	t.Run("released names still work and warn", func(t *testing.T) {
@@ -1344,7 +1398,7 @@ fake-preflight = 4
 			"'[udp]' is deprecated; rename to '[desync.udp]'",
 			"'connection.default-fake-ttl' is deprecated; " +
 				"set 'desync.fake-ttl-default = 11', the TTL it gave",
-		}, warns)
+		}, withoutQUICWarning(warns))
 	})
 
 	t.Run(
@@ -1384,7 +1438,7 @@ skip = true
 				"'[https]' is ignored because '[desync.tls]' is set",
 				"'[udp]' is ignored because '[desync.udp]' is set",
 				"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
-			}, warns)
+			}, withoutQUICWarning(warns))
 		},
 	)
 
@@ -1512,7 +1566,7 @@ connection = { default-fake-ttl = 20, tcp-timeout = 1000 }
 			"rule 0: 'udp' is deprecated; rename to 'desync.udp'",
 			"rule 0: 'connection.default-fake-ttl' is deprecated; " +
 				"set 'desync.fake-ttl-default = 19', the TTL it gave",
-		}, warns)
+		}, withoutQUICWarning(warns))
 	})
 
 	t.Run("the new names win over the old ones", func(t *testing.T) {
@@ -1542,7 +1596,7 @@ udp = { fake-preflight = 4 }
 		assert.Equal(
 			t,
 			[]string{"rule 0: 'udp' is deprecated; rename to 'desync.udp'"},
-			warns,
+			withoutQUICWarning(warns),
 		)
 	})
 
@@ -1758,7 +1812,7 @@ desync.tls = { fake-seq-offset = -10000 }
 func TestFakeTTLOptions(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "")
-		assert.Equal(t, uint8(7), cfg.Desync.FakeTTL.Default)
+		assert.Equal(t, uint8(8), cfg.Desync.FakeTTL.Default)
 		assert.Equal(t, uint8(1), cfg.Desync.FakeTTL.Min)
 		assert.Equal(t, uint8(255), cfg.Desync.FakeTTL.Max)
 		assert.Equal(t, int8(-1), cfg.Desync.FakeTTL.Offset)
@@ -2002,7 +2056,7 @@ skip = BOOL
 		t.Run(tc.name+" sets the field", func(t *testing.T) {
 			cfg, warns := runWithTOML(t, "", tc.newArgs...)
 			tc.check(t, cfg)
-			assert.Empty(t, warns)
+			assert.Empty(t, withoutQUICWarning(warns))
 		})
 
 		t.Run(tc.name+" beats TOML", func(t *testing.T) {
@@ -2015,7 +2069,8 @@ skip = BOOL
 		}
 
 		t.Run(tc.name+" old flag warns with the new name", func(t *testing.T) {
-			_, warns := runWithTOML(t, "", tc.oldArgs...)
+			_, allWarns := runWithTOML(t, "", tc.oldArgs...)
+			warns := withoutQUICWarning(allWarns)
 			require.Len(t, warns, 1)
 			assert.Contains(
 				t,

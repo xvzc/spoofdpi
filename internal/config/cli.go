@@ -49,7 +49,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 			},
 			Desync: DesyncOptions{ //exhaustruct:enforce
 				FakeTTL: FakeTTLOptions{ //exhaustruct:enforce
-					Default: 7,
+					Default: 8,
 					Offset:  -1,
 					Min:     1,
 					Max:     255,
@@ -73,6 +73,12 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 					FakePreflight:     0,
 					FakePreflightData: make([]byte, 64),
 				},
+				QUIC: QUICOptions{ //exhaustruct:enforce
+					Skip:          false,
+					Mode:          QUICModeFake,
+					FakePreflight: 0,
+				},
+				SafeSNI: "www.google.com",
 			},
 			IPv6: true,
 		},
@@ -289,6 +295,7 @@ func CreateCommand(
 			// them with the [udp] fallback (legacy.go), then drop udpFlags'
 			// deprecated parameter.
 			udpFlags("udp-", true, defaultCfg, &deprecatedOverrides),
+			quicFlags(defaultCfg, &cliOverrides),
 			[]cli.Flag{
 				&cli.Int64Flag{
 					Name: "udp-idle-timeout",
@@ -618,10 +625,12 @@ func DNSFlags(override func(apply func(*DNSOptions))) []cli.Flag {
 	}
 }
 
-// Prefixes of the flags for the [desync.tls] and [desync.udp] sections.
+// Prefixes of the flags for the [desync.tls], [desync.udp] and
+// [desync.quic] sections.
 const (
-	desyncTLSFlagPrefix = "desync-tls-"
-	desyncUDPFlagPrefix = "desync-udp-"
+	desyncTLSFlagPrefix  = "desync-tls-"
+	desyncUDPFlagPrefix  = "desync-udp-"
+	desyncQUICFlagPrefix = "desync-quic-"
 )
 
 // overrideAdder returns the function the flags of one section call from their
@@ -726,6 +735,82 @@ func udpFlags(
 				add(prefix+"skip", func(cfg *Config) {
 					cfg.Desync.UDP.Skip = skip
 				})
+				return nil
+			},
+		},
+	}
+}
+
+// quicFlags builds the --desync-quic-* flags for the [desync.quic] section
+// and --desync-safe-sni.
+func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
+	add := func(fn func(*Config)) { *overrides = append(*overrides, fn) }
+
+	return []cli.Flag{
+		&cli.BoolFlag{
+			Name: desyncQUICFlagPrefix + "skip",
+			Usage: fmt.Sprintf(`
+				If set, QUIC traffic will be processed without any DPI bypass techniques.
+				Takes precedence over '--desync-quic-mode'. (default: %v)`,
+				defaultCfg.Desync.QUIC.Skip,
+			),
+			OnlyOnce: true,
+			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
+				skip := v
+				add(func(cfg *Config) { cfg.Desync.QUIC.Skip = skip })
+				return nil
+			},
+		},
+
+		&cli.StringFlag{
+			Name: desyncQUICFlagPrefix + "mode",
+			Usage: fmt.Sprintf(`%s
+				Specifies how to handle QUIC traffic: 'fake' sends fake packets
+				before the first datagram, 'drop' drops it so that browsers fall
+				back to TCP. (default: %q)`,
+				enumUsage(availableQUICModeValues),
+				defaultCfg.Desync.QUIC.Mode.String(),
+			),
+			Value:     defaultCfg.Desync.QUIC.Mode.String(),
+			OnlyOnce:  true,
+			Validator: checkOneOf(availableQUICModeValues...),
+			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
+				mode := mustParseQUICMode(v)
+				add(func(cfg *Config) { cfg.Desync.QUIC.Mode = mode })
+				return nil
+			},
+		},
+
+		&cli.Int64Flag{
+			Name: desyncQUICFlagPrefix + "fake-preflight",
+			Usage: fmt.Sprintf(`
+				Number of fake QUIC packets to be sent before the first datagram;
+				0 sends none. (default: %v)`,
+				defaultCfg.Desync.QUIC.FakePreflight,
+			),
+			Value:     0,
+			OnlyOnce:  true,
+			Validator: int64Range(0, math.MaxUint8),
+			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
+				n := uint8(v)
+				add(func(cfg *Config) { cfg.Desync.QUIC.FakePreflight = n })
+				return nil
+			},
+		},
+
+		&cli.StringFlag{
+			Name: "desync-safe-sni",
+			Usage: fmt.Sprintf(`<host_name>
+				Server name carried by fake packets that must not name the real
+				destination, such as the fake QUIC packets. (default: %q)`,
+				defaultCfg.Desync.SafeSNI,
+			),
+			Value:     defaultCfg.Desync.SafeSNI,
+			OnlyOnce:  true,
+			Validator: checkHostname,
+			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
+				name := v
+				add(func(cfg *Config) { cfg.Desync.SafeSNI = name })
 				return nil
 			},
 		},
