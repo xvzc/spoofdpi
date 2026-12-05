@@ -60,10 +60,10 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 // loadTOML resolves the TOML config path (custom --config flag, env var,
 // or one of the default locations), then decodes it onto cfg if found.
 // The decode-into-defaults trick preserves cfg's pre-populated values
-// for any TOML key that's absent. Raw [[rules]] / [[policy.overrides]]
-// entries are extracted from the same decoded map so no second file read
-// is needed. Returns the path of the decoded file (or "" if none was
-// loaded) and the captured raw rules.
+// for any TOML key that's absent. Raw [[rules]] entries are extracted
+// from the same decoded map so no second file read is needed. Returns the
+// path of the decoded file (or "" if none was loaded) and the captured raw
+// rules.
 func loadTOML(cmd *cli.Command, cfg *Config) (string, []map[string]any, error) {
 	if cmd.Bool("clean") {
 		return "", nil, nil
@@ -92,20 +92,10 @@ func loadTOML(cmd *cli.Command, cfg *Config) (string, []map[string]any, error) {
 	return configPath, rulesFromMap(m), nil
 }
 
-// rulesFromMap extracts raw [[rules]] and deprecated [[policy.overrides]]
-// entries from an already-decoded TOML map. Using the deprecated key emits
-// a warning.
+// rulesFromMap extracts raw [[rules]] entries from an already-decoded TOML
+// map.
 func rulesFromMap(m map[string]any) []map[string]any {
-	var rules []map[string]any
-	if r, ok := m["rules"].([]map[string]any); ok {
-		rules = append(rules, r...)
-	}
-	if policy, ok := m["policy"].(map[string]any); ok {
-		if overrides, ok := policy["overrides"].([]map[string]any); ok {
-			AddWarnMsg("'[[policy.overrides]]' is deprecated; rename to '[[rules]]'")
-			rules = append(rules, overrides...)
-		}
-	}
+	rules, _ := m["rules"].([]map[string]any)
 	return rules
 }
 
@@ -127,10 +117,10 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 			Config:   base,
 		}
 
-		// Override semantics: https.skip is intentionally NOT inherited
+		// Override semantics: tls.skip is intentionally NOT inherited
 		// from base. Rules always start with skip=false; only the
 		// rule's own TOML can set it to true. This way a global
-		// https.skip=true on the static config can leave non-matched
+		// tls.skip=true on the static config can leave non-matched
 		// traffic alone without silently turning rules into no-ops.
 		// The rule's HTTPS UnmarshalTOML below will overwrite this
 		// only if the rule explicitly sets skip.
@@ -161,7 +151,21 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 				return nil, fmt.Errorf("rule %d: dns: %w", i, err)
 			}
 		}
-		if v, ok := item["https"]; ok {
+		// 'https' is the deprecated name of 'tls'. When 'tls' is present,
+		// 'https' is ignored entirely.
+		if v, ok := item["tls"]; ok {
+			if _, dup := item["https"]; dup {
+				AddWarnMsg(fmt.Sprintf(
+					"rule %d: 'https' is ignored because 'tls' is set", i,
+				))
+			}
+			if err := r.Config.HTTPS.UnmarshalTOML(v); err != nil {
+				return nil, fmt.Errorf("rule %d: tls: %w", i, err)
+			}
+		} else if v, ok := item["https"]; ok {
+			AddWarnMsg(fmt.Sprintf(
+				"rule %d: 'https' is deprecated; rename to 'tls'", i,
+			))
 			if err := r.Config.HTTPS.UnmarshalTOML(v); err != nil {
 				return nil, fmt.Errorf("rule %d: https: %w", i, err)
 			}
