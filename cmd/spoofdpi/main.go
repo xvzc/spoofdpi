@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/xvzc/spoofdpi/internal/cache"
+	"github.com/xvzc/spoofdpi/internal/capture"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/dns"
@@ -64,10 +66,19 @@ func (dw *DelayedWriter) Write(p []byte) (n int, err error) {
 }
 
 func main() {
-	cmd := config.CreateCommand(runApp, version, commit, build)
-	if err := cmd.Run(context.Background(), os.Args); err != nil {
-		fmt.Println("application failed to start")
-		fmt.Fprintln(os.Stderr, err)
+	selected := newCommandRegistry(runApp, os.Executable).selectCommand(os.Args)
+	if err := selected.cmd.Run(context.Background(), selected.args); err != nil {
+		if selected.runsServer {
+			fmt.Println("application failed to start")
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "%s: %v\n", selected.cmd.Name, err)
+		// An interrupted livetest or probe exits with the signal's status.
+		var status interface{ ExitStatus() int }
+		if errors.As(err, &status) {
+			os.Exit(status.ExitStatus())
+		}
 		os.Exit(1)
 	}
 }
@@ -121,6 +132,8 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	}()
 
 	logger.Info().Str("version", version).Msg("spoofdpi")
+	// livetest reads these two messages, and the dir field, to report the
+	// config file its baseline case loaded (internal/livetest/case.go).
 	if configDir != "" {
 		logger.Info().
 			Str("dir", configDir).
@@ -159,9 +172,9 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		Str("syn-ack-timeout", fmt.Sprintf("%dms", cfg.HTTPS.SynAckTimeout.Milliseconds())).
 		Msg(" fake")
 
-	if cfg.Conn.DNSTimeout > 0 {
+	if cfg.DNS.Timeout > 0 {
 		logger.Info().
-			Str("value", fmt.Sprintf("%dms", cfg.Conn.DNSTimeout.Milliseconds())).
+			Str("value", fmt.Sprintf("%dms", cfg.DNS.Timeout.Milliseconds())).
 			Msgf("dns connection timeout")
 	}
 	if cfg.Conn.TCPTimeout > 0 {
@@ -179,6 +192,8 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	if err := srv.ListenAndServe(appctx); err != nil {
 		return fmt.Errorf("listen and serve: %w", err)
 	}
+	// livetest waits for this message to know that spoofdpi is ready
+	// (internal/livetest/case.go).
 	logger.Info().Msgf("server started on %s", srv.Addr())
 	if cfg.App.AutoConfigureNetwork {
 		if stateFile, acErr := srv.SetupNetworkJobs(appctx); acErr != nil {
@@ -241,25 +256,22 @@ func setupPcapIO(
 		Msg(" gateway")
 
 	if cfg.NeedsPcapTCP() {
-		tcpHandle, hErr := packet.NewHandle(&route.Iface)
+		stack, hErr := packet.OpenTCPStack(
+			pktLogger,
+			&route.Iface,
+			gatewayMAC,
+			hopCache,
+			&cfg.RuntimeConfig,
+		)
 		if hErr != nil {
 			err = fmt.Errorf("tcp pcap handle on %s: %w", route.Iface.Name, hErr)
 			return
 		}
-		seqs = packet.NewSeqTracker(5 * time.Second)
-		tcpSniffer = packet.NewTCPSniffer(
-			pktLogger,
-			tcpHandle,
-			hopCache,
-			seqs,
-			&cfg.RuntimeConfig,
-		)
-		tcpWriter = packet.NewTCPWriter(pktLogger, tcpHandle, &route.Iface, gatewayMAC)
-		tcpSniffer.StartCapturing()
+		tcpSniffer, tcpWriter, seqs = stack.Sniffer, stack.Writer, stack.Seqs
 	}
 
 	if cfg.NeedsPcapUDP() {
-		udpHandle, hErr := packet.NewHandle(&route.Iface)
+		udpHandle, hErr := capture.NewHandle(&route.Iface)
 		if hErr != nil {
 			err = fmt.Errorf("udp pcap handle on %s: %w", route.Iface.Name, hErr)
 			return
@@ -293,7 +305,7 @@ func createServer(
 	// --- DNS resolver ---
 	resolver := dns.NewClient(
 		logging.WithScope(logger, "dns"),
-		&cfg.RuntimeConfig,
+		&cfg.DNS,
 	)
 
 	// Clean up stale network state before route discovery so a crashed TUN
