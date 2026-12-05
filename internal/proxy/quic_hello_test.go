@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proto/quictest"
 )
@@ -401,4 +402,26 @@ func TestQUICHello_TooManyBytes(t *testing.T) {
 		assert.ErrorContains(t, h.Err(), "bytes")
 		assert.Equal(t, [][]byte{large}, h.Held())
 	})
+}
+
+func TestQUICDropped(t *testing.T) {
+	tcs := []struct {
+		name string
+		skip bool
+		mode config.QUICMode
+		want bool
+	}{
+		{"drop mode drops", false, config.QUICModeDrop, true},
+		{"skip wins over drop mode", true, config.QUICModeDrop, false},
+		{"other mode does not drop", false, config.QUICModeFake, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.RuntimeConfig{}
+			cfg.Desync.QUIC.Skip = tc.skip
+			cfg.Desync.QUIC.Mode = tc.mode
+
+			assert.Equal(t, tc.want, QUICDropped(cfg))
+		})
+	}
 }

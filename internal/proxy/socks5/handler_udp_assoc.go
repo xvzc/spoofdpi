@@ -453,7 +453,7 @@ func (c *udpAssociateConn) finishQUICHold(ctx context.Context, f *udpFlow) {
 
 	// The flow is not closed: it idles out like any other, after the
 	// timeout of its rule, and its later datagrams are discarded until then.
-	if !quic.Skip && quic.Mode == config.QUICModeDrop {
+	if proxy.QUICDropped(cfg) {
 		c.logger.Debug().Msg("dropping quic flow")
 		f.drop = true
 		return

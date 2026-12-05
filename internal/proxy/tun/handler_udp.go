@@ -88,8 +88,7 @@ func (h *UDPHandler) Handle(
 	cfg := flow.cfg
 	isQUIC := flow.hello != nil
 
-	// Skip wins over the mode: a skipped QUIC flow is relayed as it is.
-	if isQUIC && !cfg.Desync.QUIC.Skip && cfg.Desync.QUIC.Mode == config.QUICModeDrop {
+	if isQUIC && proxy.QUICDropped(cfg) {
 		logger.Debug().Int("datagrams", len(flow.held)).Msg("dropping quic flow")
 		discardUDP(ctx, lConn, cfg.Conn.UDPIdleTimeout)
 		return

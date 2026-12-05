@@ -301,7 +301,7 @@ func TestRuleSelector_Reselect(t *testing.T) {
 		assert.Contains(t, buf.String(), `"message":"match"`)
 	})
 
-	t.Run("rules that differ only in priority are not the same", func(t *testing.T) {
+	t.Run("a higher-priority rule replaces a lower-priority prev", func(t *testing.T) {
 		low := selectionRule("domain", 5, []string{name}, nil)
 		high := selectionRule("domain", 20, []string{name}, nil)
 		prev := RuleSelection{Rule: low, Config: &low.Config}
@@ -316,6 +316,92 @@ func TestRuleSelector_Reselect(t *testing.T) {
 
 		assert.Contains(t, buf.String(), `"message":"match"`)
 	})
+}
+
+// prev may be a selection made from the address and a name; the rule of the
+// SNI replaces it only with a strictly higher priority.
+func TestRuleSelector_ReselectPrev(t *testing.T) {
+	const sni = "example.com"
+	addrs := ips("192.0.2.1")
+
+	sniRule := func(priority uint16) *config.Rule {
+		return selectionRule("sni", priority, []string{sni}, nil)
+	}
+	nameRule := func(priority uint16) *config.Rule {
+		return selectionRule("name", priority, []string{"requested.test"}, nil)
+	}
+	addrRule := func(priority uint16) *config.Rule {
+		return selectionRule("addr", priority, nil, []string{"192.0.2.0/24"})
+	}
+
+	tcs := []struct {
+		name     string
+		rules    []*config.Rule
+		prevName string // name of Select for prev
+		wantRule string // "" for no rule
+	}{
+		{
+			"name rule wins a tie with the sni rule",
+			[]*config.Rule{nameRule(10), sniRule(10)},
+			"requested.test", "name",
+		},
+		{
+			"higher-priority sni rule wins",
+			[]*config.Rule{nameRule(10), sniRule(20)},
+			"requested.test", "sni",
+		},
+		{
+			"lower-priority sni rule loses",
+			[]*config.Rule{nameRule(20), sniRule(10)},
+			"requested.test", "name",
+		},
+		{
+			"address rule wins a tie with the sni rule",
+			[]*config.Rule{addrRule(10), sniRule(10)},
+			"", "addr",
+		},
+		{
+			"higher-priority sni rule wins over the address rule",
+			[]*config.Rule{addrRule(10), sniRule(20)},
+			"", "sni",
+		},
+		{
+			"sni rule wins when prev has no rule",
+			[]*config.Rule{sniRule(5)},
+			"", "sni",
+		},
+		{
+			"prev stays when the sni matches nothing",
+			[]*config.Rule{addrRule(10)},
+			"", "addr",
+		},
+		{
+			"base stays when nothing matches",
+			[]*config.Rule{nameRule(10)},
+			"", "",
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			selector := &RuleSelector{
+				Rules: newRuleSet(t, tc.rules...),
+				Base:  &config.RuntimeConfig{},
+			}
+			prev := selector.Select(zerolog.Nop(), tc.prevName, addrs)
+
+			got := selector.Reselect(zerolog.Nop(), sni, addrs, prev)
+
+			if tc.wantRule == "" {
+				assert.Nil(t, got.Rule)
+				assert.Same(t, selector.Base, got.Config)
+				return
+			}
+			require.NotNil(t, got.Rule)
+			assert.Equal(t, tc.wantRule, got.Rule.Name)
+			assert.Same(t, &got.Rule.Config, got.Config)
+		})
+	}
 }
 
 func TestRuleSelector_DNSOptions(t *testing.T) {

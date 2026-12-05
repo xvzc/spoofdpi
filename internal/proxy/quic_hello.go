@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
@@ -239,4 +240,10 @@ func (h *QUICHello) check() {
 		return
 	}
 	h.state = QUICHelloDone
+}
+
+// QUICDropped reports whether cfg drops QUIC flows. Skip wins over the
+// mode: a skipped QUIC flow is relayed as it is.
+func QUICDropped(cfg *config.RuntimeConfig) bool {
+	return !cfg.Desync.QUIC.Skip && cfg.Desync.QUIC.Mode == config.QUICModeDrop
 }
