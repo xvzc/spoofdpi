@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -83,8 +84,10 @@ func main() {
 }
 
 func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err error) {
+	// The run ID is the trace ID of every log that belongs to no connection.
+	// Connections start from their own root context, so they keep their own.
 	appctx, cancel := signal.NotifyContext(
-		mainctx,
+		logging.ContextWithTraceID(mainctx, logging.NewTraceID()),
 		syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP,
 	)
 	defer cancel()
@@ -272,19 +275,17 @@ func setupNetworkStack(
 		return
 	}
 
-	pktLogger := logging.WithScope(logger, "pkt")
+	runID, _ := logging.TraceIDFromContext(ctx)
 	hops = packet.NewHopStore()
 
 	logger.Info().Msg("network info")
 	logger.Info().
 		Str("name", route.Iface.Name).
-		Str("mac", route.Iface.HardwareAddr.String()).
 		Msg(" interface")
 
 	sender, sErr := packet.OpenIPv4Sender(
 		ctx,
 		logger,
-		route,
 		fakeSenderOptions(cfg, route),
 	)
 	if sErr != nil {
@@ -295,7 +296,8 @@ func setupNetworkStack(
 
 	if cfg.NeedsTCPStack() {
 		stack, hErr := packet.OpenTCPStack(
-			pktLogger,
+			runID,
+			logger,
 			&route.Iface,
 			senders,
 			hops,
@@ -310,7 +312,8 @@ func setupNetworkStack(
 
 	if cfg.NeedsUDPStack() {
 		stack, hErr := packet.OpenUDPStack(
-			pktLogger,
+			runID,
+			logger,
 			&route.Iface,
 			senders,
 			hops,
@@ -338,6 +341,37 @@ func fakeSenderOptions(cfg *config.Config, route *netutil.Route) inject.Options 
 	return inject.Options{Control: tun.EgressControl(route, cfg.App.FreebsdFIB)}
 }
 
+// fakesPinning describes where fakeSenderOptions pins fake packets on goos,
+// for the startup log: an interface name, "fib N" on FreeBSD, or "none"
+// when the kernel routes them or fakesV4 turned them off.
+func fakesPinning(
+	goos string,
+	cfg *config.Config,
+	route *netutil.Route,
+	fakesV4 error,
+) string {
+	if fakesV4 != nil || cfg.App.Mode != config.AppModeTUN || route == nil {
+		return "none"
+	}
+	if goos == "freebsd" {
+		return fmt.Sprintf("fib %d", cfg.App.FreebsdFIB)
+	}
+	return route.Iface.Name
+}
+
+// fakesState describes fakesOff, the reason fake packets are off for a
+// family, for the startup log: "on" when it is nil.
+func fakesState(fakesOff error) string {
+	if fakesOff == nil {
+		return "on"
+	}
+	var off *packet.FakesOffError
+	if errors.As(fakesOff, &off) {
+		return "off: " + off.Reason
+	}
+	return "off: " + fakesOff.Error()
+}
+
 // fakeSenderError explains err, a failure to open the sender of fake
 // packets, with what the user can do about missing privileges.
 func fakeSenderError(err error) error {
@@ -363,16 +397,38 @@ func noIPv4RouteError(err error, hasIPv6 bool) error {
 	return fmt.Errorf(
 		"fake packets and TUN mode need an IPv4 default route; none found "+
 			"(IPv6 route: %s). IPv6-only networks are not supported yet; disable "+
-			"fake packets, use HTTP/SOCKS5 mode, or set --gateway: %w",
+			"fake packets, use HTTP or SOCKS5 mode, or set --gateway: %w",
 		ipv6Route,
 		err,
 	)
 }
 
 // logTUNNotes logs how TUN mode treats the IPv6 and DNS settings of cfg.
-// hasIPv6Egress tells whether the host has an IPv6 route to the internet.
-func logTUNNotes(logger zerolog.Logger, cfg *config.Config, hasIPv6Egress bool) {
-	if !cfg.IPv6Enabled() && hasIPv6Egress {
+// hasIPv6Egress tells whether the host has an IPv6 route to the internet,
+// and ipv6Off why IPv6 was turned off at startup, if it was. IPv6 traffic
+// bypasses spoofdpi in TUN mode whenever IPv6 is off and the host has an
+// IPv6 route; a VPN that carries IPv6 is such a route by itself.
+func logTUNNotes(
+	logger zerolog.Logger,
+	cfg *config.Config,
+	hasIPv6Egress bool,
+	ipv6Off ipv6OffCause,
+) {
+	switch {
+	case cfg.IPv6Enabled():
+	case ipv6Off == ipv6OffVPN:
+		logger.Warn().Msg(
+			"IPv6 was disabled because a full-tunnel VPN carries IPv6; " +
+				"IPv6 traffic goes through the VPN and bypasses spoofdpi",
+		)
+	case !hasIPv6Egress:
+	case ipv6Off == ipv6OffNoRoute:
+		logger.Warn().Msg(
+			"IPv6 was disabled because no usable IPv6 route was found; " +
+				"IPv6 traffic bypasses spoofdpi in TUN mode; " +
+				"disable IPv6 on the system to keep it from leaking",
+		)
+	default:
 		logger.Warn().Msg(
 			"IPv6 traffic bypasses spoofdpi in TUN mode; " +
 				"enable --ipv6 or disable IPv6 on the system",
@@ -414,6 +470,24 @@ func createServer(
 	logger zerolog.Logger,
 	cfg *config.Config,
 ) (server.Server, error) {
+	// Clean up stale network state before route discovery so a crashed TUN
+	// session does not leave the routing table in a state that obscures the
+	// real default route.
+	server.ResetJobs(logger, tun.StateFile)
+	server.ResetJobs(logger, http.StateFile)
+	server.ResetJobs(logger, socks5.StateFile)
+
+	// Egress discovery may turn IPv6 off in cfg, so it runs before anything
+	// reads the ipv6 option or the DNS record types.
+	startup, err := discoverEgresses(logger, cfg, osRouteFinder)
+	if err != nil {
+		return nil, err
+	}
+	var defaultRoute *netutil.Route
+	if startup.V4 != nil {
+		defaultRoute = &startup.V4.Route
+	}
+
 	// --- Rule set ---
 	ruleSet := rule.NewRuleSet()
 	for _, r := range cfg.Rules {
@@ -424,42 +498,32 @@ func createServer(
 
 	// --- DNS resolver ---
 	resolver := dns.NewClient(
-		logging.WithScope(logger, "dns"),
+		logger,
 		&cfg.DNS,
 	)
 
-	// Clean up stale network state before route discovery so a crashed TUN
-	// session does not leave the routing table in a state that obscures the
-	// real default route.
-	server.ResetJobs(logger, tun.StateFile)
-	server.ResetJobs(logger, http.StateFile)
-	server.ResetJobs(logger, socks5.StateFile)
-
-	var defaultRoute *netutil.Route
-	if cfg.NeedsRoute() {
-		var err error
-		defaultRoute, err = netutil.DiscoverRoute(cfg.App.Gateway)
-		if errors.Is(err, netutil.ErrNoIPv4Route) {
-			_, hasIPv6 := netutil.IPv6Egress()
-			return nil, noIPv4RouteError(err, hasIPv6)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to find default route: %w", err)
-		}
-	} else if cfg.App.Gateway != nil {
-		logger.Warn().
-			Str("gateway", cfg.App.Gateway.String()).
-			Msg("gateway is ignored; only fake packets and tun mode use it")
-	}
-
-	tcpStack, udpStack, hops, err := setupNetworkStack(
-		appctx,
-		logger,
-		defaultRoute,
-		cfg,
+	var (
+		tcpStack *packet.TCPStack
+		udpStack *packet.UDPStack
+		hops     *packet.HopStore
 	)
-	if err != nil {
-		return nil, err
+	if startup.FakesV4 == nil {
+		tcpStack, udpStack, hops, err = setupNetworkStack(
+			appctx,
+			logger,
+			defaultRoute,
+			cfg,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cfg.NeedsNetworkStack() {
+		logger.Info().
+			Str("v4", fakesState(startup.FakesV4)).
+			Str("v6", fakesState(startup.FakesV6)).
+			Str("pinned", fakesPinning(runtime.GOOS, cfg, defaultRoute, startup.FakesV4)).
+			Msg("fake packets")
 	}
 
 	// A nil stack must leave the interfaces nil: a nil *HopStore stored in
@@ -474,24 +538,40 @@ func createServer(
 		udpWriter packet.Writer
 		udpCaps   packet.FakeCapability
 	)
+	staticGate := packet.NewStaticGate(startup.FakesV4, startup.FakesV6)
+	var fakeGate packet.FakeCapability = staticGate
+	// The proxy modes check each server's route too. TUN mode routes the
+	// whole traffic itself, and a full-tunnel VPN stops it at startup.
+	if (tcpStack != nil || udpStack != nil) && cfg.App.Mode != config.AppModeTUN {
+		fakeGate = packet.NewRouteGate(
+			staticGate,
+			dstFakeCheck(
+				logger,
+				startup.V4,
+				netutil.RouteTo,
+				netutil.ClassifyPath,
+			),
+			packet.RouteGateOptions{},
+		)
+	}
 	if tcpStack != nil {
 		tcpHops, tcpWriter, seqs = hops, tcpStack.Writer, tcpStack.Seqs
-		tcpCaps = tcpStack
+		tcpCaps = fakeGate
 	}
 	if udpStack != nil {
 		udpHops, udpWriter = hops, udpStack.Writer
-		udpCaps = udpStack
+		udpCaps = fakeGate
 	}
 
 	tlsDesyncer := desync.NewTLSDesyncer(
-		logging.WithScope(logger, "dsn"),
+		logger,
 		tcpWriter,
 		tcpHops,
 		seqs,
 		tcpCaps,
 	)
 	udpDesyncer := desync.NewUDPDesyncer(
-		logging.WithScope(logger, "dsn"),
+		logger,
 		udpWriter,
 		udpHops,
 		udpCaps,
@@ -500,16 +580,16 @@ func createServer(
 	switch cfg.App.Mode {
 	case config.AppModeHTTP:
 		return http.NewHTTPProxy(
-			logging.WithScope(logger, "srv"),
+			logger,
 			http.NewHTTPHandler(
-				logging.WithScope(logger, "hnd"),
+				logger,
 				resolver,
 				ruleSet,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
 			http.NewHTTPSHandler(
-				logging.WithScope(logger, "hnd"),
+				logger,
 				tlsDesyncer,
 				resolver,
 				ruleSet,
@@ -521,18 +601,18 @@ func createServer(
 
 	case config.AppModeSOCKS5:
 		return socks5.NewSOCKS5Proxy(
-			logging.WithScope(logger, "srv"),
+			logger,
 			socks5.NewConnectHandler(
-				logging.WithScope(logger, "hnd"),
+				logger,
 				tlsDesyncer,
 				resolver,
 				ruleSet,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
-			socks5.NewBindHandler(logging.WithScope(logger, "hnd")),
+			socks5.NewBindHandler(logger),
 			socks5.NewUdpAssociateHandler(
-				logging.WithScope(logger, "hnd"),
+				logger,
 				udpDesyncer,
 				resolver,
 				ruleSet,
@@ -542,14 +622,9 @@ func createServer(
 		), nil
 
 	case config.AppModeTUN:
-		logger.Info().
-			Str("interface", defaultRoute.Iface.Name).
-			Str("gateway", defaultRoute.Gateway.String()).
-			Msg("determined default interface and gateway")
-		_, hasIPv6Egress := netutil.IPv6Egress()
-		logTUNNotes(logger, cfg, hasIPv6Egress)
+		logTUNNotes(logger, cfg, osRouteFinder.hasIPv6Egress(), startup.IPv6Off)
 		sysNet, err := tun.NewTUNSystemNetwork(
-			logging.WithScope(logger, "sys"),
+			logger,
 			defaultRoute,
 			cfg.App.FreebsdFIB,
 			cfg.IPv6Enabled(),
@@ -558,15 +633,15 @@ func createServer(
 			return nil, fmt.Errorf("failed to create sysnet: %w", err)
 		}
 		return tun.NewTUNServer(
-			logging.WithScope(logger, "srv"),
+			logger,
 			tun.NewTCPHandler(
-				logging.WithScope(logger, "hnd"),
+				logger,
 				tlsDesyncer,
 				ruleSet,
 				&cfg.RuntimeConfig,
 			),
 			tun.NewUDPHandler(
-				logging.WithScope(logger, "hnd"),
+				logger,
 				udpDesyncer,
 				ruleSet,
 				&cfg.RuntimeConfig,

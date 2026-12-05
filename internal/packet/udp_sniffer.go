@@ -8,13 +8,14 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/capture"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 var _ Sniffer = (*UDPSniffer)(nil)
 
 type UDPSniffer struct {
 	logger zerolog.Logger
+	// runID is the trace ID of the logs of the capture goroutine.
+	runID string
 
 	hops *HopStore
 
@@ -22,11 +23,13 @@ type UDPSniffer struct {
 }
 
 func NewUDPSniffer(
+	runID string,
 	logger zerolog.Logger,
 	handle capture.Handle,
 	hops *HopStore,
 ) *UDPSniffer {
 	return &UDPSniffer{
+		runID:  runID,
 		logger: logger,
 		handle: handle,
 		hops:   hops,
@@ -34,13 +37,18 @@ func NewUDPSniffer(
 }
 
 // StartCapturing begins monitoring for UDP packets in a background
-// goroutine. It returns an error if the UDP filter cannot be installed.
+// goroutine. It returns an error if the UDP filter cannot be built, in
+// which case it wraps capture.ErrUnsupportedLinkType for a link type the
+// filter does not support, or installed.
 func (us *UDPSniffer) StartCapturing() error {
 	// Detaching fails on a Linux socket that has no filter yet (ENOENT),
 	// and attaching a filter replaces any previous one, so a failed clear
 	// is harmless.
 	_ = us.handle.ClearBPF()
-	filter := capture.UDPFilter(us.handle.LinkType())
+	filter, err := capture.UDPFilter(us.handle.LinkType())
+	if err != nil {
+		return fmt.Errorf("build UDP capture filter: %w", err)
+	}
 	if err := us.handle.SetBPFRawInstructionFilter(filter); err != nil {
 		return fmt.Errorf("set UDP capture filter: %w", err)
 	}
@@ -48,12 +56,12 @@ func (us *UDPSniffer) StartCapturing() error {
 	packetSource := gopacket.NewPacketSource(us.handle, us.handle.LinkType())
 	packets := packetSource.Packets()
 
+	// Every captured packet logs under the run's trace ID: a packet belongs
+	// to no connection of its own.
+	ctx := logging.ContextWithTraceID(context.Background(), us.runID)
 	go func() {
 		for packet := range packets {
-			us.processPacket(
-				logging.ContextWithTraceID(context.Background(), logging.NewTraceID()),
-				packet,
-			)
+			us.processPacket(ctx, packet)
 		}
 	}()
 
@@ -77,7 +85,8 @@ func (us *UDPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
 	}
 	if !prev.Learned || nhops != prev.Hops {
 		logger.Trace().
-			Str("from", netutil.NewIPKey(u.Src).String()).
+			Str("src", joinAddrPort(u.Src, u.SrcPort)).
+			Str("dst", joinAddrPort(u.Dst, u.DstPort)).
 			Uint8("nhops", nhops).
 			Uint8("ttlLeft", u.TTLLeft).
 			Msgf("ttl(udp) update")

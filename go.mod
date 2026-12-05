@@ -9,7 +9,6 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.0
 	github.com/charmbracelet/x/ansi v0.11.6
 	github.com/google/gopacket v1.1.19
-	github.com/jackpal/gateway v1.2.0
 	github.com/kentik/patricia v1.2.2
 	github.com/miekg/dns v1.1.61
 	github.com/rs/zerolog v1.33.0
