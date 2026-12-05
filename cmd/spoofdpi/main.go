@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,20 +35,18 @@ var (
 	build   = "unknown"
 )
 
+// SwitchableWriter writes to a target that can be switched while other
+// goroutines write. SetWriter must be called before the first Write.
 type SwitchableWriter struct {
-	// target is a pointer to an interface, or just the interface itself.
-	// We use a pointer to the interface for direct updates.
-	target io.Writer
+	target atomic.Pointer[io.Writer]
 }
 
 func (sw *SwitchableWriter) SetWriter(w io.Writer) {
-	// Update the underlying value that the pointer references
-	sw.target = w
+	sw.target.Store(&w)
 }
 
 func (sw *SwitchableWriter) Write(p []byte) (n int, err error) {
-	// Access the current writer through the pointer
-	return sw.target.Write(p)
+	return (*sw.target.Load()).Write(p)
 }
 
 type DelayedWriter struct {
@@ -109,7 +108,8 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		writer: writer,
 		delay:  29 * time.Millisecond,
 	}
-	sw := &SwitchableWriter{target: dw}
+	sw := &SwitchableWriter{}
+	sw.SetWriter(dw)
 
 	logging.SetGlobalLogger(appctx, cfg.App.LogLevel, sw)
 	logger := log.Logger.With().Ctx(appctx).Logger()
@@ -150,6 +150,14 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	}
 
 	logger.Info().Str("mode", cfg.App.Mode.String()).Msgf("app")
+
+	// Clean up what a run that crashed left behind before createServer
+	// discovers the routes, so its routes do not obscure the real default
+	// route, and before the TUN's table and rule prefs are chosen. Only what
+	// spoofdpi tagged is removed; anything else is left with a warning.
+	server.WarnLegacyStateFiles(logger)
+	tun.CleanLeftovers(logger, tun.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB})
+	server.CleanSystemProxyLeftovers(logger)
 
 	srv, err := createServer(appctx, logger, cfg)
 	if err != nil {
@@ -196,29 +204,72 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	// livetest waits for this message to know that spoofdpi is ready
 	// (internal/livetest/case.go).
 	logger.Info().Msgf("server started on %s", srv.Addr())
-	serveCtx := appctx
+	// shutdownCtx ends once the start of shutdown is logged, so the log
+	// comes before the ones of restoring the network and stopping the server.
+	// Shutdown begins on a signal, or when the server stops on its own.
+	shutdownCtx, endShutdownCtx := context.WithCancel(context.WithoutCancel(appctx))
+	beginShutdown := sync.OnceFunc(func() {
+		logger.Info().Msg("shutting down")
+		endShutdownCtx()
+	})
+	context.AfterFunc(appctx, beginShutdown)
+	serveCtx := shutdownCtx
 	if cfg.App.AutoConfigureNetwork {
-		if stateFile, acErr := srv.SetupNetworkJobs(appctx); acErr != nil {
-			// Non-fatal: server is running, just couldn't auto-set
-			// system proxy. Log and continue rather than tearing down.
-			logger.Error().Err(acErr).Msg("failed to set system network config")
-		} else if acErr := server.ApplyJobs(logger, stateFile); acErr != nil {
-			logger.Error().Err(acErr).Msg("failed to apply network config")
-		} else {
+		var applied []server.NetworkJob
+		jobs, acErr := srv.SetupNetworkJobs(appctx)
+		if acErr != nil {
+			acErr = fmt.Errorf("set system network config: %w", acErr)
+		} else if applied, acErr = server.ApplyJobs(logger, jobs); acErr != nil {
+			acErr = fmt.Errorf("apply network config: %w", acErr)
+		}
+		switch {
+		case acErr == nil:
 			// Restore the network config as soon as shutdown starts, and
 			// only then shut the server down: closing a TUN device removes
 			// its routes, which would make their reset commands fail.
 			var restore func()
-			serveCtx, restore = shutdownAfter(appctx, func() {
-				server.ResetJobs(logger, stateFile)
+			serveCtx, restore = shutdownAfter(shutdownCtx, func() {
+				server.ResetJobs(logger, applied)
+				checkLeftoversAfterReset(logger, cfg.App.Mode)
 			})
 			defer restore()
+		case isNetworkSetupFatal(cfg.App.Mode):
+			// ApplyJobs rolled back its own jobs, so there is nothing to
+			// reset. Serve on an ended context only closes the server.
+			beginShutdown()
+			if sErr := srv.Serve(shutdownCtx); sErr != nil {
+				logger.Error().Err(sErr).Msg("failed to stop server")
+			}
+			return acErr
+		default:
+			// Non-fatal: server is running, just couldn't auto-set
+			// system proxy. Log and continue rather than tearing down.
+			logger.Error().Err(acErr).Msg("failed to configure system network")
 		}
 	}
 
 	sw.SetWriter(writer)
 
+	// Deferred last, so it runs first: before the network is restored.
+	defer beginShutdown()
 	return srv.Serve(serveCtx)
+}
+
+// isNetworkSetupFatal reports whether a failure to set up the network config
+// must end the run. The TUN server has no traffic without its routes, while
+// the HTTP and SOCKS5 proxies still work when only the system proxy fails.
+func isNetworkSetupFatal(mode config.AppModeType) bool {
+	return mode == config.AppModeTUN
+}
+
+// checkLeftoversAfterReset warns about the network configuration of this run
+// in mode that ResetJobs left in place.
+func checkLeftoversAfterReset(logger zerolog.Logger, mode config.AppModeType) {
+	if mode == config.AppModeTUN {
+		tun.CheckLeftoversAfterReset(logger)
+		return
+	}
+	server.CheckSystemProxyLeftoversAfterReset(logger)
 }
 
 // shutdownAfterLimit bounds how long shutdownAfter holds the server up while
@@ -335,14 +386,9 @@ func fakeSenderOptions(cfg *config.Config, rt *route.Route) inject.Options {
 
 // fakesPinning describes where fakeSenderOptions pins fake packets on goos,
 // for the startup log: an interface name, "fib N" on FreeBSD, or "none"
-// when the kernel routes them or fakesV4 turned them off.
-func fakesPinning(
-	goos string,
-	cfg *config.Config,
-	rt *route.Route,
-	fakesV4 error,
-) string {
-	if fakesV4 != nil || cfg.App.Mode != config.AppModeTUN || rt == nil {
+// when the kernel routes them.
+func fakesPinning(goos string, cfg *config.Config, rt *route.Route) string {
+	if cfg.App.Mode != config.AppModeTUN || rt == nil {
 		return "none"
 	}
 	if goos == "freebsd" {
@@ -389,7 +435,7 @@ func noIPv4RouteError(err error, hasIPv6 bool) error {
 	return fmt.Errorf(
 		"fake packets and TUN mode need an IPv4 default route; none found "+
 			"(IPv6 route: %s). IPv6-only networks are not supported yet; disable "+
-			"fake packets, use HTTP or SOCKS5 mode, or set --gateway: %w",
+			"fake packets and use HTTP or SOCKS5 mode: %w",
 		ipv6Route,
 		err,
 	)
@@ -399,7 +445,7 @@ func noIPv4RouteError(err error, hasIPv6 bool) error {
 // hasIPv6Egress tells whether the host has an IPv6 route to the internet,
 // and ipv6Off why IPv6 was turned off at startup, if it was. IPv6 traffic
 // bypasses spoofdpi in TUN mode whenever IPv6 is off and the host has an
-// IPv6 route; a VPN that carries IPv6 is such a route by itself.
+// IPv6 route.
 func logTUNNotes(
 	logger zerolog.Logger,
 	cfg *config.Config,
@@ -408,11 +454,6 @@ func logTUNNotes(
 ) {
 	switch {
 	case cfg.IPv6Enabled():
-	case ipv6Off == ipv6OffVPN:
-		logger.Warn().Msg(
-			"IPv6 was disabled because a full-tunnel VPN carries IPv6; " +
-				"IPv6 traffic goes through the VPN and bypasses spoofdpi",
-		)
 	case !hasIPv6Egress:
 	case ipv6Off == ipv6OffNoRoute:
 		logger.Warn().Msg(
@@ -462,13 +503,6 @@ func createServer(
 	logger zerolog.Logger,
 	cfg *config.Config,
 ) (server.Server, error) {
-	// Clean up stale network state before route discovery so a crashed TUN
-	// session does not leave the routing table in a state that obscures the
-	// real default route.
-	server.ResetJobs(logger, tun.StateFile)
-	server.ResetJobs(logger, http.StateFile)
-	server.ResetJobs(logger, socks5.StateFile)
-
 	// Egress discovery may turn IPv6 off in cfg, so it runs before anything
 	// reads the ipv6 option or the DNS record types.
 	startup, err := discoverEgresses(logger, cfg, osRouteFinder)
@@ -499,22 +533,20 @@ func createServer(
 		udpStack *desync.UDPStack
 		hops     *desync.HopStore
 	)
-	if startup.FakesV4 == nil {
-		tcpStack, udpStack, hops, err = setupNetworkStack(
-			appctx,
-			logger,
-			defaultRoute,
-			cfg,
-		)
-		if err != nil {
-			return nil, err
-		}
+	tcpStack, udpStack, hops, err = setupNetworkStack(
+		appctx,
+		logger,
+		defaultRoute,
+		cfg,
+	)
+	if err != nil {
+		return nil, err
 	}
 	if cfg.NeedsNetworkStack() {
 		logger.Info().
-			Str("v4", fakesState(startup.FakesV4)).
+			Str("v4", "on").
 			Str("v6", fakesState(startup.FakesV6)).
-			Str("pinned", fakesPinning(runtime.GOOS, cfg, defaultRoute, startup.FakesV4)).
+			Str("pinned", fakesPinning(runtime.GOOS, cfg, defaultRoute)).
 			Msg("fake packets")
 	}
 
@@ -530,22 +562,7 @@ func createServer(
 		udpWriter desync.Writer
 		udpCaps   desync.FakeCapability
 	)
-	staticGate := desync.NewStaticGate(startup.FakesV4, startup.FakesV6)
-	var fakeGate desync.FakeCapability = staticGate
-	// The proxy modes check each server's route too. TUN mode routes the
-	// whole traffic itself, and a full-tunnel VPN stops it at startup.
-	if (tcpStack != nil || udpStack != nil) && cfg.App.Mode != config.AppModeTUN {
-		fakeGate = desync.NewRouteGate(
-			staticGate,
-			dstFakeCheck(
-				logger,
-				startup.V4,
-				route.Lookup,
-				route.ClassifyPath,
-			),
-			desync.RouteGateOptions{},
-		)
-	}
+	fakeGate := desync.NewStaticGate(nil, startup.FakesV6)
 	if tcpStack != nil {
 		tcpHops, tcpWriter, seqs = hops, tcpStack.Writer, tcpStack.Seqs
 		tcpCaps = fakeGate
