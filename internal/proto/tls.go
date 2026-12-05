@@ -303,10 +303,11 @@ func NewTLSFakeClientHello(sni string, size int) ([]byte, error) {
 		return nil, fmt.Errorf("fake TLS ClientHello SNI %q is an IP address", sni)
 	}
 
-	rec, err := buildTLSClientHello(sni)
+	msg, err := BuildTLSClientHello(sni, []tls.CurveID{tls.X25519})
 	if err != nil {
 		return nil, err
 	}
+	rec := msg.Raw()
 	return padTLSClientHello(rec, min(size, TLSHeaderLen+int(TLSMaxPayloadLen))-len(rec))
 }
 
@@ -336,16 +337,19 @@ func (c *tlsHelloRecorder) SetDeadline(time.Time) error      { return nil }
 func (c *tlsHelloRecorder) SetReadDeadline(time.Time) error  { return nil }
 func (c *tlsHelloRecorder) SetWriteDeadline(time.Time) error { return nil }
 
-// buildTLSClientHello returns the record holding the ClientHello that
-// crypto/tls sends to sni, with X25519 as its only key share.
-func buildTLSClientHello(sni string) ([]byte, error) {
+// BuildTLSClientHello returns the record holding the ClientHello that
+// crypto/tls sends to host (ALPN h2 and http/1.1, TLS 1.2 to 1.3), with
+// fresh random values and key shares. An IP literal host gets no SNI, as in
+// browsers. curves selects the key exchanges; nil means the crypto/tls
+// defaults, which change with the Go version.
+func BuildTLSClientHello(host string, curves []tls.CurveID) (*TLSMessage, error) {
 	rec := &tlsHelloRecorder{}
 	conn := tls.Client(rec, &tls.Config{
-		ServerName:       sni,
+		ServerName:       host,
 		NextProtos:       []string{"h2", "http/1.1"},
 		MinVersion:       tls.VersionTLS12,
 		MaxVersion:       tls.VersionTLS13,
-		CurvePreferences: []tls.CurveID{tls.X25519},
+		CurvePreferences: curves,
 	})
 	if err := conn.HandshakeContext(
 		context.Background(),
@@ -362,7 +366,7 @@ func buildTLSClientHello(sni string) ([]byte, error) {
 	if !msg.IsClientHello() {
 		return nil, errors.New("build TLS ClientHello: not a ClientHello")
 	}
-	return msg.Raw(), nil
+	return msg, nil
 }
 
 // padTLSClientHello returns the ClientHello record rec made pad bytes longer

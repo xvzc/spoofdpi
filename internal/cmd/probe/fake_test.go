@@ -531,3 +531,22 @@ func segmentFrame(t *testing.T, s segment) []byte {
 		eth, ip, tcp, gopacket.Payload(make([]byte, s.payload))))
 	return buf.Bytes()
 }
+
+func TestDefaultFakeTTL(t *testing.T) {
+	tcs := []struct {
+		name string
+		hops int
+		want int
+	}{
+		{name: "hop count minus 1", hops: 12, want: 11},
+		{name: "one hop", hops: 1, want: 1},
+		{name: "local link", hops: 0, want: 1},
+		{name: "largest hop count", hops: 255, want: 254},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, defaultFakeTTL(tc.hops))
+		})
+	}
+}

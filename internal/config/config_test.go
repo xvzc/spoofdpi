@@ -410,10 +410,7 @@ ipv6 = false
 func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 	tlsFakes := DesyncOptions{TLS: HTTPSOptions{FakePreflight: 1}}
 	quicFakes := DesyncOptions{QUIC: QUICOptions{Mode: QUICModeFake, FakePreflight: 1}}
-	ownName := func(o DesyncOptions) DesyncOptions {
-		o.SafeSNI = "rule.example"
-		return o
-	}
+	setSafeSNI := map[string]bool{"desync.safe-sni": true}
 	socks5 := AppOptions{Mode: AppModeSOCKS5}
 	tcs := []struct {
 		name   string
@@ -459,7 +456,17 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			name: "global fakes with a set safe-sni",
 			config: Config{
 				App:           socks5,
-				RuntimeConfig: RuntimeConfig{Desync: ownName(tlsFakes)},
+				RuntimeConfig: RuntimeConfig{Desync: tlsFakes},
+				set:           setSafeSNI,
+			},
+			expect: false,
+		},
+		{
+			name: "rule fakes inherit a set global safe-sni",
+			config: Config{
+				App:   socks5,
+				Rules: []Rule{{Config: RuntimeConfig{Desync: quicFakes}}},
+				set:   setSafeSNI,
 			},
 			expect: false,
 		},
@@ -468,12 +475,20 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			config: Config{
 				App: socks5,
 				Rules: []Rule{
-					{Config: RuntimeConfig{Desync: ownName(tlsFakes)}},
-					{Config: RuntimeConfig{Desync: ownName(quicFakes)}},
+					{Config: RuntimeConfig{Desync: tlsFakes}, set: setSafeSNI},
+					{Config: RuntimeConfig{Desync: quicFakes}, set: setSafeSNI},
 					{Config: RuntimeConfig{}},
 				},
 			},
 			expect: false,
+		},
+		{
+			name: "a rule sets another option",
+			config: Config{Rules: []Rule{{
+				Config: RuntimeConfig{Desync: tlsFakes},
+				set:    map[string]bool{"desync.tls.fake-preflight": true},
+			}}},
+			expect: true,
 		},
 		{
 			name: "tls fakes with their own data",
@@ -524,7 +539,7 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 }
 
 func TestConfig_SetSafeSNI(t *testing.T) {
-	cfg, _ := runWithTOML(t, `
+	const rules = `
 [[rules]]
 name = "inherits"
 match = { domains = ["a.example"] }
@@ -533,16 +548,91 @@ match = { domains = ["a.example"] }
 name = "own"
 match = { domains = ["b.example"] }
 desync.safe-sni = "rule.example"
-`)
-	require.Empty(t, cfg.Desync.SafeSNI)
-	require.Len(t, cfg.Rules, 2)
-	require.Empty(t, cfg.Rules[0].Config.Desync.SafeSNI)
+`
+	defaultName := DefaultConfig().Desync.SafeSNI
 
-	cfg.SetSafeSNI("picked.example")
+	t.Run("sets the name where it is not set", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, rules)
+		require.Equal(t, defaultName, cfg.Desync.SafeSNI)
+		require.Len(t, cfg.Rules, 2)
+		require.Equal(t, defaultName, cfg.Rules[0].Config.Desync.SafeSNI)
 
-	assert.Equal(t, "picked.example", cfg.Desync.SafeSNI)
-	assert.Equal(t, "picked.example", cfg.Rules[0].Config.Desync.SafeSNI)
-	assert.Equal(t, "rule.example", cfg.Rules[1].Config.Desync.SafeSNI)
+		cfg.SetSafeSNI("picked.example")
+
+		assert.Equal(t, "picked.example", cfg.Desync.SafeSNI)
+		assert.Equal(t, "picked.example", cfg.Rules[0].Config.Desync.SafeSNI)
+		assert.Equal(t, "rule.example", cfg.Rules[1].Config.Desync.SafeSNI)
+	})
+
+	// The user's value counts as set even when it is the default.
+	for _, tc := range []struct {
+		name string
+		toml string
+		args []string
+	}{
+		{name: "by flag", toml: rules, args: []string{"--desync-safe-sni", defaultName}},
+		{name: "in TOML", toml: "desync.safe-sni = \"" + defaultName + "\"\n" + rules},
+	} {
+		t.Run("keeps a global safe-sni set "+tc.name, func(t *testing.T) {
+			cfg, _ := runWithTOML(t, tc.toml, tc.args...)
+
+			cfg.SetSafeSNI("picked.example")
+
+			assert.Equal(t, defaultName, cfg.Desync.SafeSNI)
+			assert.Equal(t, defaultName, cfg.Rules[0].Config.Desync.SafeSNI)
+			assert.Equal(t, "rule.example", cfg.Rules[1].Config.Desync.SafeSNI)
+		})
+	}
+}
+
+func TestConfig_IsSet(t *testing.T) {
+	t.Run("nil receiver", func(t *testing.T) {
+		var cfg *Config
+		assert.False(t, cfg.IsSet("desync"))
+	})
+
+	t.Run("defaults are not set", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "")
+		assert.False(t, cfg.IsSet("desync.safe-sni"))
+		assert.False(t, cfg.IsSet("desync"))
+	})
+
+	cfg, _ := runWithTOML(t, `
+[desync.quic]
+mode = "drop"
+
+[connection]
+default-fake-ttl = 5
+
+[[rules]]
+match = { domains = ["a.example"] }
+desync.safe-sni = "rule.example"
+`, "--desync-tls-skip")
+	tcs := []struct {
+		key    string
+		expect bool
+	}{
+		{"desync.quic.mode", true},
+		{"desync.quic", true},
+		{"desync", true},
+		{"desync.qui", false},
+		{"desync.quicx", false},
+		{"desync.quic.mode.x", false},
+		{"desync.quic.skip", false},
+		{"desync.fake-ttl.default", true},
+		{"connection.default-fake-ttl", false},
+		{"connection", false},
+		{"desync.tls.skip", true},
+		{"desync.tls", true},
+		{"desync.safe-sni", false},
+		{"rules", false},
+		{"", false},
+	}
+	for _, tc := range tcs {
+		t.Run(fmt.Sprintf("%q", tc.key), func(t *testing.T) {
+			assert.Equal(t, tc.expect, cfg.IsSet(tc.key))
+		})
+	}
 }
 
 func TestConfig_IPv6Enabled(t *testing.T) {
@@ -1280,7 +1370,7 @@ func TestFakeTTLDefaultRename(t *testing.T) {
 	t.Run("deprecated flag overrides TOML", func(t *testing.T) {
 		cfg, _ := runWithTOML(
 			t,
-			"[desync]\nfake-ttl-default = 12\n",
+			"[desync.fake-ttl]\ndefault = 12\n",
 			"--default-fake-ttl",
 			"20",
 		)
@@ -1288,7 +1378,7 @@ func TestFakeTTLDefaultRename(t *testing.T) {
 	})
 
 	t.Run("new TOML key", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[desync]\nfake-ttl-default = 12\n")
+		cfg, warns := runWithTOML(t, "[desync.fake-ttl]\ndefault = 12\n")
 		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Empty(t, warns)
 	})
@@ -1300,7 +1390,7 @@ func TestFakeTTLDefaultRename(t *testing.T) {
 			t,
 			warns,
 			"'connection.default-fake-ttl' is deprecated; "+
-				"set 'desync.fake-ttl-default = 11', the TTL it gave",
+				"set '[desync.fake-ttl] default = 11', the TTL it gave",
 		)
 	})
 
@@ -1314,13 +1404,13 @@ func TestFakeTTLDefaultRename(t *testing.T) {
 	t.Run("deprecated TOML key is ignored when the new one is set", func(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
-			"[desync]\nfake-ttl-default = 12\n[connection]\ndefault-fake-ttl = 20\n",
+			"[desync.fake-ttl]\ndefault = 12\n[connection]\ndefault-fake-ttl = 20\n",
 		)
 		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
+			"'connection.default-fake-ttl' is ignored because '[desync.fake-ttl] default' is set",
 		)
 	})
 
@@ -1337,7 +1427,7 @@ connection = { default-fake-ttl = 20 }
 			t,
 			warns,
 			"rule 0: 'connection.default-fake-ttl' is deprecated; "+
-				"set 'desync.fake-ttl-default = 19', the TTL it gave",
+				"set 'desync.fake-ttl.default = 19', the TTL it gave",
 		)
 	})
 
@@ -1488,9 +1578,9 @@ skip = true
 func TestDesyncTOML(t *testing.T) {
 	t.Run("new sections", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, `
-[desync]
-fake-ttl-default = 12
-fake-ttl-offset = -2
+[desync.fake-ttl]
+default = 12
+offset = -2
 
 [desync.tls]
 fake-preflight = 3
@@ -1511,10 +1601,26 @@ tcp-timeout = 1000
 		assert.Empty(t, withoutQUICWarning(warns))
 	})
 
+	t.Run("fake-ttl in dotted and inline forms", func(t *testing.T) {
+		for name, toml := range map[string]string{
+			"dotted": "desync.fake-ttl.offset = -3\ndesync.fake-ttl.max = 20\n",
+			"inline": "desync = { fake-ttl = { offset = -3, max = 20 } }\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				cfg, warns := runWithTOML(t, toml)
+				want := DefaultConfig().Desync.FakeTTL
+				want.Offset = -3
+				want.Max = 20
+				assert.Equal(t, want, cfg.Desync.FakeTTL)
+				assert.Empty(t, withoutQUICWarning(warns))
+			})
+		}
+	})
+
 	t.Run("released names still work and warn", func(t *testing.T) {
 		newCfg, _ := runWithTOML(t, `
-[desync]
-fake-ttl-default = 11
+[desync.fake-ttl]
+default = 11
 [desync.tls]
 fake-preflight = 3
 disorder = true
@@ -1535,7 +1641,7 @@ fake-preflight = 4
 			"'[https]' is deprecated; rename to '[desync.tls]'",
 			"'[udp]' is deprecated; rename to '[desync.udp]'",
 			"'connection.default-fake-ttl' is deprecated; " +
-				"set 'desync.fake-ttl-default = 11', the TTL it gave",
+				"set '[desync.fake-ttl] default = 11', the TTL it gave",
 		}, withoutQUICWarning(warns))
 	})
 
@@ -1543,8 +1649,8 @@ fake-preflight = 4
 		"the new names win and the old ones are ignored as a whole",
 		func(t *testing.T) {
 			cfg, warns := runWithTOML(t, `
-[desync]
-fake-ttl-default = 12
+[desync.fake-ttl]
+default = 12
 
 [desync.tls]
 fake-preflight = 5
@@ -1575,15 +1681,15 @@ skip = true
 			assert.ElementsMatch(t, []string{
 				"'[https]' is ignored because '[desync.tls]' is set",
 				"'[udp]' is ignored because '[desync.udp]' is set",
-				"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
+				"'connection.default-fake-ttl' is ignored because '[desync.fake-ttl] default' is set",
 			}, withoutQUICWarning(warns))
 		},
 	)
 
 	t.Run("[desync] without tls does not hide [https]", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, `
-[desync]
-fake-ttl-offset = -2
+[desync.fake-ttl]
+offset = -2
 
 [https]
 fake-preflight = 3
@@ -1609,6 +1715,12 @@ fake-preflight = 3
 fake-preflight = 3
 
 [connection]
+fake-ttl-default = 12
+fake-ttl-min = 3
+fake-ttl-max = 20
+fake-ttl-offset = -5
+
+[desync]
 fake-ttl-default = 12
 fake-ttl-min = 3
 fake-ttl-max = 20
@@ -1640,8 +1752,8 @@ func TestDesyncTOML_Rules(t *testing.T) {
 
 	t.Run("inline and dotted forms", func(t *testing.T) {
 		for name, rule := range map[string]string{
-			"inline": `desync = { fake-ttl-offset = -3, tls = { disorder = true }, udp = { skip = true } }`,
-			"dotted": "desync.fake-ttl-offset = -3\ndesync.tls = { disorder = true }\ndesync.udp.skip = true",
+			"inline": `desync = { fake-ttl = { offset = -3 }, tls = { disorder = true }, udp = { skip = true } }`,
+			"dotted": "desync.fake-ttl.offset = -3\ndesync.tls = { disorder = true }\ndesync.udp.skip = true",
 		} {
 			t.Run(name, func(t *testing.T) {
 				cfg, warns := runWithTOML(t, "[[rules]]\n"+match+"\n"+rule+"\n")
@@ -1657,8 +1769,8 @@ func TestDesyncTOML_Rules(t *testing.T) {
 
 	t.Run("inherits from the base config", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync]
-fake-ttl-offset = -5
+[desync.fake-ttl]
+offset = -5
 [desync.tls]
 fake-preflight = 3
 disorder = true
@@ -1703,14 +1815,14 @@ connection = { default-fake-ttl = 20, tcp-timeout = 1000 }
 			"rule 0: 'https' is deprecated; rename to 'desync.tls'",
 			"rule 0: 'udp' is deprecated; rename to 'desync.udp'",
 			"rule 0: 'connection.default-fake-ttl' is deprecated; " +
-				"set 'desync.fake-ttl-default = 19', the TTL it gave",
+				"set 'desync.fake-ttl.default = 19', the TTL it gave",
 		}, withoutQUICWarning(warns))
 	})
 
 	t.Run("the new names win over the old ones", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
 https = { fake-count = 3, chunk-size = 9, split-mode = "custom" }
-desync = { fake-ttl-default = 12, tls = { fake-preflight = 5 } }
+desync = { fake-ttl = { default = 12 }, tls = { fake-preflight = 5 } }
 connection = { default-fake-ttl = 20 }
 `)
 		got := cfg.Rules[0].Config.Desync
@@ -1719,7 +1831,7 @@ connection = { default-fake-ttl = 20 }
 		assert.Equal(t, uint8(12), got.FakeTTL.Default)
 		assert.ElementsMatch(t, []string{
 			"rule 0: 'https' is ignored because 'desync.tls' is set",
-			"rule 0: 'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
+			"rule 0: 'connection.default-fake-ttl' is ignored because 'desync.fake-ttl.default' is set",
 		}, warns)
 	})
 
@@ -1740,7 +1852,7 @@ udp = { fake-preflight = 4 }
 
 	t.Run("hop count and timeout keys come from different tables", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
-desync.fake-ttl-offset = -3
+desync.fake-ttl.offset = -3
 connection.tcp-timeout = 1000
 `)
 		got := cfg.Rules[0].Config
@@ -1753,6 +1865,7 @@ connection.tcp-timeout = 1000
 		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
 tls = { disorder = true }
 connection = { fake-ttl-offset = -3, fake-ttl-max = 12 }
+desync = { fake-ttl-offset = -3, fake-ttl-max = 12 }
 `)
 		assert.Equal(t, DefaultConfig().Desync, cfg.Rules[0].Config.Desync)
 		assert.Empty(t, warns)
@@ -1761,9 +1874,10 @@ connection = { fake-ttl-offset = -3, fake-ttl-max = 12 }
 	t.Run("hop count range is validated per rule", func(t *testing.T) {
 		_, _, err := runCmd(
 			t,
-			"[[rules]]\n"+match+"\ndesync = { fake-ttl-min = 20, fake-ttl-max = 10 }\n",
+			"[[rules]]\n"+match+"\ndesync = { fake-ttl = { min = 20, max = 10 } }\n",
 		)
-		assert.Error(t, err)
+		assert.ErrorContains(t, err,
+			"rules[0]: fake TTL min (20) must not be greater than max (10)")
 	})
 
 	t.Run("wrong types are errors", func(t *testing.T) {
@@ -1953,36 +2067,25 @@ func TestFakeTTLOptions(t *testing.T) {
 		assert.Equal(t, uint8(8), cfg.Desync.FakeTTL.Default)
 		assert.Equal(t, uint8(1), cfg.Desync.FakeTTL.Min)
 		assert.Equal(t, uint8(255), cfg.Desync.FakeTTL.Max)
-		assert.Equal(t, int8(-1), cfg.Desync.FakeTTL.Offset)
+		assert.Equal(t, int8(0), cfg.Desync.FakeTTL.Offset)
 	})
 
-	t.Run("rule inherits the default offset", func(t *testing.T) {
+	t.Run("zero offset in a rule overrides the base offset", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[[rules]]
-name = "r"
-match = { domains = ["example.com"] }
-desync = { fake-ttl-max = 12 }
-`)
-		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, int8(-1), cfg.Rules[0].Config.Desync.FakeTTL.Offset)
-	})
-
-	t.Run("zero offset overrides the default", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, `
-[desync]
-fake-ttl-offset = 0
+[desync.fake-ttl]
+offset = 1
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-desync = { fake-ttl-offset = -3 }
+desync = { fake-ttl = { offset = 0 } }
 `)
-		assert.Equal(t, int8(0), cfg.Desync.FakeTTL.Offset)
+		assert.Equal(t, int8(1), cfg.Desync.FakeTTL.Offset)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, int8(-3), cfg.Rules[0].Config.Desync.FakeTTL.Offset)
+		assert.Equal(t, int8(0), cfg.Rules[0].Config.Desync.FakeTTL.Offset)
 
-		cfg, _ = runWithTOML(t, "", "--desync-fake-ttl-offset", "0")
-		assert.Equal(t, int8(0), cfg.Desync.FakeTTL.Offset)
+		cfg, _ = runWithTOML(t, "", "--desync-fake-ttl-offset", "1")
+		assert.Equal(t, int8(1), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("cli", func(t *testing.T) {
@@ -2004,15 +2107,15 @@ desync = { fake-ttl-offset = -3 }
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync]
-fake-ttl-min = 3
-fake-ttl-max = 20
-fake-ttl-offset = -5
+[desync.fake-ttl]
+min = 3
+max = 20
+offset = -5
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-desync = { fake-ttl-max = 12 }
+desync = { fake-ttl = { max = 12 } }
 `)
 		assert.Equal(t, uint8(3), cfg.Desync.FakeTTL.Min)
 		assert.Equal(t, uint8(20), cfg.Desync.FakeTTL.Max)
@@ -2040,8 +2143,8 @@ desync = { fake-ttl-max = 12 }
 			_, _, err := runCmd(t, "", args...)
 			assert.Error(t, err, args)
 		}
-		_, _, err := runCmd(t, "[desync]\nfake-ttl-min = 20\nfake-ttl-max = 10\n")
-		assert.Error(t, err)
+		_, _, err := runCmd(t, "[desync.fake-ttl]\nmin = 20\nmax = 10\n")
+		assert.ErrorContains(t, err, "fake TTL min (20) must not be greater than max (10)")
 	})
 }
 
@@ -2165,11 +2268,11 @@ func TestDesyncFlags(t *testing.T) {
 	// The TOML sets every option to a value that differs from the new flags'
 	// and from the old flags' (the booleans are BOOL).
 	const tomlTemplate = `
-[desync]
-fake-ttl-default = 99
-fake-ttl-min = 2
-fake-ttl-max = 90
-fake-ttl-offset = -9
+[desync.fake-ttl]
+default = 99
+min = 2
+max = 90
+offset = -9
 [desync.tls]
 fake-preflight = 8
 fake-preflight-data = [0xaa]

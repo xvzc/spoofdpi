@@ -12,12 +12,12 @@
 
 ## Server Options
 
-`spoofdpi livetest` also takes the options of [`spoofdpi serve`](serve.md), such as `--dns-mode` or `--desync-fake-ttl-offset`, except those in [Options a Case Cannot Set](#options-a-case-cannot-set). They apply to every case, the baseline included. An option that a case sets replaces the common one: in the example below, the second case runs with `--desync-fake-ttl-offset=0`.
+`spoofdpi livetest` also takes the options of [`spoofdpi serve`](serve.md), such as `--dns-mode` or `--desync-fake-ttl-offset`, except those in [Options a Case Cannot Set](#options-a-case-cannot-set). They apply to every case, the baseline included. An option that a case sets replaces the common one: in the example below, the second case runs with `--desync-fake-ttl-offset=1`.
 
 ```console
-$ sudo spoofdpi livetest --host example.com --dns-mode https --desync-fake-ttl-offset -2 \
+$ sudo spoofdpi livetest --host example.com --dns-mode https --desync-fake-ttl-offset -1 \
     --add "--desync-tls-fake-preflight 2" \
-    --add "--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0"
+    --add "--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1"
 ```
 
 ## Options a Case Cannot Set

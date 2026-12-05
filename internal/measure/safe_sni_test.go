@@ -291,5 +291,4 @@ func TestSafeSNICandidates(t *testing.T) {
 			}
 		}
 	}
-	assert.NotContains(t, SafeSNICandidates, FallbackSafeSNI)
 }

@@ -93,7 +93,7 @@ func TestUDPDesyncer_DesyncPlain_FakesPerFamily(t *testing.T) {
 				assert.Equal(t, netip.MustParseAddr(addrs[1]), p.Dst)
 				assert.Equal(t, uint8(17), p.Proto)
 				assert.Equal(t, uint8(11), p.HopLimit,
-					"12 hops learned from 52 left of 64, plus fake-ttl-offset -1")
+					"12 hops learned from 52 left of 64, minus 1, plus fake-ttl-offset 0")
 				assert.True(t, l4ChecksumValid(p))
 			}
 		})
@@ -559,7 +559,12 @@ func TestUDPDesyncer_DesyncQUIC_IPv6Flow(t *testing.T) {
 	require.Len(t, w.datagrams, 1)
 	assert.Equal(t, netip.MustParseAddrPort("[2001:db8::11]:50000"), w.datagrams[0].Src)
 	assert.Equal(t, netip.MustParseAddrPort("[2001:db8::1]:443"), w.datagrams[0].Dst)
-	assert.Equal(t, uint8(11), w.datagrams[0].HopLimit, "12 hops learned, offset -1")
+	assert.Equal(
+		t,
+		uint8(11),
+		w.datagrams[0].HopLimit,
+		"12 hops learned, minus 1, plus offset 0",
+	)
 }
 
 // logEntries parses the JSON log lines in logs.

@@ -172,7 +172,7 @@ func (d *TLSDesyncer) Desync(
 			Min:     fakeTTL.Min,
 			Max:     fakeTTL.Max,
 		}
-		oTTL := policy.TTL(est)
+		oTTL := policy.CalcFakeTTL(est)
 		fakes = newTCPFakeSender(
 			d.writer,
 			conn,

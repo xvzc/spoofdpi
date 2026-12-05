@@ -541,3 +541,165 @@ fake-preflight = 1
 		})
 	}
 }
+
+// TestCreateCommand_FlagsMarkTOMLKeys checks that each config flag marks the
+// TOML path of its option, and that the path is a real TOML key: setting it
+// in a TOML file, to the value given to the flag, loads the same Config,
+// marks included. The value differs from the default, so a path that no
+// TOML decoder reads would leave the Config at its defaults and fail.
+func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
+	// flagsWithoutKey are the flags that set no option of the TOML config:
+	// they choose the config file, print the version, or are deprecated
+	// and ignored.
+	flagsWithoutKey := []string{
+		"clean", "config", "version",
+		"dns-cache", "dns-qtype", "gateway", "https-chunk-size",
+	}
+	tcs := []struct {
+		flag string
+		args []string
+		key  string
+		toml string
+	}{
+		{"app-mode", []string{"socks5"}, "app.mode", `"socks5"`},
+		{"listen-addr", []string{"127.0.0.1:9090"}, "app.listen-addr", `"127.0.0.1:9090"`},
+		{"log-level", []string{"debug"}, "app.log-level", `"debug"`},
+		{"no-tui", nil, "app.no-tui", "true"},
+		{"auto-configure-network", nil, "app.auto-configure-network", "true"},
+		{"ipv6", []string{"--ipv6=false"}, "app.ipv6", "false"},
+		{"freebsd-fib", []string{"3"}, "app.freebsd-fib", "3"},
+		{"tcp-timeout", []string{"5000"}, "connection.tcp-timeout", "5000"},
+		{"udp-idle-timeout", []string{"5000"}, "connection.udp-idle-timeout", "5000"},
+		{"dns-addr", []string{"1.1.1.1:53"}, "dns.addr", `"1.1.1.1:53"`},
+		{"dns-mode", []string{"https"}, "dns.mode", `"https"`},
+		{
+			"dns-https-url",
+			[]string{"https://1.1.1.1/dns-query"},
+			"dns.https-url", `"https://1.1.1.1/dns-query"`,
+		},
+		{"dns-timeout", []string{"6000"}, "dns.timeout", "6000"},
+		{"desync-fake-ttl-default", []string{"20"}, "desync.fake-ttl.default", "20"},
+		// The deprecated flag's hop count 5 gives the TTL 4.
+		{"default-fake-ttl", []string{"5"}, "desync.fake-ttl.default", "4"},
+		{"desync-fake-ttl-min", []string{"2"}, "desync.fake-ttl.min", "2"},
+		{"desync-fake-ttl-max", []string{"200"}, "desync.fake-ttl.max", "200"},
+		{
+			"desync-fake-ttl-offset",
+			[]string{"--desync-fake-ttl-offset=-3"},
+			"desync.fake-ttl.offset", "-3",
+		},
+		{"desync-tls-fake-preflight", []string{"3"}, "desync.tls.fake-preflight", "3"},
+		{
+			"desync-tls-fake-preflight-data",
+			[]string{"0x16,0x03"},
+			"desync.tls.fake-preflight-data", "[0x16, 0x03]",
+		},
+		{"desync-tls-disorder", nil, "desync.tls.disorder", "true"},
+		{
+			"desync-tls-split-mode",
+			[]string{"chunk:50"},
+			"desync.tls.split-mode",
+			`"chunk:50"`,
+		},
+		{"desync-tls-skip", nil, "desync.tls.skip", "true"},
+		{"desync-tls-fake-stutter", []string{"2"}, "desync.tls.fake-stutter", "2"},
+		{
+			"desync-tls-fake-seq-offset",
+			[]string{"100"},
+			"desync.tls.fake-seq-offset",
+			"100",
+		},
+		{
+			"desync-tls-fake-ack-offset",
+			[]string{"200"},
+			"desync.tls.fake-ack-offset",
+			"200",
+		},
+		{"desync-tls-fake-bad-md5sig", nil, "desync.tls.fake-bad-md5sig", "true"},
+		{"desync-tls-syn-ack-timeout", []string{"50"}, "desync.tls.syn-ack-timeout", "50"},
+		{"https-fake-count", []string{"3"}, "desync.tls.fake-preflight", "3"},
+		{
+			"https-fake-packet",
+			[]string{"0x16,0x03"},
+			"desync.tls.fake-preflight-data", "[0x16, 0x03]",
+		},
+		{"https-disorder", nil, "desync.tls.disorder", "true"},
+		{"https-split-mode", []string{"chunk:50"}, "desync.tls.split-mode", `"chunk:50"`},
+		{"https-skip", nil, "desync.tls.skip", "true"},
+		{"desync-udp-fake-preflight", []string{"5"}, "desync.udp.fake-preflight", "5"},
+		{
+			"desync-udp-fake-preflight-data",
+			[]string{"0x01,0x02"},
+			"desync.udp.fake-preflight-data", "[0x01, 0x02]",
+		},
+		{"desync-udp-skip", nil, "desync.udp.skip", "true"},
+		{"udp-fake-count", []string{"5"}, "desync.udp.fake-preflight", "5"},
+		{
+			"udp-fake-packet",
+			[]string{"0x01,0x02"},
+			"desync.udp.fake-preflight-data", "[0x01, 0x02]",
+		},
+		{"udp-skip", nil, "desync.udp.skip", "true"},
+		{"desync-quic-skip", nil, "desync.quic.skip", "true"},
+		{"desync-quic-mode", []string{"drop"}, "desync.quic.mode", `"drop"`},
+		{"desync-quic-fake-preflight", []string{"7"}, "desync.quic.fake-preflight", "7"},
+		{"desync-safe-sni", []string{"example.org"}, "desync.safe-sni", `"example.org"`},
+	}
+
+	t.Run("every flag is covered", func(t *testing.T) {
+		helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
+		t.Cleanup(
+			func() { cli.HelpFlag, cli.RootCommandHelpTemplate = helpFlag, helpTemplate },
+		)
+		var names []string
+		for _, f := range CreateCommand(nil, "", "", "").Flags {
+			names = append(names, f.Names()[0])
+		}
+		covered := slices.Clone(flagsWithoutKey)
+		for _, tc := range tcs {
+			covered = append(covered, tc.flag)
+		}
+		assert.ElementsMatch(t, names, covered)
+	})
+
+	for _, flag := range flagsWithoutKey {
+		t.Run(flag+" marks nothing", func(t *testing.T) {
+			args := []string{"--" + flag}
+			switch flag {
+			case "clean", "version":
+				t.Skip("--clean is always given; --version exits")
+			case "config":
+				args = nil // runCmd gives --config with a TOML
+			case "dns-qtype", "gateway":
+				args = append(args, "ipv4")
+			case "https-chunk-size":
+				args = append(args, "10")
+			}
+			toml := ""
+			if flag == "config" {
+				toml = "# empty\n"
+			}
+			cfg, _ := runWithTOML(t, toml, args...)
+			assert.Empty(t, cfg.set)
+		})
+	}
+
+	defaults, _ := runWithTOML(t, "")
+	for _, tc := range tcs {
+		t.Run(tc.flag, func(t *testing.T) {
+			args := tc.args
+			if len(args) == 0 || !strings.HasPrefix(args[0], "--") {
+				args = append([]string{"--" + tc.flag}, args...)
+			}
+			fromFlag, _ := runWithTOML(t, "", args...)
+			assert.Equal(t, map[string]bool{tc.key: true}, fromFlag.set)
+
+			fromTOML, _ := runWithTOML(t, tc.key+" = "+tc.toml+"\n")
+			assert.Equal(t, fromFlag, fromTOML, "the TOML key sets what the flag sets")
+
+			unmarked := *fromFlag
+			unmarked.set = nil
+			assert.NotEqual(t, defaults, &unmarked, "the value is not the default")
+		})
+	}
+}

@@ -97,7 +97,9 @@ func (ts *TCPSniffer) handleSynAck(ctx context.Context, sa capture.SynAck) {
 		Uint8("nhops", cur.Latest()).
 		Uint8("ttlLeft", sa.TTLLeft).
 		Uint8("minHops", cur.Hops)
-	if !prev.Learned || cur.Hops != prev.Hops {
+	// Learned is not checked: a registered entry starts at hopsUnknown (255),
+	// which no sample equals, so the first sample is an update too.
+	if cur.Hops != prev.Hops {
 		event.Msgf("ttl(tcp) update")
 		return
 	}

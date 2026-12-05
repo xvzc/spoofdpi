@@ -128,7 +128,7 @@ func TestTCPSniffer_LearnsFromIPv6SynAck(t *testing.T) {
 // it learned one.
 func learnedHops(s *HopEstimator, p Proto, ip net.IP) (uint8, bool) {
 	e, ok := s.entries.Get(HopKey{Proto: p, IP: netutil.NewIPKey(ip)})
-	if !ok || !e.Learned {
+	if !ok || !e.Learned() {
 		return 0, false
 	}
 	return e.Hops, true
@@ -223,6 +223,25 @@ func TestTCPSniffer_LogsConnectionAddresses(t *testing.T) {
 
 	assert.Equal(t, "ttl(tcp) unchanged", entries[1]["message"])
 	assert.Equal(t, "192.168.1.11:54321", entries[1]["dst"])
+}
+
+// TestTCPSniffer_LogsFirstSampleAsUpdate checks that the first sample is
+// an update even when it is 0 hops: a registered entry holds hopsUnknown,
+// which no sample equals.
+func TestTCPSniffer_LogsFirstSampleAsUpdate(t *testing.T) {
+	local := &net.TCPAddr{IP: net.ParseIP("192.168.1.11"), Port: 54321}
+	remote := &net.TCPAddr{IP: net.ParseIP("192.168.1.1"), Port: 443}
+
+	ts := newTestSniffer(nil)
+	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
+	reply := synAck(remote, local, 64, 7000, 1001)
+
+	entries := sniffLogs(t, ts, reply, reply)
+
+	require.Len(t, entries, 2)
+	assert.Equal(t, "ttl(tcp) update", entries[0]["message"])
+	assert.EqualValues(t, 0, entries[0]["minHops"])
+	assert.Equal(t, "ttl(tcp) unchanged", entries[1]["message"])
 }
 
 func TestTCPSniffer_LogsIgnoredSynAck(t *testing.T) {

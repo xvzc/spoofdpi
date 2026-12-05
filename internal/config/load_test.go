@@ -339,7 +339,8 @@ func TestLoad_QUICDefaults(t *testing.T) {
 		QUICOptions{Skip: false, Mode: QUICModeFake, FakePreflight: 0},
 		cfg.Desync.QUIC,
 	)
-	assert.Empty(t, cfg.Desync.SafeSNI, "picked at startup")
+	assert.Equal(t, "www.google.com", cfg.Desync.SafeSNI)
+	assert.False(t, cfg.IsSet("desync.safe-sni"), "picked at startup")
 	assert.Empty(t, warns)
 }
 
@@ -461,6 +462,16 @@ func TestLoad_warnsUDPFakesWithoutQUIC(t *testing.T) {
 			name: "quic fake-preflight set by flag",
 			toml: "[desync.udp]\nfake-preflight = 2\n",
 			args: []string{"--desync-quic-fake-preflight", "0"},
+		},
+		{
+			name:  "empty quic table",
+			toml:  "[desync.udp]\nfake-preflight = 2\n[desync.quic]\n",
+			warns: []string{msg},
+		},
+		{
+			name:  "rule with an empty quic table",
+			toml:  rule + "desync.udp = { fake-preflight = 2 }\ndesync.quic = {}\n",
+			warns: []string{"rule 0: " + msg},
 		},
 		{
 			name: "base quic mode set",

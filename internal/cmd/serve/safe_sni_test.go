@@ -4,28 +4,61 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/measure"
 )
 
-// safeSNITestConfig returns a config that sends TLS preflight fakes, whose safe-sni
-// is base, with a rule that inherits it and a rule that sets "rule.test".
-func safeSNITestConfig(base string) *config.Config {
-	cfg := config.DefaultConfig()
-	cfg.Desync.TLS.FakePreflight = 1
-	cfg.Desync.SafeSNI = base
-	cfg.Rules = []config.Rule{
-		{Name: "inherits", Config: cfg.RuntimeConfig},
-		{Name: "own", Config: cfg.RuntimeConfig},
-	}
-	cfg.Rules[1].Config.Desync.SafeSNI = "rule.test"
+// defaultSafeSNI is the safe-sni that the user leaves unset.
+var defaultSafeSNI = config.DefaultConfig().Desync.SafeSNI
+
+// loadConfig loads the config that the TOML toml and the flags args give,
+// as the server command does. Like config.CreateCommand, it sets cli's help
+// flag and template, so its tests do not run in parallel.
+func loadConfig(t *testing.T, toml string, args ...string) *config.Config {
+	t.Helper()
+	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
+	t.Cleanup(
+		func() { cli.HelpFlag, cli.RootCommandHelpTemplate = helpFlag, helpTemplate },
+	)
+
+	path := filepath.Join(t.TempDir(), "spoofdpi.toml")
+	require.NoError(t, os.WriteFile(path, []byte(toml), 0o644))
+	var cfg *config.Config
+	cmd := config.CreateCommand(
+		func(_ context.Context, _ string, c *config.Config) error {
+			cfg = c
+			return nil
+		},
+		"", "", "",
+	)
+	require.NoError(t,
+		cmd.Run(t.Context(), append([]string{"spoofdpi", "--config", path}, args...)))
 	return cfg
 }
+
+// safeSNITestTOML sends TLS preflight fakes, with a rule that inherits the
+// safe-sni and a rule that sets "rule.test".
+const safeSNITestTOML = `
+[desync.tls]
+fake-preflight = 1
+
+[[rules]]
+name = "inherits"
+match = { domains = ["a.test"] }
+
+[[rules]]
+name = "own"
+match = { domains = ["b.test"] }
+desync.safe-sni = "rule.test"
+`
 
 // unusedFind fails the test if pickSafeSNI searches.
 func unusedFind(t *testing.T) func(context.Context) (string, error) {
@@ -36,13 +69,13 @@ func unusedFind(t *testing.T) func(context.Context) (string, error) {
 }
 
 func TestPickSafeSNI(t *testing.T) {
-	t.Parallel()
+	// The default is kept when no candidate verifies, so searching for it
+	// would be of no use.
+	require.NotContains(t, measure.SafeSNICandidates, defaultSafeSNI)
 
 	t.Run("keeps a safe-sni the user set", func(t *testing.T) {
-		t.Parallel()
 		var buf bytes.Buffer
-		cfg := safeSNITestConfig("user.test")
-		cfg.Rules[0].Config.Desync.SafeSNI = "user.test"
+		cfg := loadConfig(t, safeSNITestTOML, "--desync-safe-sni", "user.test")
 
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
 
@@ -52,10 +85,19 @@ func TestPickSafeSNI(t *testing.T) {
 		assert.Contains(t, buf.String(), `"name":"user.test","source":"set"`)
 	})
 
-	t.Run("sets the found name where it is inherited", func(t *testing.T) {
-		t.Parallel()
+	t.Run("keeps the user's default value", func(t *testing.T) {
 		var buf bytes.Buffer
-		cfg := safeSNITestConfig("")
+		cfg := loadConfig(t, safeSNITestTOML, "--desync-safe-sni", defaultSafeSNI)
+
+		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
+
+		assert.Equal(t, defaultSafeSNI, cfg.Rules[0].Config.Desync.SafeSNI)
+		assert.Contains(t, buf.String(), `"source":"set"`)
+	})
+
+	t.Run("sets the found name where it is not set", func(t *testing.T) {
+		var buf bytes.Buffer
+		cfg := loadConfig(t, safeSNITestTOML)
 		find := func(context.Context) (string, error) { return "found.test", nil }
 
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, find))
@@ -66,40 +108,36 @@ func TestPickSafeSNI(t *testing.T) {
 		assert.Contains(t, buf.String(), `"name":"found.test","source":"found"`)
 	})
 
-	t.Run("falls back with a warning when none is found", func(t *testing.T) {
-		t.Parallel()
+	t.Run("keeps the default with a warning when none is found", func(t *testing.T) {
 		var buf bytes.Buffer
-		cfg := safeSNITestConfig("")
+		cfg := loadConfig(t, safeSNITestTOML)
 		find := func(context.Context) (string, error) { return "", errors.New("none verified") }
 
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, find))
 
-		assert.Equal(t, measure.FallbackSafeSNI, cfg.Desync.SafeSNI)
-		assert.Equal(t, measure.FallbackSafeSNI, cfg.Rules[0].Config.Desync.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, cfg.Desync.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, cfg.Rules[0].Config.Desync.SafeSNI)
 		assert.Equal(t, "rule.test", cfg.Rules[1].Config.Desync.SafeSNI)
 		assert.Contains(t, buf.String(), `"level":"warn","error":"none verified"`)
 	})
 
-	t.Run("fills the fallback without a search when no fake uses it", func(t *testing.T) {
-		t.Parallel()
-		cfg := config.DefaultConfig()
-		cfg.Rules = []config.Rule{{Name: "inherits", Config: cfg.RuntimeConfig}}
+	t.Run("keeps the default without a search when no fake uses it", func(t *testing.T) {
+		cfg := loadConfig(t, "[[rules]]\nmatch = { domains = [\"a.test\"] }\n")
 		require.False(t, cfg.NeedsPickedSafeSNI())
 		var buf bytes.Buffer
 
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
 
-		assert.Equal(t, measure.FallbackSafeSNI, cfg.Desync.SafeSNI)
-		assert.Equal(t, measure.FallbackSafeSNI, cfg.Rules[0].Config.Desync.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, cfg.Desync.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, cfg.Rules[0].Config.Desync.SafeSNI)
 		assert.Contains(t, buf.String(),
-			`"level":"debug","name":"`+measure.FallbackSafeSNI+`","source":"fallback"`)
+			`"level":"debug","name":"`+defaultSafeSNI+`","source":"default"`)
 	})
 
 	t.Run("aborts when ctx ends during the search", func(t *testing.T) {
-		t.Parallel()
 		// A signal cancels the context of runApp with a cause, as this does.
 		ctx, cancel := context.WithCancelCause(t.Context())
-		cfg := safeSNITestConfig("")
+		cfg := loadConfig(t, safeSNITestTOML)
 		find := func(ctx context.Context) (string, error) {
 			cancel(errors.New("interrupt signal received"))
 			<-ctx.Done()
@@ -109,6 +147,6 @@ func TestPickSafeSNI(t *testing.T) {
 		err := pickSafeSNI(ctx, zerolog.Nop(), cfg, find)
 
 		assert.ErrorIs(t, err, context.Canceled)
-		assert.Empty(t, cfg.Desync.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, cfg.Desync.SafeSNI)
 	})
 }

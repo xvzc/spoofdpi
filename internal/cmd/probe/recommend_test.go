@@ -194,7 +194,7 @@ func TestRecommend(t *testing.T) {
 				learned(-1, 0)(r)
 				r.DPI.Fake = ttlFake
 			}),
-			options: []string{"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0"},
+			options: []string{"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1"},
 		},
 		{
 			name: "fake ttl with a gap of +2",
@@ -202,7 +202,7 @@ func TestRecommend(t *testing.T) {
 				learned(2, 0)(r)
 				r.DPI.Fake = ttlFake
 			}),
-			options: []string{"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=-3"},
+			options: []string{"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=-2"},
 		},
 		{
 			name: "fake ttl with a gap past the offset's least value",
@@ -369,11 +369,11 @@ func TestRecommend(t *testing.T) {
 				})(r)
 			}),
 			options: []string{
-				"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0",
+				"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1",
 				"--desync-tls-fake-preflight 2 " +
-					"--desync-tls-fake-seq-offset=-2 --desync-fake-ttl-offset=0",
+					"--desync-tls-fake-seq-offset=-2 --desync-fake-ttl-offset=1",
 				"--desync-tls-fake-preflight 2 " +
-					"--desync-tls-fake-bad-md5sig --desync-fake-ttl-offset=0",
+					"--desync-tls-fake-bad-md5sig --desync-fake-ttl-offset=1",
 			},
 		},
 		{
@@ -394,7 +394,7 @@ func TestRecommend(t *testing.T) {
 				learned(-1, 1)(r)
 				r.QUIC = QUICResult{Status: QUICCensored, DPI: QUICDPIResult{Fake: passedFake}}
 			}),
-			options: []string{"--desync-quic-fake-preflight 2 --desync-fake-ttl-offset=-2"},
+			options: []string{"--desync-quic-fake-preflight 2 --desync-fake-ttl-offset=-1"},
 		},
 		{
 			name: "quic fake with a gap out of range",
@@ -490,7 +490,7 @@ func TestRecommend_ServerFlags(t *testing.T) {
 	})
 	everything := func(tcpGap, udpGap int) Result {
 		return censoredResult(func(r *Result) {
-			// Far enough for a gap down to -128 to keep a learned hop count.
+			// Far enough for a gap down to -127 to keep a learned hop count.
 			r.TCP.Hops, r.UDP.Hops = 200, 200
 			learned(tcpGap, udpGap)(r)
 			r.DPI.Chunks = ChunksResult{State: StepDone, Reassembled: true, PassAt: 8}
@@ -507,10 +507,10 @@ func TestRecommend_ServerFlags(t *testing.T) {
 		})
 	}
 	var cases [][]string
-	for _, gap := range []int{-1, 2, -128} {
+	for _, gap := range []int{-1, 2, -127} {
 		got := recommend(everything(gap, gap))
 		for _, args := range got[2:] {
-			require.Contains(t, args, fmt.Sprintf("--desync-fake-ttl-offset=%d", -1-gap),
+			require.Contains(t, args, fmt.Sprintf("--desync-fake-ttl-offset=%d", -gap),
 				"the fake cases make up for gap %d", gap)
 		}
 		cases = append(cases, got...)
@@ -536,6 +536,58 @@ func TestRecommend_ServerFlags(t *testing.T) {
 			)
 			require.NoError(t, err, "options %q", args)
 			assert.NotNil(t, cfg)
+		})
+	}
+}
+
+func TestGapOffset(t *testing.T) {
+	tcs := []struct {
+		name     string
+		mismatch func() (int, bool)
+		want     []string
+	}{
+		{
+			name:     "no mismatch",
+			mismatch: func() (int, bool) { return 0, false },
+		},
+		{
+			name:     "no gap",
+			mismatch: func() (int, bool) { return 0, true },
+			want:     []string{"--desync-fake-ttl-offset=0"},
+		},
+		{
+			name:     "learned below the actual hop count",
+			mismatch: func() (int, bool) { return -1, true },
+			want:     []string{"--desync-fake-ttl-offset=1"},
+		},
+		{
+			name:     "learned above the actual hop count",
+			mismatch: func() (int, bool) { return 2, true },
+			want:     []string{"--desync-fake-ttl-offset=-2"},
+		},
+		{
+			name:     "least offset",
+			mismatch: func() (int, bool) { return 128, true },
+			want:     []string{"--desync-fake-ttl-offset=-128"},
+		},
+		{
+			name:     "largest offset",
+			mismatch: func() (int, bool) { return -127, true },
+			want:     []string{"--desync-fake-ttl-offset=127"},
+		},
+		{
+			name:     "below the least offset",
+			mismatch: func() (int, bool) { return 129, true },
+		},
+		{
+			name:     "above the largest offset",
+			mismatch: func() (int, bool) { return -128, true },
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, gapOffset(tc.mismatch))
 		})
 	}
 }

@@ -111,14 +111,14 @@ The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dn
 
 ## Desync Override (`desync`)
 
-The fields mirror the global [Desync Configuration](desync.md), and the `tls`, `udp` and `quic` subtables mirror [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md). Write them as dotted keys, such as `desync.tls = { … }`, because a rule that sets `desync = { … }` inline cannot add `desync.tls`, `desync.udp` or `desync.quic` later.
+The fields mirror the global [Desync Configuration](desync.md), with the [`fake-ttl`](desync.md#fake-ttl) subtable, and the `tls`, `udp` and `quic` subtables mirror [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md). Write them as dotted keys, such as `desync.tls = { … }`, because a rule that sets `desync = { … }` inline cannot add `desync.fake-ttl`, `desync.tls`, `desync.udp` or `desync.quic` later.
 
 | Field                    | Type | Description                                                   |
 | :----------------------- | :--- | :------------------------------------------------------------ |
-| `desync.fake-ttl-default` | Int  | TTL of fake packets until the hop count to the server is learned. |
-| `desync.fake-ttl-offset`  | Int  | Added to a learned hop count to give the TTL of fakes.        |
-| `desync.fake-ttl-min`     | Int  | Lower bound of the TTL of fake packets.                       |
-| `desync.fake-ttl-max`     | Int  | Upper bound of the TTL of fake packets.                       |
+| `desync.fake-ttl.default` | Int  | TTL of fake packets until the hop count to the server is learned. |
+| `desync.fake-ttl.offset`  | Int  | Added to a learned hop count minus 1 to give the TTL of fakes. |
+| `desync.fake-ttl.min`     | Int  | Lower bound of the TTL of fake packets.                       |
+| `desync.fake-ttl.max`     | Int  | Upper bound of the TTL of fake packets.                       |
 | `desync.safe-sni`         | String | Server name, not blocked, that fakes carry (fake QUIC Initials and TLS fake Client Hellos). |
 
 ### TLS (`desync.tls`)
@@ -154,7 +154,7 @@ The fields mirror the global [Desync Configuration](desync.md), and the `tls`, `
 | `fake-preflight` | Int    | Number of fake QUIC Initials to send before the first Initial. |
 
 !!! note
-    The previous names `https` and `udp`, and `connection.default-fake-ttl`, still work in a rule but are deprecated. They are ignored when the rule sets the new name, `desync.tls`, `desync.udp` or `desync.fake-ttl-default`.
+    The previous names `https` and `udp`, and `connection.default-fake-ttl`, still work in a rule but are deprecated. They are ignored when the rule sets the new name, `desync.tls`, `desync.udp` or `desync.fake-ttl.default`.
 
 ## Connection Override (`connection`)
 
@@ -187,7 +187,7 @@ desync.tls = { skip = true }
 name = "tune fakes"
 priority = 52
 match = { domains = ["*.example.com"] }
-desync.fake-ttl-offset = -2
+desync.fake-ttl.offset = -1
 desync.tls = { fake-preflight = 2 }
 desync.udp = { skip = true }
 ```

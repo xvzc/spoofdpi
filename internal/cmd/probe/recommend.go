@@ -99,18 +99,18 @@ func passed(v FakeVariantResult) bool {
 	return v.State == StepDone && v.Reason == "" && v.Pass
 }
 
-// gapOffset returns the fake-ttl-offset option that makes up for the gap
-// mismatch returns, the learned minus the actual hop count, if any.
-// spoofdpi's fake TTL is the learned hop count plus the offset, -1 by
-// default, so an offset of -1 minus the gap gives it the TTL of the
-// actual hop count minus 1, as without the gap. It returns none for an
-// offset out of the option's range.
+// gapOffset returns the --desync-fake-ttl-offset option that makes up for
+// the gap mismatch returns, the learned minus the actual hop count, if any.
+// spoofdpi's fake TTL is the learned hop count minus 1 plus the offset, 0
+// by default, so an offset of minus the gap gives it the TTL of the actual
+// hop count minus 1, as without the gap. It returns none for an offset out
+// of the option's range.
 func gapOffset(mismatch func() (int, bool)) []string {
 	gap, ok := mismatch()
 	if !ok {
 		return nil
 	}
-	v := -1 - gap
+	v := -gap
 	if v < math.MinInt8 || v > math.MaxInt8 {
 		return nil
 	}

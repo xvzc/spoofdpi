@@ -65,7 +65,7 @@ mode = "drop"
 
 Specifies the number of fake QUIC Initials to be sent before the first Initial of a flow. `(default: 0, min: 0, max: 255)`
 
-Fakes carry the [`safe-sni`](desync.md#safe-sni) name and use the [`fake-ttl-*` options](desync.md). Like other fake packets, they are not sent to a server on the local link (see [UDP `fake-preflight`](udp.md#fake-preflight)).
+Fakes carry the [`safe-sni`](desync.md#safe-sni) name and use the [`[desync.fake-ttl]` options](desync.md#fake-ttl). Like other fake packets, they are not sent to a server on the local link (see [UDP `fake-preflight`](udp.md#fake-preflight)).
 
 !!! note
     This feature requires root privileges and packet capture capabilities.

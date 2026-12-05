@@ -76,20 +76,20 @@ var fakeTTLCases = []struct {
 	{
 		"rule fake-ttl-default, not learned",
 		stubHops{},
-		&config.FakeTTLOptions{Default: 12, Offset: -1, Min: 1, Max: 255},
+		&config.FakeTTLOptions{Default: 12, Offset: 0, Min: 1, Max: 255},
 		12,
 	},
 	{
 		"rule fake-ttl-default, learned",
 		stubHops{hopLearned: true, hops: 16},
-		&config.FakeTTLOptions{Default: 12, Offset: -1, Min: 1, Max: 255},
+		&config.FakeTTLOptions{Default: 12, Offset: 0, Min: 1, Max: 255},
 		15,
 	},
 	{
 		"rule fake-ttl-offset, learned",
 		stubHops{hopLearned: true, hops: 16},
 		&config.FakeTTLOptions{Default: 7, Offset: -5, Min: 1, Max: 255},
-		11,
+		10,
 	},
 	{
 		"rule fake-ttl-offset, not learned",
@@ -100,13 +100,13 @@ var fakeTTLCases = []struct {
 	{
 		"rule fake-ttl-max",
 		stubHops{hopLearned: true, hops: 43},
-		&config.FakeTTLOptions{Default: 7, Offset: -1, Min: 1, Max: 20},
+		&config.FakeTTLOptions{Default: 7, Offset: 0, Min: 1, Max: 20},
 		20,
 	},
 	{
 		"rule fake-ttl-min",
 		stubHops{hopLearned: true, hops: 5},
-		&config.FakeTTLOptions{Default: 7, Offset: -1, Min: 10, Max: 255},
+		&config.FakeTTLOptions{Default: 7, Offset: 0, Min: 10, Max: 255},
 		10,
 	},
 }
@@ -569,7 +569,7 @@ func (s stubHops) Lookup(Proto, net.IP) HopEstimate {
 
 // baseFakeTTL are the default fake-ttl options.
 func baseFakeTTL() *config.FakeTTLOptions {
-	return &config.FakeTTLOptions{Default: 7, Offset: -1, Min: 1, Max: 255}
+	return &config.FakeTTLOptions{Default: 7, Offset: 0, Min: 1, Max: 255}
 }
 
 // stubConn is a net.Conn with TCP addresses that accepts every write.

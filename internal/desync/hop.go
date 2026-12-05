@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/cache"
@@ -21,9 +22,20 @@ const hopEstimatorCapacity = 16384
 // packets reach the server, so the least sample in the window is used.
 //
 // TCP adds one sample per SYN/ACK, so the window spans recent connections.
-// UDP adds one per captured packet, so it spans recent packets, mostly of
-// the latest flow.
+// UDP adds at most one every hopSampleInterval, so the window spans at
+// least hopWindowSize intervals of the destination's traffic.
 const hopWindowSize = 8
+
+// hopSampleInterval is the least time between two UDP samples of one
+// destination. Every UDP packet from it is a sample otherwise, so a busy
+// flow would refill the window, and take the estimator's lock, at its
+// packet rate.
+const hopSampleInterval = time.Second
+
+// hopsUnknown is the Hops of an entry without samples. No sample can be
+// 255: EstimateHops subtracts the TTL left from the nearest initial TTL at
+// or above it, so it gives at most 126.
+const hopsUnknown = 255
 
 // Proto is the transport protocol a hop count is learned over.
 type Proto uint8
@@ -60,13 +72,19 @@ func (k HopKey) Bytes() []byte { return k.IP.Bytes() }
 
 // HopEntry is a HopEstimator entry.
 type HopEntry struct {
-	Hops    uint8 // the least sample in the window; 0 until Learned
-	Learned bool  // learned from a captured packet, not only registered
+	Hops uint8 // the least sample in the window; hopsUnknown until Learned
 
 	window [hopWindowSize]uint8 // the most recent samples, a ring
 	count  uint8                // number of samples filled, up to hopWindowSize
 	next   uint8                // index in window the next sample goes to
+	// sampledAt is when the newest sample was added, on the clock of the
+	// HopEstimator.
+	sampledAt time.Duration
 }
+
+// Learned reports whether e has a sample from a captured packet, not only
+// a registration.
+func (e HopEntry) Learned() bool { return e.count > 0 }
 
 // Latest returns the newest sample of e, 0 if it has none.
 func (e HopEntry) Latest() uint8 {
@@ -76,9 +94,17 @@ func (e HopEntry) Latest() uint8 {
 	return e.window[(e.next+hopWindowSize-1)%hopWindowSize]
 }
 
-// withSample returns e with hops added as its newest sample, replacing the
-// oldest one when full, and Hops set to the least sample.
-func (e HopEntry) withSample(hops uint8) HopEntry {
+// wantsSample reports whether a sample over p at now is to be added to e:
+// always over TCP, and over UDP when e has none, or hopSampleInterval has
+// passed since its newest one.
+func (e HopEntry) wantsSample(p Proto, now time.Duration) bool {
+	return p == ProtoTCP || e.count == 0 || now-e.sampledAt >= hopSampleInterval
+}
+
+// withSample returns e with hops added at now as its newest sample,
+// replacing the oldest one when full, and Hops set to the least sample.
+func (e HopEntry) withSample(hops uint8, now time.Duration) HopEntry {
+	e.sampledAt = now
 	e.window[e.next] = hops
 	e.next = (e.next + 1) % hopWindowSize
 	e.count = min(e.count+1, hopWindowSize)
@@ -86,7 +112,6 @@ func (e HopEntry) withSample(hops uint8) HopEntry {
 	for _, h := range e.window[1:e.count] {
 		e.Hops = min(e.Hops, h)
 	}
-	e.Learned = true
 	return e
 }
 
@@ -164,6 +189,8 @@ var _ HopRegistry = (*HopEstimator)(nil)
 // one learned over the other (see Lookup).
 type HopEstimator struct {
 	entries cache.Cache[HopKey, HopEntry]
+	// now is the time on a monotonic clock, the one of HopEntry.sampledAt.
+	now func() time.Duration
 	// mu makes each read-modify-write of an entry atomic, so that
 	// concurrent Learns do not lose each other's samples. Register only
 	// inserts, and Lookup only reads.
@@ -178,7 +205,11 @@ func NewHopEstimator() *HopEstimator {
 }
 
 func newHopEstimator(entries cache.Cache[HopKey, HopEntry]) *HopEstimator {
-	return &HopEstimator{entries: entries}
+	start := time.Now()
+	return &HopEstimator{
+		entries: entries,
+		now:     func() time.Duration { return time.Since(start) },
+	}
 }
 
 // Register registers addrs for hop-count learning over p. Destinations
@@ -187,7 +218,7 @@ func (s *HopEstimator) Register(p Proto, addrs []netip.Addr) {
 	for _, addr := range addrs {
 		s.entries.Set(
 			HopKey{Proto: p, IP: netutil.IPKeyFromAddr(addr)},
-			HopEntry{},
+			HopEntry{Hops: hopsUnknown},
 			cache.Options().WithSkipExisting(true),
 		)
 	}
@@ -195,21 +226,42 @@ func (s *HopEstimator) Register(p Proto, addrs []netip.Addr) {
 
 // Learn adds the hop count estimated from ttlLeft, the TTL or hop limit a
 // packet from ip arrived with (see EstimateHops), as a sample of the hop
-// count to ip over p if that destination is registered, and reports
-// whether it is. prev and cur are its entry before and after. When it is
-// not registered, cur is the zero HopEntry and prev is not to be used.
+// count to ip over p if that destination is registered and wants one (see
+// hopSampleInterval), and reports whether it is registered. prev and cur
+// are its entry before and after; cur is prev when no sample was added.
+// When it is not registered, cur is the zero HopEntry and prev is not to
+// be used.
 func (s *HopEstimator) Learn(
 	p Proto,
 	ip net.IP,
 	ttlLeft uint8,
 ) (prev, cur HopEntry, registered bool) {
 	key := HopKey{Proto: p, IP: netutil.NewIPKey(ip)}
+	// Most packets add no sample: they come from a destination that is not
+	// registered, or over UDP within hopSampleInterval of the last sample.
+	// This first read lets them skip the lock.
+	prev, registered = s.entries.Get(key)
+	if !registered {
+		return prev, HopEntry{}, false
+	}
+	now := s.now()
+	if !prev.wantsSample(p, now) {
+		return prev, prev, true
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The update-only Set decides whether key is registered, so a key
-	// evicted after this Get is not re-inserted.
-	prev, _ = s.entries.Get(key)
-	cur = prev.withSample(EstimateHops(ttlLeft))
+	// Read again under the lock: another Learn may have added a sample, or
+	// the key been evicted, since. The update-only Set decides whether key
+	// is registered, so a key evicted after this Get is not re-inserted.
+	prev, registered = s.entries.Get(key)
+	if !registered {
+		return prev, HopEntry{}, false
+	}
+	if !prev.wantsSample(p, now) {
+		return prev, prev, true
+	}
+	cur = prev.withSample(EstimateHops(ttlLeft), now)
 	registered = s.entries.Set(
 		key,
 		cur,
@@ -226,10 +278,11 @@ func (s *HopEstimator) Learn(
 // protocol, or else HopSourceDefault, whether ip is in the store or not.
 func (s *HopEstimator) Lookup(p Proto, ip net.IP) HopEstimate {
 	ipKey := netutil.NewIPKey(ip)
-	if own, _ := s.entries.Get(HopKey{Proto: p, IP: ipKey}); own.Learned {
+	if own, ok := s.entries.Get(HopKey{Proto: p, IP: ipKey}); ok && own.Learned() {
 		return HopEstimate{Hops: own.Hops, Source: HopSourceLearned}
 	}
-	if other, _ := s.entries.Get(HopKey{Proto: p.other(), IP: ipKey}); other.Learned {
+	other, ok := s.entries.Get(HopKey{Proto: p.other(), IP: ipKey})
+	if ok && other.Learned() {
 		return HopEstimate{Hops: other.Hops, Source: HopSourceLearnedOther}
 	}
 	return HopEstimate{Source: HopSourceDefault}
@@ -237,23 +290,25 @@ func (s *HopEstimator) Lookup(p Proto, ip net.IP) HopEstimate {
 
 // FakeTTLPolicy turns a hop count estimate into the TTL of fake packets.
 //
-// It is in TTL units: Default is a TTL, and Offset is added to a learned hop
-// count to get one. Min and Max bound the TTL that results either way.
+// It is in TTL units: Default is a TTL, and a learned hop count minus 1,
+// the TTL that dies at the last router before the server, plus Offset is
+// one. Min and Max bound the TTL that results either way.
 type FakeTTLPolicy struct {
 	Default uint8 // TTL while no hop count is learned
-	Offset  int8  // added to a learned hop count, not to Default
+	Offset  int8  // added to a learned hop count minus 1, not to Default
 	Min     uint8 // lower bound of the TTL
 	Max     uint8 // upper bound of the TTL
 }
 
-// TTL returns the TTL for fake packets to a server whose hop count
-// estimate is est: the learned hop count plus Offset, or Default if none was
-// learned, clamped to [Min, Max]. The result is between 1 and 255 whatever
-// the policy, since a TTL of 0 would never leave the host.
-func (p FakeTTLPolicy) TTL(est HopEstimate) uint8 {
+// CalcFakeTTL returns the TTL for fake packets to a server whose hop count
+// estimate is est: the learned hop count minus 1 plus Offset, or Default if
+// none was learned, clamped to [Min, Max]. The result is between 1 and 255
+// whatever the policy, since a TTL of 0 would never leave the host.
+func (p FakeTTLPolicy) CalcFakeTTL(est HopEstimate) uint8 {
+	// int, so that a hop count of 0 minus 1 does not wrap around.
 	ttl := int(p.Default)
 	if est.Learned() {
-		ttl = int(est.Hops) + int(p.Offset)
+		ttl = int(est.Hops) - 1 + int(p.Offset)
 	}
 	ttl = min(max(ttl, int(p.Min)), int(p.Max))
 

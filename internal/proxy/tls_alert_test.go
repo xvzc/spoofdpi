@@ -126,7 +126,7 @@ func (c *remoteAddrConn) RemoteAddr() net.Addr { return c.remote }
 
 func TestTLSAlertWatcher_Inspector(t *testing.T) {
 	const hint = "; if fake packets are on, they may have reached the server: " +
-		"try a lower desync.fake-ttl-offset (default -1)"
+		"try a lower desync.fake-ttl.offset (default 0)"
 	const msg = "the server answered the Client Hello with a TLS alert"
 	ip := net.ParseIP("172.66.147.243")
 
@@ -212,7 +212,7 @@ func TestTLSAlertWatcher_Inspector(t *testing.T) {
 			watchedRead(t, NewTLSAlertWatcher(), logger, "", host, ip, alertRecord(10))
 
 			line := strings.Join(logLines(out), "\n")
-			assert.Contains(t, line, "lower desync.fake-ttl-offset (default -1); "+
+			assert.Contains(t, line, "lower desync.fake-ttl.offset (default 0); "+
 				"alert=unexpected_message dst=172.66.147.243:443")
 			assert.NotContains(t, line, "probe")
 			assert.NotContains(t, line, "host=")

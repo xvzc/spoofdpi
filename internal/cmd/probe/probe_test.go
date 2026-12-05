@@ -225,7 +225,7 @@ func TestRun_SafeSNI(t *testing.T) {
 			wantLine: "probe: warning: no safe-sni candidate verified; " +
 				"using www.google.com",
 			wantFinds: 1,
-			wantSNI:   measure.FallbackSafeSNI,
+			wantSNI:   config.DefaultConfig().Desync.SafeSNI,
 		},
 	}
 	for _, tc := range tcs {

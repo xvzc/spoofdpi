@@ -271,9 +271,10 @@ func (p *Prober) quicResidualCleared(
 	return benign, true
 }
 
-// quicFakeTTL returns the TTL of the fake of the fake check: the UDP hop
-// count minus 1, at least 1, as spoofdpi's. It dies before the server only
-// when the hop count was measured. reason says why there is none.
+// quicFakeTTL returns the TTL of the fake of the fake check: spoofdpi's
+// fake TTL for the UDP hop count (see defaultFakeTTL). It dies before the
+// server only when the hop count was measured. reason says why there is
+// none.
 func quicFakeTTL(udp UDPResult) (ttl int, reason string) {
 	switch {
 	case udp.Status != UDPMeasured:
@@ -281,7 +282,7 @@ func quicFakeTTL(udp UDPResult) (ttl int, reason string) {
 	case udp.Hops == 0:
 		return 0, "server on local link"
 	}
-	return max(udp.Hops-1, 1), ""
+	return defaultFakeTTL(udp.Hops), ""
 }
 
 // quicFakeResult classifies the answer of the fake check. A server that

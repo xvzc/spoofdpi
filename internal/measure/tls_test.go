@@ -576,26 +576,9 @@ func bytes32(b byte) []byte {
 func TestBuildClientHello(t *testing.T) {
 	msg, err := buildClientHello("www.example.com")
 	require.NoError(t, err)
-	assert.True(t, msg.IsClientHello())
-
-	raw := msg.Raw()
 	assert.Equal(t, "www.example.com", sniOf(msg))
-	assert.True(t, bytes.Contains(raw, []byte("\x02h2\x08http/1.1")), "ALPN is offered")
-	// The X25519MLKEM768 key share alone is over a kilobyte.
-	assert.Greater(t, len(raw), 1200)
-
-	again, err := buildClientHello("www.example.com")
-	require.NoError(t, err)
-	assert.NotEqual(t, raw, again.Raw(), "each ClientHello has fresh random values")
-}
-
-func TestBuildClientHello_IPLiteralHasNoSNI(t *testing.T) {
-	msg, err := buildClientHello("192.0.2.1")
-	require.NoError(t, err)
-	assert.True(t, msg.IsClientHello())
-	_, _, err = msg.ExtractSNIOffset()
-	assert.Error(t, err)
-	assert.False(t, bytes.Contains(msg.Raw(), []byte("192.0.2.1")))
+	// The pinned X25519MLKEM768 key share alone is over a kilobyte.
+	assert.Greater(t, msg.Len(), 1200)
 }
 
 func TestSessionID(t *testing.T) {

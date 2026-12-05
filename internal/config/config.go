@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"strings"
 )
 
 // Config is the fully-loaded configuration.
@@ -20,6 +21,9 @@ type Config struct {
 	App   AppOptions
 	Rules []Rule
 	RuntimeConfig
+	// set holds the dotted TOML path, such as "desync.safe-sni", of every
+	// option that the TOML or a flag set; see IsSet.
+	set map[string]bool
 }
 
 // RuntimeConfig holds the sections accessed on the request hot path.
@@ -50,11 +54,48 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 	if v, ok := m["dns"]; ok && err == nil {
 		err = c.DNS.UnmarshalTOML(v)
 	}
-	if v, ok := legacyDesyncTable(m, true); ok && err == nil {
-		err = c.Desync.UnmarshalTOML(v)
+	desync, hasDesync := legacyDesyncTable(m, true)
+	if hasDesync && err == nil {
+		err = c.Desync.UnmarshalTOML(desync)
+	}
+	for key := range tomlKeyPaths(m, desync) {
+		c.markSet(key)
 	}
 
 	return
+}
+
+// markSet records that the option at the dotted TOML path key was set.
+func (c *Config) markSet(key string) {
+	if c.set == nil {
+		c.set = map[string]bool{}
+	}
+	c.set[key] = true
+}
+
+// IsSet reports whether the TOML or a flag set the option at the dotted
+// TOML path key, such as "desync.safe-sni", or any option below it:
+// "desync.quic" is set when "desync.quic.mode" is. An option left at its
+// default is not set, whatever its value. A deprecated key or flag counts
+// under its new path, and one that is ignored sets nothing. The rules' own
+// options are not counted.
+func (c *Config) IsSet(key string) bool {
+	return c != nil && hasKeyPath(c.set, key)
+}
+
+// hasKeyPath reports whether set holds the dotted path key or a path below
+// it.
+func hasKeyPath(set map[string]bool, key string) bool {
+	if set[key] {
+		return true
+	}
+	prefix := key + "."
+	for path := range set {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // NeedsTCPStack reports whether any TCP fake-packet feature is enabled —
@@ -126,18 +167,25 @@ func (c *Config) DisableIPv6() {
 	}
 }
 
+// safeSNIKey is the TOML path of the safe-sni option.
+const safeSNIKey = "desync.safe-sni"
+
 // NeedsPickedSafeSNI reports whether a safe-sni must be picked at startup:
-// the base config or a rule has an empty safe-sni and sends fakes that carry
-// it. Those are TLS preflight fakes without fake-preflight-data, which are a
-// Client Hello for it, and fake QUIC packets, outside HTTP mode, which has
-// no UDP path.
+// the base config or a rule leaves safe-sni unset and sends fakes that
+// carry it. Those are TLS preflight fakes without fake-preflight-data, which
+// are a Client Hello for it, and fake QUIC packets, outside HTTP mode, which
+// has no UDP path. A safe-sni set for the base config is set for every rule
+// without its own too, as they inherit it.
 func (c *Config) NeedsPickedSafeSNI() bool {
+	if c.IsSet(safeSNIKey) {
+		return false
+	}
 	quic := c.App.Mode != AppModeHTTP
-	if c.Desync.SafeSNI == "" && c.sendsSafeSNIFakes(quic) {
+	if c.sendsSafeSNIFakes(quic) {
 		return true
 	}
 	for _, r := range c.Rules {
-		if r.Config.Desync.SafeSNI == "" && r.Config.sendsSafeSNIFakes(quic) {
+		if !r.isSet(safeSNIKey) && r.Config.sendsSafeSNIFakes(quic) {
 			return true
 		}
 	}
@@ -152,15 +200,17 @@ func (rc *RuntimeConfig) sendsSafeSNIFakes(quic bool) bool {
 	return tlsFakes || (quic && rc.Desync.QUIC.UsesFakes())
 }
 
-// SetSafeSNI sets the safe-sni of the base config to name, and of every rule
-// that inherits it, whose safe-sni is still empty. A rule that sets its own
-// safe-sni keeps it.
+// SetSafeSNI sets the safe-sni to name where the user left it unset: in the
+// base config, unless it is set there, and then in every rule without its
+// own. A safe-sni the user set, for the base config or a rule, is kept.
 func (c *Config) SetSafeSNI(name string) {
+	if c.IsSet(safeSNIKey) {
+		return
+	}
 	c.Desync.SafeSNI = name
 	for i := range c.Rules {
-		r := &c.Rules[i].Config
-		if r.Desync.SafeSNI == "" {
-			r.Desync.SafeSNI = name
+		if !c.Rules[i].isSet(safeSNIKey) {
+			c.Rules[i].Config.Desync.SafeSNI = name
 		}
 	}
 }

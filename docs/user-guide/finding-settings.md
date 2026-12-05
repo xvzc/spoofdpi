@@ -29,7 +29,7 @@ The [`recommended`](probe.md#recommended-cases) section of each censored site al
 | `fake` | `ttl ok` | [`fake-preflight`](tls.md#fake-preflight) of `1` or more, such as `2` |
 | `fake` and `server` | `seq_offset` or `ack_offset` `ok up to -M`, and the same line under `server` `drops at -N or below` or `drops at every offset` | [`fake-seq-offset`](tls.md#fake-seq-offset) or [`fake-ack-offset`](tls.md#fake-ack-offset) inside both ranges. See [Offset Search](probe.md#offset-search). |
 | `fake` and `server` | `bad_md5 ok`, and `bad_md5 drops` under `server` | [`fake-bad-md5sig`](tls.md#fake-bad-md5sig) |
-| `hops(tcp)`, `hops(udp)` | `gap G` | [`fake-ttl-offset`](desync.md#fake-ttl-offset) of `-1` minus `G`, such as `0` for `gap -1` |
+| `hops(tcp)`, `hops(udp)` | `gap G` | [`offset`](desync.md#offset) of `[desync.fake-ttl]` of `-G`, such as `1` for `gap -1` |
 | `quic` | `status censored` and `fake ok` | [`[desync.quic] fake-preflight`](quic.md#fake-preflight) (SOCKS5 and TUN modes) |
 | - | `status censored` and `fake x` | [`[desync.quic] mode = "drop"`](quic.md#mode), so browsers fall back to TCP (SOCKS5 and TUN modes) |
 
@@ -43,7 +43,7 @@ With `--try-recommended`, probe has already run the recommended cases with [`spo
 $ sudo spoofdpi livetest --repeat 10 --host example.org \
     --add "--desync-tls-split-mode chunk:8" \
     --add "--desync-tls-split-mode chunk --desync-tls-disorder" \
-    --add "--desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset -4096 --desync-fake-ttl-offset 0"
+    --add "--desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset -4096 --desync-fake-ttl-offset 1"
 ```
 
 Compare how many requests passed in each case. The `best` block shows the winning case for each site; keep its settings.
@@ -64,7 +64,7 @@ If sites need different settings, give each its own [rule](rules.md):
 [[rules]]
 name = "example.org"
 match = { domains = ["example.org", "*.example.org"] }
-desync.fake-ttl-offset = 0
+desync.fake-ttl.offset = 1
 desync.tls = { fake-preflight = 2, fake-seq-offset = -4096 }
 desync.quic = { fake-preflight = 2 }
 ```
