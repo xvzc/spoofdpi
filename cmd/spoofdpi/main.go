@@ -17,10 +17,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/dns"
-	"github.com/xvzc/spoofdpi/internal/inject"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/packet"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
+	"github.com/xvzc/spoofdpi/internal/route"
 	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 	"github.com/xvzc/spoofdpi/internal/server/http"
@@ -160,6 +159,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
 	}
+	showActiveConns(srv.ActiveConns)
 
 	logger.Info().Msg("tls info")
 	logger.Info().
@@ -263,12 +263,12 @@ func runOnceWhenDone(ctx context.Context, fn func()) func() {
 func setupNetworkStack(
 	ctx context.Context,
 	logger zerolog.Logger,
-	route *netutil.Route,
+	rt *route.Route,
 	cfg *config.Config,
 ) (
-	tcpStack *packet.TCPStack,
-	udpStack *packet.UDPStack,
-	hops *packet.HopStore,
+	tcpStack *desync.TCPStack,
+	udpStack *desync.UDPStack,
+	hops *desync.HopStore,
 	err error,
 ) {
 	if !cfg.NeedsNetworkStack() {
@@ -276,51 +276,51 @@ func setupNetworkStack(
 	}
 
 	runID, _ := logging.TraceIDFromContext(ctx)
-	hops = packet.NewHopStore()
+	hops = desync.NewHopStore()
 
 	logger.Info().Msg("network info")
 	logger.Info().
-		Str("name", route.Iface.Name).
+		Str("name", rt.Iface.Name).
 		Msg(" interface")
 
-	sender, sErr := packet.OpenIPv4Sender(
+	sender, sErr := desync.OpenIPv4Sender(
 		ctx,
 		logger,
-		fakeSenderOptions(cfg, route),
+		fakeSenderOptions(cfg, rt),
 	)
 	if sErr != nil {
 		err = fakeSenderError(sErr)
 		return
 	}
-	senders := packet.Senders{V4: sender}
+	senders := desync.Senders{V4: sender}
 
 	if cfg.NeedsTCPStack() {
-		stack, hErr := packet.OpenTCPStack(
+		stack, hErr := desync.OpenTCPStack(
 			runID,
 			logger,
-			&route.Iface,
+			&rt.Iface,
 			senders,
 			hops,
 		)
 		if hErr != nil {
 			_ = sender.Close()
-			err = fmt.Errorf("tcp pcap handle on %s: %w", route.Iface.Name, hErr)
+			err = fmt.Errorf("tcp pcap handle on %s: %w", rt.Iface.Name, hErr)
 			return
 		}
 		tcpStack = stack
 	}
 
 	if cfg.NeedsUDPStack() {
-		stack, hErr := packet.OpenUDPStack(
+		stack, hErr := desync.OpenUDPStack(
 			runID,
 			logger,
-			&route.Iface,
+			&rt.Iface,
 			senders,
 			hops,
 		)
 		if hErr != nil {
 			_ = sender.Close()
-			err = fmt.Errorf("udp pcap handle on %s: %w", route.Iface.Name, hErr)
+			err = fmt.Errorf("udp pcap handle on %s: %w", rt.Iface.Name, hErr)
 			return
 		}
 		udpStack = stack
@@ -334,11 +334,11 @@ func setupNetworkStack(
 // interface like the dialed connections, so that the TUN's routes cannot
 // carry the fakes into the TUN. The proxy modes leave the route to the
 // kernel.
-func fakeSenderOptions(cfg *config.Config, route *netutil.Route) inject.Options {
+func fakeSenderOptions(cfg *config.Config, rt *route.Route) inject.Options {
 	if cfg.App.Mode != config.AppModeTUN {
 		return inject.Options{}
 	}
-	return inject.Options{Control: tun.EgressControl(route, cfg.App.FreebsdFIB)}
+	return inject.Options{Control: tun.EgressControl(rt, cfg.App.FreebsdFIB)}
 }
 
 // fakesPinning describes where fakeSenderOptions pins fake packets on goos,
@@ -347,16 +347,16 @@ func fakeSenderOptions(cfg *config.Config, route *netutil.Route) inject.Options 
 func fakesPinning(
 	goos string,
 	cfg *config.Config,
-	route *netutil.Route,
+	rt *route.Route,
 	fakesV4 error,
 ) string {
-	if fakesV4 != nil || cfg.App.Mode != config.AppModeTUN || route == nil {
+	if fakesV4 != nil || cfg.App.Mode != config.AppModeTUN || rt == nil {
 		return "none"
 	}
 	if goos == "freebsd" {
 		return fmt.Sprintf("fib %d", cfg.App.FreebsdFIB)
 	}
-	return route.Iface.Name
+	return rt.Iface.Name
 }
 
 // fakesState describes fakesOff, the reason fake packets are off for a
@@ -365,7 +365,7 @@ func fakesState(fakesOff error) string {
 	if fakesOff == nil {
 		return "on"
 	}
-	var off *packet.FakesOffError
+	var off *desync.FakesOffError
 	if errors.As(fakesOff, &off) {
 		return "off: " + off.Reason
 	}
@@ -483,7 +483,7 @@ func createServer(
 	if err != nil {
 		return nil, err
 	}
-	var defaultRoute *netutil.Route
+	var defaultRoute *route.Route
 	if startup.V4 != nil {
 		defaultRoute = &startup.V4.Route
 	}
@@ -503,9 +503,9 @@ func createServer(
 	)
 
 	var (
-		tcpStack *packet.TCPStack
-		udpStack *packet.UDPStack
-		hops     *packet.HopStore
+		tcpStack *desync.TCPStack
+		udpStack *desync.UDPStack
+		hops     *desync.HopStore
 	)
 	if startup.FakesV4 == nil {
 		tcpStack, udpStack, hops, err = setupNetworkStack(
@@ -527,31 +527,31 @@ func createServer(
 	}
 
 	// A nil stack must leave the interfaces nil: a nil *HopStore stored in
-	// a packet.HopReader would be non-nil and defeat the desyncers' nil
+	// a desync.HopReader would be non-nil and defeat the desyncers' nil
 	// checks.
 	var (
-		tcpHops   packet.HopReader
-		tcpWriter packet.TCPSeqWriter
-		seqs      *packet.SeqTracker
-		tcpCaps   packet.FakeCapability
-		udpHops   packet.HopReader
-		udpWriter packet.Writer
-		udpCaps   packet.FakeCapability
+		tcpHops   desync.HopReader
+		tcpWriter desync.TCPSeqWriter
+		seqs      *desync.SeqTracker
+		tcpCaps   desync.FakeCapability
+		udpHops   desync.HopReader
+		udpWriter desync.Writer
+		udpCaps   desync.FakeCapability
 	)
-	staticGate := packet.NewStaticGate(startup.FakesV4, startup.FakesV6)
-	var fakeGate packet.FakeCapability = staticGate
+	staticGate := desync.NewStaticGate(startup.FakesV4, startup.FakesV6)
+	var fakeGate desync.FakeCapability = staticGate
 	// The proxy modes check each server's route too. TUN mode routes the
 	// whole traffic itself, and a full-tunnel VPN stops it at startup.
 	if (tcpStack != nil || udpStack != nil) && cfg.App.Mode != config.AppModeTUN {
-		fakeGate = packet.NewRouteGate(
+		fakeGate = desync.NewRouteGate(
 			staticGate,
 			dstFakeCheck(
 				logger,
 				startup.V4,
-				netutil.RouteTo,
-				netutil.ClassifyPath,
+				route.Lookup,
+				route.ClassifyPath,
 			),
-			packet.RouteGateOptions{},
+			desync.RouteGateOptions{},
 		)
 	}
 	if tcpStack != nil {
@@ -570,6 +570,7 @@ func createServer(
 		seqs,
 		tcpCaps,
 	)
+	tlsAlerts := server.NewTLSAlertWatcher()
 	udpDesyncer := desync.NewUDPDesyncer(
 		logger,
 		udpWriter,
@@ -591,6 +592,7 @@ func createServer(
 			http.NewHTTPSHandler(
 				logger,
 				tlsDesyncer,
+				tlsAlerts,
 				resolver,
 				ruleSet,
 				cfg.App.ListenAddr,
@@ -605,6 +607,7 @@ func createServer(
 			socks5.NewConnectHandler(
 				logger,
 				tlsDesyncer,
+				tlsAlerts,
 				resolver,
 				ruleSet,
 				cfg.App.ListenAddr,
@@ -637,6 +640,7 @@ func createServer(
 			tun.NewTCPHandler(
 				logger,
 				tlsDesyncer,
+				tlsAlerts,
 				ruleSet,
 				&cfg.RuntimeConfig,
 			),

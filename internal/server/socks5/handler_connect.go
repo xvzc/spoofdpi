@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -22,6 +21,7 @@ import (
 type ConnectHandler struct {
 	logger     zerolog.Logger
 	desyncer   *desync.TLSDesyncer
+	alerts     *server.TLSAlertWatcher
 	resolver   dns.Resolver
 	ruleSet    *rule.RuleSet
 	listenAddr net.TCPAddr
@@ -31,6 +31,7 @@ type ConnectHandler struct {
 func NewConnectHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
+	alerts *server.TLSAlertWatcher,
 	resolver dns.Resolver,
 	ruleSet *rule.RuleSet,
 	listenAddr net.TCPAddr,
@@ -39,6 +40,7 @@ func NewConnectHandler(
 	return &ConnectHandler{
 		logger:     logger,
 		desyncer:   desyncer,
+		alerts:     alerts,
 		resolver:   resolver,
 		ruleSet:    ruleSet,
 		listenAddr: listenAddr,
@@ -67,6 +69,9 @@ type connectConn struct {
 	matched *config.Rule
 	cfg     *config.RuntimeConfig
 	rConn   net.Conn
+	// inspectReply checks the server's first reply for a TLS alert. It is
+	// nil unless a Client Hello went to the server.
+	inspectReply func(first []byte)
 }
 
 func (c *connectConn) serve(ctx context.Context) error {
@@ -208,6 +213,9 @@ func (c *connectConn) forwardFirstMessage(
 		return true, nil
 	}
 
+	c.inspectReply = c.h.alerts.Inspector(
+		c.logger, c.rConn, server.SNI(tlsMsg), c.req.FQDN,
+	)
 	c.logger.Debug().
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
@@ -226,22 +234,14 @@ func (c *connectConn) forwardFirstMessage(
 }
 
 func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn) error {
-	resCh := make(chan netutil.TransferResult, 2)
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	startedAt := time.Now()
-	go netutil.TunnelConns(ctx, resCh, c.rConn, bufConn, netutil.TunnelDirOut)
-	go netutil.TunnelConns(ctx, resCh, bufConn, c.rConn, netutil.TunnelDirIn)
-
-	return netutil.WaitForTunnelCompletion(
+	return netutil.RelayBidirectional(
 		ctx,
 		c.logger,
-		resCh,
-		startedAt,
-		netutil.DescribeRoute(bufConn, c.rConn),
-		nil,
+		bufConn,
+		c.rConn,
+		netutil.RelayOptions{
+			OnFirstReply: c.inspectReply,
+		},
 	)
 }
 
