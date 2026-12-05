@@ -14,7 +14,12 @@ Specifies the default resolution mode for domains that do not match any specific
 
 - `udp`: Standard DNS over UDP.
 - `https`: DNS over HTTPS (DoH).
-- `system`: Use the system's default resolver.
+- `system`: Use the operating system's resolver.
+
+What `system` uses depends on the OS:
+
+- **macOS**: the system resolver.
+- **Linux and FreeBSD**: builds without cgo, such as the Linux release binaries, read only `/etc/hosts` and `/etc/resolv.conf` (no NSS modules such as mDNS); builds with cgo, such as FreeBSD packages and the builds in the [installation guide](../getting-started/install.md), may use NSS as `/etc/nsswitch.conf` says.
 
 ### Usage
 
@@ -81,50 +86,53 @@ https-url = "https://1.1.1.1/dns-query"
 
 ---
 
-## `qtype`
+## Record Types
 
-`type: string`
+The record types that spoofdpi asks for a name follow the `ipv6` of the [rule](rules.md#rule-fields) whose `domains` the name matches, or else the global [`ipv6`](app.md#ipv6).
 
-### Description
+- `ipv6` off: A records only, so names resolve to IPv4 addresses.
+- `ipv6` on (the default): A and AAAA records, so names resolve to IPv4 and IPv6 addresses.
 
-Filters DNS queries by record type (A for IPv4, AAAA for IPv6). `(default: "ipv4")`
+When a name has several addresses, spoofdpi tries IPv6 and IPv4 in turn (Happy Eyeballs) and uses the first that connects.
 
-Available values are `"ipv4"`, `"ipv6"`, and `"all"`.
+The `qtype` option (`--dns-qtype`, and `qtype` in `[dns]` and in rules) is deprecated. It is ignored. To migrate:
 
-If your *Internet Service Provider (ISP)* doesn't support IPv6, it is recommended to set this option to `"ipv4"` for stability.
-
-### Usage
-
-**Command-Line Flag**
-```console
-$ spoofdpi --dns-qtype "all"
-```
-
-**TOML Config**
-```toml
-[dns]
-qtype = "all"
-```
+- `qtype = "ipv4"`: set `ipv6 = false` in `[app]` (`--ipv6=false`), or in the rule. Names then resolve to IPv4 addresses only.
+- `qtype = "all"` or `qtype = "ipv6"`: remove it; A and AAAA records are the default. AAAA records alone can no longer be asked for.
 
 ---
 
-## `cache`
+## DNS on IPv6-only Networks
 
-`type: boolean`
+On an [IPv6-only network](app.md#ipv6-only-networks) with NAT64, spoofdpi reaches IPv4-only names through NAT64 in every mode.
+
+---
+
+## Caching
+
+Answers are cached for their TTL, at most one day (30 seconds in `system` mode).
+
+The `cache` option (`--dns-cache`, and `cache` in `[dns]` and in rules) is deprecated. It is ignored.
+
+---
+
+## `timeout`
+
+`type: uint16`
 
 ### Description
 
-If set, DNS records will be cached to improve performance and reduce latency. `(default: false)`
+Specifies the timeout (in milliseconds) for each DNS lookup. `(default: 5000, min: 1, max: 65535)`
 
 ### Usage
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --dns-cache
+$ spoofdpi --dns-timeout 3000
 ```
 
 **TOML Config**
 ```toml
 [dns]
-cache = true
+timeout = 3000
 ```

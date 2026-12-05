@@ -3,6 +3,7 @@ package dns
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/netip"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/cache"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
 )
 
@@ -22,88 +24,125 @@ type internalResolver interface {
 	) ([]netip.Addr, uint32, error)
 }
 
-type hostname string
-
-func (h hostname) Bytes() []byte { return []byte(h) }
-
-// Client is the top-level DNS resolver. It holds the three backends, a shared
-// cache, and the runtime config. Callers hold *Client directly — it does not
-// implement an interface.
-type Client struct {
-	logger zerolog.Logger
-	https  *httpsResolver
-	udp    *udpResolver
-	system *systemResolver
-	cache  cache.Cache[hostname, []netip.Addr]
-	cfg    *config.RuntimeConfig
+// cacheKey identifies a cached answer: the name and the options that
+// decide which answer a lookup gets. The same name can be looked up with
+// different options, and a lookup must not be served an answer obtained
+// with other options: for example a DoH lookup an answer obtained over
+// plain UDP, or an IPv4-only lookup the IPv6 addresses of a lookup for
+// both families.
+type cacheKey struct {
+	domain string
+	mode   config.DNSModeType
+	server string
+	qtype  config.DNSQueryType
 }
 
+// Bytes returns the bytes the cache picks the key's shard by. The mode and
+// qtype are left out: they only select the shard, and keys that differ
+// only in them still compare unequal.
+func (k cacheKey) Bytes() []byte { return []byte(k.domain + "\x00" + k.server) }
+
+// systemCacheTTL is how long an answer of the system resolver is cached.
+// Neither getaddrinfo nor the Go resolver reports the records' TTLs. The
+// answer is cached anyway, as the Go resolver, which builds without cgo
+// use on Linux and FreeBSD, has no cache of its own, and many servers,
+// routers, containers and default FreeBSD installs run no local caching
+// resolver. 30s keeps a stale answer short where the system does cache.
+const systemCacheTTL = 30 * time.Second
+
+// partialAnswerTTL caps how long an answer is cached when some of its
+// queries failed, such as an AAAA query that got SERVFAIL while the A query
+// succeeded, so that the missing addresses are asked for again soon.
+const partialAnswerTTL = 30 * time.Second
+
+// maxCacheTTL caps how long any answer is cached, so that a poisoned or
+// broken answer with a huge TTL does not stick for the life of the
+// process.
+const maxCacheTTL = 24 * time.Hour
+
+// Client is the top-level DNS resolver. It holds the three backends and a
+// shared cache; the options of each lookup are passed to Resolve.
+//
+// Every answer is cached, keyed by the name and the options that decide
+// it (see cacheKey): with the records' TTL for the udp and https modes,
+// and for systemCacheTTL for the system mode. Caching is not optional, as
+// callers resolve per connection and per datagram: SOCKS5 UDP ASSOCIATE
+// resolves the name of every datagram, which would otherwise send a DNS
+// query for each one.
+type Client struct {
+	logger zerolog.Logger
+	https  internalResolver
+	udp    internalResolver
+	system internalResolver
+	cache  cache.Cache[cacheKey, []netip.Addr]
+	// systemTTL is how long an answer of the system resolver is cached.
+	systemTTL time.Duration
+}
+
+// NewClient creates a Client. Each lookup uses the options passed to
+// Resolve. translator, nil on a network with IPv4, makes the DNS servers
+// reachable through NAT64 on an IPv6-only network. The answers are returned as the servers give them; the callers
+// turn them into the addresses to dial (proxy.HostResolver.Resolve).
 func NewClient(
 	logger zerolog.Logger,
-	cfg *config.RuntimeConfig,
+	translator *nat64.Translator,
 ) *Client {
-	https := newHTTPSResolver(logger, cfg)
-	udp := newUDPResolver(logger, cfg)
-	system := newSystemResolver(logger, cfg)
-
-	logger.Info().Msg("dns info")
-	logger.Info().Msgf(" query type '%s'", cfg.DNS.QType.String())
-	logger.Info().Msgf(" resolvers")
-	for _, info := range []struct{ name, dst string }{
-		{"udp", cfg.DNS.Addr.String()},
-		{"https", cfg.DNS.HTTPSURL},
-		{"system", "builtin"},
-		{"cache", "dynamic"},
-	} {
-		logger.Info().Str("dst", info.dst).Msgf("  %s", info.name)
-	}
+	https := newHTTPSResolver(logger, translator)
+	udp := newUDPResolver(logger, translator)
+	system := newSystemResolver(logger)
 
 	return &Client{
 		logger: logger,
 		https:  https,
 		udp:    udp,
 		system: system,
-		cache: cache.NewTTLCache[hostname, []netip.Addr](cache.TTLCacheAttrs{
+		cache: cache.NewTTLCache[cacheKey, []netip.Addr](cache.TTLCacheAttrs{
 			NumOfShards:     64,
 			CleanupInterval: 3 * time.Minute,
 		}),
-		cfg: cfg,
+		systemTTL: systemCacheTTL,
 	}
 }
 
+// Resolve returns the addresses of domain, looked up as opts says, or as
+// cached from an earlier lookup with the same options. An IP literal is
+// returned as is. The addresses of a name are unmapped and stripped of
+// zones, in a slice that the caller owns. The lookup is bounded by
+// opts.Timeout (an unset, zero Timeout leaves it unbounded).
 func (c *Client) Resolve(
 	ctx context.Context,
-	rule *config.Rule,
+	opts *config.DNSOptions,
 	domain string,
 ) ([]netip.Addr, error) {
-	cfg := c.cfg
-	if rule != nil {
-		cfg = &rule.Config
-	}
-
 	logger := logging.WithLocalScope(ctx, c.logger, "client")
 
 	if ip, err := netip.ParseAddr(domain); err == nil {
 		return []netip.Addr{ip}, nil
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
+	key := cacheKey{
+		domain: domain,
+		mode:   opts.Mode,
+		server: c.serverFor(opts),
+		qtype:  opts.QType,
+	}
+	if addrs, ok := c.cache.Get(key); ok {
+		logger.Debug().Str("domain", domain).Msg("cache hit")
+		return canonicalAnswer(addrs), nil
+	}
+	logger.Debug().Str("domain", domain).Msg("cache miss")
 
-	resolver := c.pick(cfg.DNS.Mode)
-	qTypes := parseQueryTypes(cfg.DNS.QType)
-
-	useCache := cfg.DNS.Cache && cfg.DNS.Mode != config.DNSModeSystem
-	if useCache {
-		if addrs, ok := c.cache.Get(hostname(domain)); ok {
-			logger.Debug().Str("domain", domain).Msg("cache hit")
-			return addrs, nil
-		}
-		logger.Debug().Str("domain", domain).Msg("cache miss")
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
 	}
 
+	resolver := c.pick(opts.Mode)
+	qTypes := parseQueryTypes(opts.QType)
+
 	t1 := time.Now()
-	addrs, ttl, err := resolver.resolve(ctx, c.serverFor(cfg), domain, qTypes)
+	addrs, ttl, err := resolver.resolve(ctx, key.server, domain, qTypes)
 	if err != nil {
 		return nil, err
 	}
@@ -114,15 +153,29 @@ func (c *Client) Resolve(
 		Str("took", fmt.Sprintf("%.3fms", float64(time.Since(t1).Microseconds())/1000.0)).
 		Msg("dns lookup ok")
 
-	if useCache {
-		_ = c.cache.Set(
-			hostname(domain),
-			addrs,
-			cache.Options().WithTTL(time.Duration(ttl)*time.Second),
-		)
+	// An empty answer, and one with a zero TTL, is not cached.
+	cacheTTL := recordCacheTTL(ttl)
+	if resolver == c.system {
+		cacheTTL = c.systemTTL
+	}
+	if len(addrs) > 0 {
+		_ = c.cache.Set(key, addrs, cache.Options().WithTTL(cacheTTL))
 	}
 
-	return addrs, nil
+	return canonicalAnswer(addrs), nil
+}
+
+// canonicalAnswer returns a new slice of addrs, unmapped and stripped of
+// zones, so that a caller does not share the cached answer.
+//
+// TODO: keep the zone of a link-local answer so that it can be dialed; see
+// the TODO in systemResolver.resolve.
+func canonicalAnswer(addrs []netip.Addr) []netip.Addr {
+	canonical := make([]netip.Addr, len(addrs))
+	for i, a := range addrs {
+		canonical[i] = a.Unmap().WithZone("")
+	}
+	return canonical
 }
 
 func (c *Client) pick(mode config.DNSModeType) internalResolver {
@@ -136,17 +189,27 @@ func (c *Client) pick(mode config.DNSModeType) internalResolver {
 	}
 }
 
-func (c *Client) serverFor(cfg *config.RuntimeConfig) string {
-	switch cfg.DNS.Mode {
+func (c *Client) serverFor(opts *config.DNSOptions) string {
+	switch opts.Mode {
 	case config.DNSModeHTTPS:
-		upstream := cfg.DNS.HTTPSURL
+		upstream := opts.HTTPSURL
 		if !strings.HasPrefix(upstream, "https://") {
 			upstream = "https://" + upstream + "/dns-query"
 		}
 		return upstream
 	case config.DNSModeUDP:
-		return cfg.DNS.Addr.String()
+		return opts.Addr.String()
 	default:
 		return ""
 	}
+}
+
+// recordCacheTTL returns how long to cache an answer whose records have the
+// TTL ttl, in seconds. A TTL above 2^31-1 counts as 0 (RFC 2181, section
+// 8), and a TTL longer than maxCacheTTL is cut to it.
+func recordCacheTTL(ttl uint32) time.Duration {
+	if ttl > math.MaxInt32 {
+		return 0
+	}
+	return min(time.Duration(ttl)*time.Second, maxCacheTTL)
 }

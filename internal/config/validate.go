@@ -1,13 +1,17 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/xvzc/spoofdpi/internal/trie"
 )
 
 func isOk[T any](p *T, err error) bool {
@@ -20,6 +24,11 @@ func isOk[T any](p *T, err error) bool {
 	}
 
 	return true
+}
+
+func checkHTTPSSplitMode(v string) error {
+	_, _, err := parseSplitMode(v)
+	return err
 }
 
 func checkOneOf(allowed ...string) func(string) error {
@@ -36,6 +45,40 @@ func checkOneOf(allowed ...string) func(string) error {
 	}
 }
 
+// hostnameLabelPattern matches one DNS label: letters, digits and hyphens,
+// without a leading or trailing hyphen.
+var hostnameLabelPattern = regexp.MustCompile(
+	`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`,
+)
+
+// maxHostnameLen is the longest DNS name, without a trailing dot.
+const maxHostnameLen = 253
+
+// CheckHostname returns an error unless v is a DNS host name: at most 253
+// characters, in labels of 1 to 63 letters, digits and hyphens. An IP
+// literal is not a host name, as it would not do as a TLS server name.
+func CheckHostname(v string) error {
+	if v == "" {
+		return errors.New("host name must not be empty")
+	}
+	if len(v) > maxHostnameLen {
+		return fmt.Errorf("host name is longer than %d characters", maxHostnameLen)
+	}
+	if net.ParseIP(v) != nil {
+		return fmt.Errorf("'%s' is an IP address, not a host name", v)
+	}
+	for label := range strings.SplitSeq(v, ".") {
+		if !hostnameLabelPattern.MatchString(label) {
+			return fmt.Errorf(
+				"'%s' is not a valid host name: label '%s' must be 1-63 letters, "+
+					"digits or hyphens, not starting or ending with a hyphen",
+				v, label,
+			)
+		}
+	}
+	return nil
+}
+
 func int64Range(mini, maxi int64) func(int64) error {
 	return func(v int64) error {
 		if v < mini || v > maxi {
@@ -47,17 +90,27 @@ func int64Range(mini, maxi int64) func(int64) error {
 	}
 }
 
+// maxConnTimeoutMs is the largest tcp-timeout and udp-idle-timeout, in
+// milliseconds: one hour.
+const maxConnTimeoutMs = 3600000
+
 var (
-	checkUint8          = int64Range(0, math.MaxUint8)
-	checkUint16         = int64Range(0, math.MaxUint16)
-	checkUint8NonZero   = int64Range(1, math.MaxUint8)
-	checkAppMode        = checkOneOf(availableAppModeValues...)
-	checkDNSMode        = checkOneOf(availableDNSModeValues...)
-	checkDNSQueryType   = checkOneOf(availableDNSQueryValues...)
-	checkHTTPSSplitMode = checkOneOf(availableHTTPSModeValues...)
-	checkLogLevel       = checkOneOf(availableLogLevelValues...)
-	checkSegmentFrom    = checkOneOf(availableSegmentFromValues...)
-	checkFreeBSDFibID   = int64Range(1, 15)
+	checkUint8  = int64Range(0, math.MaxUint8)
+	checkInt8   = int64Range(math.MinInt8, math.MaxInt8)
+	checkUint16 = int64Range(0, math.MaxUint16)
+	// checkDNSTimeout rejects 0 because an unbounded lookup can hang forever.
+	checkDNSTimeout = int64Range(1, math.MaxUint16)
+	// checkConnTimeout rejects 0 because a dial without a timeout can hang
+	// forever and an idle UDP flow would never be closed.
+	checkConnTimeout  = int64Range(1, maxConnTimeoutMs)
+	checkUint8NonZero = int64Range(1, math.MaxUint8)
+	// checkSeqOffset accepts offsets with |N| < 2^32.
+	checkSeqOffset    = int64Range(-math.MaxUint32, math.MaxUint32)
+	checkAppMode      = checkOneOf(availableAppModeValues...)
+	checkDNSMode      = checkOneOf(availableDNSModeValues...)
+	checkLogLevel     = checkOneOf(availableLogLevelValues...)
+	checkSegmentFrom  = checkOneOf(availableSegmentFromValues...)
+	checkFreeBSDFibID = int64Range(1, 15)
 )
 
 func checkDomainPattern(v string) error {
@@ -95,25 +148,11 @@ func checkHostPort(v string) error {
 	return checkUint16(int64(portInt))
 }
 
-// checkGateway accepts an IPv4 unicast address. The gateway MAC is resolved
-// via ARP, so IPv6 gateways are not supported.
-func checkGateway(v string) error {
-	ip := net.ParseIP(v).To4()
-	if ip == nil {
-		return fmt.Errorf("value '%s' is not an IPv4 address", v)
-	}
-
-	if !ip.IsGlobalUnicast() && !ip.IsLinkLocalUnicast() {
-		return fmt.Errorf("value '%s' is not a unicast address", v)
-	}
-
-	return nil
-}
-
+// checkCIDR accepts the CIDRs a rule set accepts: an IPv4-mapped prefix,
+// which matches IPv4 addresses, must not reach beyond ::ffff:0:0/96.
 func checkCIDR(v string) error {
-	_, _, err := net.ParseCIDR(v)
-	if err != nil {
-		// Go's net package error is already descriptive enough,
+	if _, err := trie.CanonicalCIDR(v); err != nil {
+		// The parse error is already descriptive enough,
 		// but we wrap it to give context about the specific value.
 		return fmt.Errorf("wrongCIDR '%s': %w", v, err)
 	}
@@ -169,10 +208,48 @@ func checkMatchAttrs(m MatchAttrs) error {
 // can only be detected once defaults+TOML+CLI are merged and rules are
 // eager-resolved.
 func (c *Config) Validate() error {
+	if err := checkFakeTTLRange(c.Desync.FakeTTL); err != nil {
+		return err
+	}
+	if err := checkFreeBSDFIBSet(runtime.GOOS, c.App); err != nil {
+		return err
+	}
 	for i, rule := range c.Rules {
 		if err := checkRule(rule); err != nil {
 			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
+		if err := checkFakeTTLRange(rule.Config.Desync.FakeTTL); err != nil {
+			return fmt.Errorf("rules[%d]: %w", i, err)
+		}
+	}
+
+	return nil
+}
+
+// checkFreeBSDFIBSet returns an error when o runs in tun mode on goos
+// FreeBSD without 'freebsd-fib': spoofdpi's own traffic must leave through
+// a FIB of its own there, or the TUN's routes would carry it back into the
+// TUN.
+func checkFreeBSDFIBSet(goos string, o AppOptions) error {
+	if goos != "freebsd" || o.Mode != AppModeTUN || o.FreebsdFIB != 0 {
+		return nil
+	}
+	return errors.New(
+		"'freebsd-fib' is required in tun mode on FreeBSD: set it to a FIB " +
+			"from 1 to net.fibs-1 that only spoofdpi uses; if the system has " +
+			"one FIB (net.fibs=1), add one with 'sysctl net.fibs=2' or " +
+			"net.fibs=\"2\" in /boot/loader.conf",
+	)
+}
+
+// checkFakeTTLRange returns an error when o.Min is greater than o.Max, which
+// would leave no TTL to choose. Each value's own range is checked on parsing.
+func checkFakeTTLRange(o FakeTTLOptions) error {
+	if o.Min > o.Max {
+		return fmt.Errorf(
+			"fake TTL min (%d) must not be greater than max (%d)",
+			o.Min, o.Max,
+		)
 	}
 	return nil
 }

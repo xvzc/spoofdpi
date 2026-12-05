@@ -146,27 +146,3 @@ func (c *TTLCache[K, V]) ForceCleanup() {
 		shard.mu.Unlock()
 	}
 }
-
-func (c *TTLCache[K, V]) ForEach(f func(key K, value V) error) error {
-	for _, shard := range c.shards {
-		shard.mu.RLock()
-		for key, i := range shard.items {
-			if err := f(key, i.value); err != nil {
-				shard.mu.RUnlock()
-				return err
-			}
-		}
-		shard.mu.RUnlock()
-	}
-	return nil
-}
-
-func (c *TTLCache[K, V]) Size() int {
-	total := 0
-	for _, shard := range c.shards {
-		shard.mu.RLock()
-		total += len(shard.items)
-		shard.mu.RUnlock()
-	}
-	return total
-}

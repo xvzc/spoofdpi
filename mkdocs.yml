@@ -56,20 +56,31 @@ nav:
     - 'Quick Start': getting-started/quick-start.md
   - 'User Guide':
     - 'Overview': user-guide/overview.md
-    - 'Options':
-      - 'App': user-guide/app.md
-      - 'Connection': user-guide/connection.md
-      - 'DNS': user-guide/dns.md
-      - 'HTTPS': user-guide/https.md
-      - 'UDP': user-guide/udp.md
-      - 'Rules': user-guide/rules.md
-    - 'Configuration Examples': user-guide/examples.md
-    # - 'Geographical Recipes': 
-    #   - 'South Korea': user-guide/configuration-recipes/south-korea.md
+    - 'Finding Settings That Work': user-guide/finding-settings.md
+    - 'Commands':
+      - 'Serve':
+        - 'Overview': user-guide/serve.md
+        - 'Options':
+          - 'App': user-guide/app.md
+          - 'Connection': user-guide/connection.md
+          - 'DNS': user-guide/dns.md
+          - 'Desync':
+            - 'Overview': user-guide/desync.md
+            - 'TLS': user-guide/tls.md
+            - 'UDP': user-guide/udp.md
+            - 'QUIC': user-guide/quic.md
+          - 'Rules': user-guide/rules.md
+        - 'Examples': user-guide/examples.md
+      - 'Live Test':
+        - 'Overview': user-guide/livetest.md
+        - 'Options': user-guide/livetest-options.md
+      - 'Probe':
+        - 'Overview': user-guide/probe.md
+        - 'Options': user-guide/probe-options.md
   - 'Developer Guide':
-    - 'Agent Setup': developer-guide/agent-setup.md
     - 'Build and Run': developer-guide/build-and-run.md
-    - 'Testing': developer-guide/testing.md
+    - 'Running Tests': developer-guide/running-tests.md
+    - 'Writing Test Code': developer-guide/writing-tests.md
     - 'Code Quality': developer-guide/code-quality.md
     - 'Commit Messages': developer-guide/commit-messages.md
     - 'Documentation': developer-guide/documentation.md

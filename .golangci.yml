@@ -2,20 +2,121 @@ version: "2"
 
 linters:
   default: none
-  disable:
-    - depguard
   enable:
-    - exhaustruct
+    - depguard
+    - exhaustruct_v5
     - errcheck
     - govet
     - staticcheck
     - unused
     - asciicheck
   settings:
-    exhaustruct:
+    depguard:
+      rules:
+        foundation:
+          list-mode: lax
+          files:
+            - "**/internal/proto/**"
+            - "**/internal/trie/**"
+            - "**/internal/cache/**"
+            - "**/internal/logging/**"
+            - "**/internal/ipv6/*.go"
+            - "**/internal/ipv6/nat64/**"
+            - "**/internal/dns/addrselect/**"
+          deny:
+            - pkg: github.com/xvzc/spoofdpi/internal/sysnet
+              desc: foundation packages must not depend on OS adapters
+            - pkg: github.com/xvzc/spoofdpi/internal/packetio
+              desc: foundation packages must not depend on OS adapters
+            - pkg: github.com/xvzc/spoofdpi/internal/netutil
+              desc: foundation packages must not depend on netutil
+            - pkg: github.com/xvzc/spoofdpi/internal/desync
+              desc: foundation packages must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/dns$
+              desc: foundation packages must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/rule
+              desc: foundation packages must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/proxy
+              desc: foundation packages must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/cmd/probe
+              desc: foundation packages must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/config
+              desc: foundation packages must not depend on config
+        config:
+          list-mode: lax
+          files:
+            - "**/internal/config/**"
+          deny:
+            - pkg: github.com/xvzc/spoofdpi/internal/sysnet
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/packetio
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/netutil
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/desync
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/dns
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/rule
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/proxy
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/cmd/probe
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/ipv6
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/cache
+              desc: config may import only proto and trie
+            - pkg: github.com/xvzc/spoofdpi/internal/logging
+              desc: config may import only proto and trie
+        os-adapters:
+          list-mode: lax
+          files:
+            - "**/internal/sysnet/**"
+            - "**/internal/packetio/**"
+            - "**/internal/ipv6/dns64/**"
+          deny:
+            - pkg: github.com/xvzc/spoofdpi/internal/config
+              desc: OS adapters must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/desync
+              desc: OS adapters must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/dns$
+              desc: OS adapters must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/rule
+              desc: OS adapters must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/proxy
+              desc: OS adapters must not depend on higher layers
+            - pkg: github.com/xvzc/spoofdpi/internal/cmd/probe
+              desc: OS adapters must not depend on higher layers
+        netconfig:
+          list-mode: lax
+          files:
+            - "**/internal/netconfig/**"
+          deny:
+            - pkg: github.com/xvzc/spoofdpi/internal/proxy
+              desc: netconfig must not depend on proxies
+        netconfig-users:
+          list-mode: lax
+          files:
+            - "**/internal/**"
+            - "!**/internal/netconfig/**"
+            - "!**/internal/cmd/serve/**"
+          deny:
+            - pkg: github.com/xvzc/spoofdpi/internal/netconfig
+              desc: only the server command (internal/cmd/serve) changes the OS network configuration
+        cli:
+          list-mode: lax
+          files:
+            - "**/internal/**"
+            - "!**/internal/cmd/**"
+            - "!**/internal/config/**"
+          deny:
+            - pkg: github.com/urfave/cli/v3
+              desc: only the commands (internal/cmd) and config parse the command line
+    exhaustruct_v5:
       allow-empty: true
-      exclude: 
-       - '.*'
+      ignore-patterns:
+        - '.*'
 
 formatters:
   enable:

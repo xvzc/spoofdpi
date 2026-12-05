@@ -44,6 +44,4 @@ type Cache[K Key, V any] interface {
 	Set(key K, value V, opts *options) bool
 	Delete(key K)
 	Has(key K) bool
-	ForEach(f func(key K, value V) error) error
-	Size() int
 }

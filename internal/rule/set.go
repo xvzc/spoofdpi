@@ -2,9 +2,11 @@ package rule
 
 import (
 	"fmt"
+	"net/netip"
 	"sync"
 
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/trie"
 )
 
@@ -19,7 +21,11 @@ type RuleSet struct {
 	domain     *trie.DomainTrie[*config.Rule]
 	cidr       *trie.CIDRTrie[*config.Rule]
 	domainKeys map[string]*config.Rule
-	cidrKeys   map[string]*config.Rule
+	// cidrKeys holds the rule of each prefix, by its canonical form.
+	cidrKeys map[string]*config.Rule
+	// translator gives the IPv4 address of a NAT64 address on an
+	// IPv6-only network, which CIDR rules match too; it is nil elsewhere.
+	translator *nat64.Translator
 }
 
 func NewRuleSet() *RuleSet {
@@ -29,6 +35,15 @@ func NewRuleSet() *RuleSet {
 		domainKeys: make(map[string]*config.Rule),
 		cidrKeys:   make(map[string]*config.Rule),
 	}
+}
+
+// SetTranslator makes MatchAddrs match each NAT64 address of t by its
+// IPv4 address too (nat64.Translator.PolicyAddrs), so that a rule for an
+// IPv4 range applies to the destinations of that range reached through
+// NAT64. A nil t, the default, matches the addresses alone. It must be
+// called before the set is used.
+func (rs *RuleSet) SetTranslator(t *nat64.Translator) {
+	rs.translator = t
 }
 
 func (rs *RuleSet) Add(r *config.Rule) error {
@@ -65,7 +80,13 @@ func (rs *RuleSet) Add(r *config.Rule) error {
 	}
 
 	for _, cidr := range r.Match.CIDRs {
-		if existing, ok := rs.cidrKeys[cidr]; ok {
+		// Spellings of the same prefix share one entry of the trie.
+		prefix, err := trie.CanonicalCIDR(cidr)
+		if err != nil {
+			return fmt.Errorf("invalid cidr %q: %w", cidr, err)
+		}
+		key := prefix.String()
+		if existing, ok := rs.cidrKeys[key]; ok {
 			if existing.Priority == r.Priority {
 				return fmt.Errorf(
 					"rules '%s' and '%s' conflict on '%s' (priority %d)",
@@ -79,16 +100,16 @@ func (rs *RuleSet) Add(r *config.Rule) error {
 		if err := rs.cidr.Add(cidr, r); err != nil {
 			return err
 		}
-		rs.cidrKeys[cidr] = r
+		rs.cidrKeys[key] = r
 	}
 
 	return nil
 }
 
-// Search returns the best matching rule for the given queries.
+// search returns the best matching rule for the given queries.
 // When both a domain and a CIDR rule match, the higher-priority rule wins.
 // The returned rule is a clone; nil is returned when nothing matches.
-func (rs *RuleSet) Search(queries []Query) *config.Rule {
+func (rs *RuleSet) search(queries []query) *config.Rule {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
 
@@ -96,11 +117,11 @@ func (rs *RuleSet) Search(queries []Query) *config.Rule {
 	for _, q := range queries {
 		var r *config.Rule
 		switch q.Type {
-		case MatchTypeDomain:
+		case matchTypeDomain:
 			if v, ok := rs.domain.Search(q.Value); ok {
 				r = v
 			}
-		case MatchTypeAddr:
+		case matchTypeAddr:
 			if v, ok := rs.cidr.Search(q.Value); ok {
 				r = v
 			}
@@ -112,6 +133,35 @@ func (rs *RuleSet) Search(queries []Query) *config.Rule {
 		return nil
 	}
 	return best.Clone()
+}
+
+// MatchName returns the rule that matches the domain name, as search does.
+// It returns nil for an empty name and on a nil RuleSet.
+func (rs *RuleSet) MatchName(name string) *config.Rule {
+	if rs == nil || name == "" {
+		return nil
+	}
+
+	return rs.search([]query{{Type: matchTypeDomain, Value: name}})
+}
+
+// MatchAddrs returns the higher-priority rule that matches any of addrs, as
+// search does, and, with a translator set (SetTranslator), any of the IPv4
+// addresses that the NAT64 addresses among them embed. It returns nil for
+// no addresses and on a nil RuleSet.
+func (rs *RuleSet) MatchAddrs(addrs []netip.Addr) *config.Rule {
+	if rs == nil || len(addrs) == 0 {
+		return nil
+	}
+	addrs = rs.translator.PolicyAddrs(addrs)
+
+	queries := make([]query, len(addrs))
+	for i, addr := range addrs {
+		// The trie parses its keys with net.ParseIP, which rejects a zone.
+		queries[i] = query{Type: matchTypeAddr, Value: addr.WithZone("").String()}
+	}
+
+	return rs.search(queries)
 }
 
 // HigherPriority returns whichever rule has the higher Priority field.

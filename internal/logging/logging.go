@@ -2,22 +2,17 @@ package logging
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
-	"github.com/xvzc/spoofdpi/internal/session"
 )
 
 const (
-	// scopeFieldName defines the key for the "scope" field in structured logs.
-	scopeFieldName      = "scope"
 	localScopeFieldName = "local_scope"
 	traceIDFieldName    = "trace_id"
-	hostInfoFieldName   = "host_info"
 )
 
 // SetGlobalLogger creates and configures the global zerolog.Logger instance
@@ -31,7 +26,7 @@ func SetGlobalLogger(ctx context.Context, l zerolog.Level, w io.Writer) {
 		Out:        w,
 		TimeFormat: time.RFC3339,
 		// FormatPrepare intercepts fields just before printing
-		// to apply custom formatting, like adding brackets [SCOPE] or parens (trace_id).
+		// to apply custom formatting, like the semicolon after the local scope.
 		FormatPrepare: func(m map[string]any) error {
 			if v, ok := m[traceIDFieldName].(string); ok && v != "" {
 				m[traceIDFieldName] = v
@@ -41,25 +36,11 @@ func SetGlobalLogger(ctx context.Context, l zerolog.Level, w io.Writer) {
 				m[traceIDFieldName] = ""
 			}
 
-			if v, ok := m[scopeFieldName].(string); ok && v != "" {
-				m[scopeFieldName] = fmt.Sprintf("[%s]", v)
-			} else {
-				// Do the same for scope for consistency.
-				m[scopeFieldName] = "[app]"
-			}
-
 			if v, ok := m[localScopeFieldName].(string); ok && v != "" {
 				m[localScopeFieldName] = fmt.Sprintf("%s;", v)
 			} else {
 				// Do the same for scope for consistency.
 				m[localScopeFieldName] = ""
-			}
-
-			if v, ok := m[hostInfoFieldName].(string); ok && v != "" {
-				m[hostInfoFieldName] = fmt.Sprintf("%s;", v)
-			} else {
-				// Do the same for scope for consistency.
-				m[hostInfoFieldName] = ""
 			}
 
 			if v, ok := m["message"].(string); ok && v != "" {
@@ -72,19 +53,15 @@ func SetGlobalLogger(ctx context.Context, l zerolog.Level, w io.Writer) {
 			return nil
 		},
 		// Exclude the raw field names since we have already formatted them
-		// in FormatPrepare. This prevents duplicate output (e.g., [SCOPE] scope="SCOPE").
+		// in FormatPrepare. This prevents duplicate output (e.g., local_scope="SCOPE").
 		FieldsExclude: []string{
 			traceIDFieldName,
-			scopeFieldName,
-			hostInfoFieldName,
 			localScopeFieldName,
 		},
 		PartsOrder: []string{
 			zerolog.LevelFieldName,
 			zerolog.TimestampFieldName,
 			traceIDFieldName, // Custom fields are placed before the message.
-			scopeFieldName,
-			hostInfoFieldName,
 			localScopeFieldName,
 			zerolog.MessageFieldName,
 		},
@@ -94,12 +71,6 @@ func SetGlobalLogger(ctx context.Context, l zerolog.Level, w io.Writer) {
 	logger := zerolog.New(consoleWriter).Hook(ctxHook{})
 
 	log.Logger = logger.With().Timestamp().Ctx(ctx).Logger()
-}
-
-// WithScope is a helper for components (like HttpHandler or DnsResolver)
-// to create a sub-logger with their component name.
-func WithScope(logger zerolog.Logger, scope string) zerolog.Logger {
-	return logger.With().Str(scopeFieldName, scope).Logger()
 }
 
 func WithLocalScope(
@@ -127,42 +98,6 @@ func (h ctxHook) Run(e *zerolog.Event, level zerolog.Level, msg string) {
 
 	// Request-scoped values like trace_id.
 	// Scope is expected to be added at the component's creation time.
-	traceID, _ := session.TraceIDFrom(ctx)
+	traceID, _ := TraceIDFromContext(ctx)
 	e.Str(traceIDFieldName, traceID)
-
-	if domain, ok := session.HostInfoFrom(ctx); ok {
-		e.Str(hostInfoFieldName, domain)
-	}
-}
-
-type joinableError interface {
-	Unwrap() []error
-}
-
-// ErrorErrs tries to unwrap an error and prints each error separately.
-// If the error is not joined, it logs the single error normally.
-func ErrorErrs(logger *zerolog.Logger, err error, msg string) {
-	logErrs(logger, zerolog.ErrorLevel, err, msg)
-}
-
-func WarnErrs(logger *zerolog.Logger, err error, msg string) {
-	logErrs(logger, zerolog.WarnLevel, err, msg)
-}
-
-func TraceErrs(logger *zerolog.Logger, err error, msg string) {
-	logErrs(logger, zerolog.TraceLevel, err, msg)
-}
-
-func logErrs(logger *zerolog.Logger, level zerolog.Level, err error, msg string) {
-	var joinedErrs joinableError
-
-	if errors.As(err, &joinedErrs) {
-		for _, e := range joinedErrs.Unwrap() {
-			logger.WithLevel(level).Err(e).Msg(msg)
-		}
-
-		return
-	}
-
-	logger.WithLevel(level).Err(err).Msg(msg)
 }

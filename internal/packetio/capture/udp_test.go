@@ -1,0 +1,83 @@
+package capture
+
+import (
+	"net"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseUDP(t *testing.T) {
+	server4 := &net.UDPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443}
+	client4 := &net.UDPAddr{IP: net.ParseIP("192.168.0.2"), Port: 50000}
+	server6 := &net.UDPAddr{IP: net.ParseIP("2001:db8::7"), Port: 443}
+	client6 := &net.UDPAddr{IP: net.ParseIP("2001:db8::2"), Port: 50000}
+
+	t.Run("ipv4", func(t *testing.T) {
+		u, ok := ParseUDP(udpPacket(t, server4, client4, 50))
+		require.True(t, ok)
+		assert.True(t, server4.IP.Equal(u.Src))
+		assert.True(t, client4.IP.Equal(u.Dst))
+		assert.Equal(t, uint16(443), u.SrcPort)
+		assert.Equal(t, uint16(50000), u.DstPort)
+		assert.Equal(t, uint8(50), u.TTLLeft)
+	})
+
+	t.Run("ipv6", func(t *testing.T) {
+		u, ok := ParseUDP(udpPacket(t, server6, client6, 120))
+		require.True(t, ok)
+		assert.True(t, server6.IP.Equal(u.Src))
+		assert.True(t, client6.IP.Equal(u.Dst))
+		assert.Equal(t, uint16(443), u.SrcPort)
+		assert.Equal(t, uint16(50000), u.DstPort)
+		assert.Equal(t, uint8(120), u.TTLLeft)
+	})
+
+	t.Run("rejects self-addressed ipv4", func(t *testing.T) {
+		_, ok := ParseUDP(udpPacket(t, server4, server4, 50))
+		assert.False(t, ok)
+	})
+
+	t.Run("rejects self-addressed ipv6", func(t *testing.T) {
+		_, ok := ParseUDP(udpPacket(t, server6, server6, 50))
+		assert.False(t, ok)
+	})
+
+	t.Run("rejects non-udp", func(t *testing.T) {
+		p := tcpPacket(
+			t,
+			&net.TCPAddr{IP: server4.IP, Port: 443},
+			&net.TCPAddr{IP: client4.IP, Port: 50000},
+			50,
+			true,
+			true,
+		)
+		_, ok := ParseUDP(p)
+		assert.False(t, ok)
+	})
+}
+
+func TestUDPFilter(t *testing.T) {
+	// UDPFilter is "ip and udp": like tcpdump's, it does not look at the
+	// fragment offset, so a non-first UDP fragment passes and is dropped
+	// by ParseUDP instead. Over IPv6, it likewise accepts any fragment
+	// whose fragment header carries UDP, first or not, and a packet whose
+	// first next header is a hop-by-hop, routing, or destination options
+	// header without a look at what follows it. Other next headers, such
+	// as AH, are rejected.
+	testFamilies(t, UDPFilter,
+		[]string{"ipv4 udp", "ipv4 udp fragment"},
+		[]string{
+			"ipv6 udp",
+			"ipv6 hop-by-hop udp",
+			"ipv6 hop-by-hop tcp syn/ack",
+			"ipv6 routing udp",
+			"ipv6 routing tcp syn/ack",
+			"ipv6 destination options udp",
+			"ipv6 destination options tcp syn/ack",
+			"ipv6 udp fragment",
+			"ipv6 udp non-first fragment",
+		},
+	)
+}

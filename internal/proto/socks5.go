@@ -2,6 +2,7 @@ package proto
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -31,6 +32,8 @@ const (
 	// Reply codes
 	SOCKS5RCodeSuccess          = 0x00
 	SOCKS5RCodeGenFailure       = 0x01
+	SOCKS5RCodeNotAllowed       = 0x02
+	SOCKS5RCodeHostUnreachable  = 0x04
 	SOCKS5RCodeCmdNotSupported  = 0x07
 	SOCKS5RCodeAddrNotSupported = 0x08
 )
@@ -42,6 +45,11 @@ type SOCKS5Request struct {
 	IP   net.IP
 	Port int
 }
+
+// ErrSOCKS5AddrType is the error of ReadSocks5Request for a request whose
+// address type is none of IPv4, domain name and IPv6. The rest of such a
+// request cannot be read, since its length depends on the address type.
+var ErrSOCKS5AddrType = errors.New("unsupported address type")
 
 // ReadSocks5Request parses the SOCKS5 request details.
 func ReadSocks5Request(conn net.Conn) (*SOCKS5Request, error) {
@@ -94,7 +102,7 @@ func ReadSocks5Request(conn net.Conn) (*SOCKS5Request, error) {
 		ip = net.IP(buf)
 
 	default:
-		return nil, fmt.Errorf("unsupported atyp: %d", atyp)
+		return nil, fmt.Errorf("%w: %d", ErrSOCKS5AddrType, atyp)
 	}
 
 	portBuf := make([]byte, 2)
@@ -134,8 +142,23 @@ func SOCKS5FailureResponse() *SOCKS5Reply {
 	return NewSOCKS5Reply(SOCKS5RCodeGenFailure)
 }
 
+// SOCKS5NotAllowedResponse is the reply "connection not allowed by ruleset".
+func SOCKS5NotAllowedResponse() *SOCKS5Reply {
+	return NewSOCKS5Reply(SOCKS5RCodeNotAllowed)
+}
+
+// SOCKS5HostUnreachableResponse is the reply "host unreachable", sent when
+// the requested name cannot be resolved.
+func SOCKS5HostUnreachableResponse() *SOCKS5Reply {
+	return NewSOCKS5Reply(SOCKS5RCodeHostUnreachable)
+}
+
 func SOCKS5CommandNotSupportedResponse() *SOCKS5Reply {
 	return NewSOCKS5Reply(SOCKS5RCodeCmdNotSupported)
+}
+
+func SOCKS5AddrNotSupportedResponse() *SOCKS5Reply {
+	return NewSOCKS5Reply(SOCKS5RCodeAddrNotSupported)
 }
 
 func (r *SOCKS5Reply) Bind(ip net.IP) *SOCKS5Reply {
@@ -150,21 +173,21 @@ func (r *SOCKS5Reply) Port(port int) *SOCKS5Reply {
 	return r
 }
 
+// Write writes r. BindIP is sent as an IPv4 address (ATYP 1) when it is
+// IPv4 or IPv4-mapped, as an IPv6 address (ATYP 4) otherwise, and as
+// 0.0.0.0 when it is nil.
 func (r *SOCKS5Reply) Write(w io.Writer) error {
-	buf := make([]byte, 0, 10)
-	buf = append(buf, SOCKSVersion, r.Rep, 0x00, SOCKS5AddrTypeIPv4)
-
-	// Use To4() to ensure 4 bytes if it's an IPv4 address stored in IPv6 format
+	atyp, addr := byte(SOCKS5AddrTypeIPv4), net.IPv4zero.To4()
 	if ip4 := r.BindIP.To4(); ip4 != nil {
-		buf = append(buf, ip4...)
-	} else {
-		// Fallback or Handle IPv6
-		buf = append(buf, make([]byte, 4)...)
+		addr = ip4
+	} else if ip6 := r.BindIP.To16(); ip6 != nil {
+		atyp, addr = SOCKS5AddrTypeIPv6, ip6
 	}
 
-	portBuf := make([]byte, 2)
-	binary.BigEndian.PutUint16(portBuf, uint16(r.BindPort))
-	buf = append(buf, portBuf...)
+	buf := make([]byte, 0, 4+len(addr)+2)
+	buf = append(buf, SOCKSVersion, r.Rep, 0x00, atyp)
+	buf = append(buf, addr...)
+	buf = binary.BigEndian.AppendUint16(buf, uint16(r.BindPort))
 
 	_, err := w.Write(buf)
 	return err

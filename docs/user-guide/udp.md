@@ -1,6 +1,11 @@
 # UDP Configuration
 
-Settings for UDP packet manipulation and bypass techniques.
+Settings for UDP packet manipulation and bypass techniques. They belong to the `[desync.udp]` section, a subsection of [`[desync]`](desync.md).
+
+QUIC flows use [`[desync.quic]`](quic.md) instead. To keep faking them, set [`desync.quic.fake-preflight`](quic.md#fake-preflight); to make browsers fall back to TCP, set `desync.quic.mode = "drop"`.
+
+!!! note
+    This section was previously named `[udp]`, with `--udp-fake-count`, `--udp-fake-packet` and `--udp-skip` flags. The old names still work but are deprecated. If both `[udp]` and `[desync.udp]` are set, `[udp]` is ignored. On the command line, a `--desync-udp-*` flag takes precedence over the same old flag.
 
 ## `skip`
 
@@ -14,18 +19,18 @@ If set to `true`, UDP traffic will be processed without any DPI bypass technique
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --udp-skip
+$ spoofdpi --desync-udp-skip
 ```
 
 **TOML Config**
 ```toml
-[udp]
+[desync.udp]
 skip = true
 ```
 
 ---
 
-## `fake-count`
+## `fake-preflight`
 
 `type: int`
 
@@ -33,7 +38,12 @@ skip = true
 
 Specifies the number of fake packets to be sent before actual UDP packets. `(default: 0)`
 
-Sending fake packets can trick DPI systems into inspecting invalid traffic, allowing real packets to pass through.
+!!! note
+    This option was previously named `fake-count` (`--udp-fake-count`). The old name still works but is deprecated. If both are set in the TOML config, `fake-count` is ignored.
+
+Fake packets are not sent to servers on the local link. To turn them off for other nearby servers, such as those behind a LAN router or on a corporate network, use a [rule](rules.md).
+
+The TTL of fake packets is set by the [`[desync.fake-ttl]` options](desync.md#fake-ttl). IPv6, VPNs and the supported interfaces work as for [TLS fake packets](tls.md#fake-preflight).
 
 !!! note
     This feature requires root privileges and packet capture capabilities.
@@ -42,26 +52,27 @@ Sending fake packets can trick DPI systems into inspecting invalid traffic, allo
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --udp-fake-count 5
+$ spoofdpi --desync-udp-fake-preflight 5
 ```
 
 **TOML Config**
 ```toml
-[udp]
-fake-count = 5
+[desync.udp]
+fake-preflight = 5
 ```
 
 ---
 
-## `fake-packet`
+## `fake-preflight-data`
 
 `type: byte array`
 
 ### Description
 
-Customizes the content of the fake packets used by `udp-fake-count`. `(default: 64 bytes of zeros)`
+Customizes the content of the fake packets used by [`fake-preflight`](#fake-preflight). `(default: 64 bytes of zeros)`
 
-The value should be a sequence of bytes representing the fake packet data.
+!!! note
+    This option was previously named `fake-packet` (`--udp-fake-packet`). The old name still works but is deprecated. If both are set in the TOML config, `fake-packet` is ignored.
 
 ### Usage
 
@@ -69,13 +80,13 @@ The value should be a sequence of bytes representing the fake packet data.
 Provide a comma-separated string of hexadecimal bytes (e.g., `0x00, 0x01, 0x02, ...`).
 
 ```console
-$ spoofdpi --udp-fake-packet "0x00, 0x01, 0x02, 0x03, 0x04"
+$ spoofdpi --desync-udp-fake-preflight-data "0x00, 0x01, 0x02, 0x03, 0x04"
 ```
 
 **TOML Config**
 Provide an array of integers (bytes).
 
 ```toml
-[udp]
-fake-packet = [0x00, 0x01, 0x02, 0x03, 0x04]
+[desync.udp]
+fake-preflight-data = [0x00, 0x01, 0x02, 0x03, 0x04]
 ```

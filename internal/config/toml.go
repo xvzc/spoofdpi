@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"os"
 
 	"github.com/BurntSushi/toml"
@@ -13,16 +14,59 @@ import (
 // absent from the TOML. The decoded map is returned so callers can extract
 // additional data (e.g. raw rules) without a second file read.
 func fromTomlFile(dir string, cfg *Config) (map[string]any, error) {
-	_ = os.Setenv("BURNTSUSHI_TOML_110", "1") // allow new lines in toml file
-
-	var m map[string]any
-	if _, err := toml.DecodeFile(dir, &m); err != nil {
+	m, err := decodeTomlFile(dir)
+	if err != nil {
 		return nil, err
 	}
 	if err := cfg.UnmarshalTOML(m); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// decodeTomlFile decodes the TOML at `dir` into a map without interpreting
+// any section.
+func decodeTomlFile(dir string) (map[string]any, error) {
+	_ = os.Setenv("BURNTSUSHI_TOML_110", "1") // allow new lines in toml file
+
+	var m map[string]any
+	if _, err := toml.DecodeFile(dir, &m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// tomlKeyPaths returns the dotted path of every key that the raw table m, a
+// top-level or a rule table, sets. desync is m's 'desync' table as
+// legacyDesyncTable returns it, so that a deprecated key gives its new path,
+// or none when it sets no option (see legacyKeyPaths). Header tables, inline tables and dotted keys give the
+// same paths. Tables are walked down to their keys, while an array, even of
+// tables, is a single key. 'rules' is left out: each rule has its own paths.
+func tomlKeyPaths(m map[string]any, desync any) map[string]bool {
+	paths := map[string]bool{}
+	var walk func(prefix string, table map[string]any)
+	walk = func(prefix string, table map[string]any) {
+		for k, v := range table {
+			path := prefix + k
+			if newPath, renamed := legacyKeyPaths[path]; renamed {
+				if newPath != "" {
+					paths[newPath] = true
+				}
+				continue
+			}
+			if sub, isTable := v.(map[string]any); isTable {
+				walk(path+".", sub)
+				continue
+			}
+			paths[path] = true
+		}
+	}
+
+	top := maps.Clone(m)
+	delete(top, "rules")
+	top["desync"] = desync
+	walk("", top)
+	return paths
 }
 
 func searchTomlFile(customDir string, lookupDirs []string) (string, error) {

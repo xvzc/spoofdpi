@@ -16,27 +16,24 @@ import (
 	"github.com/rs/zerolog"
 )
 
-var (
-	txBytes uint64
-	rxBytes uint64
-)
-
-type TunnelDirType int
+// relayDir is the direction of one half of a relay.
+type relayDir int
 
 const (
-	TunnelDirOut TunnelDirType = iota
-	TunnelDirIn
+	relayDirOut relayDir = iota // client -> remote
+	relayDirIn                  // remote -> client
 )
 
-// TransferResult holds the result of a unidirectional tunnel transfer.
-type TransferResult struct {
+// relayResult holds the result of one direction of a relay.
+type relayResult struct {
 	Written int64
-	Dir     TunnelDirType
+	Dir     relayDir
 	Err     error
 }
 
-// bufferPool is a package-level pool of 32KB buffers used by io.CopyBuffer
-// to reduce memory allocations and GC pressure in the tunnel hot path.
+// bufferPool is a package-level pool of 32KB buffers that the stream
+// relays copy with, to reduce memory allocations and GC pressure in the hot
+// path. A relay between two *net.TCPConns doesn't use it (see copyConns).
 var bufferPool = sync.Pool{
 	New: func() any {
 		// We allocate a pointer to a byte slice.
@@ -46,15 +43,86 @@ var bufferPool = sync.Pool{
 	},
 }
 
-// TunnelConns copies data from src to dst.
-// It sends the result to resCh upon completion.
+// maxDatagram is the size of the largest UDP datagram: its length field
+// is 16 bits. The payload of a datagram is always smaller, so a read into
+// a buffer of this size gets the whole datagram.
+const maxDatagram = 65535
+
+// datagramPool is the pool of buffers that the datagram relays copy with.
+var datagramPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, maxDatagram)
+		return &b
+	},
+}
+
+// copier copies from src to dst until src ends or an error, and returns
+// the number of bytes it wrote.
+type copier func(dst io.Writer, src io.Reader) (int64, error)
+
+// streamCopy returns the copier of a stream relay. When onFirst is not
+// nil, it hands the bytes of the first read from src to onFirst, before it
+// writes them to dst; onFirst must not change or keep them. It copies the
+// rest between the conns that src and dst wrap, when they are
+// BufferedConns, so that on Linux a TCP src and dst keep the kernel
+// splice.
+func streamCopy(onFirst func(first []byte)) copier {
+	return func(dst io.Writer, src io.Reader) (int64, error) {
+		bufPtr := bufferPool.Get().(*[]byte)
+		defer bufferPool.Put(bufPtr)
+		if onFirst == nil {
+			return copyConns(dst, src, *bufPtr)
+		}
+		return copyAfterFirstRead(dst, src, *bufPtr, onFirst)
+	}
+}
+
+// datagramCopy returns the copier of a datagram relay: each read from src
+// is one datagram, which it writes to dst in one write, whole. A datagram
+// that dst fails to take, such as one too large for it, is dropped and
+// handed to onDrop with the error; the copy goes on, as a datagram may be
+// lost anyway. A closed conn or a timeout still ends the copy.
+func datagramCopy(onDrop func(size int, err error)) copier {
+	return func(dst io.Writer, src io.Reader) (int64, error) {
+		bufPtr := datagramPool.Get().(*[]byte)
+		defer datagramPool.Put(bufPtr)
+		buf := *bufPtr
+
+		var written int64
+		for {
+			n, rerr := src.Read(buf)
+			if n > 0 {
+				nw, werr := dst.Write(buf[:n])
+				switch {
+				case werr == nil:
+					written += int64(nw)
+				case errors.Is(werr, net.ErrClosed) ||
+					errors.Is(werr, io.ErrClosedPipe) || os.IsTimeout(werr):
+					return written, werr
+				default:
+					onDrop(n, werr)
+				}
+			}
+			if rerr != nil {
+				if rerr == io.EOF {
+					rerr = nil
+				}
+				return written, rerr
+			}
+		}
+	}
+}
+
+// relayOneWay copies data from src to dst with cp, and sends the result to
+// resCh upon completion.
 // It filters out benign errors like EOF, pipe closed, or read timeouts (for UDP).
-func TunnelConns(
+func relayOneWay(
 	ctx context.Context,
-	resCh chan<- TransferResult,
-	src net.Conn, // Source connection (io.Reader)
-	dst net.Conn, // Destination connection (io.Writer)
-	dir TunnelDirType,
+	resCh chan<- relayResult,
+	src net.Conn,
+	dst net.Conn,
+	dir relayDir,
+	cp copier,
 ) {
 	var once sync.Once
 	closeOnce := func() {
@@ -70,37 +138,194 @@ func TunnelConns(
 		closeOnce()
 	}()
 
-	bufPtr := bufferPool.Get().(*[]byte)
-	defer bufferPool.Put(bufPtr)
+	n, err := cp(dst, src)
 
-	// Copy data from src to dst using the borrowed buffer.
-	n, err := io.CopyBuffer(dst, src, *bufPtr)
+	// A reset is passed on: both conns are closed with an RST, so that the
+	// peer of the other side sees the reset too, not a clean close. The
+	// reset may have come from reading src or from writing to dst.
+	if IsConnectionResetByPeer(err) {
+		abortOnClose(src)
+		abortOnClose(dst)
+	}
 
 	// Filter benign errors.
 	// os.IsTimeout is checked to handle UDP idle timeouts gracefully.
 	if err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) &&
 		!errors.Is(err, syscall.EPIPE) && !os.IsTimeout(err) {
-		resCh <- TransferResult{Written: n, Dir: dir, Err: err}
+		resCh <- relayResult{Written: n, Dir: dir, Err: err}
 		return
 	}
 
-	resCh <- TransferResult{Written: n, Dir: dir, Err: nil}
+	resCh <- relayResult{Written: n, Dir: dir, Err: nil}
 }
 
-// WaitForTunnelCompletion aggregates results and logs the summary.
-// errHandler processes the list of errors to determine the final error.
-func WaitForTunnelCompletion(
+// abortOnClose makes the close of conn send an RST, not a FIN, when conn
+// is a TCP socket, or a BufferedConn of one.
+func abortOnClose(conn net.Conn) {
+	if b, ok := conn.(*BufferedConn); ok {
+		conn = b.Conn
+	}
+	if c, ok := conn.(*net.TCPConn); ok {
+		_ = c.SetLinger(0)
+	}
+}
+
+// copyAfterFirstRead does the first read from src itself, so that onFirst
+// sees it, then copies the rest like copyConns. The first read's bytes
+// are in the count it returns. It returns what a read or write error of
+// the first read would make io.CopyBuffer return.
+func copyAfterFirstRead(
+	dst io.Writer,
+	src io.Reader,
+	buf []byte,
+	onFirst func(first []byte),
+) (int64, error) {
+	nr, rerr := src.Read(buf)
+	var written int64
+	if nr > 0 {
+		onFirst(buf[:nr])
+		nw, werr := dst.Write(buf[:nr])
+		written = int64(nw)
+		if werr == nil && nw < nr {
+			werr = io.ErrShortWrite
+		}
+		if werr != nil {
+			return written, werr
+		}
+	}
+	if rerr != nil {
+		if rerr == io.EOF {
+			rerr = nil
+		}
+		return written, rerr
+	}
+
+	n, err := copyConns(dst, src, buf)
+	return written + n, err
+}
+
+// copyConns copies from src to dst until EOF or an error. A BufferedConn src
+// first gives the bytes its reader holds; then, like a BufferedConn dst, it
+// is replaced by the conn it wraps.
+//
+// Between two *net.TCPConns, it leaves the copy to them: on Linux they
+// splice in the kernel; on macOS and FreeBSD they allocate a buffer of
+// their own for each direction. Any other pair copies with buf, and never
+// through a ReadFrom or WriteTo of either conn, which could not splice and
+// would allocate a buffer of its own.
+func copyConns(dst io.Writer, src io.Reader, buf []byte) (int64, error) {
+	var written int64
+	if b, ok := src.(*BufferedConn); ok {
+		n, err := b.writeBufferedTo(dst)
+		written = int64(n)
+		if err != nil {
+			return written, err
+		}
+		src = b.Conn
+	}
+	if b, ok := dst.(*BufferedConn); ok {
+		dst = b.Conn
+	}
+
+	_, srcIsTCP := src.(*net.TCPConn)
+	_, dstIsTCP := dst.(*net.TCPConn)
+	var n int64
+	var err error
+	if srcIsTCP && dstIsTCP {
+		n, err = io.Copy(dst, src)
+	} else {
+		n, err = io.CopyBuffer(writerOnly{dst}, readerOnly{src}, buf)
+	}
+	return written + n, err
+}
+
+// readerOnly and writerOnly hide every method but Read and Write, so that
+// io.CopyBuffer copies with its buffer instead of a ReadFrom or WriteTo.
+type (
+	readerOnly struct{ io.Reader }
+	writerOnly struct{ io.Writer }
+)
+
+// RelayOptions are the optional hooks of RelayBidirectional.
+type RelayOptions struct {
+	// OnFirstReply receives the bytes of the first read from the remote,
+	// before they are written to the client. It must not change or keep them.
+	OnFirstReply func(first []byte)
+
+	// HandleErrs turns the errors of the two directions into the error
+	// RelayBidirectional returns. When nil, it returns the first error.
+	HandleErrs func(errs []error) error
+}
+
+// RelayBidirectional copies the streams between client and remote in both
+// directions until either side ends, then waits for both directions, logs a
+// summary at trace level and returns the error opts.HandleErrs makes of the
+// directions' errors, or the first one. Each direction closes both conns
+// when it ends, and so does the cancellation of ctx. When a direction fails
+// with a connection reset, both conns that are TCP sockets are closed with
+// an RST, so that the peer of the other side sees the reset too.
+func RelayBidirectional(
 	ctx context.Context,
 	logger zerolog.Logger,
-	resCh <-chan TransferResult,
-	startedAt time.Time,
-	route string,
-	errHandler func(errs []error) error, // [Modified] Accepts slice handler
+	client, remote net.Conn,
+	opts RelayOptions,
 ) error {
+	return relayWith(
+		ctx, logger, client, remote,
+		streamCopy(nil), streamCopy(opts.OnFirstReply), opts.HandleErrs,
+	)
+}
+
+// RelayUDPBidirectional relays the datagrams between client and remote,
+// which read and write one datagram at a time, as RelayBidirectional relays
+// streams. Each datagram is relayed whole, and one that cannot be sent is
+// dropped with a debug log; the relay goes on until a conn is closed or
+// times out, or ctx is canceled.
+func RelayUDPBidirectional(
+	ctx context.Context,
+	logger zerolog.Logger,
+	client, remote net.Conn,
+) error {
+	onDrop := func(dir string) func(int, error) {
+		return func(size int, err error) {
+			logger.Debug().
+				Str("dir", dir).
+				Int("size", size).
+				Err(err).
+				Msg("dropped a datagram")
+		}
+	}
+	return relayWith(
+		ctx, logger, client, remote,
+		datagramCopy(onDrop("out")), datagramCopy(onDrop("in")), nil,
+	)
+}
+
+// relayWith runs the two directions of a relay between client and remote with
+// out and in, and returns the error handleErrs makes of their errors, or
+// the first one.
+func relayWith(
+	ctx context.Context,
+	logger zerolog.Logger,
+	client, remote net.Conn,
+	out, in copier,
+	handleErrs func(errs []error) error,
+) error {
+	resCh := make(chan relayResult, 2)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	route := DescribeRoute(client, remote)
+
+	startedAt := time.Now()
+	go relayOneWay(ctx, resCh, client, remote, relayDirOut, out)
+	go relayOneWay(ctx, resCh, remote, client, relayDirIn, in)
+
 	var (
 		outBytes int64
 		inBytes  int64
-		errs     []error // Collect all errors
+		errs     []error
 	)
 
 	// Wait for exactly 2 results.
@@ -108,12 +333,10 @@ func WaitForTunnelCompletion(
 		res := <-resCh
 
 		switch res.Dir {
-		case TunnelDirOut:
+		case relayDirOut:
 			outBytes = res.Written
-		case TunnelDirIn:
+		case relayDirIn:
 			inBytes = res.Written
-		default:
-			return fmt.Errorf("invalid tunnel dir")
 		}
 
 		if res.Err != nil {
@@ -130,8 +353,8 @@ func WaitForTunnelCompletion(
 		Int("errs", len(errs)).
 		Msg("tunnel closed")
 
-	if errHandler != nil {
-		return errHandler(errs)
+	if handleErrs != nil {
+		return handleErrs(errs)
 	}
 
 	if len(errs) > 0 {
@@ -165,9 +388,6 @@ func CloseConns(closers ...io.Closer) {
 // SetTTL configures the TTL or Hop Limit depending on the IP version.
 // The isIPv4 parameter is determined by examining the remote address of the connection.
 func SetTTL(conn net.Conn, isIPv4 bool, ttl uint8) error {
-	if tc, ok := conn.(*TrackingConn); ok {
-		conn = tc.Conn
-	}
 	tcpConn, ok := conn.(*net.TCPConn)
 	if !ok {
 		return errors.New("failed to cast to TCPConn")
@@ -211,6 +431,35 @@ func SetTTL(conn net.Conn, isIPv4 bool, ttl uint8) error {
 	return sysErr
 }
 
+// MSS returns the maximum segment size the kernel uses for conn: the
+// largest TCP payload it puts in one packet.
+func MSS(conn net.Conn) (int, error) {
+	tcpConn, ok := conn.(*net.TCPConn)
+	if !ok {
+		return 0, errors.New("failed to cast to TCPConn")
+	}
+
+	rawConn, err := tcpConn.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+
+	var mss int
+	var sysErr error
+	err = rawConn.Control(func(fd uintptr) {
+		mss, sysErr = syscall.GetsockoptInt(
+			int(fd),
+			syscall.IPPROTO_TCP,
+			syscall.TCP_MAXSEG,
+		)
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	return mss, sysErr
+}
+
 // BufferedConn wraps a net.Conn with a bufio.Reader to support peeking.
 type BufferedConn struct {
 	r *bufio.Reader
@@ -232,34 +481,54 @@ func (b *BufferedConn) Peek(n int) ([]byte, error) {
 	return b.r.Peek(n)
 }
 
+// Reader returns the reader that b reads through. A parser that needs a
+// *bufio.Reader reads with it, so that the bytes it reads ahead are still
+// read from b.
+func (b *BufferedConn) Reader() *bufio.Reader {
+	return b.r
+}
+
+// writeBufferedTo writes the bytes that b's reader holds to w, and drops
+// those that w took from the reader. It does not read from the conn, so
+// after it returns without an error, the next byte of b is the next byte
+// of the conn it wraps.
+func (b *BufferedConn) writeBufferedTo(w io.Writer) (int, error) {
+	buffered := b.r.Buffered()
+	if buffered == 0 {
+		return 0, nil
+	}
+	// Peek of no more than Buffered bytes neither reads nor fails.
+	p, _ := b.r.Peek(buffered)
+	n, err := w.Write(p)
+	_, _ = b.r.Discard(n)
+	if err == nil && n < buffered {
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
 // IdleTimeoutConn wraps a net.Conn to extend the deadline on every Read/Write call.
 // This is useful for sessions which should stay alive as long as there is activity.
 type IdleTimeoutConn struct {
 	net.Conn
-	Key     any
-	Timeout time.Duration
 
-	lastActivity int64 // UnixNano atomic
-	expiredAt    int64 // UnixNano atomic
+	timeout   int64 // time.Duration atomic
+	expiredAt int64 // UnixNano atomic
 
-	onActivity func()
-	onClose    func()
+	// deadlineMu serializes deadline updates, so an extension computed
+	// with an old timeout can't overwrite the deadline SetTimeout set.
+	deadlineMu sync.Mutex
 }
 
 // NewIdleTimeoutConn wraps a net.Conn and securely initializes its internal atomic deadlines.
 func NewIdleTimeoutConn(conn net.Conn, timeout time.Duration) *IdleTimeoutConn {
 	c := &IdleTimeoutConn{
 		Conn:    conn,
-		Timeout: timeout,
+		timeout: int64(timeout),
 	}
 
-	now := time.Now()
-	atomic.StoreInt64(&c.lastActivity, now.UnixNano())
 	if timeout > 0 {
-		expTime := now.Add(timeout)
-		atomic.StoreInt64(&c.expiredAt, expTime.UnixNano())
-		_ = c.SetReadDeadline(expTime)
-		_ = c.SetWriteDeadline(expTime)
+		c.setDeadline(time.Now().Add(timeout))
 	}
 
 	return c
@@ -275,6 +544,36 @@ func (c *IdleTimeoutConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
+// Timeout returns the idle timeout; 0 means the connection never expires.
+func (c *IdleTimeoutConn) Timeout() time.Duration {
+	return time.Duration(atomic.LoadInt64(&c.timeout))
+}
+
+// SetTimeout changes the idle timeout. When it changes, the idle period
+// restarts with the new timeout, which later reads and writes extend; an
+// already expired connection is left expired.
+func (c *IdleTimeoutConn) SetTimeout(timeout time.Duration) {
+	if c.Timeout() == timeout {
+		// Unchanged: skip the lock and deadline syscalls on the hot path.
+		return
+	}
+
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+
+	now := time.Now()
+	if c.IsExpired(now) {
+		return
+	}
+
+	atomic.StoreInt64(&c.timeout, int64(timeout))
+	if timeout > 0 {
+		c.setDeadline(now.Add(timeout))
+	} else {
+		c.setDeadline(time.Time{})
+	}
+}
+
 // ExtendDeadline attempts to extend the connection's deadline.
 // Returns false if the connection was already expired.
 func (c *IdleTimeoutConn) ExtendDeadline() bool {
@@ -287,68 +586,37 @@ func (c *IdleTimeoutConn) ExtendDeadline() bool {
 		return false
 	}
 
-	// 2. Throttle OnActivity to drastically reduce LRU Cache Lock Contention
-	lastActUnix := atomic.LoadInt64(&c.lastActivity)
-	if nowUnix-lastActUnix > int64(time.Second) {
-		atomic.StoreInt64(&c.lastActivity, nowUnix)
-		if c.onActivity != nil {
-			c.onActivity()
-		}
-	}
-
-	// 3. Throttle SetDeadline overhead (System Call)
+	// 2. Throttle SetDeadline overhead (System Call)
 	// Extends only if remaining time is under 70% of timeout
-	if c.Timeout > 0 {
-		if expUnix == 0 || (expUnix-nowUnix) < (c.Timeout.Nanoseconds()*7/10) {
-			newExpUnix := now.Add(c.Timeout).UnixNano()
-			atomic.StoreInt64(&c.expiredAt, newExpUnix)
-
-			newExpTime := time.Unix(0, newExpUnix)
-			_ = c.SetReadDeadline(newExpTime)
-			_ = c.SetWriteDeadline(newExpTime)
+	timeout := c.Timeout()
+	if timeout > 0 {
+		if expUnix == 0 || (expUnix-nowUnix) < (timeout.Nanoseconds()*7/10) {
+			c.deadlineMu.Lock()
+			// SetTimeout may have changed the timeout since it was loaded.
+			if timeout = c.Timeout(); timeout > 0 {
+				c.setDeadline(now.Add(timeout))
+			}
+			c.deadlineMu.Unlock()
 		}
 	}
 
 	return true
 }
 
+// setDeadline sets the expiry and the read and write deadlines to t; the
+// zero t means no expiry.
+func (c *IdleTimeoutConn) setDeadline(t time.Time) {
+	var expUnix int64
+	if !t.IsZero() {
+		expUnix = t.UnixNano()
+	}
+	atomic.StoreInt64(&c.expiredAt, expUnix)
+	_ = c.SetReadDeadline(t)
+	_ = c.SetWriteDeadline(t)
+}
+
 // IsExpired safely checks if the connection has surpassed its calculated expiration time.
 func (c *IdleTimeoutConn) IsExpired(now time.Time) bool {
 	expUnix := atomic.LoadInt64(&c.expiredAt)
 	return expUnix != 0 && now.UnixNano() > expUnix
-}
-
-func (c *IdleTimeoutConn) Close() error {
-	if c.onClose != nil {
-		c.onClose()
-	}
-	return c.Conn.Close()
-}
-
-type TrackingConn struct {
-	net.Conn
-}
-
-func (c *TrackingConn) Read(b []byte) (n int, err error) {
-	n, err = c.Conn.Read(b)
-	if n > 0 {
-		atomic.AddUint64(&rxBytes, uint64(n))
-	}
-	return
-}
-
-func (c *TrackingConn) Write(b []byte) (n int, err error) {
-	n, err = c.Conn.Write(b)
-	if n > 0 {
-		atomic.AddUint64(&txBytes, uint64(n))
-	}
-	return
-}
-
-func GetRxBytes() uint64 {
-	return atomic.LoadUint64(&rxBytes)
-}
-
-func GetTxBytes() uint64 {
-	return atomic.LoadUint64(&txBytes)
 }

@@ -133,28 +133,3 @@ func (c *LRUCache[K, V]) Has(key K) bool {
 	_, ok := s.items[key]
 	return ok
 }
-
-func (c *LRUCache[K, V]) ForEach(f func(key K, value V) error) error {
-	for _, s := range c.shards {
-		s.mu.Lock()
-		for _, elem := range s.items {
-			entry := elem.Value.(*lruEntry[K, V])
-			if err := f(entry.key, entry.value); err != nil {
-				s.mu.Unlock()
-				return err
-			}
-		}
-		s.mu.Unlock()
-	}
-	return nil
-}
-
-func (c *LRUCache[K, V]) Size() int {
-	total := 0
-	for _, s := range c.shards {
-		s.mu.Lock()
-		total += s.list.Len()
-		s.mu.Unlock()
-	}
-	return total
-}

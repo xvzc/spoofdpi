@@ -1,9 +1,9 @@
 package netutil
 
 import (
-	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 )
 
 /*
@@ -82,15 +82,6 @@ func NewIPKey(ip net.IP) IPKey {
 	return k
 }
 
-func (k NATKey) Bytes() []byte {
-	var b [36]byte
-	copy(b[0:16], k.SrcIP[:])
-	binary.BigEndian.PutUint16(b[16:18], k.SrcPort)
-	copy(b[18:34], k.DstIP[:])
-	binary.BigEndian.PutUint16(b[34:36], k.DstPort)
-	return b[:]
-}
-
 // NewNATKey zero-alloc constructs a NATKey from two UDPAddr
 func NewNATKey(srcIP net.IP, srcPort int, dstIP net.IP, dstPort int) NATKey {
 	var k NATKey
@@ -110,4 +101,15 @@ func NewNATKey(srcIP net.IP, srcPort int, dstIP net.IP, dstPort int) NATKey {
 	k.DstPort = uint16(dstPort)
 
 	return k
+}
+
+// IPKeyFromAddr zero-alloc constructs an IPKey from a netip.Addr. It equals
+// NewIPKey of the same address; the zone is ignored and an invalid Addr yields
+// the zero IPKey.
+func IPKeyFromAddr(a netip.Addr) IPKey {
+	if !a.IsValid() {
+		return IPKey{}
+	}
+
+	return IPKey(a.As16())
 }

@@ -1,0 +1,75 @@
+package http
+
+import (
+	"bufio"
+	"context"
+	"net"
+	"strings"
+	"testing"
+
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
+	"github.com/xvzc/spoofdpi/internal/proto"
+	"github.com/xvzc/spoofdpi/internal/proxy"
+	"github.com/xvzc/spoofdpi/internal/rule"
+)
+
+// wellKnownTranslator returns a Translator for 64:ff9b::/96.
+func wellKnownTranslator(t *testing.T) *nat64.Translator {
+	t.Helper()
+	p, err := nat64.ParsePrefix("64:ff9b::/96")
+	require.NoError(t, err)
+	return nat64.NewTranslator([]nat64.Prefix{p})
+}
+
+// The destination of a request for an IP literal keeps the host and port
+// the client sent, while it is dialed at the address, zone included, that
+// proxy.HostResolver.Resolve gives.
+func TestResolveRequest_Literal(t *testing.T) {
+	tcs := []struct {
+		name       string
+		host       string
+		translator bool
+		wantAddr   string
+	}{
+		{"IPv4 translated", "1.2.3.4", true, "64:ff9b::102:304"},
+		{"IPv4 unchanged", "1.2.3.4", false, "1.2.3.4"},
+		{"zoned IPv6", "fe80::1%en0", false, "fe80::1%en0"},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var translator *nat64.Translator
+			if tc.translator {
+				translator = wellKnownTranslator(t)
+			}
+			resolver := &fakeResolver{}
+			hosts := &proxy.HostResolver{
+				Selector: &proxy.RuleSelector{
+					Rules: rule.NewRuleSet(),
+					Base:  &config.RuntimeConfig{},
+				},
+				Names:      resolver,
+				Translator: translator,
+			}
+			target := net.JoinHostPort(strings.ReplaceAll(tc.host, "%", "%25"), "443")
+			req, err := proto.ReadHttpRequest(bufio.NewReader(strings.NewReader(
+				"CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n",
+			)))
+			require.NoError(t, err)
+
+			addrs, port, _, ok := resolveRequest(
+				context.Background(), zerolog.Nop(), nil, req, hosts,
+				&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+			)
+
+			require.True(t, ok)
+			assert.Equal(t, 443, port)
+			require.Len(t, addrs, 1)
+			assert.Equal(t, tc.wantAddr, addrs[0].String())
+			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
+		})
+	}
+}

@@ -10,6 +10,7 @@ result
 .idea/
 .direnv/
 .devenv/
+.worktrees/
 dist/
 COMMIT
 site/
@@ -17,5 +18,4 @@ site/
 .claude/
 .codex/
 .opencode/
-/AGENTS.md
 /CLAUDE.md

@@ -1,0 +1,396 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+var (
+	ipv4SiteFlag = flag.String("ipv4-site", "github.com",
+		"proxy modes: a site with IPv4 addresses only")
+	dualStackSiteFlag = flag.String("dual-stack-site", "www.google.com",
+		"proxy modes: a site with IPv4 and IPv6 addresses")
+	fetchTimeoutFlag = flag.Duration("fetch-timeout", 10*time.Second,
+		"proxy modes: timeout of each fetch and SOCKS5 UDP query")
+)
+
+// The destinations below belong with ruleConfig: the rule ones match its
+// rules, the others match none.
+const (
+	// ipv4Literal is fetched as https://1.1.1.1/.
+	ipv4Literal = "1.1.1.1"
+	// ruleDomain matches the domain rule by name, whatever it resolves to.
+	ruleDomain = "example.org"
+	// ruleCIDRName has A records in 104.16.0.0/12 and AAAA records
+	// outside it, so it matches the cidrs rule by its whole answer.
+	ruleCIDRName = "www.cloudflare.com"
+	// ruleLiteral is in 1.0.0.0/24.
+	ruleLiteral = "1.0.0.1"
+	// udpDNSLiteral and udpDNSName take the SOCKS5 UDP DNS queries.
+	udpDNSLiteral = "8.8.8.8"
+	udpDNSName    = "dns.google"
+
+	// cidrsRuleName and domainRuleName name the rules of ruleConfig in
+	// the trace "match" lines.
+	cidrsRuleName  = "e2e-cidrs"
+	domainRuleName = "e2e-domain"
+
+	ruleConfig = `[[rules]]
+name = "` + cidrsRuleName + `"
+priority = 100
+match = { cidrs = ["104.16.0.0/12", "1.0.0.0/24"] }
+
+[[rules]]
+name = "` + domainRuleName + `"
+priority = 101
+match = { domains = ["` + ruleDomain + `"] }
+`
+)
+
+// stopTimeout is how long a run waits for spoofdpi to exit after SIGINT.
+const stopTimeout = 15 * time.Second
+
+// TestProxyModes_NonRoot runs spoofdpi in HTTP and SOCKS5 mode, without fake
+// packets, with each DNS mode and with IPv6 on and off, and checks that it
+// reaches the sites of every kind on the network the host is on: IPv4-only,
+// dual-stack, or IPv6-only with NAT64. The network kind is read from the
+// startup log, and the expectations follow it.
+func TestProxyModes_NonRoot(t *testing.T) {
+	requireBin(t)
+	if err := distinctHosts(proxyCases("socks5")); err != nil {
+		t.Fatalf("%v: the log checks find a case by its host; pass other "+
+			"-ipv4-site or -dual-stack-site values", err)
+	}
+	configPath := filepath.Join(artifactDir(t, "proxy-modes"), "spoofdpi.toml")
+	writeFile(t, configPath, ruleConfig)
+
+	for _, mode := range []string{"http", "socks5"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, dnsMode := range []string{"udp", "https", "system"} {
+				t.Run(dnsMode, func(t *testing.T) {
+					for _, ipv6Off := range []bool{false, true} {
+						run := proxyRun{mode: mode, dnsMode: dnsMode, ipv6Off: ipv6Off}
+						t.Run(run.ipv6Label(), func(t *testing.T) {
+							requireTimeLeft(t, run.budget())
+							runProxyMode(t, run, configPath)
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+// requireTimeLeft fails t when less than need is left before the -timeout
+// of go test, which would end the test binary without its cleanups and
+// leave spoofdpi running.
+func requireTimeLeft(t *testing.T, need time.Duration) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < need {
+		t.Fatalf("%s left before -timeout, a run may take %s: raise -timeout",
+			time.Until(deadline).Round(time.Second), need)
+	}
+}
+
+// proxyRun is one combination of the matrix.
+type proxyRun struct {
+	mode    string // http or socks5
+	dnsMode string // udp, https or system
+	ipv6Off bool   // --ipv6=false
+}
+
+func (r proxyRun) ipv6Label() string {
+	if r.ipv6Off {
+		return "ipv6-false"
+	}
+	return "ipv6-default"
+}
+
+// budget is the longest a run can take when every request times out.
+func (r proxyRun) budget() time.Duration {
+	n := time.Duration(len(proxyCases(r.mode)))
+	return *startTimeout + n*(*fetchTimeoutFlag) + stopTimeout + 5*time.Second
+}
+
+func (r proxyRun) args(configPath string) []string {
+	// --config without --clean loads only that file: an explicit path
+	// replaces the search of the default locations. The trace level logs
+	// the rule that each request matches.
+	args := []string{
+		"serve", "--no-tui", "--config", configPath,
+		"--app-mode", r.mode, "--listen-addr", proxyModesAddr(),
+		"--dns-mode", r.dnsMode, "--log-level", "trace",
+		"--desync-tls-fake-preflight", "0", "--desync-udp-fake-preflight", "0",
+	}
+	if r.ipv6Off {
+		args = append(args, "--ipv6=false")
+	}
+	return args
+}
+
+// proxyCase is one request made through spoofdpi.
+type proxyCase struct {
+	name string
+	host string
+	// udp sends a DNS query through SOCKS5 UDP ASSOCIATE to host:53
+	// instead of fetching https://host/.
+	udp bool
+	// rule is the name of the rule of ruleConfig that the case matches, ""
+	// for none.
+	rule string
+	// ipv4Only is a destination without IPv6 addresses.
+	ipv4Only bool
+}
+
+func (c proxyCase) isLiteral() bool {
+	_, err := netip.ParseAddr(c.host)
+	return err == nil
+}
+
+func proxyCases(mode string) []proxyCase {
+	tcs := []proxyCase{
+		{name: "fetch-ipv4-only-site", host: *ipv4SiteFlag, ipv4Only: true},
+		{name: "fetch-dual-stack-site", host: *dualStackSiteFlag},
+		{name: "fetch-ipv4-literal", host: ipv4Literal, ipv4Only: true},
+		{name: "rule-domain", host: ruleDomain, rule: domainRuleName},
+		{name: "rule-cidr-name", host: ruleCIDRName, rule: cidrsRuleName},
+		{name: "rule-ipv4-literal", host: ruleLiteral, rule: cidrsRuleName, ipv4Only: true},
+	}
+	if mode == "socks5" {
+		tcs = append(
+			tcs,
+			proxyCase{
+				name:     "udp-dns-ipv4-literal",
+				host:     udpDNSLiteral,
+				udp:      true,
+				ipv4Only: true,
+			},
+			proxyCase{name: "udp-dns-name", host: udpDNSName, udp: true},
+		)
+	}
+	return tcs
+}
+
+// distinctHosts fails when two cases share a host.
+func distinctHosts(cases []proxyCase) error {
+	seen := map[string]string{}
+	for _, c := range cases {
+		if other, ok := seen[c.host]; ok {
+			return fmt.Errorf("%s and %s both request %s", other, c.name, c.host)
+		}
+		seen[c.host] = c.name
+	}
+	return nil
+}
+
+// needsNAT64 reports whether c can only work through NAT64 on an IPv6-only
+// network: its destination, its name lookup, or both are IPv4.
+func needsNAT64(r proxyRun, c proxyCase) bool {
+	if !c.isLiteral() && r.dnsMode == "udp" {
+		return true // the default DNS server, 8.8.8.8, is IPv4
+	}
+	return c.ipv4Only || (!c.isLiteral() && r.ipv6Off)
+}
+
+// skipReason returns why c cannot be checked in run r on the network info
+// tells, or "" when it can.
+func skipReason(r proxyRun, info startupInfo, c proxyCase, goos string) string {
+	if info.kind != kindIPv6Only {
+		return ""
+	}
+	if info.noNAT64 && needsNAT64(r, c) {
+		return "IPv6-only network without a NAT64 prefix: this case needs IPv4"
+	}
+	// The cidrs rule matches the A records of the answer. The system
+	// resolver of macOS, getaddrinfo, may leave them out on an IPv6-only
+	// host when AAAA records exist; rule-domain still checks rule matching.
+	if c.name == "rule-cidr-name" && r.dnsMode == "system" && goos == "darwin" {
+		return "the macOS system resolver may give no A records on an " +
+			"IPv6-only network, which the cidrs rule needs"
+	}
+	return ""
+}
+
+func runProxyMode(t *testing.T, r proxyRun, configPath string) {
+	dir := artifactDir(t, filepath.Join("proxy-modes", r.mode, r.dnsMode, r.ipv6Label()))
+	logPath := filepath.Join(dir, "spoofdpi.log")
+	spoofdpi := startSpoofdpi(t, logPath, r.args(configPath)...)
+
+	info, err := parseStartup(waitStarted(t, spoofdpi, logPath), r.ipv6Off)
+	if err != nil {
+		t.Fatalf("%v; see %s", err, logPath)
+	}
+	t.Logf("network kind=%s nat64=%v no-nat64-warning=%v",
+		info.kind, info.nat64, info.noNAT64)
+
+	ran := map[string]caseResult{}
+	for _, c := range proxyCases(r.mode) {
+		reason := skipReason(r, info, c, runtime.GOOS)
+		t.Run(c.name, func(t *testing.T) {
+			if reason != "" {
+				t.Skip(reason)
+			}
+			var res caseResult
+			// A case that fails is checked in the log too.
+			defer func() { ran[c.name] = res }()
+			if c.udp {
+				res = checkUDPDNS(t, r, info, c)
+			} else {
+				checkFetch(t, r, c)
+			}
+		})
+	}
+
+	graceful := spoofdpi.stop(stopTimeout)
+	t.Run("graceful-exit", func(t *testing.T) {
+		if !graceful {
+			t.Fatalf("no exit within %s after SIGINT; killed", stopTimeout)
+		}
+		if code := spoofdpi.exitCode(); code != 0 {
+			t.Fatalf("exit=%d", code)
+		}
+		t.Log("exit=0 after SIGINT")
+	})
+
+	for _, check := range proxyLogChecks(r, info, logLines(readFile(t, logPath)), ran) {
+		t.Run(check.name, func(t *testing.T) {
+			for _, e := range check.evidence {
+				t.Log(e)
+			}
+			for _, p := range check.problems {
+				t.Error(p)
+			}
+		})
+	}
+}
+
+// waitStarted waits until the log at logPath shows that the server started,
+// and returns the log up to then.
+func waitStarted(t *testing.T, p *spoofdpiProc, logPath string) string {
+	t.Helper()
+	deadline := time.Now().Add(*startTimeout)
+	for time.Now().Before(deadline) && !p.exited() {
+		b, _ := os.ReadFile(logPath)
+		text := ansiEscape.ReplaceAllString(string(b), "")
+		if strings.Contains(text, "server started on") {
+			return text
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if p.exited() {
+		t.Fatalf("spoofdpi exited early; see %s", logPath)
+	}
+	t.Fatalf("not started after %s; see %s", *startTimeout, logPath)
+	return ""
+}
+
+// checkFetch fetches https://<host>/ through spoofdpi. For a name that a
+// rule matches, it logs the addresses the name resolves to on the host,
+// which the rule's log check depends on: spoofdpi logs how many addresses
+// a name has, not which.
+func checkFetch(t *testing.T, r proxyRun, c proxyCase) {
+	if c.rule != "" && !c.isLiteral() {
+		ctx, cancel := context.WithTimeout(context.Background(), *fetchTimeoutFlag)
+		addrs, err := net.DefaultResolver.LookupHost(ctx, c.host)
+		cancel()
+		t.Logf("%s resolves here to %v (err=%v)", c.host, addrs, err)
+	}
+
+	rawURL := "https://" + c.host + "/"
+	status, err := proxyFetch(r.mode, rawURL)
+	// Any HTTP response passes: only reaching the site matters, and a site
+	// may redirect or refuse the client with a 4xx or 5xx.
+	if err != nil {
+		t.Fatalf("%s: status=%d err=%v", rawURL, status, err)
+	}
+	t.Logf("%s status=%d", rawURL, status)
+}
+
+// proxyFetch fetches rawURL without following redirects through spoofdpi in
+// mode, and returns the status code. In socks5 mode, names are sent as
+// names (ATYP 3) and IP literals as addresses.
+func proxyFetch(mode, rawURL string) (int, error) {
+	transport := &http.Transport{DisableKeepAlives: true}
+	if mode == "http" {
+		transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: proxyModesAddr()})
+	} else {
+		transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return socks5Connect(ctx, proxyModesAddr(), addr)
+		}
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   *fetchTimeoutFlag,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return getStatus(client, rawURL)
+}
+
+// checkUDPDNS sends a DNS query for example.com A to <host>:53 through
+// SOCKS5 UDP ASSOCIATE and checks the reply and the address it comes from.
+func checkUDPDNS(t *testing.T, r proxyRun, info startupInfo, c proxyCase) caseResult {
+	reply, err := socks5UDPQuery(proxyModesAddr(), c.host, 53, *fetchTimeoutFlag)
+	res := caseResult{udpRelay: reply.relay.String()}
+	if err != nil {
+		t.Errorf("query to %s:53: %v", c.host, err)
+		return res
+	}
+	res.udpFrom = reply.from.Addr()
+	t.Logf("reply from=%s atyp=%d answers=%d", reply.from, reply.atyp, reply.answers)
+	if reply.answers == 0 {
+		t.Errorf("no answer records")
+	}
+	if reply.from.Port() != 53 {
+		t.Errorf("reply from port %d, want 53", reply.from.Port())
+	}
+	from := reply.from.Addr()
+
+	if c.isLiteral() {
+		// The reply is headed with the address the client sent to, also when
+		// it went through NAT64.
+		want, _ := netip.ParseAddr(c.host)
+		if reply.atyp != socks5AtypIPv4 || from != want {
+			t.Errorf("reply header atyp=%d from=%s, want atyp=1 from=%s",
+				reply.atyp, from, want)
+		}
+		return res
+	}
+
+	switch {
+	case info.kind == kindIPv6Only && r.ipv6Off:
+		if !info.inNAT64(from) {
+			t.Errorf("reply from %s, want an address in the NAT64 prefixes %v",
+				from, info.nat64)
+		}
+	case info.kind == kindIPv6Only:
+		if !from.Is6() || info.inNAT64(from) {
+			t.Errorf("reply from %s, want a native IPv6 address", from)
+		}
+	case info.kind == kindDualStack:
+		// Either family: the order of RFC 6724 follows the host's sources.
+		// log/udp-dns-name/remote checks that it is the address dialed.
+	default:
+		if !from.Is4() {
+			t.Errorf("reply from %s, want an IPv4 address", from)
+		}
+	}
+	return res
+}
+
+// proxyModesAddr is the listen address of the proxy mode test.
+func proxyModesAddr() string { return fmt.Sprintf("127.0.0.1:%d", *proxyModesPortFlag) }

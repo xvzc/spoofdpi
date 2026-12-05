@@ -1,9 +1,11 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCheckDomainPattern(t *testing.T) {
@@ -27,6 +29,44 @@ func TestCheckDomainPattern(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkDomainPattern(tc.input)
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestCheckHostname(t *testing.T) {
+	tcs := []struct {
+		name    string
+		input   string
+		wantErr bool
+	}{
+		{"valid domain", "www.google.com", false},
+		{"valid single label", "localhost", false},
+		{"valid hyphen and digits", "a-1.b2-c.example", false},
+		{"valid 63 char label", strings.Repeat("a", 63) + ".com", false},
+		{"valid 253 chars", strings.Repeat(strings.Repeat("a", 61)+".", 4) + "com", false},
+		{"empty", "", true},
+		{"too long", strings.Repeat(strings.Repeat("a", 62)+".", 4) + "com", true},
+		{"label of 64 chars", strings.Repeat("a", 64) + ".com", true},
+		{"leading hyphen", "-a.com", true},
+		{"trailing hyphen", "a-.com", true},
+		{"empty label", "a..com", true},
+		{"trailing dot", "a.com.", true},
+		{"underscore", "a_b.com", true},
+		{"space", "a b.com", true},
+		{"non-ascii", "bücher.example", true},
+		{"wildcard", "*.example.com", true},
+		{"ipv4 literal", "192.0.2.1", true},
+		{"ipv6 literal", "2001:db8::1", true},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckHostname(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {
@@ -62,37 +102,6 @@ func TestCheckHostPort(t *testing.T) {
 	}
 }
 
-func TestCheckGateway(t *testing.T) {
-	tcs := []struct {
-		name    string
-		input   string
-		wantErr bool
-	}{
-		{"valid private ipv4", "192.168.1.1", false},
-		{"valid public ipv4", "203.0.113.1", false},
-		{"valid link-local ipv4", "169.254.1.1", false},
-		{"ipv6", "fe80::1", true},
-		{"hostname", "router.local", true},
-		{"empty", "", true},
-		{"with port", "192.168.1.1:53", true},
-		{"unspecified", "0.0.0.0", true},
-		{"loopback", "127.0.0.1", true},
-		{"multicast", "224.0.0.1", true},
-		{"broadcast", "255.255.255.255", true},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			err := checkGateway(tc.input)
-			if tc.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
-}
-
 func TestCheckCIDR(t *testing.T) {
 	tcs := []struct {
 		name    string
@@ -103,6 +112,10 @@ func TestCheckCIDR(t *testing.T) {
 		{"valid ipv6 cidr", "2001:db8::/32", false},
 		{"invalid cidr", "192.168.1.0", true},
 		{"invalid ip", "300.300.300.300/24", true},
+		{"ipv4-mapped cidr", "::ffff:10.0.0.0/104", false},
+		{"ipv4-mapped /96", "::ffff:0:0/96", false},
+		{"ipv4-mapped shorter than /96", "::ffff:0:0/64", true},
+		{"ipv6 cidr covering ipv4-mapped", "::/64", false},
 	}
 
 	for _, tc := range tcs {
@@ -240,7 +253,7 @@ func TestCheckRule(t *testing.T) {
 					CIDRs: []string{"192.168.1.0/24"},
 				},
 				Config: RuntimeConfig{
-					HTTPS: HTTPSOptions{Disorder: true},
+					Desync: DesyncOptions{TLS: HTTPSOptions{Disorder: true}},
 				},
 			},
 			wantErr: false,
@@ -292,4 +305,60 @@ func TestCheckLogLevel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckFreeBSDFIBSet(t *testing.T) {
+	tcs := []struct {
+		name    string
+		goos    string
+		mode    AppModeType
+		fib     int
+		wantErr bool
+	}{
+		{"tun mode on FreeBSD without a FIB", "freebsd", AppModeTUN, 0, true},
+		{"tun mode on FreeBSD with a FIB", "freebsd", AppModeTUN, 2, false},
+		{"http mode on FreeBSD needs no FIB", "freebsd", AppModeHTTP, 0, false},
+		{"socks5 mode on FreeBSD needs no FIB", "freebsd", AppModeSOCKS5, 0, false},
+		{"tun mode on Linux needs no FIB", "linux", AppModeTUN, 0, false},
+		{"tun mode on macOS needs no FIB", "darwin", AppModeTUN, 0, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkFreeBSDFIBSet(tc.goos, AppOptions{Mode: tc.mode, FreebsdFIB: tc.fib})
+			if !tc.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, "'freebsd-fib' is required in tun mode on FreeBSD")
+			assert.ErrorContains(t, err, "sysctl net.fibs=2")
+			assert.ErrorContains(t, err, "/boot/loader.conf")
+		})
+	}
+}
+
+func TestConfig_Validate_rejectsRuleWithoutMatch(t *testing.T) {
+	c := DefaultConfig()
+	c.Rules = []Rule{
+		{
+			Name:  "no-match",
+			Match: nil, // missing match attribute
+		},
+	}
+	err := c.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rules[0]")
+	assert.Contains(t, err.Error(), "match attribute")
+}
+
+func TestConfig_Validate_acceptsValidRule(t *testing.T) {
+	c := DefaultConfig()
+	c.Rules = []Rule{
+		{
+			Name: "ok",
+			Match: &MatchAttrs{
+				Domains: []string{"example.com"},
+			},
+		},
+	}
+	assert.NoError(t, c.Validate())
 }

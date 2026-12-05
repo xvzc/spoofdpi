@@ -9,13 +9,16 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 type httpsResolver struct {
@@ -23,15 +26,25 @@ type httpsResolver struct {
 	client *http.Client
 }
 
-func newHTTPSResolver(logger zerolog.Logger, cfg *config.RuntimeConfig) *httpsResolver {
+// newHTTPSResolver creates an httpsResolver whose client has no overall
+// timeout of its own: each lookup is bounded by its request's context.
+// translator, nil on a network with IPv4, makes the DoH server reachable
+// through NAT64 on an IPv6-only network (see nat64DialContext).
+func newHTTPSResolver(
+	logger zerolog.Logger,
+	translator *nat64.Translator,
+) *httpsResolver {
+	dial := (&net.Dialer{
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	if translator.Active() {
+		dial = nat64DialContext(translator, net.DefaultResolver.LookupNetIP)
+	}
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			NextProtos: []string{"h2", "http/1.1"},
 		},
-		DialContext: (&net.Dialer{
-			Timeout:   cfg.Conn.DNSTimeout,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext:         dial,
 		TLSHandshakeTimeout: 9 * time.Second,
 		MaxIdleConnsPerHost: 100,
 		MaxIdleConns:        100,
@@ -48,9 +61,61 @@ func newHTTPSResolver(logger zerolog.Logger, cfg *config.RuntimeConfig) *httpsRe
 		logger: logger,
 		client: &http.Client{
 			Transport: tr,
-			Timeout:   cfg.Conn.DNSTimeout,
 		},
 	}
+}
+
+// dialContextFunc dials addr on network, as net.Dialer.DialContext does.
+type dialContextFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// lookupNetIPFunc returns the addresses of host for network, as
+// net.Resolver.LookupNetIP does.
+type lookupNetIPFunc func(ctx context.Context, network, host string) ([]netip.Addr, error)
+
+// nat64DialContext returns a dial function that dials addr, a host and a
+// port, with Happy Eyeballs (netutil.DialFastest) at the addresses that
+// lookup returns for the host, each IPv4 one at the address translator
+// gives it, without duplicates. It reaches the DoH server on an IPv6-only
+// network when its URL has an IPv4 literal or the system resolver gives
+// its name IPv4 addresses only.
+func nat64DialContext(
+	translator *nat64.Translator,
+	lookup lookupNetIPFunc,
+) dialContextFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid port in %s: %w", addr, err)
+		}
+		resolved, err := lookup(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		addrs := nat64DialAddrs(translator, resolved)
+		if len(addrs) == 0 {
+			return nil, fmt.Errorf("no address for %s", host)
+		}
+		return netutil.DialFastest(ctx, network, addrs, port, netutil.DialOptions{})
+	}
+}
+
+// nat64DialAddrs returns the addresses to dial for addrs, normalized with
+// netutil.NormalizeAddr: each IPv4 one at the address translator gives it,
+// in order and without duplicates, as a DNS64 resolver can return a NAT64
+// address and the IPv4 address it embeds.
+func nat64DialAddrs(translator *nat64.Translator, addrs []netip.Addr) []netip.Addr {
+	var out []netip.Addr
+	for _, a := range addrs {
+		ip := translator.DialAddr(netutil.NormalizeAddr(a))
+		if !slices.Contains(out, ip) {
+			out = append(out, ip)
+		}
+	}
+	return out
 }
 
 func (hr *httpsResolver) resolve(

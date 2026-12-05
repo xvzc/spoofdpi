@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"strings"
 )
 
 // Config is the fully-loaded configuration.
@@ -15,11 +16,14 @@ import (
 //     consumers can use rule.Config.X directly without re-merging at
 //     request time.
 //   - The embedded RuntimeConfig is the base per-request configuration. Its
-//     sections are promoted, so they are accessed as cfg.Conn, cfg.HTTPS, etc.
+//     sections are promoted, so they are accessed as cfg.Conn, cfg.Desync, etc.
 type Config struct {
 	App   AppOptions
 	Rules []Rule
 	RuntimeConfig
+	// set holds the dotted TOML path, such as "desync.safe-sni", of every
+	// option that the TOML or a flag set; see IsSet.
+	set map[string]bool
 }
 
 // RuntimeConfig holds the sections accessed on the request hot path.
@@ -27,10 +31,12 @@ type Config struct {
 // so adding a new section doesn't require touching every signature, and
 // rule overrides can swap the whole RuntimeConfig in a single assignment.
 type RuntimeConfig struct {
-	Conn  ConnOptions  `json:"conn"`
-	DNS   DNSOptions   `json:"dns"`
-	HTTPS HTTPSOptions `json:"https"`
-	UDP   UDPOptions   `json:"udp"`
+	Conn   ConnOptions   `json:"conn"`
+	DNS    DNSOptions    `json:"dns"`
+	Desync DesyncOptions `json:"desync"`
+	// IPv6 is the ipv6 option of the connection: the rule's own value, else
+	// the global one (AppOptions.IPv6), which Finalize copies here.
+	IPv6 bool `json:"ipv6"`
 }
 
 func (c *Config) UnmarshalTOML(data any) (err error) {
@@ -48,59 +54,173 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 	if v, ok := m["dns"]; ok && err == nil {
 		err = c.DNS.UnmarshalTOML(v)
 	}
-	if v, ok := m["https"]; ok && err == nil {
-		err = c.HTTPS.UnmarshalTOML(v)
+	desync, hasDesync := legacyDesyncTable(m, true)
+	if hasDesync && err == nil {
+		err = c.Desync.UnmarshalTOML(desync)
 	}
-	if v, ok := m["udp"]; ok && err == nil {
-		err = c.UDP.UnmarshalTOML(v)
-	}
-	if policyMap, ok := m["policy"].(map[string]any); ok {
-		if _, hasTemplate := policyMap["template"]; hasTemplate {
-			AddWarnMsg("'policy.template' is deprecated and ignored")
-		}
+	for key := range tomlKeyPaths(m, desync) {
+		c.markSet(key)
 	}
 
 	return
 }
 
-// NeedsPcapTCP reports whether any TCP fake-packet feature is enabled —
+// markSet records that the option at the dotted TOML path key was set.
+func (c *Config) markSet(key string) {
+	if c.set == nil {
+		c.set = map[string]bool{}
+	}
+	c.set[key] = true
+}
+
+// IsSet reports whether the TOML or a flag set the option at the dotted
+// TOML path key, such as "desync.safe-sni", or any option below it:
+// "desync.quic" is set when "desync.quic.mode" is. An option left at its
+// default is not set, whatever its value. A deprecated key or flag counts
+// under its new path, and one that is ignored sets nothing. The rules' own
+// options are not counted.
+func (c *Config) IsSet(key string) bool {
+	return c != nil && hasKeyPath(c.set, key)
+}
+
+// hasKeyPath reports whether set holds the dotted path key or a path below
+// it.
+func hasKeyPath(set map[string]bool, key string) bool {
+	if set[key] {
+		return true
+	}
+	prefix := key + "."
+	for path := range set {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsTCPStack reports whether any TCP fake-packet feature is enabled —
 // either in the base config or in any rule. The TCP raw packet IO
 // (sniffer + writer) is only set up when this returns true.
-func (c *Config) NeedsPcapTCP() bool {
-	if c.HTTPS.FakeCount > 0 {
+func (c *Config) NeedsTCPStack() bool {
+	if c.Desync.TLS.UsesFakes() {
 		return true
 	}
 	for _, r := range c.Rules {
-		if r.Config.HTTPS.FakeCount > 0 {
+		if r.Config.Desync.TLS.UsesFakes() {
 			return true
 		}
 	}
 	return false
 }
 
-// NeedsPcapUDP is the UDP counterpart of NeedsPcapTCP.
-func (c *Config) NeedsPcapUDP() bool {
-	if c.UDP.FakeCount > 0 {
+// NeedsUDPStack is the UDP counterpart of NeedsTCPStack. It also counts the
+// fake packets of QUIC flows; dropping them needs no raw socket.
+func (c *Config) NeedsUDPStack() bool {
+	if c.Desync.UDP.FakePreflight > 0 || c.Desync.QUIC.UsesFakes() {
 		return true
 	}
 	for _, r := range c.Rules {
-		if r.Config.UDP.FakeCount > 0 {
+		if r.Config.Desync.UDP.FakePreflight > 0 || r.Config.Desync.QUIC.UsesFakes() {
 			return true
 		}
 	}
 	return false
 }
 
-// NeedsPcap reports whether any raw packet capture is needed.
-func (c *Config) NeedsPcap() bool {
-	return c.NeedsPcapTCP() || c.NeedsPcapUDP()
+// NeedsNetworkStack reports whether the TCP or UDP network stack (raw
+// packet capture and injection) is needed.
+func (c *Config) NeedsNetworkStack() bool {
+	return c.NeedsTCPStack() || c.NeedsUDPStack()
 }
 
-// NeedsRoute reports whether the default route must be discovered at
-// startup: raw packet capture needs the gateway, and TUN mode routes
-// traffic through it.
+// IPv6Enabled reports whether IPv6 is enabled: by the global ipv6 option,
+// or, outside TUN mode, by any rule. TUN mode ignores the rules' ipv6, as
+// the OS and the applications choose the address family there.
+func (c *Config) IPv6Enabled() bool {
+	if c.App.IPv6 {
+		return true
+	}
+	if c.App.Mode == AppModeTUN {
+		return false
+	}
+	for _, r := range c.Rules {
+		if r.Config.IPv6 {
+			return true
+		}
+	}
+	return false
+}
+
+// DisableIPv6 turns IPv6 off for this run, as if the ipv6 option were off
+// everywhere: the global option and the ipv6 that the base config and every
+// rule apply become false, and their DNS record types follow, as Finalize
+// and resolveRules derive them. A rule's own ipv6 (Rule.IPv6) is kept, so
+// a rule that sets ipv6 = false still keeps its connections on IPv4.
+func (c *Config) DisableIPv6() {
+	c.App.IPv6 = false
+	c.IPv6 = false
+	c.DNS.QType = dnsQueryType(c.IPv6)
+	for i := range c.Rules {
+		r := &c.Rules[i].Config
+		r.IPv6 = false
+		r.DNS.QType = dnsQueryType(r.IPv6)
+	}
+}
+
+// safeSNIKey is the TOML path of the safe-sni option.
+const safeSNIKey = "desync.safe-sni"
+
+// NeedsPickedSafeSNI reports whether a safe-sni must be picked at startup:
+// the base config or a rule leaves safe-sni unset and sends fakes that
+// carry it. Those are TLS preflight fakes without fake-preflight-data, which
+// are a Client Hello for it, and fake QUIC packets, outside HTTP mode, which
+// has no UDP path. A safe-sni set for the base config is set for every rule
+// without its own too, as they inherit it.
+func (c *Config) NeedsPickedSafeSNI() bool {
+	if c.IsSet(safeSNIKey) {
+		return false
+	}
+	quic := c.App.Mode != AppModeHTTP
+	if c.sendsSafeSNIFakes(quic) {
+		return true
+	}
+	for _, r := range c.Rules {
+		if !r.isSet(safeSNIKey) && r.Config.sendsSafeSNIFakes(quic) {
+			return true
+		}
+	}
+	return false
+}
+
+// sendsSafeSNIFakes reports whether rc sends fakes that carry its safe-sni,
+// counting the fake QUIC packets only when quic is true.
+func (rc *RuntimeConfig) sendsSafeSNIFakes(quic bool) bool {
+	tls := rc.Desync.TLS
+	tlsFakes := !tls.Skip && tls.FakePreflight > 0 && len(tls.FakePreflightData) == 0
+	return tlsFakes || (quic && rc.Desync.QUIC.UsesFakes())
+}
+
+// SetSafeSNI sets the safe-sni to name where the user left it unset: in the
+// base config, unless it is set there, and then in every rule without its
+// own. A safe-sni the user set, for the base config or a rule, is kept.
+func (c *Config) SetSafeSNI(name string) {
+	if c.IsSet(safeSNIKey) {
+		return
+	}
+	c.Desync.SafeSNI = name
+	for i := range c.Rules {
+		if !c.Rules[i].isSet(safeSNIKey) {
+			c.Rules[i].Config.Desync.SafeSNI = name
+		}
+	}
+}
+
+// NeedsRoute reports whether the IPv4 egress, or the IPv6 one on an
+// IPv6-only network, must be discovered at startup: packet capture runs on
+// its interface and fake packets follow it, and TUN mode routes its own
+// traffic out of the TUN through it. The egress needs no gateway.
 func (c *Config) NeedsRoute() bool {
-	return c.NeedsPcap() || c.App.Mode == AppModeTUN
+	return c.NeedsNetworkStack() || c.App.Mode == AppModeTUN
 }
 
 // Finalize applies defaults that depend on other fields (e.g. ListenAddr
@@ -126,6 +246,11 @@ func (c *Config) Finalize() error {
 	case AppModeTUN:
 		AddWarnMsg("'tun' mode is an experimental feature")
 	}
+
+	// Rules are resolved from the base RuntimeConfig after Finalize, so
+	// they inherit the global value unless they set their own.
+	c.IPv6 = c.App.IPv6
+	c.DNS.QType = dnsQueryType(c.IPv6)
 
 	return nil
 }
