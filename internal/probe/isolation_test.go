@@ -22,7 +22,7 @@ func TestImportIsolation(t *testing.T) {
 
 	deps := strings.Fields(string(out))
 	for _, pkg := range []string{
-		"internal/server", "internal/livetest",
+		"internal/proxy", "internal/livetest",
 	} {
 		for _, dep := range deps {
 			assert.False(t,

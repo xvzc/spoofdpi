@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 // fakeVariant is a way of crafting the fake ClientHello, as spoofdpi's
@@ -41,7 +40,7 @@ func fakeOpts(v fakeVariant) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
 		SplitMode:     config.HTTPSSplitModeNone,
 		FakePreflight: 1,
-		FakePacket:    proto.NewFakeTLSMessage([]byte(config.FakeClientHello)),
+		FakePacket:    []byte(config.FakeClientHello),
 		FakeSeqOffset: v.seqOffset,
 		FakeAckOffset: v.ackOffset,
 		FakeBadMD5Sig: v.badMD5,

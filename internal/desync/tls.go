@@ -107,11 +107,25 @@ func (d *TLSDesyncer) Desync(
 		dstIP := conn.RemoteAddr().(*net.TCPAddr).IP
 		if linkScoped(dstIP) {
 			logLinkScoped(logger, dstIP)
-			return d.sendSegments(ctx, conn, logger, split(logger, msg, httpsOpts), nil, nil)
+			return d.sendSegments(
+				ctx,
+				conn,
+				logger,
+				split(logger, "real", msg.Raw(), httpsOpts),
+				nil,
+				nil,
+			)
 		}
 		if err := checkFake(d.caps, dstIP); err != nil {
 			logCannotFake(logger, dstIP, err)
-			return d.sendSegments(ctx, conn, logger, split(logger, msg, httpsOpts), nil, nil)
+			return d.sendSegments(
+				ctx,
+				conn,
+				logger,
+				split(logger, "real", msg.Raw(), httpsOpts),
+				nil,
+				nil,
+			)
 		}
 
 		// Wait for the SYN/ACK first: the sniffer learns the hop count from
@@ -124,7 +138,14 @@ func (d *TLSDesyncer) Desync(
 			} else {
 				logger.Debug().Msg("server is on the local link, skipping fake packets")
 			}
-			return d.sendSegments(ctx, conn, logger, split(logger, msg, httpsOpts), nil, nil)
+			return d.sendSegments(
+				ctx,
+				conn,
+				logger,
+				split(logger, "real", msg.Raw(), httpsOpts),
+				nil,
+				nil,
+			)
 		}
 		seq = &real
 		policy := hopPolicy(connOpts)
@@ -151,7 +172,7 @@ func (d *TLSDesyncer) Desync(
 		}
 	}
 
-	segments := split(logger, msg, httpsOpts)
+	segments := split(logger, "real", msg.Raw(), httpsOpts)
 
 	return d.sendSegments(ctx, conn, logger, segments, seq, fakes)
 }
@@ -359,19 +380,21 @@ func (d *TLSDesyncer) sendSegments(
 	return total, nil
 }
 
+// split cuts raw as opts.SplitMode says. kind names what raw is, "real" or
+// "fake", in the logs.
 func split(
 	logger zerolog.Logger,
-	msg *proto.TLSMessage,
+	kind string,
+	raw []byte,
 	opts *config.HTTPSOptions,
 ) []Segment {
 	mode := opts.SplitMode
-	raw := msg.Raw()
 	var segments []Segment
 	var err error
 	switch mode {
 	case config.HTTPSSplitModeSNI:
 		var start, end int
-		start, end, err = msg.ExtractSNIOffset()
+		start, end, err = proto.SNIOffset(raw)
 		if err != nil {
 			break
 		}
@@ -384,7 +407,7 @@ func split(
 	case config.HTTPSSplitModeFirstByte:
 		segments, err = splitFirstByte(raw, opts.Disorder)
 	case config.HTTPSSplitModeCustom:
-		segments, err = applySegmentPlans(msg, opts.CustomSplit)
+		segments, err = applySegmentPlans(raw, opts.CustomSplit)
 	case config.HTTPSSplitModeNone:
 		segments = []Segment{{Packet: raw}}
 	default:
@@ -395,13 +418,13 @@ func split(
 	logger.Debug().
 		Int("len", len(segments)).
 		Str("mode", mode.String()).
-		Str("kind", msg.Kind()).
+		Str("kind", kind).
 		Bool("disorder", opts.Disorder).
 		Msg("segments ready")
 
 	if err != nil {
 		logger.Debug().Err(err).
-			Str("kind", msg.Kind()).
+			Str("kind", kind).
 			Msgf("error processing split mode '%s', fallback to 'none'", mode)
 		segments = []Segment{{Packet: raw}}
 	}
@@ -527,11 +550,10 @@ func (d *TLSDesyncer) String() string {
 }
 
 func applySegmentPlans(
-	msg *proto.TLSMessage,
+	raw []byte,
 	plans []config.SegmentPlan,
 ) ([]Segment, error) {
-	raw := msg.Raw()
-	sniStart, _, err := msg.ExtractSNIOffset()
+	sniStart, _, err := proto.SNIOffset(raw)
 	if err != nil {
 		return nil, err
 	}

@@ -114,7 +114,7 @@ skip = true
 		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
 		assert.False(t, cfg.HTTPS.Disorder)
 		assert.False(t, cfg.HTTPS.Skip)
-		assert.Equal(t, []byte{0xff, 0xee}, cfg.HTTPS.FakePacket.Raw())
+		assert.Equal(t, []byte{0xff, 0xee}, cfg.HTTPS.FakePacket)
 	})
 
 	t.Run("help lists tls flags only", func(t *testing.T) {

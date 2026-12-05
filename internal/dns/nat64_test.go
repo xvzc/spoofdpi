@@ -56,7 +56,7 @@ func newFixedClient(
 	translator *nat64.Translator,
 	addrs ...string,
 ) (*Client, *fixedResolver) {
-	c := NewClient(zerolog.Nop(), &config.DNSOptions{}, translator)
+	c := NewClient(zerolog.Nop(), translator)
 	backend := &fixedResolver{addrs: parseAddrs(addrs...)}
 	c.udp = backend
 	return c, backend

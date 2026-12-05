@@ -12,7 +12,6 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 // ┌─────────────────┐
@@ -257,7 +256,7 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 			assert: func(t *testing.T, o HTTPSOptions) {
 				assert.True(t, o.Disorder)
 				assert.Equal(t, uint8(5), o.FakePreflight)
-				assert.Equal(t, []byte{0x01, 0x02}, o.FakePacket.Raw())
+				assert.Equal(t, []byte{0x01, 0x02}, o.FakePacket)
 				assert.Equal(t, HTTPSSplitModeChunk, o.SplitMode)
 				assert.Equal(t, uint8(20), o.ChunkSize)
 				assert.True(t, o.Skip)
@@ -570,7 +569,7 @@ func TestHTTPSOptions_MarshalJSON_omitsFakePacketBytes(t *testing.T) {
 	o := HTTPSOptions{
 		Disorder:      false,
 		FakePreflight: 2,
-		FakePacket:    proto.NewFakeTLSMessage([]byte{0x01, 0x02, 0x03}),
+		FakePacket:    []byte{0x01, 0x02, 0x03},
 		SplitMode:     HTTPSSplitModeChunk,
 		ChunkSize:     8,
 		Skip:          false,

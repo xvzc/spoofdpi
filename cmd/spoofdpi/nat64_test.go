@@ -273,7 +273,7 @@ func TestTUNNAT64Prefixes(t *testing.T) {
 		assert.Zero(t, calls)
 	})
 
-	// createServer gives the translator and TUN mode one discovery, which
+	// createProxy gives the translator and TUN mode one discovery, which
 	// looks the prefixes up once and logs each prefix in use once.
 	t.Run("shared with the translator", func(t *testing.T) {
 		lookups := 0

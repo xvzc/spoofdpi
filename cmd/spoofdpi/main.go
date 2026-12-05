@@ -18,11 +18,12 @@ import (
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
+	"github.com/xvzc/spoofdpi/internal/proxy"
+	"github.com/xvzc/spoofdpi/internal/proxy/http"
+	"github.com/xvzc/spoofdpi/internal/proxy/socks5"
+	"github.com/xvzc/spoofdpi/internal/proxy/tun"
 	"github.com/xvzc/spoofdpi/internal/rule"
-	"github.com/xvzc/spoofdpi/internal/server"
-	"github.com/xvzc/spoofdpi/internal/server/http"
-	"github.com/xvzc/spoofdpi/internal/server/socks5"
-	"github.com/xvzc/spoofdpi/internal/server/tun"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
@@ -113,15 +114,18 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 
 	logger.Info().Str("mode", cfg.App.Mode.String()).Msgf("app")
 
-	// Clean up what a run that crashed left behind before createServer
+	// Clean up what a run that crashed left behind before createProxy
 	// discovers the routes, so its routes do not obscure the real default
 	// route, and before the TUN's table and rule prefs are chosen. Only what
 	// spoofdpi tagged is removed; anything else is left with a warning.
-	server.WarnLegacyStateFiles(logger)
-	tun.CleanLeftovers(logger, tun.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB})
-	server.CleanSystemProxyLeftovers(logger)
+	netconfig.WarnLegacyStateFiles(logger)
+	netconfig.CleanLeftovers(
+		logger,
+		netconfig.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB},
+	)
+	netconfig.CleanSystemProxyLeftovers(logger)
 
-	srv, err := createServer(appctx, logger, cfg)
+	srv, netConfig, err := createProxy(appctx, logger, cfg)
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
 	}
@@ -159,8 +163,12 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			Msgf("udp idle timeout")
 	}
 
-	if err := srv.Listen(appctx); err != nil {
-		return fmt.Errorf("listen: %w", err)
+	// The server runs until stopServer, which shutdown calls only after the
+	// network is restored, so its context does not end with appctx.
+	serveCtx, stopServer := context.WithCancel(context.WithoutCancel(appctx))
+	defer stopServer()
+	if err := srv.Start(serveCtx); err != nil {
+		return fmt.Errorf("start: %w", err)
 	}
 	// shutdownCtx ends once the start of shutdown is logged, so the log
 	// comes before the ones of restoring the network and stopping the server.
@@ -171,13 +179,12 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		endShutdownCtx()
 	})
 	context.AfterFunc(appctx, beginShutdown)
-	serveCtx := shutdownCtx
 	if cfg.App.AutoConfigureNetwork {
-		var applied []server.NetworkJob
-		jobs, acErr := srv.SetupNetworkJobs(appctx)
+		var applied []netconfig.NetworkJob
+		jobs, acErr := netConfig.BuildJobs(appctx)
 		if acErr != nil {
 			acErr = fmt.Errorf("set system network config: %w", acErr)
-		} else if applied, acErr = server.ApplyJobs(logger, jobs); acErr != nil {
+		} else if applied, acErr = netconfig.ApplyJobs(logger, jobs); acErr != nil {
 			acErr = fmt.Errorf("apply network config: %w", acErr)
 		}
 		switch {
@@ -185,17 +192,17 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			// Restore the network config as soon as shutdown starts, and
 			// only then shut the server down: closing a TUN device removes
 			// its routes, which would make their reset commands fail.
-			var restore func()
-			serveCtx, restore = shutdownAfter(shutdownCtx, func() {
-				server.ResetJobs(logger, applied)
-				checkLeftoversAfterReset(logger, cfg.App.Mode)
+			restore := shutdownAfter(shutdownCtx, stopServer, func() {
+				netconfig.ResetJobs(logger, applied)
+				netConfig.CheckLeftoversAfterReset(logger)
 			})
 			defer restore()
-		case isNetworkSetupFatal(cfg.App.Mode):
+		case networkConfigFatal(cfg.App.Mode):
 			// ApplyJobs rolled back its own jobs, so there is nothing to
-			// reset. Serve on an ended context only closes the server.
+			// reset. Only the server is stopped.
 			beginShutdown()
-			if sErr := srv.Serve(shutdownCtx); sErr != nil {
+			stopServer()
+			if sErr := srv.Wait(); sErr != nil {
 				logger.Error().Err(sErr).Msg("failed to stop server")
 			}
 			return acErr
@@ -203,7 +210,11 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 			// Non-fatal: server is running, just couldn't auto-set
 			// system proxy. Log and continue rather than tearing down.
 			logger.Error().Err(acErr).Msg("failed to configure system network")
+			context.AfterFunc(shutdownCtx, stopServer)
 		}
+	} else {
+		// Without network jobs, the server stops as soon as shutdown starts.
+		context.AfterFunc(shutdownCtx, stopServer)
 	}
 
 	// livetest waits for this message to know that spoofdpi is ready
@@ -213,19 +224,88 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 
 	// Deferred last, so it runs first: before the network is restored.
 	defer beginShutdown()
-	return srv.Serve(serveCtx)
+	return srv.Wait()
 }
 
-func createServer(
+// appProxy is the server of one app mode, which handles the traffic that
+// reaches spoofdpi.
+//
+// It is declared here, where it is used, rather than next to the
+// implementations: cmd is its only user, and createProxy picks one of three
+// implementations by mode. The constructors return their concrete types, so
+// tests use them without type assertions. Move it to the package of the
+// implementations if more users need it.
+type appProxy interface {
+	// Start acquires what the proxy needs to handle traffic, such as the
+	// listening socket or the TUN device and its network stack, and starts
+	// handling it in the background. On an error it releases what it
+	// acquired. The proxy handles traffic until ctx is cancelled. It then
+	// stops taking new connections, waits at most
+	// proxy.ShutdownSafetyTimeout for open ones to end, and releases what
+	// Start acquired.
+	Start(ctx context.Context) error
+
+	// Wait blocks until the shutdown that follows the end of Start's ctx has
+	// finished, and returns nil on a normal stop. It returns at once if
+	// Start was not called or failed.
+	Wait() error
+
+	// Addr returns the network address or interface name the proxy is bound
+	// to.
+	Addr() string
+
+	// ActiveConns returns how many connections the proxy is handling now:
+	// each accepted client conn of the HTTP and SOCKS5 proxies, which counts
+	// an HTTP keep-alive conn and a SOCKS5 UDP ASSOCIATE once, and each TCP
+	// conn and UDP flow of the TUN device.
+	ActiveConns() int64
+}
+
+// networkConfigurator is how the app configures the network for its mode,
+// once the proxy has started.
+//
+// It is declared here, where it is used, as appProxy is: createProxy picks
+// netconfig.TUN for the TUN server and netconfig.SystemProxy for the HTTP
+// and SOCKS5 proxies.
+type networkConfigurator interface {
+	// BuildJobs builds the jobs that configure the network for the proxy,
+	// for ApplyJobs. It works only after the proxy's Start. The HTTP and
+	// SOCKS5 proxies have jobs only on darwin, where it also starts the PAC
+	// server the system proxy points at, which shuts down when ctx is
+	// cancelled; elsewhere it returns none. The TUN server has jobs on
+	// every platform.
+	BuildJobs(ctx context.Context) ([]netconfig.NetworkJob, error)
+
+	// CheckLeftoversAfterReset warns about the network configuration of
+	// this run that ResetJobs left in place.
+	CheckLeftoversAfterReset(logger zerolog.Logger)
+}
+
+var (
+	_ networkConfigurator = (*netconfig.TUN)(nil)
+	_ networkConfigurator = (*netconfig.SystemProxy)(nil)
+	_ netconfig.TUNDevice = (*tun.Proxy)(nil)
+	_ proxy.NameResolver  = (*dns.Client)(nil)
+)
+
+// networkConfigFatal tells whether a failure to set up the network config
+// of mode must end the run. The TUN server has no traffic without its
+// routes, while the HTTP and SOCKS5 proxies still work when only the system
+// proxy fails.
+func networkConfigFatal(mode config.AppModeType) bool {
+	return mode == config.AppModeTUN
+}
+
+func createProxy(
 	appctx context.Context,
 	logger zerolog.Logger,
 	cfg *config.Config,
-) (server.Server, error) {
+) (appProxy, networkConfigurator, error) {
 	// Egress discovery may turn IPv6 off in cfg, so it runs before anything
 	// reads the ipv6 option or the DNS record types.
 	startup, err := discoverEgresses(logger, cfg, osRouteFinder)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var defaultRoute, egress6 *route.Egress
 	if startup.V4 != nil {
@@ -247,16 +327,13 @@ func createServer(
 	ruleSet.SetTranslator(translator)
 	for _, r := range cfg.Rules {
 		if err := ruleSet.Add(&r); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	// --- DNS resolver ---
-	resolver := dns.NewClient(
-		logger,
-		&cfg.DNS,
-		translator,
-	)
+	resolver := dns.NewClient(logger, translator)
+	logDNSInfo(logger, &cfg.DNS)
 
 	var (
 		tcpStack *desync.TCPStack
@@ -272,7 +349,7 @@ func createServer(
 		osStackOpeners,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	fakesV4 := fakesOffV4(startup)
 	if cfg.NeedsNetworkStack() {
@@ -308,7 +385,7 @@ func createServer(
 		seqs,
 		tcpCaps,
 	)
-	tlsAlerts := server.NewTLSAlertWatcher()
+	tlsAlerts := proxy.NewTLSAlertWatcher()
 	udpDesyncer := desync.NewUDPDesyncer(
 		logger,
 		udpWriter,
@@ -316,52 +393,54 @@ func createServer(
 		udpCaps,
 	)
 
-	dests := &server.Destinations{
-		Rules:      ruleSet,
-		Resolver:   resolver,
+	selector := &proxy.RuleSelector{Rules: ruleSet, Base: &cfg.RuntimeConfig}
+	hosts := &proxy.HostResolver{
+		Selector:   selector,
+		Names:      resolver,
 		Translator: translator,
-		Base:       &cfg.RuntimeConfig,
 	}
 
 	switch cfg.App.Mode {
 	case config.AppModeHTTP:
-		return http.NewHTTPProxy(
+		p := http.NewProxy(
 			logger,
 			http.NewHTTPHandler(
 				logger,
-				dests,
+				hosts,
 				cfg.App.ListenAddr,
 			),
 			http.NewHTTPSHandler(
 				logger,
 				tlsDesyncer,
 				tlsAlerts,
-				dests,
+				hosts,
 				cfg.App.ListenAddr,
 			),
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
-		), nil
+		)
+		return p, netconfig.NewSystemProxy(logger, "PROXY", cfg.App.ListenAddr), nil
 
 	case config.AppModeSOCKS5:
-		return socks5.NewSOCKS5Proxy(
+		p := socks5.NewProxy(
 			logger,
 			socks5.NewConnectHandler(
 				logger,
 				tlsDesyncer,
 				tlsAlerts,
-				dests,
+				hosts,
 				cfg.App.ListenAddr,
 			),
 			socks5.NewBindHandler(logger),
 			socks5.NewUdpAssociateHandler(
 				logger,
 				udpDesyncer,
-				dests,
+				hosts,
 			),
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
-		), nil
+		)
+		return p, netconfig.NewSystemProxy(logger, "SOCKS5", cfg.App.ListenAddr), nil
 
 	case config.AppModeTUN:
 		logTUNNotes(logger, cfg, osRouteFinder.hasIPv6Egress(), startup.IPv6Off)
@@ -372,35 +451,41 @@ func createServer(
 			egress6 != nil && cfg.App.AutoConfigureNetwork,
 			discoverPrefixes,
 		)
-		netConfig, err := tun.NewNetworkConfigurator(
+		// The TUN server comes first: the network config drives its IPv6
+		// forwarding and builds its jobs from the name of its device.
+		binder := netconfig.NewEgressBinder(defaultRoute, egress6, cfg.App.FreebsdFIB)
+		p := tun.NewProxy(
 			logger,
+			netconfig.TUNName,
+			tun.NewTCPHandler(
+				logger,
+				tlsDesyncer,
+				tlsAlerts,
+				selector,
+				binder.BindDialer,
+			),
+			tun.NewUDPHandler(
+				logger,
+				udpDesyncer,
+				selector,
+				binder.BindDialer,
+			),
+			nat64Prefixes,
+		)
+		netConfig, err := netconfig.NewTUN(
+			logger,
+			p,
 			defaultRoute,
 			egress6,
 			nat64Prefixes,
 			cfg.App.FreebsdFIB,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create sysnet: %w", err)
+			return nil, nil, fmt.Errorf("failed to create sysnet: %w", err)
 		}
-		return tun.NewTUNServer(
-			logger,
-			tun.NewTCPHandler(
-				logger,
-				tlsDesyncer,
-				tlsAlerts,
-				ruleSet,
-				&cfg.RuntimeConfig,
-			),
-			tun.NewUDPHandler(
-				logger,
-				udpDesyncer,
-				ruleSet,
-				&cfg.RuntimeConfig,
-			),
-			netConfig,
-		), nil
+		return p, netConfig, nil
 
 	default:
-		return nil, fmt.Errorf("unknown server mode: %s", cfg.App.Mode)
+		return nil, nil, fmt.Errorf("unknown server mode: %s", cfg.App.Mode)
 	}
 }

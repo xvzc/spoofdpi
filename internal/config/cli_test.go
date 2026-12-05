@@ -103,7 +103,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 
 				// HTTPS
 				assert.Equal(t, uint8(10), cfg.HTTPS.FakePreflight)
-				assert.Equal(t, []byte{0x16, 0x03}, cfg.HTTPS.FakePacket.Raw())
+				assert.Equal(t, []byte{0x16, 0x03}, cfg.HTTPS.FakePacket)
 				assert.True(t, cfg.HTTPS.Disorder)
 				assert.Equal(t, HTTPSSplitModeChunk, cfg.HTTPS.SplitMode)
 				assert.Equal(t, uint8(50), cfg.HTTPS.ChunkSize)
@@ -372,7 +372,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	// HTTPS
 	assert.False(t, capturedCfg.HTTPS.Disorder)
 	assert.Equal(t, uint8(10), capturedCfg.HTTPS.FakePreflight)
-	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.HTTPS.FakePacket.Raw())
+	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.HTTPS.FakePacket)
 	assert.Equal(t, HTTPSSplitModeChunk, capturedCfg.HTTPS.SplitMode)
 	assert.Equal(t, uint8(10), capturedCfg.HTTPS.ChunkSize)
 	assert.False(t, capturedCfg.HTTPS.Skip)

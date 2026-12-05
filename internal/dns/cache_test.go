@@ -38,7 +38,7 @@ func (r *countingResolver) resolve(
 func newCountingClient(
 	ttl uint32,
 ) (c *Client, udp, https, system *countingResolver) {
-	c = NewClient(zerolog.Nop(), &config.DNSOptions{}, nil)
+	c = NewClient(zerolog.Nop(), nil)
 	udp = &countingResolver{ttl: ttl}
 	https = &countingResolver{ttl: ttl}
 	system = &countingResolver{}
@@ -288,4 +288,65 @@ func TestProcessMessages_PartialAnswer(t *testing.T) {
 			assert.Equal(t, tc.wantTTL, ttl)
 		})
 	}
+}
+
+// answerResolver is a backend that answers every lookup with the slice
+// answer itself, as a backend does with the answer it hands to the cache.
+type answerResolver struct{ answer []netip.Addr }
+
+func (r *answerResolver) resolve(
+	_ context.Context,
+	_, _ string,
+	_ []uint16,
+) ([]netip.Addr, uint32, error) {
+	return r.answer, 60, nil
+}
+
+func newAnswerClient(answer []netip.Addr) (*Client, *config.DNSOptions) {
+	c := NewClient(zerolog.Nop(), nil)
+	c.udp = &answerResolver{answer: answer}
+	return c, &config.DNSOptions{
+		Mode: config.DNSModeUDP,
+		Addr: config.MustParseTCPAddr("192.0.2.53:53"),
+	}
+}
+
+// The addresses of a name are unmapped and stripped of zones, on a cache
+// miss and on a cache hit.
+func TestResolve_AnswerForm(t *testing.T) {
+	c, opts := newAnswerClient([]netip.Addr{
+		netip.MustParseAddr("fe80::1%en0"),
+		netip.MustParseAddr("::ffff:192.0.2.1"),
+	})
+	want := []netip.Addr{
+		netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("192.0.2.1"),
+	}
+
+	for _, phase := range []string{"miss", "hit"} {
+		got, err := c.Resolve(context.Background(), opts, "a.test")
+
+		require.NoError(t, err, phase)
+		assert.Equal(t, want, got, phase)
+	}
+}
+
+// A caller that changes its answer changes neither the cached answer nor
+// the backend's slice.
+func TestResolve_DoesNotAliasAnswer(t *testing.T) {
+	answer := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	c, opts := newAnswerClient(answer)
+	other := netip.MustParseAddr("198.51.100.1")
+
+	for _, phase := range []string{"miss", "hit"} {
+		got, err := c.Resolve(context.Background(), opts, "a.test")
+		require.NoError(t, err, phase)
+		require.Len(t, got, 1, phase)
+		got[0] = other
+	}
+
+	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), answer[0])
+	got, err := c.Resolve(context.Background(), opts, "a.test")
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Addr{netip.MustParseAddr("192.0.2.1")}, got)
 }

@@ -99,7 +99,7 @@ type deps struct {
 // finished and returns an *InterruptedError.
 func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	dnsOpts := opts.DNS
-	client := dns.NewClient(zerolog.Nop(), &dnsOpts, nil)
+	client := dns.NewClient(zerolog.Nop(), nil)
 	return run(ctx, opts, deps{
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return client.Resolve(ctx, &dnsOpts, host)

@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 // event is a packet put on the wire: a crafted fake, or a real write.
@@ -96,7 +95,7 @@ func stutterRunWith(
 	seqs.Put(SeqKey(sc.local, sc.remote), real)
 
 	opts := tlsOpts(0, 100)
-	opts.FakePacket = proto.NewFakeTLSMessage(bytes.Repeat([]byte{0xAB}, 300))
+	opts.FakePacket = bytes.Repeat([]byte{0xAB}, 300)
 	mutate(opts)
 
 	msg := fakeMsg()
@@ -302,7 +301,7 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 		opts := tlsOpts(preflight, 100)
 		opts.SplitMode = config.HTTPSSplitModeNone
 		opts.FakeStutter = stutter
-		opts.FakePacket = proto.NewFakeTLSMessage(bytes.Repeat([]byte{0xAB}, 120))
+		opts.FakePacket = bytes.Repeat([]byte{0xAB}, 120)
 		f := newFakeSender(eventWriter{log: log}, newStubConn("203.0.113.1"), 8, opts,
 			SeqAck{Seq: 1000, Ack: 5000})
 		f.mss = 50
