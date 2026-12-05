@@ -1,6 +1,7 @@
 package socks5
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -213,30 +214,6 @@ func TestUdpAssociateHandler_Handle_IPv6(t *testing.T) {
 
 	a.send(t, echo, "ping")
 	assert.Equal(t, "ping", a.receive(t))
-}
-
-func TestUdpAssociateHandler_Handle_BlockedDestination(t *testing.T) {
-	blockRule := &config.Rule{
-		Name:     "block",
-		Priority: 10,
-		Block:    true,
-		Match:    &config.MatchAttrs{CIDRs: []string{"192.0.2.0/24"}},
-	}
-
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, blockRule)
-	a := startUdpAssociation(t, h)
-
-	blocked := &net.UDPAddr{IP: net.ParseIP("192.0.2.1").To4(), Port: 9}
-	allowed := startUDPEcho(t)
-
-	a.send(t, blocked, "dropped")
-	a.send(t, allowed, "hello")
-
-	// The association still relays to other destinations.
-	assert.Equal(t, "hello", a.receive(t))
-
-	assert.False(t, a.hasFlow(blocked), "blocked destination was dialed")
-	assert.True(t, a.hasFlow(allowed))
 }
 
 func TestUdpAssociateHandler_Handle_IdleTimeout(t *testing.T) {
@@ -476,13 +453,39 @@ func TestUdpAssociateHandler_SelectRule_LinkLocalDropped(t *testing.T) {
 	assert.Equal(t, int32(0), resolver.lookups.Load(), "a literal is not looked up")
 }
 
-func TestUdpAssociateHandler_Handle_NameBlock(t *testing.T) {
-	const name = "blocked.test"
+// traceLogs makes h log at trace level to the returned buffer, whose
+// trace "match" summaries name the rule selected for each datagram.
+func traceLogs(h *UdpAssociateHandler) *lockedBuffer {
+	logs := &lockedBuffer{}
+	h.logger = zerolog.New(logs).Level(zerolog.TraceLevel)
+	return logs
+}
 
-	blockName := &config.Rule{
-		Name:     "block name",
+// lockedBuffer is a log destination that the relay goroutine and the test
+// can use at the same time.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestUdpAssociateHandler_Handle_NameRule(t *testing.T) {
+	const name = "rule.test"
+
+	nameRule := &config.Rule{
+		Name:     "name",
 		Priority: 10,
-		Block:    true,
 		Match:    &config.MatchAttrs{Domains: []string{name}},
 	}
 	cidrRule := func(cidr string, priority uint16) *config.Rule {
@@ -494,60 +497,55 @@ func TestUdpAssociateHandler_Handle_NameBlock(t *testing.T) {
 	}
 
 	tcs := []struct {
-		name        string
-		cidrRule    *config.Rule
-		wantRelayed bool
+		name     string
+		cidrRule *config.Rule
+		wantRule string
 	}{
-		{"no cidr rule: dropped", nil, false},
-		{"lower-priority cidr rule can't override", cidrRule("127.0.0.0/8", 5), false},
-		{"equal-priority cidr rule overrides the name", cidrRule("127.0.0.0/8", 10), true},
+		{"no cidr rule", nil, "name"},
+		{"lower-priority cidr rule can't override", cidrRule("127.0.0.0/8", 5), "name"},
 		{
-			"higher-priority cidr rule elsewhere: dropped",
-			cidrRule("192.0.2.0/24", 20),
-			false,
+			"equal-priority cidr rule overrides the name",
+			cidrRule("127.0.0.0/8", 10),
+			"cidr 127.0.0.0/8",
 		},
+		{"higher-priority cidr rule elsewhere", cidrRule("192.0.2.0/24", 20), "name"},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			rules := []*config.Rule{blockName}
+			rules := []*config.Rule{nameRule}
 			if tc.cidrRule != nil {
 				rules = append(rules, tc.cidrRule)
 			}
 
 			h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules...)
+			logs := traceLogs(h)
 			dst := startUDPEcho(t)
 			resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
 			h.resolver = resolver
 			a := startUdpAssociation(t, h)
 
 			a.sendToName(t, name, dst.Port, "by name")
-			a.send(t, dst, "by addr")
 
-			// The relay handles datagrams in order, so the first echo
-			// shows whether the named one went through.
-			want := "by addr"
-			if tc.wantRelayed {
-				want = "by name"
-			}
-			assert.Equal(t, want, a.receive(t))
+			assert.Equal(t, "by name", a.receive(t))
+			assert.Equal(t, []string{tc.wantRule}, matchedRules(t, logs.String()))
 			// The name is resolved before the rule is selected.
 			assert.Equal(t, int32(1), resolver.lookups.Load())
 		})
 	}
 }
 
-func TestUdpAssociateHandler_Handle_NameBlockOnFlowOpenedByAddr(t *testing.T) {
-	const name = "blocked.test"
+func TestUdpAssociateHandler_Handle_NameRuleOnFlowOpenedByAddr(t *testing.T) {
+	const name = "rule.test"
 
-	blockName := &config.Rule{
-		Name:     "block name",
+	nameRule := &config.Rule{
+		Name:     "name",
 		Priority: 10,
-		Block:    true,
 		Match:    &config.MatchAttrs{Domains: []string{name}},
 	}
 
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, blockName)
+	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, nameRule)
+	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
 	h.resolver = resolver
@@ -557,47 +555,51 @@ func TestUdpAssociateHandler_Handle_NameBlockOnFlowOpenedByAddr(t *testing.T) {
 	a.send(t, dst, "first")
 	require.Equal(t, "first", a.receive(t))
 	require.True(t, a.hasFlow(dst))
+	require.Empty(t, matchedRules(t, logs.String()))
 
+	// The name selects its own rule on the flow the address opened.
 	a.sendToName(t, name, dst.Port, "by name")
-	a.send(t, dst, "second")
 
-	assert.Equal(t, "second", a.receive(t))
+	assert.Equal(t, "by name", a.receive(t))
+	assert.Equal(t, []string{"name"}, matchedRules(t, logs.String()))
 	assert.Equal(t, 1, a.flowCount())
 }
 
-func TestUdpAssociateHandler_Handle_AddrBlockOnFlowOpenedByName(t *testing.T) {
-	const name = "allowed.test"
+func TestUdpAssociateHandler_Handle_AddrRuleOnFlowOpenedByName(t *testing.T) {
+	const name = "rule.test"
 
 	rules := []*config.Rule{
 		{
-			Name:     "allow name",
+			Name:     "name",
 			Priority: 20,
 			Match:    &config.MatchAttrs{Domains: []string{name}},
 		},
 		{
-			Name:     "block addr",
+			Name:     "addr",
 			Priority: 10,
-			Block:    true,
 			Match:    &config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}},
 		},
 	}
 
 	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules...)
+	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
 	h.resolver = resolver
 	a := startUdpAssociation(t, h)
 
-	// The name's higher-priority allow rule opens the flow.
+	// The name's higher-priority rule opens the flow.
 	a.sendToName(t, name, dst.Port, "first")
 	require.Equal(t, "first", a.receive(t))
 	require.True(t, a.hasFlow(dst))
 
-	// The address alone is blocked, though the flow it maps to is open.
+	// The address alone selects the address rule, though the flow it maps
+	// to was opened by the name.
 	a.send(t, dst, "by addr")
-	a.sendToName(t, name, dst.Port, "by name")
 
-	assert.Equal(t, "by name", a.receive(t))
+	assert.Equal(t, "by addr", a.receive(t))
+	assert.Equal(t, []string{"name", "addr"}, matchedRules(t, logs.String()))
+	assert.Equal(t, 1, a.flowCount())
 }
 
 func TestUdpAssociateHandler_Handle_InvalidDestination(t *testing.T) {
@@ -724,24 +726,6 @@ func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 		require.Equal(t, "b", a.receive(t))
 
 		assert.True(t, a.hasFlow(dst))
-		assert.Equal(t, 1, a.flowCount())
-	})
-
-	t.Run("a blocked name is dropped on an open flow", func(t *testing.T) {
-		blockB := domainRule(nameB, long, 0)
-		blockB.Block = true
-		h, dst := start(t, domainRule(nameA, long, 0), blockB)
-		a := startUdpAssociation(t, h)
-
-		a.sendToName(t, nameA, dst.Port, "first")
-		require.Equal(t, "first", a.receive(t))
-
-		a.sendToName(t, nameB, dst.Port, "blocked")
-		a.sendToName(t, nameA, dst.Port, "second")
-
-		// The relay handles datagrams in order, so the blocked one would
-		// have been echoed first.
-		assert.Equal(t, "second", a.receive(t))
 		assert.Equal(t, 1, a.flowCount())
 	})
 

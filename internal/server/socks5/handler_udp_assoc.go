@@ -334,12 +334,6 @@ func (c *udpAssociateConn) selectRule(
 	if matched != nil {
 		c.logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}
-	if matched != nil && matched.Block {
-		// Drop only this datagram; the association stays up for the
-		// client's other destinations.
-		c.logger.Debug().Str("addr", dstAddrStr).Msg("request is blocked by policy")
-		return nil, nil, nil, false
-	}
 
 	dstIPs := answer
 	if literal == nil {

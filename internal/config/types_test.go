@@ -368,14 +368,12 @@ func TestRule_UnmarshalTOML(t *testing.T) {
 				"match": map[string]any{
 					"domains": []any{"example.com"},
 				},
-				"block": true,
-				"ipv6":  false,
+				"ipv6": false,
 			},
 			wantErr: false,
 			assert: func(t *testing.T, r Rule) {
 				assert.Equal(t, "rule1", r.Name)
 				assert.Equal(t, "example.com", r.Match.Domains[0])
-				assert.True(t, r.Block)
 				assert.Equal(t, lo.ToPtr(false), r.IPv6)
 			},
 		},
@@ -641,16 +639,15 @@ func TestUDPOptions_MarshalJSON_omitsFakePacketBytes(t *testing.T) {
 	assert.Contains(t, got, `"fake-packet-len":64`)
 }
 
-func TestRule_JSON_includesBlockAndConfig(t *testing.T) {
+func TestRule_JSON_includesConfig(t *testing.T) {
 	cfg := DefaultConfig()
 	rCfg := cfg.RuntimeConfig
 	rCfg.HTTPS.SplitMode = HTTPSSplitModeChunk
 	rCfg.HTTPS.ChunkSize = 8
 
 	rule := &Rule{
-		Name:     "blk",
+		Name:     "rule",
 		Priority: 50,
-		Block:    true,
 		Match: &MatchAttrs{
 			Domains: []string{"example.com"},
 		},
@@ -658,9 +655,8 @@ func TestRule_JSON_includesBlockAndConfig(t *testing.T) {
 	}
 
 	got := string(rule.JSON())
-	assert.Contains(t, got, `"name":"blk"`)
+	assert.Contains(t, got, `"name":"rule"`)
 	assert.Contains(t, got, `"priority":50`)
-	assert.Contains(t, got, `"block":true`)
 	assert.Contains(t, got, `"match":{"domains":"1 items"}`)
 	assert.Contains(t, got, `"config":`)
 	assert.Contains(t, got, `"split-mode":"chunk"`)

@@ -302,22 +302,18 @@ func TestUdpAssociateHandler_SelectRule_RuleIPv6Off(t *testing.T) {
 
 // A datagram to a name selects its rule with all the name's addresses, so
 // that a higher-priority rule for its IPv4 address applies whichever
-// address it goes to: a block drops it, and another rule's settings apply
-// to it. A rule with ipv6 = false sends it to the IPv4 address.
+// address it goes to. A rule with ipv6 = false sends it to the IPv4
+// address.
 func TestUdpAssociateHandler_SelectRule_WholeAnswer(t *testing.T) {
 	off := false
 	v4Only := ipv6Rule(config.MatchAttrs{CIDRs: []string{"2001:db8::/32"}}, &off)
 	v4Only.Config.Conn.UDPIdleTimeout = 3 * time.Second
-	v4Range := func(block bool) *config.Rule {
-		r := &config.Rule{
-			Name:     "ipv4 range",
-			Priority: 20,
-			Block:    block,
-			Match:    &config.MatchAttrs{CIDRs: []string{"192.0.2.0/24"}},
-		}
-		r.Config.Conn.UDPIdleTimeout = 7 * time.Second
-		return r
+	v4Range := &config.Rule{
+		Name:     "ipv4 range",
+		Priority: 20,
+		Match:    &config.MatchAttrs{CIDRs: []string{"192.0.2.0/24"}},
 	}
+	v4Range.Config.Conn.UDPIdleTimeout = 7 * time.Second
 	dual := []netip.Addr{
 		netip.MustParseAddr("2001:db8::1"),
 		netip.MustParseAddr("192.0.2.1"),
@@ -343,13 +339,8 @@ func TestUdpAssociateHandler_SelectRule_WholeAnswer(t *testing.T) {
 		return dstAddr, cfg, ok
 	}
 
-	t.Run("a block on the IPv4 address drops it", func(t *testing.T) {
-		_, _, ok := selectRule(t, v4Only, v4Range(true))
-		assert.False(t, ok)
-	})
-
 	t.Run("the higher-priority rule for the IPv4 address applies", func(t *testing.T) {
-		dstAddr, cfg, ok := selectRule(t, v4Only, v4Range(false))
+		dstAddr, cfg, ok := selectRule(t, v4Only, v4Range)
 		require.True(t, ok)
 		assert.Equal(t, "[2001:db8::1]:443", dstAddr.String(),
 			"the selected rule keeps IPv6, so the first address is used")

@@ -4,10 +4,8 @@ package e2e
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -29,33 +27,36 @@ var (
 		"proxy modes: timeout of each fetch and SOCKS5 UDP query")
 )
 
-// The destinations below belong with blockRuleConfig: the blocked ones are
-// in its rules, the others are not.
+// The destinations below belong with ruleConfig: the rule ones match its
+// rules, the others match none.
 const (
 	// ipv4Literal is fetched as https://1.1.1.1/.
 	ipv4Literal = "1.1.1.1"
-	// blockedDomain is blocked by name, whatever it resolves to.
-	blockedDomain = "example.org"
-	// blockedCIDRName has A records in 104.16.0.0/12 and AAAA records
-	// outside it, so it is blocked by its whole answer.
-	blockedCIDRName = "www.cloudflare.com"
-	// blockedLiteral is in 1.0.0.0/24.
-	blockedLiteral = "1.0.0.1"
+	// ruleDomain matches the domain rule by name, whatever it resolves to.
+	ruleDomain = "example.org"
+	// ruleCIDRName has A records in 104.16.0.0/12 and AAAA records
+	// outside it, so it matches the cidrs rule by its whole answer.
+	ruleCIDRName = "www.cloudflare.com"
+	// ruleLiteral is in 1.0.0.0/24.
+	ruleLiteral = "1.0.0.1"
 	// udpDNSLiteral and udpDNSName take the SOCKS5 UDP DNS queries.
 	udpDNSLiteral = "8.8.8.8"
 	udpDNSName    = "dns.google"
 
-	blockRuleConfig = `[[rules]]
-name = "e2e block cidrs"
+	// cidrsRuleName and domainRuleName name the rules of ruleConfig in
+	// the trace "match" lines.
+	cidrsRuleName  = "e2e-cidrs"
+	domainRuleName = "e2e-domain"
+
+	ruleConfig = `[[rules]]
+name = "` + cidrsRuleName + `"
 priority = 100
-block = true
 match = { cidrs = ["104.16.0.0/12", "1.0.0.0/24"] }
 
 [[rules]]
-name = "e2e block domain"
+name = "` + domainRuleName + `"
 priority = 101
-block = true
-match = { domains = ["` + blockedDomain + `"] }
+match = { domains = ["` + ruleDomain + `"] }
 `
 )
 
@@ -74,7 +75,7 @@ func TestProxyModes_NonRoot(t *testing.T) {
 			"-ipv4-site or -dual-stack-site values", err)
 	}
 	configPath := filepath.Join(artifactDir(t, "proxy-modes"), "spoofdpi.toml")
-	writeFile(t, configPath, blockRuleConfig)
+	writeFile(t, configPath, ruleConfig)
 
 	for _, mode := range []string{"http", "socks5"} {
 		t.Run(mode, func(t *testing.T) {
@@ -126,11 +127,12 @@ func (r proxyRun) budget() time.Duration {
 
 func (r proxyRun) args(configPath string) []string {
 	// --config without --clean loads only that file: an explicit path
-	// replaces the search of the default locations.
+	// replaces the search of the default locations. The trace level logs
+	// the rule that each request matches.
 	args := []string{
 		"run", "--no-tui", "--config", configPath,
 		"--app-mode", r.mode, "--listen-addr", proxyModesAddr(),
-		"--dns-mode", r.dnsMode, "--log-level", "debug",
+		"--dns-mode", r.dnsMode, "--log-level", "trace",
 		"--tls-fake-preflight", "0", "--udp-fake-preflight", "0",
 	}
 	if r.ipv6Off {
@@ -145,8 +147,10 @@ type proxyCase struct {
 	host string
 	// udp sends a DNS query through SOCKS5 UDP ASSOCIATE to host:53
 	// instead of fetching https://host/.
-	udp     bool
-	blocked bool
+	udp bool
+	// rule is the name of the rule of ruleConfig that the case matches, ""
+	// for none.
+	rule string
 	// ipv4Only is a destination without IPv6 addresses.
 	ipv4Only bool
 }
@@ -161,9 +165,9 @@ func proxyCases(mode string) []proxyCase {
 		{name: "fetch-ipv4-only-site", host: *ipv4SiteFlag, ipv4Only: true},
 		{name: "fetch-dual-stack-site", host: *dualStackSiteFlag},
 		{name: "fetch-ipv4-literal", host: ipv4Literal, ipv4Only: true},
-		{name: "blocked-domain", host: blockedDomain, blocked: true},
-		{name: "blocked-cidr-name", host: blockedCIDRName, blocked: true},
-		{name: "blocked-ipv4-literal", host: blockedLiteral, blocked: true, ipv4Only: true},
+		{name: "rule-domain", host: ruleDomain, rule: domainRuleName},
+		{name: "rule-cidr-name", host: ruleCIDRName, rule: cidrsRuleName},
+		{name: "rule-ipv4-literal", host: ruleLiteral, rule: cidrsRuleName, ipv4Only: true},
 	}
 	if mode == "socks5" {
 		tcs = append(
@@ -198,10 +202,6 @@ func needsNAT64(r proxyRun, c proxyCase) bool {
 	if !c.isLiteral() && r.dnsMode == "udp" {
 		return true // the default DNS server, 8.8.8.8, is IPv4
 	}
-	if c.blocked {
-		// A blocked destination is refused before it is dialed.
-		return false
-	}
 	return c.ipv4Only || (!c.isLiteral() && r.ipv6Off)
 }
 
@@ -216,8 +216,8 @@ func skipReason(r proxyRun, info startupInfo, c proxyCase, goos string) string {
 	}
 	// The cidrs rule matches the A records of the answer. The system
 	// resolver of macOS, getaddrinfo, may leave them out on an IPv6-only
-	// host when AAAA records exist; blocked-domain still checks blocking.
-	if c.name == "blocked-cidr-name" && r.dnsMode == "system" && goos == "darwin" {
+	// host when AAAA records exist; rule-domain still checks rule matching.
+	if c.name == "rule-cidr-name" && r.dnsMode == "system" && goos == "darwin" {
 		return "the macOS system resolver may give no A records on an " +
 			"IPv6-only network, which the cidrs rule needs"
 	}
@@ -297,38 +297,26 @@ func waitStarted(t *testing.T, p *spoofdpiProc, logPath string) string {
 	return ""
 }
 
-// checkFetch fetches https://<host>/ through spoofdpi. A blocked case must
-// be refused the way the mode refuses: HTTP closes the CONNECT without a
-// response, SOCKS5 replies with an error code.
+// checkFetch fetches https://<host>/ through spoofdpi. For a name that a
+// rule matches, it logs the addresses the name resolves to on the host,
+// which the rule's log check depends on: spoofdpi logs how many addresses
+// a name has, not which.
 func checkFetch(t *testing.T, r proxyRun, c proxyCase) {
-	rawURL := "https://" + c.host + "/"
-	status, err := proxyFetch(r.mode, rawURL)
-	if !c.blocked {
-		// A 2xx or 3xx status passes: the sites may redirect and only
-		// reaching them matters.
-		if err != nil || status < 200 || status >= 400 {
-			t.Fatalf("%s: status=%d err=%v", rawURL, status, err)
-		}
-		t.Logf("%s status=%d", rawURL, status)
-		return
+	if c.rule != "" && !c.isLiteral() {
+		ctx, cancel := context.WithTimeout(context.Background(), *fetchTimeoutFlag)
+		addrs, err := net.DefaultResolver.LookupHost(ctx, c.host)
+		cancel()
+		t.Logf("%s resolves here to %v (err=%v)", c.host, addrs, err)
 	}
 
-	var replyErr socks5ReplyError
-	refused := errors.As(err, &replyErr)
-	if r.mode == "http" {
-		refused = errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	rawURL := "https://" + c.host + "/"
+	status, err := proxyFetch(r.mode, rawURL)
+	// A 2xx or 3xx status passes: the sites may redirect and only reaching
+	// them matters.
+	if err != nil || status < 200 || status >= 400 {
+		t.Fatalf("%s: status=%d err=%v", rawURL, status, err)
 	}
-	if !refused {
-		if !c.isLiteral() {
-			// spoofdpi logs how many addresses a name has, not which.
-			ctx, cancel := context.WithTimeout(context.Background(), *fetchTimeoutFlag)
-			addrs, lerr := net.DefaultResolver.LookupHost(ctx, c.host)
-			cancel()
-			t.Logf("%s resolves here to %v (err=%v)", c.host, addrs, lerr)
-		}
-		t.Fatalf("%s: want it refused, got status=%d err=%v", rawURL, status, err)
-	}
-	t.Logf("refused: %v", err)
+	t.Logf("%s status=%d", rawURL, status)
 }
 
 // proxyFetch fetches rawURL without following redirects through spoofdpi in

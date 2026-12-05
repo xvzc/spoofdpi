@@ -3,12 +3,14 @@ package tun
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -163,99 +165,115 @@ func handleFirstData(
 	return n > 0
 }
 
-func TestTCPHandler_Block(t *testing.T) {
+// matchedRules returns the names of the rules in the trace "match"
+// summaries of logs, in the order they were logged.
+func matchedRules(t *testing.T, logs string) []string {
+	t.Helper()
+
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Message string `json:"message"`
+			Summary struct {
+				Name string `json:"name"`
+			} `json:"summary"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		if entry.Message == "match" {
+			names = append(names, entry.Summary.Name)
+		}
+	}
+	return names
+}
+
+// Dial selects the rule of the address, and Handle the rule of a TLS
+// connection with its SNI as well; the trace "match" summaries name the
+// rule each selects.
+func TestTCPHandler_RuleSelection(t *testing.T) {
 	const dstCIDR = "203.0.113.0/24"
 	sni := clientHelloSNI(t)
 
 	clientHello := []byte(config.FakeClientHello)
 	plain := []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
 
-	addrRule := func(block bool) *config.Rule {
+	// An IP literal of the same length as the SNI, so that it can replace it
+	// in place.
+	const ipLiteral = "203.113.113.177"
+	require.Len(t, ipLiteral, len(sni))
+	ipLiteralHello := bytes.Replace(clientHello, []byte(sni), []byte(ipLiteral), 1)
+	require.NotEqual(t, clientHello, ipLiteralHello)
+
+	addrRule := func() *config.Rule {
 		return &config.Rule{
 			Name:     "addr",
 			Priority: 10,
-			Block:    block,
 			Match:    &config.MatchAttrs{CIDRs: []string{dstCIDR}},
 		}
 	}
-	domainRule := func(domain string, priority uint16, block bool) *config.Rule {
+	domainRule := func(domain string, priority uint16) *config.Rule {
 		return &config.Rule{
 			Name:     "domain",
 			Priority: priority,
-			Block:    block,
 			Match:    &config.MatchAttrs{Domains: []string{domain}},
 		}
 	}
 
-	// Dial sees only the address, so an address block refuses the
-	// connection before any dial whatever the SNI; an SNI block closes the
-	// dialed connection before anything is sent.
 	tcs := []struct {
-		name          string
-		rules         []*config.Rule
-		firstData     []byte
-		wantDialed    bool
-		wantForwarded bool
+		name      string
+		rules     []*config.Rule
+		firstData []byte
+		// wantRules are the rules selected by Dial, then by Handle for TLS.
+		wantRules []string
 	}{
-		{"address block, plain tcp", []*config.Rule{addrRule(true)}, plain, false, false},
 		{
-			"address block, tls without a domain match",
-			[]*config.Rule{addrRule(true), domainRule("other.test", 20, false)},
-			clientHello, false, false,
-		},
-		{
-			"domain block by sni",
-			[]*config.Rule{domainRule(sni, 5, true)},
-			clientHello, true, false,
-		},
-		{
-			"higher-priority sni domain block overrides an address allow",
-			[]*config.Rule{addrRule(false), domainRule(sni, 20, true)},
-			clientHello, true, false,
-		},
-		{
-			"lower-priority sni domain block loses to an address allow",
-			[]*config.Rule{addrRule(false), domainRule(sni, 5, true)},
-			clientHello, true, true,
-		},
-		{
-			"an address block is not dialed even if a higher sni domain allows it",
-			[]*config.Rule{addrRule(true), domainRule(sni, 20, false)},
-			clientHello, false, false,
-		},
-		{
-			"lower-priority sni domain allow loses to an address block",
-			[]*config.Rule{addrRule(true), domainRule(sni, 5, false)},
-			clientHello, false, false,
-		},
-		{
-			"address block wins a priority tie with an sni domain allow",
-			[]*config.Rule{addrRule(true), domainRule(sni, 10, false)},
-			clientHello, false, false,
-		},
-		{
-			"address allow wins a priority tie with an sni domain block",
-			[]*config.Rule{addrRule(false), domainRule(sni, 10, true)},
-			clientHello, true, true,
-		},
-		{
-			"plain tcp: a domain block rule does not block, there is no name",
-			[]*config.Rule{domainRule(sni, 20, true)},
-			plain, true, true,
-		},
-		{
-			"allowed plain tcp is relayed",
-			[]*config.Rule{addrRule(false)},
+			"plain tcp: the address rule",
+			[]*config.Rule{addrRule()},
 			plain,
-			true,
-			true,
+			[]string{"addr"},
 		},
 		{
-			"allowed tls is relayed",
-			[]*config.Rule{addrRule(false)},
+			"tls without a domain match: the address rule",
+			[]*config.Rule{addrRule(), domainRule("other.test", 20)},
 			clientHello,
-			true,
-			true,
+			[]string{"addr", "addr"},
+		},
+		{
+			"tls: the domain rule by sni",
+			[]*config.Rule{domainRule(sni, 5)},
+			clientHello,
+			[]string{"domain"},
+		},
+		{
+			"higher-priority sni domain rule overrides an address rule",
+			[]*config.Rule{addrRule(), domainRule(sni, 20)},
+			clientHello,
+			[]string{"addr", "domain"},
+		},
+		{
+			"lower-priority sni domain rule loses to an address rule",
+			[]*config.Rule{addrRule(), domainRule(sni, 5)},
+			clientHello,
+			[]string{"addr", "addr"},
+		},
+		{
+			"address rule wins a priority tie with an sni domain rule",
+			[]*config.Rule{addrRule(), domainRule(sni, 10)},
+			clientHello,
+			[]string{"addr", "addr"},
+		},
+		{
+			"tls: an ip literal sni is not matched as a domain",
+			[]*config.Rule{addrRule(), domainRule(ipLiteral, 20)},
+			ipLiteralHello,
+			[]string{"addr", "addr"},
+		},
+		{
+			"plain tcp: a domain rule does not apply, there is no name",
+			[]*config.Rule{domainRule(sni, 20)},
+			plain, nil,
 		},
 	}
 
@@ -266,8 +284,9 @@ func TestTCPHandler_Block(t *testing.T) {
 				require.NoError(t, rs.Add(r))
 			}
 
+			var logs bytes.Buffer
 			h := NewTCPHandler(
-				zerolog.Nop(),
+				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				server.NewTLSAlertWatcher(),
 				rs,
@@ -281,16 +300,13 @@ func TestTCPHandler_Block(t *testing.T) {
 			}
 
 			rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
-			if !tc.wantDialed {
-				assert.ErrorIs(t, err, netutil.ErrBlocked)
-				assert.Empty(t, dialer.dials())
-				return
-			}
 			require.NoError(t, err)
 			require.Len(t, dialer.dials(), 1)
 
-			forwarded := handleFirstData(t, h, rConn, dialer.upstream(t, 0), tc.firstData)
-			assert.Equal(t, tc.wantForwarded, forwarded)
+			// handleFirstData waits for Handle to return, so logs is
+			// complete.
+			assert.True(t, handleFirstData(t, h, rConn, dialer.upstream(t, 0), tc.firstData))
+			assert.Equal(t, tc.wantRules, matchedRules(t, logs.String()))
 		})
 	}
 }
@@ -345,11 +361,10 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 	addrRule.Config.Conn.TCPTimeout = addrRuleTCPTimeout
 	addrRule.Config.HTTPS.FakePreflight = 1
 
-	domainRule := func(domain string, priority uint16, block bool) *config.Rule {
+	domainRule := func(domain string, priority uint16) *config.Rule {
 		r := &config.Rule{
 			Name:     "domain",
 			Priority: priority,
-			Block:    block,
 			Match:    &config.MatchAttrs{Domains: []string{domain}},
 		}
 		r.Config.Conn.TCPTimeout = domainRuleTCPTimeout
@@ -367,34 +382,29 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 	}{
 		{
 			"tls: a domain rule matching the sni does not set the dial timeout",
-			[]*config.Rule{domainRule(sni, 10, false)},
+			[]*config.Rule{domainRule(sni, 10)},
 			clientHello, 0,
 		},
 		{
 			"tls: the address rule sets the timeout even when a higher domain rule matches the sni",
-			[]*config.Rule{addrRule, domainRule(sni, 20, false)},
+			[]*config.Rule{addrRule, domainRule(sni, 20)},
 			clientHello,
 			addrRuleTCPTimeout,
 		},
 		{
 			"tls: a domain rule not matching the sni does not apply",
-			[]*config.Rule{domainRule("other.test", 20, false)},
+			[]*config.Rule{domainRule("other.test", 20)},
 			clientHello, 0,
 		},
 		{
 			"tls: an address rule beats an equal-priority domain rule",
-			[]*config.Rule{addrRule, domainRule(sni, 10, false)},
+			[]*config.Rule{addrRule, domainRule(sni, 10)},
 			clientHello, addrRuleTCPTimeout,
 		},
 		{
 			"tls: an ip literal sni is not matched as a domain",
-			[]*config.Rule{domainRule(ipLiteral, 20, false)},
+			[]*config.Rule{domainRule(ipLiteral, 20)},
 			ipLiteralHello, 0,
-		},
-		{
-			"tls: an ip literal sni is not matched as a domain even by a block rule",
-			[]*config.Rule{addrRule, domainRule(ipLiteral, 20, true)},
-			ipLiteralHello, addrRuleTCPTimeout,
 		},
 		{
 			"plain tcp: an address rule applies",
@@ -403,7 +413,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 		},
 		{
 			"plain tcp: a domain rule does not apply, there is no name",
-			[]*config.Rule{domainRule(sni, 20, false)},
+			[]*config.Rule{domainRule(sni, 20)},
 			plain, 0,
 		},
 	}

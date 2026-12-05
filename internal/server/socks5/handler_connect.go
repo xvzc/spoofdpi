@@ -114,11 +114,11 @@ func (c *connectConn) serve(ctx context.Context) error {
 	return c.tunnel(ctx, bufConn)
 }
 
-// checkDestination refuses a destination that is not valid, that the
-// selected rule blocks, that has no IPv4 address while the rule sets
-// ipv6 = false, or that is a link-local address without a zone, and writes
-// the failure reply for it. Under a rule that sets ipv6 = false, it drops
-// the IPv6 addresses of the destination.
+// checkDestination refuses a destination that is not valid, that has no
+// IPv4 address while the selected rule sets ipv6 = false, or that is a
+// link-local address without a zone, and writes the failure reply for it.
+// Under a rule that sets ipv6 = false, it drops the IPv6 addresses of the
+// destination.
 func (c *connectConn) checkDestination() error {
 	ok, err := c.dst.IsValid(&c.h.listenAddr)
 	if err != nil {
@@ -127,12 +127,6 @@ func (c *connectConn) checkDestination() error {
 			_ = proto.SOCKS5FailureResponse().Write(c.conn)
 			return err
 		}
-	}
-
-	if c.matched != nil && c.matched.Block {
-		c.logger.Debug().Msg("request is blocked by policy")
-		_ = proto.SOCKS5FailureResponse().Write(c.conn)
-		return netutil.ErrBlocked
 	}
 
 	addrs, err := server.AllowedAddrs(c.matched, c.dst.Addrs, c.h.translator)
@@ -310,9 +304,7 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 		logger.Trace().RawJSON("summary", c.matched.JSON()).Msg("match")
 	}
 
-	// A blocked name is refused as such by checkDestination, whatever its
-	// answer.
-	if isName && (c.matched == nil || !c.matched.Block) {
+	if isName {
 		dialed, err := server.NAT64Answer(logger, c.matched, req.FQDN, addrs, h.translator)
 		if err != nil {
 			logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")

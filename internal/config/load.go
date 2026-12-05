@@ -5,6 +5,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/urfave/cli/v3"
 )
@@ -155,11 +157,11 @@ func rulesFromMap(m map[string]any) []map[string]any {
 // than at decode time.
 func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 	rules := make([]Rule, 0, len(raw))
+	var blockRules []string
 	for i, item := range raw {
 		r := Rule{ //exhaustruct:enforce
 			Name:     "",
 			Priority: 0,
-			Block:    false,
 			Match:    nil,
 			IPv6:     nil,
 			Config:   base,
@@ -185,8 +187,8 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 			}
 			r.Priority = pv
 		}
-		if v, ok := item["block"].(bool); ok {
-			r.Block = v
+		if _, ok := item["block"]; ok {
+			blockRules = append(blockRules, ruleLabel(i, r.Name))
 		}
 		// Config.IPv6 already holds the global value, which a rule without
 		// its own ipv6 inherits.
@@ -245,7 +247,33 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 
 		rules = append(rules, r)
 	}
+	warnBlockRemoved(blockRules)
 	return rules, nil
+}
+
+// warnBlockRemoved adds one warning for the rules, given by ruleLabel,
+// that set the removed 'block' option.
+//
+// TODO(deprecated): 'block' was removed after v1.6.0. Remove this warning
+// and the note in docs/user-guide/rules.md.
+func warnBlockRemoved(blockRules []string) {
+	if len(blockRules) == 0 {
+		return
+	}
+	scope := "rule "
+	if len(blockRules) > 1 {
+		scope = "rules "
+	}
+	AddWarnMsg(scope + strings.Join(blockRules, ", ") +
+		": 'block' is removed and ignored; the traffic it matched is no longer blocked")
+}
+
+// ruleLabel names rule i in a warning: its index, and its name if it has one.
+func ruleLabel(i int, name string) string {
+	if name == "" {
+		return strconv.Itoa(i)
+	}
+	return fmt.Sprintf("%d (%q)", i, name)
 }
 
 // expandFileMatchList expands any file: entries in the domains/cidrs

@@ -227,15 +227,16 @@ func (p *spoofdpiProc) stop(timeout time.Duration) bool {
 
 func (p *spoofdpiProc) exitCode() int { return p.cmd.ProcessState.ExitCode() }
 
-// capture counts the low-TTL packets (the fakes), IPv4 or IPv6, seen on one
-// interface. For IPv6 the TTL is the hop limit.
+// capture counts the low-TTL packets (the fakes) seen on one interface, IPv4
+// and IPv6 apart. For IPv6 the TTL is the hop limit.
 type capture struct {
 	iface  string
 	cancel context.CancelFunc
 	done   chan struct{}
 
 	mu       sync.Mutex
-	fakes    int
+	fakes4   int
+	fakes6   int
 	badSums  int
 	ttlsSeen map[uint8]bool
 }
@@ -263,9 +264,7 @@ func startCapture(t *testing.T, iface string) *capture {
 	if err != nil {
 		t.Fatalf("capture %s: %v", iface, err)
 	}
-	if err := handle.SetBPFFilter(
-		"tcp port 443 and (ip[8] < 16 or ip6[7] < 16)",
-	); err != nil {
+	if err := handle.SetBPFFilter(fakeFilter); err != nil {
 		handle.Close()
 		t.Fatalf("capture %s: %v", iface, err)
 	}
@@ -301,17 +300,18 @@ func (c *capture) run(ctx context.Context, handle *pcap.Handle) {
 func (c *capture) record(packet gopacket.Packet) {
 	var ttl uint8
 	var src, dst net.IP
+	var fakes *int
 	switch ip := packet.NetworkLayer().(type) {
 	case *layers.IPv4:
-		ttl, src, dst = ip.TTL, ip.SrcIP, ip.DstIP
+		ttl, src, dst, fakes = ip.TTL, ip.SrcIP, ip.DstIP, &c.fakes4
 	case *layers.IPv6:
-		ttl, src, dst = ip.HopLimit, ip.SrcIP, ip.DstIP
+		ttl, src, dst, fakes = ip.HopLimit, ip.SrcIP, ip.DstIP, &c.fakes6
 	default:
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.fakes++
+	(*fakes)++
 	c.ttlsSeen[ttl] = true
 	// With checksum offload the host leaves the TCP checksum zero (or only the
 	// pseudo-header sum) in packets captured before the NIC. A zero checksum is
@@ -339,6 +339,14 @@ func (c *capture) ttls() []int {
 	return ttls
 }
 
+// fakeFilter selects the packets to a server on port 443 whose TTL or hop
+// limit is below 64, the default of macOS, Linux, and FreeBSD. spoofdpi
+// sends its fakes with the learned hop count minus one, so a fake to a
+// server 17 or more hops away is still below it, while the host's other
+// packets to the server leave with 64. Packets from the server are left
+// out, as their TTL is lowered by the path.
+const fakeFilter = "tcp dst port 443 and (ip[8] < 64 or ip6[7] < 64)"
+
 // lowTTLs returns the TTLs of ttls that expire at the first hop, or before.
 func lowTTLs(ttls []int) []int {
 	var low []int
@@ -353,7 +361,14 @@ func lowTTLs(ttls []int) []int {
 func (c *capture) counts() (fakes, badSums int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.fakes, c.badSums
+	return c.fakes4 + c.fakes6, c.badSums
+}
+
+// familyCounts returns the number of IPv4 and of IPv6 fakes.
+func (c *capture) familyCounts() (fakes4, fakes6 int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fakes4, c.fakes6
 }
 
 // tcpChecksumValid recomputes the TCP checksum over the IPv4 or IPv6 pseudo

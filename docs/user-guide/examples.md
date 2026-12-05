@@ -29,12 +29,6 @@ split-mode = "chunk:1"
 Route traffic differently based on the domain or IP address.
 
 ```toml
-# Block ads
-[[rules]]
-name = "block ads"
-match = { domains = ["ads.example.com"] }
-block = true
-
 # Bypass DPI for specific blocked site
 [[rules]]
 name = "unblock site"

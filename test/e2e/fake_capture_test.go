@@ -103,6 +103,11 @@ func TestCaptureRecord_NonRoot(t *testing.T) {
 			if fakes != 1 || bad != tc.wantBad {
 				t.Errorf("counts = (%d, %d), want (1, %d)", fakes, bad, tc.wantBad)
 			}
+			fakes4, fakes6 := c.familyCounts()
+			if tc.v6 && (fakes4 != 0 || fakes6 != 1) ||
+				!tc.v6 && (fakes4 != 1 || fakes6 != 0) {
+				t.Errorf("familyCounts = (%d, %d) with v6=%v", fakes4, fakes6, tc.v6)
+			}
 			ttls := c.ttls()
 			sort.Ints(ttls)
 			if !reflect.DeepEqual(ttls, tc.wantTTLs) {

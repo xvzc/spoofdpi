@@ -135,6 +135,53 @@ func TestGatewayDeprecated(t *testing.T) {
 	})
 }
 
+// The removed 'block' option is still accepted in a rule, true or false,
+// with one warning that names the rules setting it, and has no effect.
+func TestRuleBlockDeprecated(t *testing.T) {
+	const warnSuffix = ": 'block' is removed and ignored; " +
+		"the traffic it matched is no longer blocked"
+
+	t.Run("one rule", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "ads"
+block = true
+match = { domains = ["ads.example.com"] }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, "ads", cfg.Rules[0].Name)
+		assert.Equal(t, []string{`rule 0 ("ads")` + warnSuffix}, warns)
+	})
+
+	t.Run("several rules warn once", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "ads"
+block = true
+match = { domains = ["ads.example.com"] }
+
+[[rules]]
+name = "kept"
+match = { domains = ["example.com"] }
+
+[[rules]]
+block = false
+match = { cidrs = ["192.0.2.0/24"] }
+`)
+		require.Len(t, cfg.Rules, 3)
+		assert.Equal(t, []string{`rules 0 ("ads"), 2` + warnSuffix}, warns)
+	})
+
+	t.Run("no warning without the option", func(t *testing.T) {
+		_, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+`)
+		assert.Empty(t, warns)
+	})
+}
+
 func TestFakePreflightRename(t *testing.T) {
 	t.Run("new flags", func(t *testing.T) {
 		cfg, warns := runWithTOML(
