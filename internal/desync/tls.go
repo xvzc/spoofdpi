@@ -26,28 +26,28 @@ type Segment struct {
 // TLSDesyncer splits the data into chunks and optionally
 // disorders packets by manipulating TTL.
 type TLSDesyncer struct {
-	logger  zerolog.Logger
-	writer  packet.TCPSeqWriter
-	sniffer packet.Sniffer
-	seqs    *packet.SeqTracker
+	logger zerolog.Logger
+	writer packet.TCPSeqWriter
+	hops   packet.HopReader
+	seqs   *packet.SeqTracker
 }
 
 func NewTLSDesyncer(
 	logger zerolog.Logger,
 	writer packet.TCPSeqWriter,
-	sniffer packet.Sniffer,
+	hops packet.HopReader,
 	seqs *packet.SeqTracker,
 ) *TLSDesyncer {
-	return &TLSDesyncer{logger: logger, writer: writer, sniffer: sniffer, seqs: seqs}
+	return &TLSDesyncer{logger: logger, writer: writer, hops: hops, seqs: seqs}
 }
 
-// PrepareHopTrack registers addrs with the sniffer for hop-count learning,
-// guarded by the config so the LRU isn't touched when fakes won't be sent.
+// PrepareHopTrack registers addrs for TCP hop-count learning, guarded by
+// the config so the LRU isn't touched when fakes won't be sent.
 func (d *TLSDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.HTTPSOptions) {
-	if d.sniffer == nil || cfg.Skip || !cfg.UsesFakes() {
+	if d.hops == nil || cfg.Skip || !cfg.UsesFakes() {
 		return
 	}
-	d.sniffer.Register(addrs)
+	d.hops.Register(packet.ProtoTCP, addrs)
 }
 
 func (d *TLSDesyncer) Desync(
@@ -64,22 +64,33 @@ func (d *TLSDesyncer) Desync(
 		return d.sendSegments(ctx, conn, logger, []Segment{{Packet: msg.Raw()}}, nil, nil)
 	}
 
+	// Every desync log of this connection carries the SNI it is sent with.
+	if start, end, err := msg.ExtractSNIOffset(); err == nil {
+		logger = logger.With().Str("sni", string(msg.Raw()[start:end])).Logger()
+	}
+
 	// seq tracks the connection's next sequence number while segments are
 	// sent; fakes sends the fake packets. Both are nil when no fake packets
 	// are sent.
 	var seq *packet.SeqAck
 	var fakes *fakeSender
-	if httpsOpts.UsesFakes() && d.sniffer != nil && d.writer != nil {
+	if httpsOpts.UsesFakes() && d.hops != nil && d.writer != nil {
 		// Wait for the SYN/ACK first: the sniffer learns the hop count from
 		// it too, so the TTL read after it is fresher.
 		real := d.learnSeqAck(ctx, logger, conn, httpsOpts)
-		key := netutil.NewIPKey(conn.RemoteAddr().(*net.TCPAddr).IP)
-		if onLocalLink(d.sniffer, key) {
-			logger.Debug().Msg("server is on the local link, skipping fake packets")
+		dstIP := conn.RemoteAddr().(*net.TCPAddr).IP
+		est := d.hops.Lookup(packet.ProtoTCP, dstIP)
+		if onLocalLink(est) {
+			if d.hops.MarkWarned(packet.ProtoTCP, dstIP) {
+				warnLocalLink(logger, dstIP)
+			} else {
+				logger.Debug().Msg("server is on the local link, skipping fake packets")
+			}
 			return d.sendSegments(ctx, conn, logger, split(logger, msg, httpsOpts), nil, nil)
 		}
 		seq = &real
-		oTTL := fakeTTL(d.sniffer, key, connOpts)
+		policy := hopPolicy(connOpts)
+		oTTL := policy.TTL(est)
 		fakes = newFakeSender(d.writer, conn, oTTL, httpsOpts, real)
 		logger.Trace().
 			Uint32("seq", fakes.fakeStart.Seq).
@@ -92,7 +103,12 @@ func (d *TLSDesyncer) Desync(
 			if err != nil {
 				logger.Warn().Err(err).Msg("failed to send fake packets")
 			} else {
-				logger.Debug().Int("len", n).Uint8("ttl", oTTL).Msg("sent fake packets")
+				logger.Debug().
+					Int("len", n).
+					Stringer("hop_source", est.Source).
+					Uint8("hops", policy.Hops(est)).
+					Uint8("ttl", oTTL).
+					Msg("sent fake packets")
 			}
 		}
 	}
@@ -135,27 +151,34 @@ func (d *TLSDesyncer) learnSeqAck(
 	return sa
 }
 
-// onLocalLink reports whether the server at key is known to be on the local
-// link (0 hops). No TTL can stop a fake packet before such a server, and no
-// DPI can sit in between, so fakes are pointless and only risk the
+// onLocalLink reports whether est puts the server on the local link (a
+// learned 0 hops). No TTL can stop a fake packet before such a server, and
+// no DPI can sit in between, so fakes are pointless and only risk the
 // connection.
-func onLocalLink(sniffer packet.Sniffer, key netutil.IPKey) bool {
-	e, ok := sniffer.Hops(key)
-	return ok && e.Learned && e.Hops == 0
+func onLocalLink(est packet.HopEstimate) bool {
+	return est.Learned() && est.Hops == 0
 }
 
-// fakeTTL returns the TTL of fake packets to the server at key, from the
-// hop count the sniffer cached for it and the hop-count options of the
-// connection, which a matched rule may override.
-func fakeTTL(sniffer packet.Sniffer, key netutil.IPKey, o *config.ConnOptions) uint8 {
-	e, ok := sniffer.Hops(key)
-	policy := packet.HopPolicy{
+// warnLocalLink warns that the fake packets to the server at ip are
+// skipped because it is on the local link, which also reveals a wrong hop
+// count when the server is not meant to be local. Desyncers warn once per
+// destination.
+func warnLocalLink(logger zerolog.Logger, ip net.IP) {
+	logger.Warn().
+		Str("dst", ip.String()).
+		Msg("server is on the local link, skipping fake packets")
+}
+
+// hopPolicy returns the policy that turns a hop count estimate into the
+// TTL of fake packets, from the hop-count options of the connection, which
+// a matched rule may override.
+func hopPolicy(o *config.ConnOptions) packet.HopPolicy {
+	return packet.HopPolicy{
 		Default: o.HopCountDefault,
 		Min:     o.HopCountMin,
 		Max:     o.HopCountMax,
 		Offset:  o.HopCountOffset,
 	}
-	return policy.TTL(e, ok)
 }
 
 // fakeSeqAck adds opts.FakeSeqOffset and opts.FakeAckOffset to the
@@ -253,7 +276,6 @@ func split(
 			break
 		}
 		segments, err = splitSNI(raw, start, end, opts.Disorder)
-		logger.Trace().Msgf("extracted SNI is '%s'", raw[start:end])
 	case config.HTTPSSplitModeRandom:
 		mask := genPatternMask()
 		segments, err = splitMask(raw, mask, opts.Disorder)
