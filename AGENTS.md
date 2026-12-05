@@ -28,11 +28,12 @@ needs a change, ask the user first.
 ## Writing the User Guide
 
 Write `docs/user-guide/` for people who run spoofdpi, concisely and clearly.
-Cover each option's default, effect and requirements, the behaviour users can
-observe, and how to move from a deprecated name.
+Cover what users need to use it: each option's default, effect and
+requirements, and how to move from a deprecated name.
 
 Leave out:
 
 - How the code works. Explain it in a code comment instead.
-- What spoofdpi prints, such as logs, warnings and error messages. Describe the
-  behaviour or requirement behind them instead.
+- What spoofdpi prints, such as logs, warnings and error messages.
+- How spoofdpi handles mistakes, invalid input and edge cases, and why. Show
+  the correct usage instead.

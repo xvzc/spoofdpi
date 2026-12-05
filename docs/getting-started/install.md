@@ -8,11 +8,6 @@ $ brew install libpcap
 
 - FreeBSD
 $ pkg install libpcap
-
-- Linux
-$ echo "libpcap is not required on Linux"
-
-- ...
 ```
 
 ## Install Using Script
@@ -22,7 +17,7 @@ $ curl -fsSL https://raw.githubusercontent.com/xvzc/spoofdpi/main/install.sh | b
 ```
 
 ## Install With Package Manager
-You can also install spoofdpi using package managers of your choice, but note that the version may not be the latest, depending on the [Packaging Status](#packaging-status).
+Packaged versions may lag behind; see [Packaging Status](#packaging-status).
 
 ```console
 - macOS
@@ -36,16 +31,13 @@ $ sudo dnf install spoofdpi
 
 - FreeBSD
 $ pkg install spoofdpi
-
-- ...
 ```
 
 ## Manual Build
-To build spoofdpi manually, ensure that you have [Go](https://go.dev) **1.27 or higher** and the [libpcap](https://github.com/the-tcpdump-group/libpcap) library installed.
-!!! note 
-    **libpcap** is no longer required on Linux, so `CGO` does not need to be enabled.
+To build spoofdpi manually, you need [Go](https://go.dev) **1.27 or higher**, and [libpcap](https://github.com/the-tcpdump-group/libpcap) except on Linux.
+
 ### Git
-If you are building manually from the latest commit, we recommend including the commit hash for better issue tracking.
+Include the commit hash in the build:
 
 ```sh
 #!/usr/bin/env sh
@@ -70,11 +62,8 @@ CGO_ENABLED=1 go build -C ./$SRC \
 
 ### GitHub Release
 
-You can also build directly from the release source code. This is particularly useful for platforms where native GitHub Actions runners are unavailable (e.g., FreeBSD), requiring manual packaging.
+The install script supports Linux and macOS. On FreeBSD, use `pkg` or build from a release's source archive; its `COMMIT` file gives the commit hash.
 
-We recommend injecting version and build information during the build process to help maintainers track issues effectively.
-
-Every release includes a custom source archive (e.g., `spoofdpi-1.1.3.tar.gz`) which contains a `COMMIT` file. You can use this file to embed the commit hash into the binary.
 ```bash
 #!/usr/bin/env bash
 

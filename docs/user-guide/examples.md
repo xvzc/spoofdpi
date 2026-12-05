@@ -1,10 +1,10 @@
 # Configuration Examples
 
-This page provides various configuration examples to help you set up spoofdpi for different scenarios.
+Example configurations.
 
 ## Basic Setup
 
-A minimal configuration to get started with DNS over HTTPS (DoH) and basic DPI bypass.
+A minimal configuration that uses DNS over HTTPS (DoH), with the default DPI bypass.
 
 ```toml
 [dns]

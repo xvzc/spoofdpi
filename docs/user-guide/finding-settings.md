@@ -1,0 +1,66 @@
+# Finding Settings That Work
+
+Which settings get a site through depends on how the DPI on your network blocks it. Find that out with `spoofdpi probe` before you change any options.
+
+## 1. Probe a Blocked Site
+
+Probe a site that is blocked, and one that works for comparison:
+
+```console
+$ sudo spoofdpi probe --url example.org --url www.example.com
+```
+
+Root is needed for the learned hop counts and the fake and server checks. See [Root and Packet Capture](probe.md#root-and-packet-capture).
+
+For what each line means, see [Probe](probe.md). The examples on this page use the results for `example.org` shown there.
+
+## 2. Pick Settings From the Results
+
+| Where | Probe result | Setting to try |
+| :--- | :--- | :--- |
+| `https`, `quic` | `status clear` | Nothing: the site is not blocked that way. |
+| `dpi` | `chunks not reassembled` | [`split-mode`](tls.md#split-mode) `chunk` |
+| - | `chunks reassembled, passes at N bytes or less` | [`split-mode`](tls.md#split-mode) `chunk:N`, or a smaller size |
+| - | `disorder ok` | [`disorder`](tls.md#disorder) with [`split-mode`](tls.md#split-mode) `chunk` |
+| `fake` | `ttl ok` | [`fake-preflight`](tls.md#fake-preflight) of `1` or more, such as `2` |
+| `fake` and `server` | `seq_offset` or `ack_offset` `ok up to -M`, and the same line under `server` `drops at -N or below` or `drops at every offset` | [`fake-seq-offset`](tls.md#fake-seq-offset) or [`fake-ack-offset`](tls.md#fake-ack-offset) inside both ranges. See [Offset Search](probe.md#offset-search). |
+| `fake` and `server` | `bad_md5 ok`, and `bad_md5 drops` under `server` | [`fake-bad-md5sig`](tls.md#fake-bad-md5sig) |
+| `hops(tcp)`, `hops(udp)` | `gap G` | [`fake-ttl-offset`](desync.md#fake-ttl-offset) of `-1` minus `G`, such as `0` for `gap -1` |
+| `quic` | `status censored` and `fake ok` | [`[desync.quic] fake-preflight`](quic.md#fake-preflight) (SOCKS5 and TUN modes) |
+| - | `status censored` and `fake x` | [`[desync.quic] mode = "drop"`](quic.md#mode), so browsers fall back to TCP (SOCKS5 and TUN modes) |
+
+The `fake` and `server` rows change the fakes that `fake-preflight` sends; use them with it.
+
+## 3. Check With Try
+
+Try the settings on your network with [`spoofdpi try`](try.md), one case each:
+
+```console
+$ sudo spoofdpi try --tries 10 --url https://example.org/ \
+    --add "label:chunk, --desync-tls-split-mode chunk:8" \
+    --add "label:disorder, --desync-tls-split-mode chunk --desync-tls-disorder" \
+    --add "label:fake, --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset -4096 --desync-fake-ttl-offset 0"
+```
+
+Compare the `OK` counts of the cases, and keep the settings of the best one.
+
+## 4. Put Them in Your Config
+
+If one set of settings works for every site, put it in the global sections of your [config file](overview.md#config-file-path):
+
+```toml
+[desync.tls]
+split-mode = "chunk"
+disorder = true
+```
+
+If sites need different settings, give each its own [rule](rules.md):
+
+```toml
+[[rules]]
+name = "example.org"
+match = { domains = ["example.org", "*.example.org"] }
+desync.fake-ttl-offset = 0
+desync.tls = { fake-preflight = 2, fake-seq-offset = -4096 }
+desync.quic = { fake-preflight = 2 }
+```

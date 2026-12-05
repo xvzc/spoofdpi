@@ -724,7 +724,7 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 	assert.Equal(t, "decode_error", warned["alert"])
 	assert.Equal(t, upstream.String(), warned["dst"])
 	assert.NotEmpty(t, warned["sni"])
-	assert.Contains(t, warned["message"], "spoofdpi probe "+warned["sni"].(string))
+	assert.Contains(t, warned["message"], "spoofdpi probe --url "+warned["sni"].(string))
 }
 
 func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {

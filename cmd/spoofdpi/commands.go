@@ -8,17 +8,13 @@ import (
 	"strings"
 
 	"github.com/urfave/cli/v3"
-	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/livetest"
-	"github.com/xvzc/spoofdpi/internal/probe"
+	"github.com/xvzc/spoofdpi/internal/cmd/probe"
+	trycmd "github.com/xvzc/spoofdpi/internal/cmd/try"
 )
-
-// serverRunFunc runs the server with a loaded config.
-type serverRunFunc = func(ctx context.Context, configDir string, cfg *config.Config) error
 
 // subcommand is a command run as "spoofdpi <name> ...". Only the selected
 // command is built, so that the server command's writes to cli's help
-// globals do not happen for other commands. livetest builds a server
+// globals do not happen for other commands. The try command builds a server
 // command too, only to read its flags, and restores those globals.
 type subcommand struct {
 	name  string
@@ -36,27 +32,27 @@ type commandRegistry struct {
 	subcommands []subcommand
 }
 
+// newCommandRegistry returns the registry whose server command newServer
+// builds. serverFlags returns the server's flags, which the try command reads.
 func newCommandRegistry(
-	runServer serverRunFunc,
+	newServer func() *cli.Command,
+	serverFlags func() []cli.Flag,
 	executable func() (string, error),
 ) commandRegistry {
-	newServer := func() *cli.Command {
-		return config.CreateCommand(runServer, version, commit, build)
-	}
 	return commandRegistry{
 		newServer: newServer,
 		subcommands: []subcommand{
 			{
-				name:       "run",
+				name:       "serve",
 				usage:      "Run the server",
 				build:      newServer,
 				runsServer: true,
 			},
 			{
-				name:  "livetest",
+				name:  "try",
 				usage: "Test DPI-bypass options against real sites",
 				build: func() *cli.Command {
-					return livetest.NewCommand(executable, livetestCaseFlags(runServer))
+					return trycmd.NewCommand(executable, serverFlags())
 				},
 			},
 			{
@@ -68,58 +64,36 @@ func newCommandRegistry(
 	}
 }
 
-// livetestCaseFlags returns the server flags a livetest case may set,
-// read from the server command so that new server flags are covered.
-func livetestCaseFlags(runServer serverRunFunc) livetest.CaseFlags {
-	// CreateCommand sets cli's help globals for the server; keep them as
-	// they are for the livetest command.
-	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
-	defer func() { cli.HelpFlag, cli.RootCommandHelpTemplate = helpFlag, helpTemplate }()
-
-	server := config.CreateCommand(runServer, version, commit, build)
-	// The help flag is added to the server's flags only when it runs.
-	flags := append(slices.Clone(server.Flags), cli.HelpFlag)
-
-	serverFlags := make([]livetest.ServerFlag, 0, len(flags))
-	for _, f := range flags {
-		doc, ok := f.(cli.DocGenerationFlag)
-		serverFlags = append(serverFlags, livetest.ServerFlag{
-			Names:      f.Names(),
-			TakesValue: ok && doc.TakesValue(),
-		})
-	}
-	return livetest.SplitServerFlags(serverFlags)
-}
-
 // selectedCommand is the command to run and the arguments to run it with.
 type selectedCommand struct {
 	cmd        *cli.Command
 	args       []string
 	runsServer bool
+	// err is set when args name no command; cmd is nil then, and main
+	// reports err like a server error.
+	err error
 }
 
 // rootHelpArgs are the arguments that, given alone, show the root help.
-var rootHelpArgs = []string{"-h", "--help", "help"}
+var rootHelpArgs = []string{"-h", "--help"}
 
 // selectCommand picks the command for the program arguments args. A
-// subcommand is selected only when its name is exactly the first argument,
-// or the second after "help", which shows its help. The root help is
-// selected only when a help option is the only argument. Everything else
-// runs the server command with args unchanged.
+// subcommand is selected only when its name is exactly the first argument.
+// The root help is selected only when a help option is the only argument. A
+// first argument that is neither a subcommand nor an option is an unknown
+// command. Everything else runs the server command with args unchanged.
 func (r commandRegistry) selectCommand(args []string) selectedCommand {
 	if len(args) == 2 && slices.Contains(rootHelpArgs, args[1]) {
 		return selectedCommand{cmd: r.newRootHelp(), args: []string{args[0], "--help"}}
-	}
-	if len(args) == 3 && args[1] == "help" {
-		if sub, ok := r.subcommand(args[2]); ok {
-			return sub.selected([]string{sub.name, "--help"})
-		}
 	}
 	if len(args) > 1 {
 		if sub, ok := r.subcommand(args[1]); ok {
 			// The subcommand name takes the place of the program name,
 			// which cli.Command.Run skips.
 			return sub.selected(args[1:])
+		}
+		if !strings.HasPrefix(args[1], "-") {
+			return selectedCommand{err: fmt.Errorf("unknown command %q", args[1])}
 		}
 	}
 	return selectedCommand{cmd: r.newServer(), args: args, runsServer: true}
@@ -141,17 +115,21 @@ func (sub subcommand) selected(args []string) selectedCommand {
 	return selectedCommand{cmd: cmd, args: args, runsServer: sub.runsServer}
 }
 
-const rootHelpTemplate = `USAGE:
+const rootHelpTemplate = `DESCRIPTION:
+  {{.Name}} - Simple and fast anti-censorship tool to bypass DPI
+COPYRIGHT:
+  Apache License, Version 2.0, January 2004
+USAGE:
   {{.Name}} [command] [options]
 COMMANDS:
 %s
 
-Without a command, {{.Name}} runs 'run'.
-Run '{{.Name}} help <command>' or '{{.Name}} <command> --help' for the options of a command.
+Without a command, {{.Name}} runs 'serve'.
+Run '{{.Name}} <command> --help' for the options of a command.
 `
 
 // newRootHelp returns a command that shows the subcommands. It does not
-// list the server's flags; "spoofdpi run --help" does.
+// list the server's flags; "spoofdpi serve --help" does.
 func (r commandRegistry) newRootHelp() *cli.Command {
 	return &cli.Command{
 		Name:                          "spoofdpi",

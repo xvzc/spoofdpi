@@ -38,7 +38,7 @@ linters:
               desc: foundation packages must not depend on higher layers
             - pkg: github.com/xvzc/spoofdpi/internal/proxy
               desc: foundation packages must not depend on higher layers
-            - pkg: github.com/xvzc/spoofdpi/internal/probe
+            - pkg: github.com/xvzc/spoofdpi/internal/cmd/probe
               desc: foundation packages must not depend on higher layers
             - pkg: github.com/xvzc/spoofdpi/internal/config
               desc: foundation packages must not depend on config
@@ -61,7 +61,7 @@ linters:
               desc: config may import only proto and trie
             - pkg: github.com/xvzc/spoofdpi/internal/proxy
               desc: config may import only proto and trie
-            - pkg: github.com/xvzc/spoofdpi/internal/probe
+            - pkg: github.com/xvzc/spoofdpi/internal/cmd/probe
               desc: config may import only proto and trie
             - pkg: github.com/xvzc/spoofdpi/internal/ipv6
               desc: config may import only proto and trie
@@ -86,7 +86,7 @@ linters:
               desc: OS adapters must not depend on higher layers
             - pkg: github.com/xvzc/spoofdpi/internal/proxy
               desc: OS adapters must not depend on higher layers
-            - pkg: github.com/xvzc/spoofdpi/internal/probe
+            - pkg: github.com/xvzc/spoofdpi/internal/cmd/probe
               desc: OS adapters must not depend on higher layers
         netconfig:
           list-mode: lax
@@ -100,9 +100,19 @@ linters:
           files:
             - "**/internal/**"
             - "!**/internal/netconfig/**"
+            - "!**/internal/cmd/serve/**"
           deny:
             - pkg: github.com/xvzc/spoofdpi/internal/netconfig
-              desc: only cmd/spoofdpi changes the OS network configuration
+              desc: only the server command (internal/cmd/serve) changes the OS network configuration
+        cli:
+          list-mode: lax
+          files:
+            - "**/internal/**"
+            - "!**/internal/cmd/**"
+            - "!**/internal/config/**"
+          deny:
+            - pkg: github.com/urfave/cli/v3
+              desc: only the commands (internal/cmd) and config parse the command line
     exhaustruct_v5:
       allow-empty: true
       ignore-patterns:
