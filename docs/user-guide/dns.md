@@ -14,7 +14,13 @@ Specifies the default resolution mode for domains that do not match any specific
 
 - `udp`: Standard DNS over UDP.
 - `https`: DNS over HTTPS (DoH).
-- `system`: Use the system's default resolver.
+- `system`: Use the operating system's resolver.
+
+What `system` uses depends on the OS:
+
+- **macOS**: the system resolver (`getaddrinfo`), so mDNSResponder's cache, split DNS, VPN resolvers and `/etc/resolver/*` apply.
+- **Linux and FreeBSD, builds without cgo** (such as the official Linux release binaries): Go's built-in resolver, which reads `/etc/hosts` and `/etc/resolv.conf` and sends the queries itself. NSS modules, such as mDNS (`.local` names), are not used.
+- **Linux and FreeBSD, builds with cgo** (such as a build from source as the [installation guide](../getting-started/install.md) describes): Go may use the system's `getaddrinfo` instead, depending on `/etc/nsswitch.conf`, and NSS modules then apply.
 
 ### Usage
 
@@ -81,53 +87,32 @@ https-url = "https://1.1.1.1/dns-query"
 
 ---
 
-## `qtype`
+## Record Types
 
-`type: string`
+The record types that spoofdpi asks for a name follow the `ipv6` of the [rule](rules.md#rule-fields) whose `domains` the name matches, or else the global [`ipv6`](app.md#ipv6). This is the rule whose `dns` settings the name is looked up with, which is not always the rule that the connection selects in the end (see [Rule Selection](rules.md#rule-selection)).
 
-### Description
+- `ipv6` off (the default): A records only, so names resolve to IPv4 addresses.
+- `ipv6` on: A and AAAA records, so names resolve to IPv4 and IPv6 addresses.
 
-Filters DNS queries by record type (A for IPv4, AAAA for IPv6). `(default: "ipv4")`
+When a name resolves to several addresses, spoofdpi connects with Happy Eyeballs (RFC 8305). It tries the addresses in the order of RFC 6724, alternating between IPv6 and IPv4 when both are present, and starts each attempt 250 ms after the previous one, or as soon as an attempt fails. It uses the first connection that succeeds.
 
-Available values are `"ipv4"`, `"ipv6"`, and `"all"`.
+The `qtype` option (`--dns-qtype`, and `qtype` in `[dns]` and in rules) is deprecated. It is ignored with a warning. To migrate:
 
-If your *Internet Service Provider (ISP)* doesn't support IPv6, it is recommended to set this option to `"ipv4"` for stability.
-
-### Usage
-
-**Command-Line Flag**
-```console
-$ spoofdpi --dns-qtype "all"
-```
-
-**TOML Config**
-```toml
-[dns]
-qtype = "all"
-```
+- `qtype = "all"` or `qtype = "ipv6"`: set `ipv6 = true` in `[app]` (`--ipv6`), or in the rule. Names then resolve to both IPv4 and IPv6 addresses; AAAA records alone can no longer be asked for.
+- `qtype = "ipv4"`: remove it; this is the default.
 
 ---
 
-## `cache`
+## Caching
 
-`type: boolean`
+DNS answers are always cached:
 
-### Description
+- In the `udp` and `https` modes, for the TTL of the records, but at most one day. An answer with a TTL of 0 is not cached. When both A and AAAA records are asked for and one of the two queries fails, the addresses of the other are cached for at most 30 seconds.
+- In the `system` mode, for 30 seconds, since the system resolver does not report TTLs.
 
-If set, DNS records will be cached to improve performance and reduce latency. `(default: false)`
+An answer is cached for the options it was looked up with: `mode`, `addr` or `https-url`, and the [record types](#record-types). A [rule](rules.md#dns-override-dns) with other DNS settings looks the name up again rather than using that answer. Failed lookups are not cached.
 
-### Usage
-
-**Command-Line Flag**
-```console
-$ spoofdpi --dns-cache
-```
-
-**TOML Config**
-```toml
-[dns]
-cache = true
-```
+The `cache` option (`--dns-cache`, and `cache` in `[dns]` and in rules) is deprecated. It is ignored with a warning.
 
 ---
 

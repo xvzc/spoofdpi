@@ -33,6 +33,9 @@ type AppOptions struct {
 	ListenAddr           net.TCPAddr   `toml:"listen-addr"`
 	Gateway              net.IP        `toml:"gateway"`     // nil: discover from the routing table
 	FreebsdFIB           int           `toml:"freebsd-fib"` // FreeBSD only: FIB ID for routing (2-15)
+	// IPv6 is the global ipv6 option. Rules inherit it unless they set
+	// their own; RuntimeConfig.IPv6 holds the value a connection uses.
+	IPv6 bool `toml:"ipv6"`
 }
 
 func (o *AppOptions) UnmarshalTOML(data any) (err error) {
@@ -72,6 +75,9 @@ func (o *AppOptions) UnmarshalTOML(data any) (err error) {
 		err,
 	) {
 		o.FreebsdFIB = *p
+	}
+	if p := findFrom(m, "ipv6", parseBoolFn(), &err); isOk(p, err) {
+		o.IPv6 = *p
 	}
 
 	return err
@@ -225,7 +231,11 @@ type (
 )
 
 var (
-	availableDNSModeValues  = []string{"udp", "https", "system"}
+	availableDNSModeValues = []string{"udp", "https", "system"}
+	// availableDNSQueryValues names the DNSQueryType values in logs. They are
+	// no longer option values: the query type follows the ipv6 option.
+	// DNSQueryIPv6 (AAAA only) is not derived yet; it is kept for the record
+	// types chosen by the host's IPv6 egress (see dnsQueryType).
 	availableDNSQueryValues = []string{"ipv4", "ipv6", "all"}
 )
 
@@ -258,32 +268,43 @@ func (t DNSQueryType) MarshalText() ([]byte, error) {
 }
 
 type DNSOptions struct {
-	Mode     DNSModeType  `toml:"mode"`
-	Addr     net.TCPAddr  `toml:"addr"`
-	HTTPSURL string       `toml:"https-url"`
-	QType    DNSQueryType `toml:"qtype"`
-	Cache    bool         `toml:"cache"`
+	Mode     DNSModeType `toml:"mode"`
+	Addr     net.TCPAddr `toml:"addr"`
+	HTTPSURL string      `toml:"https-url"`
+	// QType is the record types to query. It is not an option: it is
+	// derived from the ipv6 option of the same RuntimeConfig (see
+	// dnsQueryType), and it is part of the DNS cache key.
+	QType DNSQueryType `toml:"-"`
 	// Timeout bounds each DNS lookup; it must be at least 1ms.
 	Timeout time.Duration `toml:"timeout"`
 }
 
+// dnsQueryType returns the record types to query for a connection whose
+// ipv6 option is ipv6.
+//
+// TODO(ipv6): with ipv6 on, pick the record types by the host's IPv6
+// egress ("auto", Phase 5 of the IPv6 plan) instead of always both.
+func dnsQueryType(ipv6 bool) DNSQueryType {
+	if ipv6 {
+		return DNSQueryAll
+	}
+	return DNSQueryIPv4
+}
+
 // MarshalJSON renders Addr as "host:port" (net.TCPAddr's default
 // JSON dumps each field separately), Timeout via String() (e.g. "5s")
-// and lets the enums use their MarshalText for string output.
+// and lets the enums use their MarshalText for string output. QType is
+// left out: it follows the ipv6 option, which RuntimeConfig shows.
 func (o DNSOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Mode     DNSModeType  `json:"mode"`
-		Addr     string       `json:"addr"`
-		HTTPSURL string       `json:"https-url"`
-		QType    DNSQueryType `json:"qtype"`
-		Cache    bool         `json:"cache"`
-		Timeout  string       `json:"timeout"`
+		Mode     DNSModeType `json:"mode"`
+		Addr     string      `json:"addr"`
+		HTTPSURL string      `json:"https-url"`
+		Timeout  string      `json:"timeout"`
 	}{
 		Mode:     o.Mode,
 		Addr:     o.Addr.String(),
 		HTTPSURL: o.HTTPSURL,
-		QType:    o.QType,
-		Cache:    o.Cache,
 		Timeout:  o.Timeout.String(),
 	})
 }
@@ -311,11 +332,20 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	) {
 		o.HTTPSURL = *p
 	}
-	if p := findFrom(m, "qtype", parseStringFn(checkDNSQueryType), &err); isOk(p, err) {
-		o.QType = MustParseDNSQueryType(*p)
+	// TODO(deprecated): the record types follow the ipv6 option since
+	// 'qtype' was removed after v1.6.0. Remove this warning with
+	// --dns-qtype (cli.go).
+	if _, ok := m["qtype"]; ok {
+		AddWarnMsg(
+			"'dns.qtype' is deprecated and ignored; " +
+				"set 'ipv6 = true' in [app], or in the rule, to resolve IPv6 addresses",
+		)
 	}
-	if p := findFrom(m, "cache", parseBoolFn(), &err); isOk(p, err) {
-		o.Cache = *p
+	// TODO(deprecated): DNS answers are always cached since the 'cache'
+	// option was removed after v1.6.0. Remove this warning with
+	// --dns-cache (cli.go).
+	if _, ok := m["cache"]; ok {
+		AddWarnMsg("'dns.cache' is deprecated and ignored; DNS answers are always cached")
 	}
 	if p := findFrom(
 		m,
@@ -785,11 +815,21 @@ func (a *MatchAttrs) UnmarshalTOML(data any) (err error) {
 // └──────┘
 
 type Rule struct {
-	Name     string        `toml:"name"     json:"name"`
-	Priority uint16        `toml:"priority" json:"priority"`
-	Block    bool          `toml:"block"    json:"block"`
-	Match    *MatchAttrs   `toml:"match"    json:"match,omitempty"`
-	Config   RuntimeConfig `toml:"-"        json:"config"`
+	Name     string      `toml:"name"     json:"name"`
+	Priority uint16      `toml:"priority" json:"priority"`
+	Block    bool        `toml:"block"    json:"block"`
+	Match    *MatchAttrs `toml:"match"    json:"match,omitempty"`
+	// IPv6 is the rule's own ipv6, nil when the rule does not set it.
+	// Config.IPv6 holds the value the rule applies, inherited when nil.
+	IPv6   *bool         `toml:"ipv6" json:"ipv6,omitempty"`
+	Config RuntimeConfig `toml:"-"    json:"config"`
+}
+
+// IPv4Only reports whether r keeps its connections to IPv4 addresses: it
+// sets ipv6 = false itself. A nil rule, and a rule that inherits ipv6, do
+// not, so they still connect to IPv6 literals.
+func (r *Rule) IPv4Only() bool {
+	return r != nil && r.IPv6 != nil && !*r.IPv6
 }
 
 // UnmarshalTOML decodes the standalone fields of a Rule. The per-section
@@ -810,6 +850,11 @@ func (r *Rule) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(m, "block", parseBoolFn(), &err); isOk(p, err) {
 		r.Block = *p
+	}
+	// Only the rule's own setting: Config.IPv6, like the other config
+	// sections, is resolved by resolveRules.
+	if p := findFrom(m, "ipv6", parseBoolFn(), &err); isOk(p, err) {
+		r.IPv6 = p
 	}
 	r.Match = findStructFrom[MatchAttrs](m, "match", &err)
 

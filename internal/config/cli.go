@@ -34,6 +34,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 			ListenAddr:           net.TCPAddr{},
 			Gateway:              nil,
 			FreebsdFIB:           1,
+			IPv6:                 false,
 		},
 		Rules: nil,
 		RuntimeConfig: RuntimeConfig{ //exhaustruct:enforce
@@ -50,7 +51,6 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				Addr:     net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 53, Zone: ""},
 				HTTPSURL: "https://dns.google/dns-query",
 				QType:    DNSQueryIPv4,
-				Cache:    false,
 				Timeout:  5000 * time.Millisecond,
 			},
 			HTTPS: HTTPSOptions{ //exhaustruct:enforce
@@ -72,6 +72,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				FakePreflight: 0,
 				FakePacket:    make([]byte, 64),
 			},
+			IPv6: false,
 		},
 	}
 }
@@ -232,19 +233,34 @@ func CreateCommand(
 				},
 			},
 
+			// Deprecated and ignored: DNS answers are always cached.
+			//
+			// TODO(deprecated): removed after v1.6.0; remove with the
+			// 'cache' key of DNSOptions (types.go).
 			&cli.BoolFlag{
-				Name: "dns-cache",
-				Usage: fmt.Sprintf(`
-				If set, DNS records will be cached. (default: %v)`,
-					defaultCfg.DNS.Cache,
-				),
-				Value:    false,
+				Name:     "dns-cache",
+				Hidden:   true,
 				OnlyOnce: true,
 				Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
-					cache := v
-					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.DNS.Cache = cache
-					})
+					AddWarnMsg(
+						"'--dns-cache' is deprecated and ignored; DNS answers are always cached",
+					)
+					return nil
+				},
+			},
+
+			// Deprecated and ignored: the record types follow --ipv6.
+			//
+			// TODO(deprecated): removed after v1.6.0; remove with the
+			// 'qtype' key of DNSOptions (types.go).
+			&cli.StringFlag{
+				Name:     "dns-qtype",
+				Hidden:   true,
+				OnlyOnce: true,
+				Action: func(ctx context.Context, cmd *cli.Command, v string) error {
+					AddWarnMsg(
+						"'--dns-qtype' is deprecated and ignored; use '--ipv6' to resolve IPv6 addresses",
+					)
 					return nil
 				},
 			},
@@ -448,6 +464,24 @@ func CreateCommand(
 					},
 				},
 
+				&cli.BoolFlag{
+					Name: "ipv6",
+					Usage: fmt.Sprintf(`
+				Enable IPv6 (experimental): DNS lookups ask for IPv6 addresses too,
+				and tun mode routes IPv6 into the TUN. Rules without their own
+				'ipv6' follow this option. (default: %v)`,
+						defaultCfg.App.IPv6,
+					),
+					OnlyOnce: true,
+					Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
+						ipv6 := v
+						cliOverrides = append(cliOverrides, func(cfg *Config) {
+							cfg.App.IPv6 = ipv6
+						})
+						return nil
+					},
+				},
+
 				&cli.Int64Flag{
 					Name: "tcp-timeout",
 					Usage: fmt.Sprintf(`
@@ -570,8 +604,8 @@ GLOBAL OPTIONS:
 	)
 }
 
-// DNSFlags builds the --dns-addr, --dns-mode, --dns-https-url, --dns-qtype
-// and --dns-timeout flags. Each flag the user sets validates its value and
+// DNSFlags builds the --dns-addr, --dns-mode, --dns-https-url and
+// --dns-timeout flags. Each flag the user sets validates its value and
 // passes a closure that writes the parsed value to override; the caller
 // decides when to run it, e.g. after the TOML is loaded so the flags win.
 func DNSFlags(override func(apply func(*DNSOptions))) []cli.Flag {
@@ -629,26 +663,6 @@ func DNSFlags(override func(apply func(*DNSOptions))) []cli.Flag {
 				url := v
 				override(func(o *DNSOptions) {
 					o.HTTPSURL = url
-				})
-				return nil
-			},
-		},
-
-		&cli.StringFlag{
-			Name: "dns-qtype",
-			Usage: fmt.Sprintf(`%s
-				Filters DNS queries by record type (A for IPv4, AAAA for IPv6).
-				(default: %q)`,
-				enumUsage(availableDNSQueryValues),
-				defaultDNS.QType.String(),
-			),
-			Value:     "ipv4",
-			OnlyOnce:  true,
-			Validator: checkDNSQueryType,
-			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
-				qtype := MustParseDNSQueryType(v)
-				override(func(o *DNSOptions) {
-					o.QType = qtype
 				})
 				return nil
 			},
