@@ -8,6 +8,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/rs/zerolog"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
@@ -30,6 +31,7 @@ func TestAppOptions_UnmarshalTOML(t *testing.T) {
 				"auto-configure-network": true,
 				"mode":                   "socks5",
 				"gateway":                "192.168.1.1",
+				"ipv6":                   true,
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o AppOptions) {
@@ -38,6 +40,7 @@ func TestAppOptions_UnmarshalTOML(t *testing.T) {
 				assert.True(t, o.AutoConfigureNetwork)
 				assert.Equal(t, AppModeSOCKS5, o.Mode)
 				assert.Equal(t, net.IPv4(192, 168, 1, 1).To4(), o.Gateway)
+				assert.True(t, o.IPv6)
 			},
 		},
 		{
@@ -48,6 +51,11 @@ func TestAppOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name:    "invalid gateway",
 			input:   map[string]any{"gateway": "fe80::1"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid ipv6 type",
+			input:   map[string]any{"ipv6": "yes"},
 			wantErr: true,
 		},
 	}
@@ -141,7 +149,7 @@ func TestDNSOptions_UnmarshalTOML(t *testing.T) {
 				"mode":      "https",
 				"addr":      "8.8.8.8:53",
 				"https-url": "https://dns.google/dns-query",
-				"qtype":     "ipv4",
+				"qtype":     "ipv6",
 				"cache":     true,
 				"timeout":   int64(1000),
 			},
@@ -150,8 +158,7 @@ func TestDNSOptions_UnmarshalTOML(t *testing.T) {
 				assert.Equal(t, DNSModeHTTPS, o.Mode)
 				assert.Equal(t, "8.8.8.8:53", o.Addr.String())
 				assert.Equal(t, "https://dns.google/dns-query", o.HTTPSURL)
-				assert.Equal(t, DNSQueryIPv4, o.QType)
-				assert.True(t, o.Cache)
+				assert.Equal(t, DNSQueryIPv4, o.QType, "qtype is ignored")
 				assert.Equal(t, 1000*time.Millisecond, o.Timeout)
 			},
 		},
@@ -318,13 +325,20 @@ func TestRule_UnmarshalTOML(t *testing.T) {
 					"domains": []any{"example.com"},
 				},
 				"block": true,
+				"ipv6":  false,
 			},
 			wantErr: false,
 			assert: func(t *testing.T, r Rule) {
 				assert.Equal(t, "rule1", r.Name)
 				assert.Equal(t, "example.com", r.Match.Domains[0])
 				assert.True(t, r.Block)
+				assert.Equal(t, lo.ToPtr(false), r.IPv6)
 			},
+		},
+		{
+			name:    "invalid ipv6 type",
+			input:   map[string]any{"ipv6": "no"},
+			wantErr: true,
 		},
 		{
 			name: "ignores runtime sections",
@@ -499,15 +513,14 @@ func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
 		Mode:     DNSModeHTTPS,
 		Addr:     net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 53},
 		HTTPSURL: "https://dns.google/dns-query",
-		QType:    DNSQueryIPv4,
-		Cache:    true,
+		QType:    DNSQueryAll,
 		Timeout:  5000 * time.Millisecond,
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	const want = `{"mode":"https","addr":"8.8.8.8:53",` +
 		`"https-url":"https://dns.google/dns-query",` +
-		`"qtype":"ipv4","cache":true,"timeout":"5s"}`
+		`"timeout":"5s"}`
 	assert.JSONEq(t, want, string(b))
 }
 

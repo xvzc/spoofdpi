@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -14,7 +15,8 @@ import (
 )
 
 // resolveDestination resolves host and selects the rule for it with
-// server.SelectRule. An IP literal is not looked up. A domain name is
+// server.SelectRule. An IP literal is not looked up, and its zone, if any,
+// is the zone of the destination. A domain name is
 // resolved with the DNS options of the domain rule it matches, else with
 // base's. It returns the destination at port, the selected rule (nil when
 // none matches) and the config to apply. An empty host is an error.
@@ -28,11 +30,13 @@ func resolveDestination(
 	port int,
 ) (*netutil.Destination, *config.Rule, *config.RuntimeConfig, error) {
 	var addrs []net.IP
+	var zone string
 	var hostRule *config.Rule
 
-	if ip := net.ParseIP(host); ip != nil {
+	if ip, err := netip.ParseAddr(host); err == nil {
 		logger.Trace().Msgf("skipping dns lookup for non-domain host %q", host)
-		addrs = []net.IP{ip}
+		addrs = []net.IP{ip.AsSlice()}
+		zone = ip.Zone()
 	} else {
 		if host == "" {
 			return nil, nil, nil, errors.New("no host to look up")
@@ -57,6 +61,7 @@ func resolveDestination(
 	dst := &netutil.Destination{
 		Host:  host,
 		Addrs: addrs,
+		Zone:  zone,
 		Port:  port,
 	}
 
@@ -73,10 +78,14 @@ const (
 	destinationSelf
 	// destinationBlocked is a destination the selected rule blocks.
 	destinationBlocked
+	// destinationIPv4Only is a destination without an IPv4 address, while
+	// the selected rule sets ipv6 = false.
+	destinationIPv4Only
 )
 
 // verifyDestination decides whether a request may go on to dst, given the
 // proxy's listenAddr and the rule matched for dst (nil when none matches).
+// When the rule sets ipv6 = false, it drops the IPv6 addresses from dst.
 func verifyDestination(
 	logger zerolog.Logger,
 	dst *netutil.Destination,
@@ -92,6 +101,13 @@ func verifyDestination(
 		logger.Debug().Msg("request is blocked by policy")
 		return destinationBlocked
 	}
+
+	addrs, err := server.AllowedAddrs(matched, dst.Addrs)
+	if err != nil {
+		logger.Info().Str("host", dst.Host).Err(err).Msg("request is refused by policy")
+		return destinationIPv4Only
+	}
+	dst.Addrs = addrs
 
 	return destinationAllowed
 }

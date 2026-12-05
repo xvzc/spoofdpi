@@ -16,10 +16,31 @@ The top-level `[[rules]]` array contains one table per rule. Each rule consists 
 | `name`     | String | A descriptive name for the rule.                 |
 | `priority` | Int    | Order of precedence. Higher numbers take priority.|
 | `block`    | Bool   | If `true`, completely blocks connections matching this rule. |
+| `ipv6`     | Bool   | Overrides the global [`ipv6`](app.md#ipv6) for this rule. Unset, the rule follows the global value. Ignored in [TUN mode](app.md#ipv6-in-tun-mode). See [IPv6](#ipv6). |
+
+### IPv6
+
+A rule's `ipv6`, its own or the global one it follows, decides the [record types](dns.md#record-types) a name is looked up with when the name matches the rule's `domains`: A records only when it is off, A and AAAA records when it is on.
+
+A rule that sets `ipv6 = false` itself also keeps the connections and datagrams that select it on IPv4:
+
+- Only the IPv4 addresses of the destination are connected to. The IPv6 addresses that a name resolves to are dropped.
+- A SOCKS5 `UDP ASSOCIATE` datagram whose first resolved address is IPv6 goes to the name's first IPv4 address instead. That address is matched against the rules too, with this rule as a candidate, so the higher-priority rule of the two applies: a rule for the IPv4 address with a higher priority, such as a block, still applies to the datagram.
+- A destination with no IPv4 address left is refused. This includes an IPv6 literal: an HTTP host such as `[2001:db8::1]`, a SOCKS5 IPv6 address, and an IPv6 address sent as a SOCKS5 name.
+    - The HTTP and HTTPS proxy replies `502 Bad Gateway`.
+    - SOCKS5 `CONNECT` replies "connection not allowed by ruleset" (`0x02`).
+    - SOCKS5 `UDP ASSOCIATE` drops the datagram.
+- An IPv4-mapped address, such as `::ffff:192.0.2.1`, counts as IPv4 and is connected to.
+
+For TCP, the rule is selected before the IPv6 addresses are dropped, from all the addresses, so a rule can be selected by an IPv6 address in its `cidrs` that it then does not connect to.
+
+A rule that does not set `ipv6`, and traffic that matches no rule, still connect to IPv6 literals, even when the global `ipv6` is off. With `ipv6` off, names resolve to IPv4 addresses only. To keep a site on IPv4 in every case, set `ipv6 = false` in its rule.
+
+TUN mode ignores the `ipv6` of rules (see [IPv6 in TUN Mode](app.md#ipv6-in-tun-mode)).
 
 ## Rule Selection
 
-Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `block`, `tls`, `udp`, `connection` and `dns`. When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
+Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `block`, `ipv6`, `tls`, `udp`, `connection` and `dns`. When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
 
 | Traffic                | Address                           | Domain name                                  |
 | :--------------------- | :-------------------------------- | :------------------------------------------- |
@@ -29,7 +50,9 @@ Each TCP connection, and each UDP datagram, uses exactly one rule. Its address i
 | TUN UDP                | Destination of the packets        | None                                         |
 | SOCKS5 `UDP ASSOCIATE` | Resolved address of each datagram | Name the datagram is sent to, if any         |
 
-For SOCKS5 `CONNECT` and the HTTP and HTTPS proxy, a requested name is matched before it is resolved, so the domain rule's `dns` settings decide how it is looked up. A rule's `dns` settings apply only when the rule is matched by domain. SOCKS5 `UDP ASSOCIATE` resolves names with the system resolver (see [UDP traffic](#udp-traffic)).
+When a name resolves to several addresses, an address rule matches if any of them is in its `cidrs`, even one that is never connected to. In TUN mode, and for each SOCKS5 `UDP ASSOCIATE` datagram, only the single destination address is matched; a datagram that a rule with `ipv6 = false` sends to another address is matched again by that address (see [IPv6](#ipv6)).
+
+For SOCKS5 `CONNECT` and the HTTP and HTTPS proxy, a requested name is matched before it is resolved, so the domain rule's `dns` settings decide how it is looked up. A rule's `dns` settings apply only when the rule is matched by domain. SOCKS5 `UDP ASSOCIATE` resolves names the same way (see [UDP traffic](#udp-traffic)).
 
 ## Match Criteria (`match`)
 
@@ -39,6 +62,8 @@ You can specify a `domains` list or a `cidrs` list.
 | :-------- | :----- | :-------------------------------------------------------------------------- |
 | `domains` | Array  | List of domain patterns. Supports wildcards (`*`, `**`).                    |
 | `cidrs`   | Array  | List of IP ranges in CIDR notation (e.g., `["10.0.0.0/8"]`).               |
+
+An IPv4-mapped IPv6 range, such as `::ffff:10.0.0.0/104`, matches the IPv4 addresses it maps, here `10.0.0.0/8`. Its prefix length must be at least 96. Ranges written differently but covering the same addresses, such as `10.0.0.1/8`, `10.0.0.0/8` and `::ffff:10.0.0.0/104`, are the same range: for it, the rule with the higher priority is kept, and two rules of equal priority are an error.
 
 ### File-based match lists
 
@@ -76,7 +101,7 @@ tls = { fake-preflight = 5 }
 
 ### UDP traffic
 
-UDP traffic is matched per datagram, by its destination, so one flow of datagrams can use different settings for different destinations. A SOCKS5 client may send each datagram to a domain name instead of an address; the name is resolved with the system resolver, so `dns` overrides do not apply to it.
+UDP traffic is matched per datagram, by its destination, so one flow of datagrams can use different settings for different destinations. A SOCKS5 client may send each datagram to a domain name instead of an address; the name is resolved like a `CONNECT` name, with the `dns` settings of the domain rule it matches, and the datagram goes to the first address it resolves to. The answer is [cached](dns.md#caching), so a name is not looked up for every datagram.
 
 A matching rule with `block = true` drops the datagrams to that destination. In TUN mode the flow is closed; a SOCKS5 association stays open for the client's other destinations.
 
@@ -97,9 +122,9 @@ Customize how domain names are resolved for matched traffic. The available field
 | `mode`      | String | Resolver to use: `"udp"`, `"https"` (DoH), or `"system"`. |
 | `addr`      | String | Custom upstream server (e.g., `8.8.8.8:53`).     |
 | `https-url` | String | Custom DoH URL (e.g., `https://dns.google/dns-query`). |
-| `qtype`     | String | Query type: `"ipv4"`, `"ipv6"`, or `"all"`.      |
-| `cache`     | Bool   | If `true`, enables caching for this rule.        |
 | `timeout`   | Int    | Milliseconds to wait for each DNS lookup.        |
+
+The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dns.md#record-types)). The `qtype` field is deprecated and ignored with a warning: for `qtype = "all"` or `"ipv6"`, set `ipv6 = true` in the rule instead; `"ipv4"` is the default.
 
 ## TLS Override (`tls`)
 

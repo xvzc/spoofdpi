@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"time"
@@ -41,6 +42,7 @@ type UdpAssociateHandler struct {
 func NewUdpAssociateHandler(
 	logger zerolog.Logger,
 	desyncer *desync.UDPDesyncer,
+	resolver dns.Resolver,
 	ruleSet *rule.RuleSet,
 	cfg *config.RuntimeConfig,
 ) *UdpAssociateHandler {
@@ -50,7 +52,7 @@ func NewUdpAssociateHandler(
 		ruleSet:  ruleSet,
 		cfg:      cfg,
 
-		resolver: dns.SystemResolver{},
+		resolver: resolver,
 		maxFlows: maxUDPFlows,
 	}
 }
@@ -291,9 +293,22 @@ func (c *udpAssociateConn) selectRule(
 	}
 	dstPort, _ := strconv.Atoi(dstPortStr)
 
+	// Flows are dialed and keyed without a zone, so a zoned literal sent as
+	// a name, and a link-local address, which is reachable only with a zone,
+	// are dropped instead of being looked up or dialed.
+	if addr, err := netip.ParseAddr(dstHost); err == nil &&
+		(addr.Zone() != "" || netutil.NeedsZone(addr.AsSlice())) {
+		c.logger.Debug().
+			Str("addr", dstAddrStr).
+			Msg("dropped udp packet to a link-local or zoned address")
+		return nil, nil, false
+	}
+
 	// A domain name is resolved first, then matched together with the
 	// address it resolves to. The rule is selected the way it is for
-	// CONNECT, but the system resolver resolves the name to one address.
+	// CONNECT, but only the first resolved address is used: the resolver
+	// returns them in the order of RFC 6724, and a datagram goes to one
+	// address.
 	dstIPs, dstRule, err := c.h.resolveUDPTarget(ctx, dstHost)
 	if err != nil {
 		c.logger.Warn().
@@ -310,21 +325,57 @@ func (c *udpAssociateConn) selectRule(
 	}
 	dstAddr := &net.UDPAddr{IP: dstIPs[0], Port: dstPort}
 
-	matched, cfg := server.SelectRule(
-		c.h.ruleSet,
-		c.h.cfg,
-		"",
-		[]net.IP{dstAddr.IP},
-		dstRule,
-	)
-	if matched != nil {
-		c.logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
+	// selectFor selects the rule for addr, with candidates, and reports
+	// false when that rule blocks the datagram.
+	selectFor := func(
+		addr net.IP,
+		candidates ...*config.Rule,
+	) (*config.Rule, *config.RuntimeConfig, bool) {
+		matched, cfg := server.SelectRule(
+			c.h.ruleSet,
+			c.h.cfg,
+			"",
+			[]net.IP{addr},
+			candidates...,
+		)
+		if matched != nil {
+			c.logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
+		}
+		if matched != nil && matched.Block {
+			// Drop only this datagram; the association stays up for the
+			// client's other destinations.
+			c.logger.Debug().Str("addr", dstAddrStr).Msg("request is blocked by policy")
+			return nil, nil, false
+		}
+		return matched, cfg, true
 	}
-	if matched != nil && matched.Block {
-		// Drop only this datagram; the association stays up for the
-		// client's other destinations.
-		c.logger.Debug().Str("addr", dstAddrStr).Msg("request is blocked by policy")
+
+	matched, cfg, ok := selectFor(dstAddr.IP, dstRule)
+	if !ok {
 		return nil, nil, false
+	}
+
+	// Under a rule that sets ipv6 = false, the datagram goes to the first
+	// IPv4 address instead. That address is matched too, with the rule
+	// selected so far as a candidate, so that a rule for it, such as a
+	// block, still applies. As the address is IPv4, the rule then selected
+	// cannot drop it.
+	allowed, err := server.AllowedAddrs(matched, dstIPs)
+	if err != nil {
+		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
+		return nil, nil, false
+	}
+	if !allowed[0].Equal(dstAddr.IP) {
+		if allowed[0].IsUnspecified() {
+			c.logger.Debug().
+				Str("addr", dstAddrStr).
+				Msg("dropped udp packet to an unspecified address")
+			return nil, nil, false
+		}
+		dstAddr = &net.UDPAddr{IP: allowed[0], Port: dstPort}
+		if _, cfg, ok = selectFor(dstAddr.IP, matched); !ok {
+			return nil, nil, false
+		}
 	}
 
 	return dstAddr, cfg, true
@@ -361,7 +412,7 @@ func (c *udpAssociateConn) openFlow(
 	// Register destination for TTL learning when fakes will be sent.
 	c.h.desyncer.PrepareHopTrack(pktDst.Addrs, &cfg.UDP)
 
-	rRawConn, err := netutil.DialFastest(ctx, pktDst, "udp", 0, nil)
+	rRawConn, err := netutil.DialFastest(ctx, pktDst, "udp", netutil.DialOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -459,8 +510,8 @@ func (c *udpAssociateConn) relayInbound(
 // resolveUDPTarget returns the addresses of a datagram's destination host:
 // the host itself when it is an IP literal, else the addresses h.resolver
 // resolves it to, with the DNS options of the domain rule the host matches,
-// else the base ones (SystemResolver ignores them). It also returns that
-// domain rule, nil for an IP literal or when none matches.
+// else the base ones. It also returns that domain rule, nil for an IP
+// literal or when none matches.
 func (h *UdpAssociateHandler) resolveUDPTarget(
 	ctx context.Context,
 	host string,
