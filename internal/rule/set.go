@@ -2,6 +2,7 @@ package rule
 
 import (
 	"fmt"
+	"net"
 	"sync"
 
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -20,10 +21,6 @@ type RuleSet struct {
 	cidr       *trie.CIDRTrie[*config.Rule]
 	domainKeys map[string]*config.Rule
 	cidrKeys   map[string]*config.Rule
-
-	// maxCIDRPriority is the highest priority among the CIDR rules in cidr;
-	// it is only meaningful while cidrKeys is non-empty.
-	maxCIDRPriority uint16
 }
 
 func NewRuleSet() *RuleSet {
@@ -84,7 +81,6 @@ func (rs *RuleSet) Add(r *config.Rule) error {
 			return err
 		}
 		rs.cidrKeys[cidr] = r
-		rs.maxCIDRPriority = max(rs.maxCIDRPriority, r.Priority)
 	}
 
 	return nil
@@ -119,14 +115,29 @@ func (rs *RuleSet) Search(queries []Query) *config.Rule {
 	return best.Clone()
 }
 
-// HasCIDRRuleAtOrAbove reports whether some CIDR rule has a priority of at
-// least priority, so an address match could take precedence over a domain
-// match of that priority.
-func (rs *RuleSet) HasCIDRRuleAtOrAbove(priority uint16) bool {
-	rs.mu.RLock()
-	defer rs.mu.RUnlock()
+// MatchName returns the rule that matches the domain name, as Search does.
+// It returns nil for an empty name and on a nil RuleSet.
+func (rs *RuleSet) MatchName(name string) *config.Rule {
+	if rs == nil || name == "" {
+		return nil
+	}
 
-	return len(rs.cidrKeys) > 0 && rs.maxCIDRPriority >= priority
+	return rs.Search([]Query{{Type: MatchTypeDomain, Value: name}})
+}
+
+// MatchAddrs returns the higher-priority rule that matches any of addrs, as
+// Search does. It returns nil for no addresses and on a nil RuleSet.
+func (rs *RuleSet) MatchAddrs(addrs []net.IP) *config.Rule {
+	if rs == nil || len(addrs) == 0 {
+		return nil
+	}
+
+	queries := make([]Query, len(addrs))
+	for i, addr := range addrs {
+		queries[i] = Query{Type: MatchTypeAddr, Value: addr.String()}
+	}
+
+	return rs.Search(queries)
 }
 
 // HigherPriority returns whichever rule has the higher Priority field.
