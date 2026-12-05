@@ -18,19 +18,14 @@ func TestDiscoverEgress_MatchesLookup(t *testing.T) {
 				t.Skipf("no route to the probe destination: %v", err)
 			}
 
-			egress, err := DiscoverEgress(fam, nil, "")
+			egress, err := DiscoverEgress(fam)
 			if err != nil {
 				// A loopback route is the only reason to fail here.
 				require.ErrorIs(t, err, noRouteError(fam))
 				t.Skipf("route is not an egress: %v", err)
 			}
 			assert.Equal(t, path.Iface.Index, egress.Route.Iface.Index)
-			assert.Equal(t, path.Iface.Index, egress.Link.Index)
-			t.Logf(
-				"%s egress: iface=%s class=%s link=%s reason=%q",
-				fam, egress.Route.Iface.Name, egress.Class, egress.Link.Kind,
-				egress.Reason,
-			)
+			t.Logf("%s egress: iface=%s", fam, egress.Route.Iface.Name)
 		})
 	}
 }
