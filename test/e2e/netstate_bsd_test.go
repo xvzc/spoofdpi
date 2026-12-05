@@ -10,15 +10,19 @@ import (
 	"testing"
 )
 
-// physicalIface returns the interface of the IPv4 default route, read with the
-// OS's own route command rather than spoofdpi's route code.
-func physicalIface() string {
-	for _, line := range strings.Split(output("route", "-n", "get", "default"), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && f[0] == "interface:" {
-			return f[1]
-		}
-	}
-	return ""
+// physicalIface4 returns the interface of the IPv4 default route, read with
+// the OS's own route command rather than spoofdpi's route code, or "".
+func physicalIface4() string {
+	return routeGetField(output("route", "-n", "get", "default"), "interface:")
+}
+
+// physicalIface6 returns the interface of the IPv6 route to the internet, read
+// like physicalIface4, or "".
+func physicalIface6() string {
+	return routeGetField(
+		output("route", "-n", "get", "-inet6", ipv6RouteProbe),
+		"interface:",
+	)
 }
 
 // ifaceExists reports whether the interface is present.

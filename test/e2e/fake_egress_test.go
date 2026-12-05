@@ -21,9 +21,9 @@ import (
 )
 
 // Both root tests check that spoofdpi's low-TTL (IPv4) or low-hop-limit (IPv6)
-// fake packets leave through the physical interface (and never through the
-// TUN), and the TUN test also checks that a run puts the routes, rules and
-// interfaces back on SIGINT.
+// fake packets leave through the physical interfaces, those of the IPv4 and
+// the IPv6 route to the internet (and never through the TUN), and the TUN test
+// also checks that a run puts the routes, rules and interfaces back on SIGINT.
 
 func TestFakeEgress_Proxy_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
@@ -77,11 +77,16 @@ func TestFakeEgress_NonRoot(t *testing.T) {
 
 func listenAddr() string { return fmt.Sprintf("127.0.0.1:%d", *portFlag) }
 
-// tunModeArgs returns the flags TUN mode needs on this OS. On FreeBSD that
-// is --freebsd-fib with the last FIB, or FIB 15, the largest that
-// freebsd-fib takes, which must have no IPv4 default route, as spoofdpi
-// needs a FIB of its own; the test skips otherwise.
-func tunModeArgs(t *testing.T) []string {
+// tunModeArgs returns the flags TUN mode needs on this OS, whose physical
+// interfaces are phys. On FreeBSD that is --freebsd-fib with the last FIB, or
+// FIB 15, the largest that freebsd-fib takes, as spoofdpi needs a FIB of its
+// own. With an IPv4 route, that FIB must have no IPv4 default route. With an
+// IPv6 route, spoofdpi refuses IPv6 when that FIB has an IPv6 default route or
+// the IPv6 gateway is not link-local: on an IPv6-only network it then fails to
+// start, so the test skips; on a dual-stack one it runs with IPv4 only, which
+// the test logs. These checks mirror part of spoofdpi's only; runFakeEgress
+// skips on the rest. The test skips without a second FIB too.
+func tunModeArgs(t *testing.T, phys physicalIfaces) []string {
 	t.Helper()
 	if runtime.GOOS != "freebsd" {
 		return nil
@@ -95,10 +100,24 @@ func tunModeArgs(t *testing.T) []string {
 		)
 	}
 	fib := strconv.Itoa(min(fibs-1, 15))
-	for _, line := range strings.Split(output("setfib", fib, "netstat", "-rn", "-f", "inet"), "\n") {
-		if strings.HasPrefix(line, "default") {
-			t.Skipf("FIB %s has a default route; TUN mode needs it for "+
-				"spoofdpi alone: raise net.fibs or remove the route", fib)
+	if phys.v4 != "" &&
+		hasDefaultRoute(output("setfib", fib, "netstat", "-rn", "-f", "inet")) {
+		t.Skipf("FIB %s has an IPv4 default route; TUN mode needs it for "+
+			"spoofdpi alone: raise net.fibs or remove the route", fib)
+	}
+	if phys.v6 != "" {
+		refusal := freebsdIPv6Refusal(
+			fib,
+			output("setfib", fib, "netstat", "-rn", "-f", "inet6"),
+			routeGetField(output("route", "-n", "get", "-inet6", ipv6RouteProbe), "gateway:"),
+		)
+		switch {
+		case refusal != "" && phys.ipv6Only():
+			t.Skipf("%s; spoofdpi refuses IPv6 in TUN mode, which an IPv6-only "+
+				"network needs: raise net.fibs or remove the route", refusal)
+		case refusal != "":
+			t.Logf("%s; spoofdpi refuses IPv6 in TUN mode, so the run checks IPv4 only",
+				refusal)
 		}
 	}
 	t.Logf("freebsd-fib: %s", fib)
@@ -115,17 +134,21 @@ func runFakeEgress(t *testing.T, tun bool) {
 	dir := artifactDir(t, mode)
 	requireBin(t)
 
-	// The physical interface comes from the OS's own command, so that the check
-	// stays independent of spoofdpi's route code.
-	phys := physicalIface()
-	if phys == "" {
-		t.Fatal("no IPv4 default route found")
+	// The physical interfaces come from the OS's own commands, so that the
+	// check stays independent of spoofdpi's route code.
+	phys := findPhysicalIfaces(tun)
+	if phys.v4 == "" && phys.v6 == "" {
+		ipv6 := "no IPv6 route to the internet"
+		if tun {
+			ipv6 += " with a global source address, which TUN mode needs"
+		}
+		t.Skipf("no IPv4 default route and %s; fake packets need one", ipv6)
 	}
-	t.Logf("physical interface: %s", phys)
+	t.Logf("physical interfaces: %s", phys)
 
 	var tunArgs []string
 	if tun {
-		tunArgs = tunModeArgs(t)
+		tunArgs = tunModeArgs(t, phys)
 	}
 
 	// The state a TUN run must restore.
@@ -146,18 +169,36 @@ func runFakeEgress(t *testing.T, tun bool) {
 	logPath := filepath.Join(dir, "spoofdpi.log")
 	spoofdpi := startSpoofdpi(t, logPath, args...)
 
-	tunName := waitReady(t, spoofdpi, tun, before)
-	// The TUN exists before the routes and rules are installed.
-	time.Sleep(2 * time.Second)
+	tunName, exitedEarly := waitReady(t, spoofdpi, tun, before)
+	if !exitedEarly {
+		// The TUN exists before the routes and rules are installed.
+		time.Sleep(2 * time.Second)
+	}
+	// spoofdpi refuses some IPv6-only hosts in TUN mode for reasons that
+	// tunModeArgs does not check, after creating the TUN.
+	if tun && phys.ipv6Only() && spoofdpi.exited() {
+		if refusal := ipv6OnlyRefusal(readFile(t, logPath)); refusal != "" {
+			t.Skipf("spoofdpi refuses TUN mode on this IPv6-only host: %s", refusal)
+		}
+	}
+	if exitedEarly {
+		t.Fatal("spoofdpi exited early; see its log in the artifacts dir")
+	}
 
 	if tun {
 		t.Logf("tun interface: %s", tunName)
 	}
 	t.Run("no-state-file", func(t *testing.T) { checkNoStateFile(t, snapshotTime) })
 
-	captures := []*capture{startCapture(t, phys)}
+	var physCaptures []*capture
+	for _, iface := range phys.captureIfaces() {
+		physCaptures = append(physCaptures, startCapture(t, iface))
+	}
+	captures := physCaptures
+	var tunCapture *capture
 	if tun {
-		captures = append(captures, startCapture(t, tunName))
+		tunCapture = startCapture(t, tunName)
+		captures = append(captures, tunCapture)
 	}
 
 	proxyURL := ""
@@ -200,11 +241,21 @@ func runFakeEgress(t *testing.T, tun bool) {
 		})
 	}
 
-	physFakes, _ := captures[0].counts()
+	// On a dual-stack host, the fakes of a site may all go over one family, so
+	// any fake passes the count, but each family's fakes must leave through
+	// that family's interface.
 	t.Run("fakes-on-physical", func(t *testing.T) {
-		t.Logf("%s count=%d ttls=%v", phys, physFakes, captures[0].ttls())
-		if physFakes == 0 {
-			t.Error("no fake packets on the physical interface")
+		total := 0
+		for _, c := range physCaptures {
+			fakes4, fakes6 := c.familyCounts()
+			t.Logf("%s ipv4=%d ipv6=%d ttls=%v", c.iface, fakes4, fakes6, c.ttls())
+			total += fakes4 + fakes6
+			for _, m := range misroutedFakes(phys, c.iface, fakes4, fakes6) {
+				t.Error(m)
+			}
+		}
+		if total == 0 {
+			t.Errorf("no fake packets on the physical interfaces %v", phys.captureIfaces())
 		}
 	})
 
@@ -246,8 +297,8 @@ func runFakeEgress(t *testing.T, tun bool) {
 	}
 
 	t.Run("fakes-on-tun", func(t *testing.T) {
-		fakes, _ := captures[1].counts()
-		t.Logf("%s count=%d ttls=%v", tunName, fakes, captures[1].ttls())
+		fakes, _ := tunCapture.counts()
+		t.Logf("%s count=%d ttls=%v", tunName, fakes, tunCapture.ttls())
 		if fakes != 0 {
 			t.Errorf("%d fake packets leaked into the TUN", fakes)
 		}
@@ -303,26 +354,32 @@ func runFakeEgress(t *testing.T, tun bool) {
 }
 
 // waitReady waits until the proxy port accepts a connection, or the TUN
-// exists, and returns the TUN name.
-func waitReady(t *testing.T, p *spoofdpiProc, tun bool, before string) string {
+// exists, and returns the TUN name. exitedEarly reports that spoofdpi exited
+// before that.
+func waitReady(
+	t *testing.T,
+	p *spoofdpiProc,
+	tun bool,
+	before string,
+) (tunName string, exitedEarly bool) {
 	t.Helper()
 	deadline := time.Now().Add(*startTimeout)
 	for time.Now().Before(deadline) && !p.exited() {
 		if tun {
 			if name := tunIface(before); name != "" {
-				return name
+				return name, false
 			}
 		} else if conn, err := net.DialTimeout("tcp", listenAddr(), time.Second); err == nil {
 			_ = conn.Close()
-			return ""
+			return "", false
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	if p.exited() {
-		t.Fatal("spoofdpi exited early; see its log in the artifacts dir")
+		return "", true
 	}
 	t.Fatalf("not ready after %s; see its log in the artifacts dir", *startTimeout)
-	return ""
+	return "", false
 }
 
 // checkNoStateFile fails t when a /tmp/spoofdpi*.state file was written after

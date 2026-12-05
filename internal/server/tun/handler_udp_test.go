@@ -1,6 +1,7 @@
 package tun
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -36,14 +37,16 @@ func (s *dialCountingSysNet) BindDialer(*net.Dialer, string, net.IP) error {
 
 func (s *dialCountingSysNet) NAT64Prefixes() []netip.Prefix { return nil }
 
-func TestUDPHandler_Handle_Block(t *testing.T) {
+// Handle selects the rule of the destination's address, which the trace
+// "match" summary names, and dials the destination.
+func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 	tcs := []struct {
 		name      string
-		block     bool
-		wantDials int32
+		dstIP     string
+		wantRules []string
 	}{
-		{"blocked destination is not dialed", true, 0},
-		{"allowed destination is dialed", false, 1},
+		{"destination in the rule's range", "203.0.113.7", []string{"udp"}},
+		{"destination outside the rule's range", "198.51.100.7", nil},
 	}
 
 	for _, tc := range tcs {
@@ -52,12 +55,12 @@ func TestUDPHandler_Handle_Block(t *testing.T) {
 			require.NoError(t, rs.Add(&config.Rule{
 				Name:     "udp",
 				Priority: 10,
-				Block:    tc.block,
 				Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
 			}))
 
+			var logs bytes.Buffer
 			h := NewUDPHandler(
-				zerolog.Nop(),
+				zerolog.New(&logs).Level(zerolog.TraceLevel),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 				rs,
 				&config.RuntimeConfig{},
@@ -68,7 +71,7 @@ func TestUDPHandler_Handle_Block(t *testing.T) {
 
 			sysNet := &dialCountingSysNet{}
 			dst := &netutil.Destination{
-				Addrs: []net.IP{net.ParseIP("203.0.113.7")},
+				Addrs: []net.IP{net.ParseIP(tc.dstIP)},
 				Port:  443,
 			}
 
@@ -84,7 +87,8 @@ func TestUDPHandler_Handle_Block(t *testing.T) {
 				t.Fatal("Handle did not return")
 			}
 
-			assert.Equal(t, tc.wantDials, sysNet.dials.Load())
+			assert.Equal(t, int32(1), sysNet.dials.Load())
+			assert.Equal(t, tc.wantRules, matchedRules(t, logs.String()))
 
 			// The flow is closed: the client side sees the end of the pipe.
 			_, err := peer.Read(make([]byte, 1))

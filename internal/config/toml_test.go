@@ -443,7 +443,6 @@ func TestFromTomlFile(t *testing.T) {
 			[[rules]]
 				name = "test-rule"
 				priority = 100
-				block = true
 				match = {
 					domains = ["example.com"],
 					cidrs = ["192.168.1.0/24"]
@@ -522,7 +521,6 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, DNSModeUDP, rule.Config.DNS.Mode)
 		assert.Equal(t, "8.8.4.4:53", rule.Config.DNS.Addr.String())
 		assert.Equal(t, "https://8.8.8.8/dns-query", rule.Config.DNS.HTTPSURL)
-		assert.True(t, rule.Block)
 
 		assert.False(t, rule.Config.HTTPS.Disorder)
 		assert.Equal(t, uint8(2), rule.Config.HTTPS.FakePreflight)

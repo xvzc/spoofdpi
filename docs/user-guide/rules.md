@@ -1,6 +1,6 @@
 # Rules
 
-By defining rules, you can granularly control how spoofdpi handles connections to specific domains or IP addresses. You can define per-domain bypass strategies, DNS settings, or simply block connections.
+By defining rules, you can granularly control how spoofdpi handles connections to specific domains or IP addresses. You can define per-domain bypass strategies and DNS settings.
 
 !!! note
     Rules are only available via the TOML config file and cannot be set via command-line flags.
@@ -15,8 +15,10 @@ The top-level `[[rules]]` array contains one table per rule. Each rule consists 
 | :--------- | :----- | :----------------------------------------------- |
 | `name`     | String | A descriptive name for the rule.                 |
 | `priority` | Int    | Order of precedence. Higher numbers take priority.|
-| `block`    | Bool   | If `true`, completely blocks connections matching this rule. |
 | `ipv6`     | Bool   | Overrides the global [`ipv6`](app.md#ipv6) for this rule. Unset, the rule follows the global value. Ignored in [TUN mode](app.md#ipv6-in-tun-mode). See [IPv6](#ipv6). |
+
+!!! note
+    The `block` field was removed: spoofdpi bypasses DPI and is not a firewall. A rule that still sets `block` loads, but the field is ignored with a warning at startup, and the traffic the rule matches is no longer blocked. To block traffic, use a firewall instead.
 
 ### IPv6
 
@@ -25,7 +27,7 @@ A rule's `ipv6`, its own or the global one it follows, decides the [record types
 A rule that sets `ipv6 = false` itself also keeps the connections and datagrams that select it on IPv4:
 
 - Only the IPv4 addresses of the destination are connected to. The IPv6 addresses that a name resolves to are dropped.
-- A SOCKS5 `UDP ASSOCIATE` datagram whose first resolved address is IPv6 goes to the name's first IPv4 address instead. The rule was selected with all the name's addresses, so a higher-priority rule for that IPv4 address, such as a block, already applies to the datagram.
+- A SOCKS5 `UDP ASSOCIATE` datagram whose first resolved address is IPv6 goes to the name's first IPv4 address instead. The rule was selected with all the name's addresses, so a higher-priority rule for that IPv4 address already applies to the datagram.
 - A destination with no IPv4 address left is refused. This includes an IPv6 literal: an HTTP host such as `[2001:db8::1]`, a SOCKS5 IPv6 address, and an IPv6 address sent as a SOCKS5 name.
     - The HTTP and HTTPS proxy replies `502 Bad Gateway`.
     - SOCKS5 `CONNECT` replies "connection not allowed by ruleset" (`0x02`).
@@ -40,7 +42,7 @@ TUN mode ignores the `ipv6` of rules (see [IPv6 in TUN Mode](app.md#ipv6-in-tun-
 
 ## Rule Selection
 
-Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `block`, `ipv6`, `tls`, `udp`, `connection` and `dns`, except for TUN TCP, where the connection to the server is made before the domain name is known (see below). When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
+Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `ipv6`, `tls`, `udp`, `connection` and `dns`, except for TUN TCP, where the connection to the server is made before the domain name is known (see below). When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
 
 | Traffic                | Address                           | Domain name                                  |
 | :--------------------- | :-------------------------------- | :------------------------------------------- |
@@ -50,7 +52,7 @@ Each TCP connection, and each UDP datagram, uses exactly one rule. Its address i
 | TUN UDP                | Destination of the packets        | None                                         |
 | SOCKS5 `UDP ASSOCIATE` | Requested or resolved addresses   | Name the datagram is sent to, if any         |
 
-In TUN mode, spoofdpi connects to the server before it completes the application's TCP handshake, so that an application whose server cannot be reached sees its connection refused and can try another address. Only the destination address is known then, so the rule matched by the address alone decides whether the connection is blocked, which resets it, and gives the [`tcp-timeout`](connection.md#tcp-timeout) of the connection to the server. The rule selected with the SNI then applies to the Client Hello: its `block` closes the connection, so a host blocked by its SNI sees a TCP handshake but no data, and its `tls` settings desync the Client Hello. Its `tcp-timeout` does not apply.
+In TUN mode, spoofdpi connects to the server before it completes the application's TCP handshake, so that an application whose server cannot be reached sees its connection refused and can try another address. Only the destination address is known then, so the rule matched by the address alone gives the [`tcp-timeout`](connection.md#tcp-timeout) of the connection to the server. The rule selected with the SNI then applies to the Client Hello: its `tls` settings desync the Client Hello. Its `tcp-timeout` does not apply.
 
 When a name resolves to several addresses, an address rule matches if any of them is in its `cidrs`, even one that is never connected to; this holds for a SOCKS5 `UDP ASSOCIATE` datagram sent to a name too, although it goes to one address. A datagram sent to an IP literal is matched by that address. In TUN mode, only the single destination address is matched.
 
@@ -107,11 +109,8 @@ tls = { fake-preflight = 5 }
 
 UDP traffic is matched per datagram, by its destination, so one flow of datagrams can use different settings for different destinations. A SOCKS5 client may send each datagram to a domain name instead of an address; the name is resolved like a `CONNECT` name, with the `dns` settings of the domain rule it matches, and the datagram goes to the first address it resolves to. The answer is [cached](dns.md#caching), so a name is not looked up for every datagram.
 
-A matching rule with `block = true` drops the datagrams to that destination. In TUN mode the flow is closed; a SOCKS5 association stays open for the client's other destinations.
-
 A SOCKS5 association selects and applies a rule for each datagram, and keeps one flow per client address and destination address and port. Names that resolve to the same address and port share that flow even when they select different rules:
 
-- `block` drops each datagram whose rule blocks it; the flow stays open for the others.
 - Fake packets are sent only at the start of a flow, with the `udp` and `connection` settings of the rule its first datagram selects.
 - The flow's `udp-idle-timeout` follows the rule of its latest datagram.
 
@@ -187,11 +186,4 @@ name = "skip local"
 priority = 51
 match = { cidrs = ["192.168.0.0/24"] }
 tls = { skip = true }
-
-# Example C: Block a specific domain
-[[rules]]
-name = "block ads"
-priority = 100
-match = { domains = ["ads.example.com"] }
-block = true
 ```

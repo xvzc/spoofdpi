@@ -244,7 +244,7 @@ func (s *TunServer) Serve(ctx context.Context) error {
 
 // forwardTCP handles the connection request r. It connects to the
 // destination first and accepts the client's connection only once that
-// succeeds: a destination that is blocked or cannot be reached gets a RST
+// succeeds: a destination that cannot be reached gets a RST
 // and never a SYN/ACK, so the client sees a refused connection and, if it
 // can, tries another address. The forwarder ignores the client's SYN
 // retransmits while r is pending, so each request dials once.

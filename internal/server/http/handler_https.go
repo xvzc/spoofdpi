@@ -150,8 +150,6 @@ func (c *httpsConn) checkDestination() bool {
 	case destinationSelf:
 		_ = proto.HTTPForbiddenResponse().Write(c.conn)
 		return false
-	case destinationBlocked:
-		return false
 	case destinationIPv4Only:
 		_ = proto.HTTPBadGatewayResponse().Write(c.conn)
 		return false

@@ -821,7 +821,6 @@ func (a *MatchAttrs) UnmarshalTOML(data any) (err error) {
 type Rule struct {
 	Name     string      `toml:"name"     json:"name"`
 	Priority uint16      `toml:"priority" json:"priority"`
-	Block    bool        `toml:"block"    json:"block"`
 	Match    *MatchAttrs `toml:"match"    json:"match,omitempty"`
 	// IPv6 is the rule's own ipv6, nil when the rule does not set it.
 	// Config.IPv6 holds the value the rule applies, inherited when nil.
@@ -851,9 +850,6 @@ func (r *Rule) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(m, "priority", parseIntFn[uint16](checkUint16), &err); isOk(p, err) {
 		r.Priority = *p
-	}
-	if p := findFrom(m, "block", parseBoolFn(), &err); isOk(p, err) {
-		r.Block = *p
 	}
 	// Only the rule's own setting: Config.IPv6, like the other config
 	// sections, is resolved by resolveRules.

@@ -35,7 +35,7 @@ The TUN interface gets its own IPv6 address, `fd53:7064::1/128`, on every operat
 
 With `ipv6` on:
 
-- Applications that support both IP versions, such as browsers and curl, try the addresses of a server with Happy Eyeballs. spoofdpi connects to the server before it completes the application's TCP handshake; when the address is blocked by a [rule](rules.md#rule-selection) or the connection fails, it resets the application's connection, so the application tries its next address.
+- Applications that support both IP versions, such as browsers and curl, try the addresses of a server with Happy Eyeballs. spoofdpi connects to the server before it completes the application's TCP handshake; when the connection fails, it resets the application's connection, so the application tries its next address.
 - Only global IPv6 addresses and those of the NAT64 prefix are forwarded. Link-local, unique local (`fc00::/7`) and multicast addresses keep their normal routes, and spoofdpi drops any that reach the TUN interface.
 - Pings to global IPv6 addresses get replies, but spoofdpi sends them itself; a reply does not mean IPv6 works.
 - A VPN or overlay network that uses its own IPv6 range, such as a Tailscale tailnet (`fd7a:115c:a1e0::/48`), keeps using its interface (checked on macOS; an exit node is not).

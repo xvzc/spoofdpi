@@ -195,26 +195,28 @@ func getRequest(host string, port int, path string) string {
 }
 
 func TestHTTPProxy_HandleNewConnection_RuleSelection(t *testing.T) {
-	blockDomain := &config.Rule{
-		Name:     "block domain",
+	domainRule := &config.Rule{
+		Name:     "domain rule",
 		Priority: 10,
-		Block:    true,
-		Match:    &config.MatchAttrs{Domains: []string{"blocked.test"}},
+		Match:    &config.MatchAttrs{Domains: []string{"rule.test"}},
 	}
-	blockDomain.Config.DNS.HTTPSURL = "rule"
-	blockAddr := &config.Rule{
-		Name:     "block addr",
+	domainRule.Config.DNS.HTTPSURL = "rule"
+	addrRule := &config.Rule{
+		Name:     "addr rule",
 		Priority: 10,
-		Block:    true,
-		Match:    &config.MatchAttrs{CIDRs: []string{"192.0.2.0/24"}},
+		Match:    &config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}},
 	}
+	// Every request goes to the proxy's own port at a loopback address, so
+	// it is refused with a 403 after its rule is selected, and nothing is
+	// dialed. The trace "match" summary names the selected rule.
+	self := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
 
 	tcs := []struct {
 		name        string
 		host        string
 		addrs       []netip.Addr // what the resolver answers
 		lookupErr   error        // the resolver's error
-		wantReply   string       // "" when the conn is closed without a reply
+		wantReply   string       // the head of the reply
 		wantLookup  string       // HTTPSURL tag of the lookup's options, "" for none
 		wantLogPart string
 	}{
@@ -227,16 +229,20 @@ func TestHTTPProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 			wantLogPart: "dns lookup failed for other.test",
 		},
 		{
-			name:       "domain rule blocks and sets the lookup options",
-			host:       "blocked.test",
-			addrs:      []netip.Addr{netip.MustParseAddr("198.51.100.1")},
-			wantLookup: "rule",
+			name:        "domain rule is selected and sets the lookup options",
+			host:        "rule.test",
+			addrs:       []netip.Addr{netip.MustParseAddr("::1")},
+			wantReply:   "HTTP/1.1 403",
+			wantLookup:  "rule",
+			wantLogPart: `"summary":{"name":"domain rule"`,
 		},
 		{
-			name:       "address rule blocks a resolved name",
-			host:       "other.test",
-			addrs:      []netip.Addr{netip.MustParseAddr("192.0.2.7")},
-			wantLookup: "base",
+			name:        "address rule is selected for a resolved name",
+			host:        "other.test",
+			addrs:       []netip.Addr{netip.MustParseAddr("127.0.0.7")},
+			wantReply:   "HTTP/1.1 403",
+			wantLookup:  "base",
+			wantLogPart: `"summary":{"name":"addr rule"`,
 		},
 		{
 			name:        "empty host is a bad gateway",
@@ -246,8 +252,9 @@ func TestHTTPProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 		},
 		{
 			name:        "ip literal is not looked up",
-			host:        "192.0.2.1",
-			wantLogPart: `skipping dns lookup for non-domain host \"192.0.2.1\"`,
+			host:        "127.0.0.1",
+			wantReply:   "HTTP/1.1 403",
+			wantLogPart: `skipping dns lookup for non-domain host \"127.0.0.1\"`,
 		},
 	}
 
@@ -255,16 +262,16 @@ func TestHTTPProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 		method string
 		build  func(host string) string
 	}{
-		{"CONNECT", func(host string) string { return connectRequest(host, 443) }},
-		{"GET", func(host string) string { return getRequest(host, 80, "/") }},
+		{"CONNECT", func(host string) string { return connectRequest(host, self.Port) }},
+		{"GET", func(host string) string { return getRequest(host, self.Port, "/") }},
 	}
 
 	for _, req := range requests {
 		for _, tc := range tcs {
 			t.Run(req.method+"/"+tc.name, func(t *testing.T) {
 				rs := rule.NewRuleSet()
-				require.NoError(t, rs.Add(blockDomain))
-				require.NoError(t, rs.Add(blockAddr))
+				require.NoError(t, rs.Add(domainRule))
+				require.NoError(t, rs.Add(addrRule))
 				base := &config.RuntimeConfig{}
 				base.DNS.HTTPSURL = "base"
 				resolver := &fakeResolver{addrs: tc.addrs, err: tc.lookupErr}
@@ -275,7 +282,7 @@ func TestHTTPProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 					resolver,
 					rs,
 					base,
-					net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+					self,
 				)
 
 				client, done := runConn(t, p)
@@ -285,12 +292,8 @@ func TestHTTPProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 				reply, _ := io.ReadAll(client)
 				<-done
 
-				if tc.wantReply == "" {
-					assert.Empty(t, reply)
-				} else {
-					assert.True(t, strings.HasPrefix(string(reply), tc.wantReply),
-						"reply %q", reply)
-				}
+				assert.True(t, strings.HasPrefix(string(reply), tc.wantReply),
+					"reply %q", reply)
 
 				if tc.wantLookup == "" {
 					assert.Empty(t, resolver.lookups)
@@ -591,42 +594,44 @@ func startHTTPOrigin(t *testing.T) (*net.TCPAddr, *atomic.Int32, <-chan *http.Re
 // A bracketed IPv6 literal without a port is an address, not a name to
 // look up.
 func TestHTTPProxy_HandleNewConnection_BracketedHostWithoutPort(t *testing.T) {
-	requests := []string{
-		"GET / HTTP/1.1\r\nHost: [::1]\r\n\r\n",
-		"CONNECT [::1] HTTP/1.1\r\nHost: [::1]\r\n\r\n",
+	requests := []struct {
+		req         string
+		defaultPort int
+	}{
+		{"GET / HTTP/1.1\r\nHost: [::1]\r\n\r\n", 80},
+		{"CONNECT [::1] HTTP/1.1\r\nHost: [::1]\r\n\r\n", 443},
 	}
-	for _, req := range requests {
-		t.Run(strings.Fields(req)[0], func(t *testing.T) {
+	for _, r := range requests {
+		t.Run(strings.Fields(r.req)[0], func(t *testing.T) {
 			resolver := &fakeResolver{err: errors.New("lookup failed")}
-			// An address rule for ::1 blocks the request before any dial, so
-			// the test reaches no local service; that it applies shows the
-			// host was taken as the address ::1.
-			rs := rule.NewRuleSet()
-			require.NoError(t, rs.Add(&config.Rule{
-				Name:     "block ::1",
-				Priority: 10,
-				Block:    true,
-				Match:    &config.MatchAttrs{CIDRs: []string{"::1/128"}},
-			}))
+			// The proxy listens on the request's default port, so the
+			// loopback address ::1 at that port is the proxy itself: it is
+			// refused before any dial, and the test reaches no local
+			// service.
 			p := newTestProxy(
 				zerolog.Nop(),
 				resolver,
-				rs,
+				rule.NewRuleSet(),
 				&config.RuntimeConfig{},
-				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: r.defaultPort},
 			)
 
 			client, done := runConn(t, p)
-			_, err := client.Write([]byte(req))
+			_, err := client.Write([]byte(r.req))
 			require.NoError(t, err)
 
-			// A blocked request is closed without a reply; a 502 would mean
-			// the host went to the resolver.
+			// A 403 shows the host was taken as the address ::1; a 502
+			// would mean it went to the resolver.
 			reply, err := io.ReadAll(client)
 			require.NoError(t, err)
 			<-done
 
-			assert.Empty(t, reply)
+			assert.True(
+				t,
+				strings.HasPrefix(string(reply), "HTTP/1.1 403"),
+				"reply %q",
+				reply,
+			)
 			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 		})
 	}
@@ -640,18 +645,20 @@ func TestHTTPProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	rs := rule.NewRuleSet()
 	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "block second",
+		Name:     "second",
 		Priority: 10,
-		Block:    true,
 		Match:    &config.MatchAttrs{Domains: []string{"second.test"}},
 	}))
+	var logs bytes.Buffer
 	p := newTestProxy(
-		zerolog.Nop(),
+		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		resolver,
 		rs,
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
+	// The trace "match" summary names the rule selected for a request.
+	const secondMatched = `"summary":{"name":"second"`
 
 	first := net.JoinHostPort("first.test", strconv.Itoa(origin.Port))
 	client, done := runConn(t, p)
@@ -680,34 +687,41 @@ func TestHTTPProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 	assert.Equal(t, []string{"close"}, fwd.Header.Values("Connection"))
 	assert.Empty(t, fwd.Header.Values("Keep-Alive"))
 	assert.Empty(t, fwd.Header.Values("Proxy-Connection"))
+	assert.NotContains(t, logs.String(), secondMatched)
 
-	// The second request comes on a new conn, where its rule blocks it.
+	// The second request comes on a new conn, where its rule is selected.
 	client, done = runConn(t, p)
+	br = bufio.NewReader(client)
 	_, err = client.Write([]byte(getRequest("second.test", origin.Port, "/two")))
 	require.NoError(t, err)
-	reply, err := io.ReadAll(client)
+	res, err = http.ReadResponse(br, nil)
 	require.NoError(t, err)
-	assert.Empty(t, reply, "a blocked request is closed without a reply")
+	assert.Equal(t, "200 OK", res.Status)
+	_, err = io.ReadAll(br)
+	require.NoError(t, err)
 	<-done
 
-	assert.Equal(t, int32(1), accepted.Load())
+	assert.Equal(t, "/two", (<-reqs).URL.Path)
+	assert.Contains(t, logs.String(), secondMatched)
+	assert.Equal(t, int32(2), accepted.Load())
 	assert.Len(t, resolver.lookups, 2, "each request is looked up")
 }
 
-// A second request pipelined on the conn of an allowed first one does not
-// reach the host that a rule blocks.
-func TestHTTPProxy_HandleNewConnection_PipelinedRequestToBlockedHost(t *testing.T) {
+// A second request pipelined on the conn of a first one is not forwarded:
+// it would reach its host on the first one's remote conn, without its own
+// rule.
+func TestHTTPProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	rs := rule.NewRuleSet()
 	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "block second",
+		Name:     "second",
 		Priority: 10,
-		Block:    true,
 		Match:    &config.MatchAttrs{Domains: []string{"second.test"}},
 	}))
+	var logs bytes.Buffer
 	p := newTestProxy(
-		zerolog.Nop(),
+		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		resolver,
 		rs,
 		&config.RuntimeConfig{},
@@ -727,6 +741,8 @@ func TestHTTPProxy_HandleNewConnection_PipelinedRequestToBlockedHost(t *testing.
 
 	assert.Equal(t, "/one", (<-reqs).URL.Path)
 	assert.Len(t, resolver.lookups, 1, "the second request is not looked up")
+	assert.NotContains(t, logs.String(), `"summary":{"name":"second"`,
+		"no rule is selected for the second request")
 	assert.Equal(t, int32(1), accepted.Load())
 	select {
 	case fwd := <-reqs:

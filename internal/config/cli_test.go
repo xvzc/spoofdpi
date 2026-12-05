@@ -289,7 +289,6 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 [[rules]]
     name = "test-rule"
     priority = 100
-    block = true
     match = {
         domains = ["example.com"],
         cidrs = ["192.168.1.0/24"],

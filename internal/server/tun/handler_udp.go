@@ -49,11 +49,6 @@ func (h *UDPHandler) Handle(
 	if matched != nil {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}
-	if matched != nil && matched.Block {
-		// Returning closes lConn, which ends the flow.
-		logger.Debug().Msg("request is blocked by policy")
-		return
-	}
 
 	// Register destination for TTL learning when fakes will be sent.
 	h.desyncer.PrepareHopTrack(dst.Addrs, &cfg.UDP)

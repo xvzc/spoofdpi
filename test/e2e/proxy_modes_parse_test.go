@@ -144,13 +144,18 @@ var (
 		"socks5; new request; cmd=1 fqdn=github.com ip=<nil> port=443")
 	logLiteralRequest = logLine("DBG", "d9f677ae9bb05639",
 		"socks5; new request; cmd=1 fqdn= ip=1.1.1.1 port=443")
-	logBlockedRequest = logLine("DBG", "8745f1915c68e067",
+	logRuleRequest = logLine("DBG", "8745f1915c68e067",
 		"socks5; new request; cmd=1 fqdn= ip=1.0.0.1 port=443")
-	logBlocked = logLine("DBG", "8745f1915c68e067",
-		"connect; request is blocked by policy;")
+	logRuleMatch    = matchLine("8745f1915c68e067", cidrsRuleName)
 	logUDPAssociate = logLine("DBG", "053eea6da3fa4257",
 		"udp_associate; socks5 udp associate established; bind_addr=127.0.0.1:58271")
 )
+
+// matchLine is the trace `match` line of trace, for the rule named rule.
+func matchLine(trace, rule string) string {
+	return logLine("TRC", trace, `connect; match; summary={"config":{"ipv6":true},`+
+		`"match":{"cidrs":"2 items"},"name":"`+rule+`","priority":100}`)
+}
 
 // remoteLine is the `new remote conn` line of trace, to remote.
 func remoteLine(trace, remote string) string {
@@ -177,13 +182,13 @@ func TestProxyLogChecks_NonRoot(t *testing.T) {
 	ranTCP := map[string]caseResult{
 		"fetch-ipv4-only-site": {},
 		"fetch-ipv4-literal":   {},
-		"blocked-ipv4-literal": {},
+		"rule-ipv4-literal":    {},
 	}
 	dualStackLog := []string{
 		logEgress4, logEgress6, logStarted,
 		logGitHubRequest, remoteLine("27178a149dbdb8f0", "20.200.245.247:443"),
 		logLiteralRequest, remoteLine("d9f677ae9bb05639", "1.1.1.1:443"),
-		logBlockedRequest, logBlocked,
+		logRuleRequest, logRuleMatch, remoteLine("8745f1915c68e067", "1.0.0.1:443"),
 	}
 	ipv6OnlyLog := []string{
 		logNetwork6, logNAT64, logStarted,
@@ -195,10 +200,11 @@ func TestProxyLogChecks_NonRoot(t *testing.T) {
 		logLine("DBG", "d9f677ae9bb05639",
 			"socks5; dial via nat64; dst=1.1.1.1 via=64:ff9b::101:101"),
 		remoteLine("d9f677ae9bb05639", "[64:ff9b::101:101]:443"),
-		logBlockedRequest,
+		logRuleRequest,
 		logLine("DBG", "8745f1915c68e067",
 			"socks5; dial via nat64; dst=1.0.0.1 via=64:ff9b::100:1"),
-		logBlocked,
+		logRuleMatch,
+		remoteLine("8745f1915c68e067", "[64:ff9b::100:1]:443"),
 	}
 	without := func(lines []string, drop string) []string {
 		var out []string
@@ -227,12 +233,34 @@ func TestProxyLogChecks_NonRoot(t *testing.T) {
 			ran:   ranTCP,
 		},
 		{
-			name:    "dual-stack: blocked line missing",
+			name:    "dual-stack: match line missing",
 			run:     socks5,
 			info:    dualStack,
-			lines:   without(dualStackLog, "blocked by policy"),
+			lines:   without(dualStackLog, " match;"),
 			ran:     ranTCP,
-			failing: []string{"log/blocked-ipv4-literal/blocked"},
+			failing: []string{"log/rule-ipv4-literal/rule"},
+		},
+		{
+			name: "dual-stack: another rule matched",
+			run:  socks5,
+			info: dualStack,
+			lines: append(
+				without(dualStackLog, " match;"),
+				matchLine("8745f1915c68e067", domainRuleName),
+			),
+			ran:     ranTCP,
+			failing: []string{"log/rule-ipv4-literal/rule"},
+		},
+		{
+			name: "dual-stack: a rule matched a case without one",
+			run:  socks5,
+			info: dualStack,
+			lines: append(
+				slices.Clone(dualStackLog),
+				matchLine("27178a149dbdb8f0", cidrsRuleName),
+			),
+			ran:     ranTCP,
+			failing: []string{"log/fetch-ipv4-only-site/rule"},
 		},
 		{
 			name: "dual-stack: literal dialed elsewhere, error line",
@@ -421,24 +449,6 @@ func TestNeedsNAT64_NonRoot(t *testing.T) {
 			c:    proxyCase{host: "1.1.1.1", ipv4Only: true},
 			want: true,
 		},
-		{
-			name: "blocked ipv4 literal",
-			run:  proxyRun{dnsMode: "udp"},
-			c:    proxyCase{host: "1.0.0.1", blocked: true, ipv4Only: true},
-			want: false,
-		},
-		{
-			name: "blocked name with ipv6 off",
-			run:  proxyRun{dnsMode: "https", ipv6Off: true},
-			c:    proxyCase{host: "www.cloudflare.com", blocked: true},
-			want: false,
-		},
-		{
-			name: "blocked name with udp dns",
-			run:  proxyRun{dnsMode: "udp"},
-			c:    proxyCase{host: "www.cloudflare.com", blocked: true},
-			want: true,
-		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -450,7 +460,7 @@ func TestNeedsNAT64_NonRoot(t *testing.T) {
 }
 
 func TestSkipReason_NonRoot(t *testing.T) {
-	cidrName := proxyCase{name: "blocked-cidr-name", host: blockedCIDRName, blocked: true}
+	cidrName := proxyCase{name: "rule-cidr-name", host: ruleCIDRName, rule: cidrsRuleName}
 	github := proxyCase{name: "fetch-ipv4-only-site", host: "github.com", ipv4Only: true}
 	system := proxyRun{mode: "http", dnsMode: "system"}
 	ipv6Only := startupInfo{kind: kindIPv6Only, nat64: wellKnownPrefix}

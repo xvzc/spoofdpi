@@ -12,16 +12,16 @@ import (
 // counts down and would make an unchanged system diff dirty.
 var expires = regexp.MustCompile(` expires \S*`)
 
-// physicalIface returns the interface of the IPv4 default route, read with the
-// OS's own ip command rather than spoofdpi's route code.
-func physicalIface() string {
-	f := strings.Fields(output("ip", "-4", "route", "get", "1.1.1.1"))
-	for i := 0; i+1 < len(f); i++ {
-		if f[i] == "dev" {
-			return f[i+1]
-		}
-	}
-	return ""
+// physicalIface4 returns the interface of the IPv4 route to the internet,
+// read with the OS's own ip command rather than spoofdpi's route code, or "".
+func physicalIface4() string {
+	return ipRouteDev(output("ip", "-4", "route", "get", "1.1.1.1"))
+}
+
+// physicalIface6 returns the interface of the IPv6 route to the internet,
+// read like physicalIface4, or "".
+func physicalIface6() string {
+	return ipRouteDev(output("ip", "-6", "route", "get", ipv6RouteProbe))
 }
 
 // snapshot returns the network state that a TUN run must restore. Only link
