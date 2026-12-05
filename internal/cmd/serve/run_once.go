@@ -7,7 +7,9 @@ import (
 )
 
 // shutdownAfterLimit bounds how long shutdownAfter holds the server up while
-// fn runs, so a hung reset command cannot keep the server from stopping.
+// fn runs, so a slow reset cannot keep the server from stopping. Each reset
+// command has its own timeout, so fn, and the returned func that waits for
+// it, end too, if later.
 const shutdownAfterLimit = 5 * time.Second
 
 // shutdownAfter calls stop, which stops the server, once ctx is done and fn
