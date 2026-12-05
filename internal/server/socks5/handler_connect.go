@@ -157,7 +157,10 @@ func (c *connectConn) dial(ctx context.Context) error {
 	c.h.desyncer.PrepareHopTrack(c.dst.Addrs, &c.cfg.HTTPS)
 
 	rConn, err := netutil.DialFastest(
-		ctx, c.dst, "tcp", netutil.DialOptions{Timeout: c.cfg.Conn.TCPTimeout},
+		ctx, c.dst, "tcp", netutil.DialOptions{
+			Timeout: c.cfg.Conn.TCPTimeout,
+			Control: netutil.NoAutoFlowLabelControl(c.logger),
+		},
 	)
 	if err != nil {
 		_ = proto.SOCKS5FailureResponse().Write(c.conn)
@@ -274,6 +277,7 @@ func (c *connectConn) resolveDestination(ctx context.Context) error {
 			resolved, err := h.resolver.Resolve(ctx, &nameCfg.DNS, name)
 			if err != nil {
 				logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
+				_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
 				return err
 			}
 			addrs = netutil.IPsFromAddrs(resolved)
