@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -257,6 +258,24 @@ func TestCommandAction_Run(t *testing.T) {
 	require.EqualError(t, err, "exit status 3: a  b; echo $HOME")
 
 	require.Error(t, CommandAction{}.Run())
+}
+
+func TestRunCommand_KillsAHungCommand(t *testing.T) {
+	prev := commandTimeout
+	commandTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { commandTimeout = prev })
+
+	for _, args := range [][]string{
+		{"sleep", "10"},
+		// The shell is killed, but the sleep it started keeps the output
+		// pipe open.
+		{"sh", "-c", "sleep 10 & wait"},
+	} {
+		start := time.Now()
+		_, err := runCommand(args[0], args[1:]...)
+		require.ErrorContains(t, err, "timed out after 100ms", args)
+		assert.Less(t, time.Since(start), 5*time.Second, args)
+	}
 }
 
 func TestCommandAction_String(t *testing.T) {

@@ -1,9 +1,12 @@
 package netconfig
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -159,9 +162,22 @@ func ResetJobs(logger zerolog.Logger, applied []NetworkJob) {
 		Msg("network configuration restored")
 }
 
+// commandTimeout bounds each command that runCommand runs, so a hung command,
+// such as a reset at shutdown, cannot keep spoofdpi from exiting.
+var commandTimeout = 10 * time.Second
+
 // runCommand runs name with args, without a shell, and returns its combined
-// output.
+// output. It kills the command after commandTimeout.
 func runCommand(name string, args ...string) (string, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	// A child that the command leaves running can hold the output pipe open,
+	// so the wait for the output ends a second after the kill.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("timed out after %s: %w", commandTimeout, err)
+	}
 	return string(out), err
 }
