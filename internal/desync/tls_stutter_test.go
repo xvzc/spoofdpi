@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // event is a packet put on the wire: a crafted fake, or a real write.
@@ -19,13 +22,15 @@ type event struct {
 	fake    bool
 	seq     SeqAck // fakes only
 	md5     bool   // fakes only
+	ttl     uint8  // fakes only
 	payload []byte
 }
 
 type eventLog struct{ events []event }
 
 // eventWriter records crafted fakes. If failAt > 0, the failAt-th fake
-// (1-based) and every later one fail.
+// (1-based) fails, and later ones are recorded again, so that a test sees
+// any fake sent after the failure.
 type eventWriter struct {
 	log    *eventLog
 	failAt int
@@ -39,16 +44,16 @@ func (w eventWriter) WriteCraftedPacket(
 }
 
 func (w eventWriter) WriteCraftedPacketWithSeq(
-	_ context.Context, _, _ net.Addr, _ uint8, payload []byte, fake TCPFake,
+	_ context.Context, _, _ net.Addr, ttl uint8, payload []byte, fake TCPFake,
 ) (int, error) {
 	if w.failAt > 0 {
 		*w.sent++
-		if *w.sent >= w.failAt {
+		if *w.sent == w.failAt {
 			return 0, errors.New("injected writer failure")
 		}
 	}
 	w.log.events = append(w.log.events, event{
-		fake: true, seq: fake.SeqAck, md5: fake.BadMD5Sig, payload: payload,
+		fake: true, seq: fake.SeqAck, md5: fake.BadMD5Sig, ttl: ttl, payload: payload,
 	})
 	return len(payload), nil
 }
@@ -63,34 +68,46 @@ func (c eventConn) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// realLast puts the real segment after all of its copies.
+func realLast(n int) int { return n - 1 }
+
 // stutterRun runs Desync over the built-in Client Hello split into
-// 100-byte chunks, with the real numbers learned as {1000, 5000} and a
-// 300-byte fake packet of 0xAB.
+// 100-byte chunks, with the real numbers learned as {1000, 5000}, a
+// 300-byte fake packet of 0xAB, and each real segment sent after its
+// copies.
 func stutterRun(t *testing.T, mutate func(*config.HTTPSOptions)) ([]event, []byte) {
 	t.Helper()
-	return stutterRunWith(t, SeqAck{Seq: 1000, Ack: 5000}, 0, mutate)
+	return stutterRunWith(t, SeqAck{Seq: 1000, Ack: 5000}, 0, realLast, nil, mutate)
 }
 
-// stutterRunWith is stutterRun with the learned numbers and the writer's
-// failAt given.
+// stutterRunWith is stutterRun with the learned numbers, the writer's
+// failAt and the position of each real segment among its sends given. If
+// logs is not nil, the desyncer logs to it.
 func stutterRunWith(
 	t *testing.T,
 	real SeqAck,
 	failAt int,
+	realPosition func(n int) int,
+	logs *bytes.Buffer,
 	mutate func(*config.HTTPSOptions),
 ) ([]event, []byte) {
 	t.Helper()
 
+	logger := zerolog.Nop()
+	if logs != nil {
+		logger = zerolog.New(logs)
+	}
 	log := &eventLog{}
 	var sent int
 	seqs := NewSeqTracker(time.Minute)
 	d := NewTLSDesyncer(
-		zerolog.Nop(),
+		logger,
 		eventWriter{log: log, failAt: failAt, sent: &sent},
 		stubHops{hopLearned: true, hops: 10},
 		seqSource(seqs, ipv4Only),
 		nil,
 	)
+	d.realPosition = realPosition
 	sc := newStubConn("203.0.113.1")
 	seqs.Put(SeqKey(sc.local, sc.remote), real)
 
@@ -111,36 +128,83 @@ func stutterRunWith(
 	return log.events, msg.Raw()
 }
 
-func wantFakeBytes(offset, length int) []byte {
-	out := make([]byte, length)
-	for i := range out {
-		if offset+i < 300 {
-			out[i] = 0xAB
-		}
+// realSegments returns the 100-byte chunks of raw.
+func realSegments(raw []byte) [][]byte {
+	var out [][]byte
+	for len(raw) > 0 {
+		n := min(100, len(raw))
+		out = append(out, raw[:n])
+		raw = raw[n:]
 	}
 	return out
 }
 
-func TestStutter_FakesPrecedeEachSegment(t *testing.T) {
-	events, raw := stutterRun(t, func(o *config.HTTPSOptions) { o.FakeStutter = 2 })
+// assertStuttered asserts that events are, for each 100-byte segment of
+// raw, n copies of it with the given offsets added to its numbers and the
+// real segment once at position realAt among them.
+func assertStuttered(
+	t *testing.T,
+	events []event,
+	raw []byte,
+	n, realAt int,
+	seqOffset, ackOffset uint32,
+) {
+	t.Helper()
 
-	segments := (len(raw) + 99) / 100
-	require.Len(t, events, segments*3, "2 fakes + 1 real per segment")
+	segments := realSegments(raw)
+	require.Len(t, events, len(segments)*(n+1), "n copies + 1 real per segment")
 
 	offset := 0
-	for k := range segments {
-		length := min(100, len(raw)-offset)
-		for i := range 2 {
-			e := events[3*k+i]
-			require.True(t, e.fake, "segment %d event %d is a fake", k, i)
-			assert.Equal(t, SeqAck{Seq: uint32(1000 + offset), Ack: 5000}, e.seq)
-			assert.Equal(t, wantFakeBytes(offset, length), e.payload, "segment %d", k)
+	for k, segment := range segments {
+		sends := events[k*(n+1) : (k+1)*(n+1)]
+		for i, e := range sends {
+			assert.Equal(t, segment, e.payload, "segment %d send %d", k, i)
+			if i == realAt {
+				assert.False(t, e.fake, "segment %d send %d is the real one", k, i)
+				continue
+			}
+			require.True(t, e.fake, "segment %d send %d is a copy", k, i)
+			assert.Equal(t, SeqAck{
+				Seq: uint32(1000+offset) + seqOffset,
+				Ack: 5000 + ackOffset,
+			}, e.seq, "segment %d send %d", k, i)
 		}
-		r := events[3*k+2]
-		require.False(t, r.fake)
-		assert.Equal(t, raw[offset:offset+length], r.payload)
-		offset += length
+		offset += len(segment)
 	}
+}
+
+func TestStutter_CopiesSurroundTheRealSegment(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		realAt int
+	}{
+		{"real first", 0},
+		{"real in the middle", 1},
+		{"real last", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var drawn []int
+			pick := func(n int) int {
+				drawn = append(drawn, n)
+				return tc.realAt
+			}
+			events, raw := stutterRunWith(t, SeqAck{Seq: 1000, Ack: 5000}, 0, pick, nil,
+				func(o *config.HTTPSOptions) { o.FakeStutter = 2 })
+
+			assertStuttered(t, events, raw, 2, tc.realAt, 0, 0)
+			segments := len(realSegments(raw))
+			assert.Equal(t, slices.Repeat([]int{3}, segments), drawn,
+				"one position among 3 sends per segment")
+		})
+	}
+}
+
+func TestStutter_CopiesIgnoreTheFakePacket(t *testing.T) {
+	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+		o.FakeStutter = 1
+		o.FakePacket = []byte{}
+	})
+	assertStuttered(t, events, raw, 1, 1, 0, 0)
 }
 
 func TestStutter_AfterPreflight(t *testing.T) {
@@ -154,30 +218,26 @@ func TestStutter_AfterPreflight(t *testing.T) {
 		e := events[i]
 		require.True(t, e.fake)
 		assert.Equal(t, uint32(1000+100*i), e.seq.Seq)
-		assert.Len(t, e.payload, 100)
+		assert.Equal(t, bytes.Repeat([]byte{0xAB}, 100), e.payload)
 	}
-	// Then one stutter fake before each real segment.
-	rest := events[3:]
-	segments := (len(raw) + 99) / 100
-	require.Len(t, rest, segments*2)
-	for k := range segments {
-		assert.True(t, rest[2*k].fake)
-		assert.Equal(t, uint32(1000+100*k), rest[2*k].seq.Seq)
-		assert.False(t, rest[2*k+1].fake)
+	// Then a copy of each real segment before it, with the same TTL.
+	assertStuttered(t, events[3:], raw, 1, 1, 0, 0)
+	for _, e := range events[3:] {
+		if e.fake {
+			assert.Equal(t, events[0].ttl, e.ttl)
+		}
 	}
+	assert.NotZero(t, events[0].ttl)
 }
 
 func TestStutter_SeqAckOffsets(t *testing.T) {
-	t.Run("offsets apply to every stutter fake", func(t *testing.T) {
-		events, _ := stutterRun(t, func(o *config.HTTPSOptions) {
-			o.FakeStutter = 1
+	t.Run("offsets apply to every copy", func(t *testing.T) {
+		events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+			o.FakeStutter = 2
 			o.FakeSeqOffset = -10
 			o.FakeAckOffset = -1073741824
 		})
-		for k, want := range []uint32{990, 1090, 1190} {
-			assert.Equal(t, want, events[2*k].seq.Seq, "stutter fake %d", k)
-			assert.Equal(t, uint32(5000+(1<<32)-1073741824), events[2*k].seq.Ack)
-		}
+		assertStuttered(t, events, raw, 2, 2, uint32(1<<32-10), uint32(1<<32-1073741824))
 	})
 
 	t.Run("preflight and stutter share the offsets", func(t *testing.T) {
@@ -187,51 +247,67 @@ func TestStutter_SeqAckOffsets(t *testing.T) {
 			o.FakeSeqOffset = -10000
 		})
 		assert.Equal(t, uint32(1000+(1<<32)-10000), events[0].seq.Seq, "preflight")
-		assert.Equal(t, uint32(1000+(1<<32)-10000), events[3].seq.Seq, "first stutter fake")
+		assert.Equal(t, uint32(1000+(1<<32)-10000), events[3].seq.Seq, "first copy")
 	})
 }
 
 func TestStutter_Disabled(t *testing.T) {
-	t.Run("preflight only sends no per-segment fakes", func(t *testing.T) {
-		events, raw := stutterRun(t, func(o *config.HTTPSOptions) { o.FakePreflight = 1 })
-		segments := (len(raw) + 99) / 100
+	t.Run("zero copies", func(t *testing.T) {
+		var drawn int
+		pick := func(n int) int { drawn++; return 0 }
+		events, raw := stutterRunWith(t, SeqAck{Seq: 1000, Ack: 5000}, 0, pick, nil,
+			func(o *config.HTTPSOptions) { o.FakePreflight = 1 })
+		segments := len(realSegments(raw))
 		require.Len(t, events, 3+segments)
 		for _, e := range events[3:] {
 			assert.False(t, e.fake)
 		}
+		assert.Zero(t, drawn, "no position drawn")
 	})
 
-	t.Run("no fakes on the local link", func(t *testing.T) {
-		log := &eventLog{}
-		d := NewTLSDesyncer(
-			zerolog.Nop(),
-			eventWriter{log: log},
-			stubHops{hopLearned: true, hops: 0},
-			nil,
-			nil,
-		)
-		opts := tlsOpts(0, 100)
-		opts.FakeStutter = 2
-		opts.SynAckTimeout = 0
-		_, err := d.Desync(
-			context.Background(),
-			eventConn{newStubConn("192.168.1.20"), log},
-			fakeMsg(),
-			opts,
-			baseConnOpts(),
-		)
-		require.NoError(t, err)
-		for _, e := range log.events {
-			assert.False(t, e.fake)
-		}
-	})
-}
-
-func TestFakeRange(t *testing.T) {
-	fake := []byte{1, 2, 3, 4}
-	assert.Equal(t, []byte{2, 3}, fakeRange(fake, 1, 2))
-	assert.Equal(t, []byte{3, 4, 0, 0}, fakeRange(fake, 2, 4))
-	assert.Equal(t, []byte{0, 0}, fakeRange(fake, 10, 2))
+	gated := []struct {
+		name   string
+		hops   uint8
+		remote string
+		caps   FakeCapability
+	}{
+		{"local link", 0, "203.0.113.1", nil},
+		{"link-scoped destination", 10, "169.254.1.1", nil},
+		{"cannot fake", 10, "203.0.113.1", NewStaticGate(errors.New("no fakes here"), nil)},
+		{"ipv6 fakes off", 10, "2001:db8::1", NewStaticGate(nil, &FakesOffError{
+			Family: netutil.FamilyV6, Kind: FakesOffIPv6Disabled, Reason: "off for the test",
+		})},
+	}
+	for _, tc := range gated {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &eventLog{}
+			d := NewTLSDesyncer(
+				zerolog.Nop(),
+				eventWriter{log: log},
+				stubHops{hopLearned: true, hops: tc.hops},
+				nil,
+				tc.caps,
+			)
+			opts := tlsOpts(0, 100)
+			opts.FakeStutter = 2
+			opts.SynAckTimeout = 0
+			msg := fakeMsg()
+			_, err := d.Desync(
+				context.Background(),
+				eventConn{newStubConn(tc.remote), log},
+				msg,
+				opts,
+				baseConnOpts(),
+			)
+			require.NoError(t, err)
+			var real []byte
+			for _, e := range log.events {
+				require.False(t, e.fake)
+				real = append(real, e.payload...)
+			}
+			assert.Equal(t, msg.Raw(), real)
+		})
+	}
 }
 
 func TestStutter_WithDisorder(t *testing.T) {
@@ -240,41 +316,56 @@ func TestStutter_WithDisorder(t *testing.T) {
 		o.Disorder = true
 	})
 
-	// Every real segment, lazy or not, is preceded by its fake, and the
-	// real bytes still go out in order.
-	segments := (len(raw) + 99) / 100
-	require.Len(t, events, segments*2)
-	var got []byte
-	for k := range segments {
-		require.True(t, events[2*k].fake, "segment %d", k)
-		assert.Equal(t, uint32(1000+100*k), events[2*k].seq.Seq)
-		require.False(t, events[2*k+1].fake, "segment %d", k)
-		got = append(got, events[2*k+1].payload...)
-	}
-	assert.Equal(t, raw, got)
+	// Every real segment, lazy or not, is preceded by its copy, and the
+	// real bytes still go out once each, in order.
+	assertStuttered(t, events, raw, 1, 1, 0, 0)
 }
 
 func TestStutter_WriterError(t *testing.T) {
-	// The 3rd fake fails: stutter stops, but every real segment is sent.
-	events, raw := stutterRunWith(t, SeqAck{Seq: 1000, Ack: 5000}, 3,
-		func(o *config.HTTPSOptions) { o.FakeStutter = 1 })
+	for _, tc := range []struct {
+		name         string
+		realAt       int
+		failAt       int
+		wantLastFake int // index in the events of the last copy sent
+	}{
+		// Copies go before each real segment: the 3rd copy, the first
+		// one of the second segment, fails.
+		{"failure before a real segment", 2, 3, 1},
+		// Each real segment goes between its two copies: the 2nd copy,
+		// the one after the first segment, fails.
+		{"failure after a real segment", 1, 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			realAt := func(int) int { return tc.realAt }
+			events, raw := stutterRunWith(t, SeqAck{Seq: 1000, Ack: 5000}, tc.failAt,
+				realAt, &logs, func(o *config.HTTPSOptions) { o.FakeStutter = 2 })
 
-	var fakes int
-	var got []byte
-	for _, e := range events {
-		if e.fake {
-			fakes++
-		} else {
-			got = append(got, e.payload...)
-		}
+			// Stutter stops at the failure: the writer would accept later
+			// copies, but none is sent. Every real segment is sent.
+			var fakes, lastFake int
+			var got []byte
+			for i, e := range events {
+				if e.fake {
+					fakes++
+					lastFake = i
+				} else {
+					got = append(got, e.payload...)
+				}
+			}
+			assert.Equal(t, tc.failAt-1, fakes, "only the copies before the failure")
+			assert.Equal(t, tc.wantLastFake, lastFake)
+			assert.Equal(t, raw, got)
+			assert.Equal(t, 1, strings.Count(logs.String(), "failed to send stutter fakes"))
+			assert.Contains(t, logs.String(), `"level":"warn"`)
+			assert.NotContains(t, logs.String(), "sent stutter fakes")
+		})
 	}
-	assert.Equal(t, 2, fakes)
-	assert.Equal(t, raw, got)
 }
 
 func TestStutter_SeqWrapAround(t *testing.T) {
 	start := uint32(0xFFFFFFC0)
-	events, raw := stutterRunWith(t, SeqAck{Seq: start, Ack: 5000}, 0,
+	events, raw := stutterRunWith(t, SeqAck{Seq: start, Ack: 5000}, 0, realLast, nil,
 		func(o *config.HTTPSOptions) {
 			o.FakePreflight = 1
 			o.FakeStutter = 1
@@ -289,7 +380,7 @@ func TestStutter_SeqWrapAround(t *testing.T) {
 
 	// Stutter: each segment's sequence number minus 10.
 	rest := events[3:]
-	segments := (len(raw) + 99) / 100
+	segments := len(realSegments(raw))
 	for k := range segments {
 		assert.Equal(t, start+uint32(100*k)-10, rest[2*k].seq.Seq, "segment %d", k)
 	}
@@ -297,10 +388,9 @@ func TestStutter_SeqWrapAround(t *testing.T) {
 }
 
 func TestFakeSender_SplitsByMSS(t *testing.T) {
-	newSender := func(log *eventLog, preflight, stutter uint8) *fakeSender {
+	newSender := func(log *eventLog, preflight uint8) *fakeSender {
 		opts := tlsOpts(preflight, 100)
 		opts.SplitMode = config.HTTPSSplitModeNone
-		opts.FakeStutter = stutter
 		opts.FakePacket = bytes.Repeat([]byte{0xAB}, 120)
 		f := newFakeSender(eventWriter{log: log}, newStubConn("203.0.113.1"), 8, opts,
 			SeqAck{Seq: 1000, Ack: 5000})
@@ -314,21 +404,31 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 		}
 		return seqs, lens
 	}
+	segment := make([]byte, 120)
+	for i := range segment {
+		segment[i] = byte(i)
+	}
 
 	t.Run("stutter", func(t *testing.T) {
 		log := &eventLog{}
-		n, err := newSender(log, 0, 1).stutter(
-			context.Background(), SeqAck{Seq: 2000, Ack: 5000}, 0, 120)
+		n, err := newSender(log, 0).stutter(
+			context.Background(), segment, SeqAck{Seq: 2000, Ack: 5000}, 2)
 		require.NoError(t, err)
-		assert.Equal(t, 120, n)
+		assert.Equal(t, 240, n)
 		seqs, lens := pieces(log.events)
-		assert.Equal(t, []uint32{2000, 2050, 2100}, seqs)
-		assert.Equal(t, []int{50, 50, 20}, lens)
+		assert.Equal(t, []uint32{2000, 2050, 2100, 2000, 2050, 2100}, seqs)
+		assert.Equal(t, []int{50, 50, 20, 50, 50, 20}, lens)
+		var copied []byte
+		for _, e := range log.events[:3] {
+			copied = append(copied, e.payload...)
+		}
+		assert.Equal(t, segment, copied, "the pieces are the real bytes")
 	})
 
 	t.Run("preflight", func(t *testing.T) {
 		log := &eventLog{}
-		n, err := newSender(log, 1, 0).preflight(context.Background(), zerolog.Nop())
+		n, err := newSender(log, 1).preflight(
+			context.Background(), []Segment{{Packet: fakeMsg().Raw()}})
 		require.NoError(t, err)
 		assert.Equal(t, 120, n)
 		seqs, lens := pieces(log.events)
@@ -338,8 +438,8 @@ func TestFakeSender_SplitsByMSS(t *testing.T) {
 
 	t.Run("short payloads are one packet", func(t *testing.T) {
 		log := &eventLog{}
-		_, err := newSender(log, 0, 1).stutter(
-			context.Background(), SeqAck{Seq: 2000, Ack: 5000}, 0, 50)
+		_, err := newSender(log, 0).stutter(
+			context.Background(), segment[:50], SeqAck{Seq: 2000, Ack: 5000}, 1)
 		require.NoError(t, err)
 		assert.Len(t, log.events, 1)
 	})

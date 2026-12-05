@@ -137,7 +137,7 @@ Customize how TLS connections are established. The available fields mirror the g
 | :---------------- | :----- | :------------------------------------------------------------ |
 | `disorder`        | Bool   | Send Client Hello packets out of order.                       |
 | `fake-preflight`  | Int    | Number of fake packets to send before the Client Hello.       |
-| `fake-stutter`    | Int    | Number of fake segments to send before each segment.          |
+| `fake-stutter`    | Int    | Number of fake copies to send with each segment.              |
 | `fake-packet`     | Array  | List of bytes for the fake packet (e.g., `[0x16]`).           |
 | `fake-seq-offset` | Int    | Offset added to the sequence number of fake packets.          |
 | `fake-ack-offset` | Int    | Offset added to the acknowledgment number of fake packets.    |

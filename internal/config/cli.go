@@ -847,8 +847,9 @@ func tlsFlags(
 		&cli.Int64Flag{
 			Name: prefix + "fake-stutter",
 			Usage: fmt.Sprintf(`
-				Number of fake segments to be sent before each segment of the
-				Client Hello, covering the same bytes. (default: %v)`,
+				Number of fake copies of each segment of the Client Hello to
+				send with it; the real segment goes at a random position among
+				them. (default: %v)`,
 				defaultCfg.HTTPS.FakeStutter,
 			),
 			OnlyOnce:  true,
@@ -866,8 +867,7 @@ func tlsFlags(
 			Name: prefix + "fake-seq-offset",
 			Usage: fmt.Sprintf(`
 				Offset added (mod 2^32) to the connection's real sequence number
-				in fake packets. With fake-stutter, keep it 0 and use
-				'tls-fake-ack-offset' instead. (default: %v)`,
+				in fake packets. (default: %v)`,
 				defaultCfg.HTTPS.FakeSeqOffset,
 			),
 			OnlyOnce:  true,
