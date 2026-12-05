@@ -151,9 +151,11 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		Msg(" split")
 
 	logger.Info().
-		Uint8("count", uint8(cfg.HTTPS.FakeCount)).
-		Str("seq", cfg.HTTPS.FakeSeq.String()).
-		Str("ack", cfg.HTTPS.FakeAck.String()).
+		Uint8("preflight", uint8(cfg.HTTPS.FakePreflight)).
+		Uint8("stutter", uint8(cfg.HTTPS.FakeStutter)).
+		Int64("seq-offset", cfg.HTTPS.FakeSeqOffset).
+		Int64("ack-offset", cfg.HTTPS.FakeAckOffset).
+		Bool("bad-md5sig", cfg.HTTPS.FakeBadMD5Sig).
 		Str("syn-ack-timeout", fmt.Sprintf("%dms", cfg.HTTPS.SynAckTimeout.Milliseconds())).
 		Msg(" fake")
 

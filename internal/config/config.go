@@ -50,6 +50,11 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 	}
 	// [https] is the deprecated name of [tls]. When [tls] is present,
 	// [https] is ignored entirely.
+	//
+	// TODO(deprecated): [https] was renamed to [tls] after v1.6.0. Remove
+	// the [https] fallback together with the rule 'https' key (load.go),
+	// the --https-* flags (cli.go) and the notes in docs/user-guide/tls.md
+	// and rules.md.
 	if v, ok := m["tls"]; ok && err == nil {
 		if _, dup := m["https"]; dup {
 			AddWarnMsg("'[https]' is ignored because '[tls]' is set")
@@ -70,11 +75,11 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 // either in the base config or in any rule. The TCP raw packet IO
 // (sniffer + writer) is only set up when this returns true.
 func (c *Config) NeedsPcapTCP() bool {
-	if c.HTTPS.FakeCount > 0 {
+	if c.HTTPS.UsesFakes() {
 		return true
 	}
 	for _, r := range c.Rules {
-		if r.Config.HTTPS.FakeCount > 0 {
+		if r.Config.HTTPS.UsesFakes() {
 			return true
 		}
 	}
@@ -83,11 +88,11 @@ func (c *Config) NeedsPcapTCP() bool {
 
 // NeedsPcapUDP is the UDP counterpart of NeedsPcapTCP.
 func (c *Config) NeedsPcapUDP() bool {
-	if c.UDP.FakeCount > 0 {
+	if c.UDP.FakePreflight > 0 {
 		return true
 	}
 	for _, r := range c.Rules {
-		if r.Config.UDP.FakeCount > 0 {
+		if r.Config.UDP.FakePreflight > 0 {
 			return true
 		}
 	}
