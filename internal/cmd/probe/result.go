@@ -49,7 +49,7 @@ type QUICStatus int
 
 const (
 	// QUICNotRun: the check did not run, because the probe was
-	// interrupted.
+	// interrupted or --quic-host left the target out.
 	QUICNotRun QUICStatus = iota
 	// QUICClear: the server answered the Initial for the target's host.
 	QUICClear
@@ -237,6 +237,10 @@ type DPIResult struct {
 	Disorder DisorderResult
 	Position PositionResult
 	Fake     FakeResult
+	// Baseline is the residual class of the server's answer to the benign
+	// ClientHello before the checks, such as "answered" or "RST"; empty
+	// when none was taken.
+	Baseline string
 	// Notes are about the checks as a whole, such as a residual block.
 	Notes []string
 }

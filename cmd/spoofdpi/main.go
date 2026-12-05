@@ -33,7 +33,7 @@ func main() {
 			reportServerError(err)
 		}
 		fmt.Fprintf(os.Stderr, "%s: %v\n", selected.cmd.Name, err)
-		// An interrupted try run or probe exits with the signal's status.
+		// An interrupted livetest run or probe exits with the signal's status.
 		var status interface{ ExitStatus() int }
 		if errors.As(err, &status) {
 			os.Exit(status.ExitStatus())

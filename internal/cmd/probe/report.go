@@ -19,14 +19,16 @@ var localErrnoNames = map[syscall.Errno]string{
 }
 
 // WriteReport prints one block per result, separated by blank lines: a
-// header with the URL and the probed address, then a section per protocol,
+// header with the host and the probed address, then a section per protocol,
 // https and quic, each when there is something to show. The https section
 // has the verdict of the DPI checks, the TCP hop counts, a dpi subsection
 // with what the DPI checks found and a server subsection with how the
 // server handles fake packets. The quic section has the verdict of the
 // QUIC check, the UDP hop counts, a dpi subsection with whether a fake
 // Initial fools the DPI and a server line with how the server handles a
-// fake Initial.
+// fake Initial. A recommended section follows, when the results suggest
+// any, with the options of each spoofdpi livetest case they suggest, as
+// recommend returns them.
 func WriteReport(w io.Writer, results []Result) error {
 	var b strings.Builder
 	for i, r := range results {
@@ -46,6 +48,8 @@ type line struct {
 	sub         []line
 	// subWidth is the width of the names of the sub lines.
 	subWidth int
+	// raw is set when name is the whole line, without a value.
+	raw bool
 }
 
 // nameWidth is the width of the names of the dpi lines, the longest one.
@@ -73,10 +77,10 @@ var protocolSections = []struct {
 // writeBlock writes the block of r.
 func writeBlock(b *strings.Builder, r Result) {
 	if r.AddrNote != "" {
-		fmt.Fprintf(b, "%s (%s)\n", r.Target.Input, addrNote(r.AddrNote))
+		fmt.Fprintf(b, "%s (%s)\n", r.Target, addrNote(r.AddrNote))
 		return
 	}
-	fmt.Fprintf(b, "%s (%s)\n", r.Target.Input, r.Addr)
+	fmt.Fprintf(b, "%s (%s)\n", r.Target, r.Addr)
 	var sections []line
 	for _, s := range protocolSections {
 		if lines := s.lines(r); len(lines) > 0 {
@@ -86,13 +90,30 @@ func writeBlock(b *strings.Builder, r Result) {
 			)
 		}
 	}
+	if lines := recommendedSection(r); len(lines) > 0 {
+		sections = append(sections, line{name: "recommended", sub: lines})
+	}
 	writeLines(b, 2, 0, sections)
+}
+
+// recommendedSection returns the lines of the recommended section: the
+// options of each case recommend returns, one case per line.
+func recommendedSection(r Result) []line {
+	var lines []line
+	for _, args := range recommend(r) {
+		lines = append(lines, line{name: strings.Join(args, " "), raw: true})
+	}
+	return lines
 }
 
 // writeLines writes lines indented by indent, with names width wide, and
 // the sub lines of each subsection indented 2 more.
 func writeLines(b *strings.Builder, indent, width int, lines []line) {
 	for _, l := range lines {
+		if l.raw {
+			fmt.Fprintf(b, "%*s%s\n", indent, "", l.name)
+			continue
+		}
 		if len(l.sub) == 0 {
 			fmt.Fprintf(b, "%*s%-*s  %s\n", indent, "", width, l.name, l.value)
 			continue

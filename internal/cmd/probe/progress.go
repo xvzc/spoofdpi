@@ -14,7 +14,7 @@ import (
 // progressEvent is a change in what the measurement of one target is
 // doing.
 type progressEvent struct {
-	// target is the index of the target in the --url order.
+	// target is the index of the target in the --host order.
 	target int
 	// phase is what the target is doing, such as "hops" or
 	// "dpi chunks 20 bytes".
@@ -180,10 +180,10 @@ const (
 )
 
 // statusFunc starts showing the progress of the targets with the given
-// URLs on stderr. It returns the function that receives the progress
+// names on stderr. It returns the function that receives the progress
 // events, the writer for the lines stderr gets meanwhile, and the
 // function that stops showing it and clears it.
-type statusFunc func(stderr io.Writer, urls []string) (
+type statusFunc func(stderr io.Writer, targets []string) (
 	report progressFunc,
 	lines io.Writer,
 	stop func(),
@@ -196,10 +196,13 @@ func noStatus(stderr io.Writer, _ []string) (progressFunc, io.Writer, func()) {
 
 // terminalStatus shows the status line when stderr is a terminal, and
 // nothing otherwise.
-func terminalStatus(stderr io.Writer, urls []string) (progressFunc, io.Writer, func()) {
+func terminalStatus(
+	stderr io.Writer,
+	targets []string,
+) (progressFunc, io.Writer, func()) {
 	f, ok := stderr.(*os.File)
 	if !ok || !term.IsTerminal(int(f.Fd())) {
-		return noStatus(stderr, urls)
+		return noStatus(stderr, targets)
 	}
 	fd := int(f.Fd())
 	width := func() int {
@@ -208,7 +211,7 @@ func terminalStatus(stderr io.Writer, urls []string) (progressFunc, io.Writer, f
 		}
 		return defaultStatusWidth
 	}
-	s := newStatusLine(stderr, urls, width)
+	s := newStatusLine(stderr, targets, width)
 	go s.refresh(statusRefresh)
 	return s.report, s, s.Close
 }
@@ -238,13 +241,13 @@ type statusLine struct {
 	stopped chan struct{}
 }
 
-func newStatusLine(w io.Writer, urls []string, width func() int) *statusLine {
+func newStatusLine(w io.Writer, targets []string, width func() int) *statusLine {
 	return &statusLine{
 		w:         w,
 		width:     width,
-		fractions: make([]float64, len(urls)),
+		fractions: make([]float64, len(targets)),
 		activities: func() []activity {
-			a := make([]activity, len(urls))
+			a := make([]activity, len(targets))
 			for i := range a {
 				a[i] = activityNone
 			}

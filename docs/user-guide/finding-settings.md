@@ -7,14 +7,18 @@ Which settings get a site through depends on how the DPI on your network blocks 
 Probe a site that is blocked, and one that works for comparison:
 
 ```console
-$ sudo spoofdpi probe --url example.org --url www.example.com
+$ sudo spoofdpi probe --try-recommended --host example.org --host www.example.com
 ```
+
+With `--try-recommended`, probe also runs the cases it recommends with livetest once the report is done (step 3).
 
 Root is needed for the learned hop counts and the fake and server checks. See [Root and Packet Capture](probe.md#root-and-packet-capture).
 
 For what each line means, see [Probe](probe.md). The examples on this page use the results for `example.org` shown there.
 
 ## 2. Pick Settings From the Results
+
+The [`recommended`](probe.md#recommended-cases) section of each censored site already lists the options of cases built from the table below. Use the table to understand them, or to build cases of your own.
 
 | Where | Probe result | Setting to try |
 | :--- | :--- | :--- |
@@ -31,18 +35,18 @@ For what each line means, see [Probe](probe.md). The examples on this page use t
 
 The `fake` and `server` rows change the fakes that `fake-preflight` sends; use them with it.
 
-## 3. Check With Try
+## 3. Check With Live Test
 
-Try the settings on your network with [`spoofdpi try`](try.md), one case each:
+With `--try-recommended`, probe has already run the recommended cases with [`spoofdpi livetest`](livetest.md). Otherwise, try the recommended options, or settings of your own, one case each:
 
 ```console
-$ sudo spoofdpi try --tries 10 --url https://example.org/ \
-    --add "label:chunk, --desync-tls-split-mode chunk:8" \
-    --add "label:disorder, --desync-tls-split-mode chunk --desync-tls-disorder" \
-    --add "label:fake, --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset -4096 --desync-fake-ttl-offset 0"
+$ sudo spoofdpi livetest --repeat 10 --host example.org \
+    --add "--desync-tls-split-mode chunk:8" \
+    --add "--desync-tls-split-mode chunk --desync-tls-disorder" \
+    --add "--desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset -4096 --desync-fake-ttl-offset 0"
 ```
 
-Compare the `OK` counts of the cases, and keep the settings of the best one.
+Compare how many requests passed in each case. The `best` block shows the winning case for each site; keep its settings.
 
 ## 4. Put Them in Your Config
 

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"slices"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -181,16 +180,6 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 func (c *httpsConn) tunnel(ctx context.Context) error {
 	inspectReply := c.h.alerts.Inspector(c.logger, c.rConn, c.sni, c.req.ExtractHost())
 
-	handleErrs := func(errs []error) error {
-		if len(errs) == 0 {
-			return nil
-		}
-		if slices.ContainsFunc(errs, netutil.IsConnectionResetByPeer) {
-			return netutil.ErrBlocked
-		}
-		return errs[0]
-	}
-
 	return netutil.RelayBidirectional(
 		ctx,
 		c.logger,
@@ -198,7 +187,7 @@ func (c *httpsConn) tunnel(ctx context.Context) error {
 		c.rConn,
 		netutil.RelayOptions{
 			OnFirstReply: inspectReply,
-			HandleErrs:   handleErrs,
+			HandleErrs:   netutil.BlockedIfReset,
 		},
 	)
 }

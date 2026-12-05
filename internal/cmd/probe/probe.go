@@ -3,9 +3,10 @@
 // the real path, and checks how a DPI on the path blocks their TLS and QUIC
 // connections.
 //
-// For each target, a host name or IPv4 address, it measures the hop
-// counts of the hops(tcp) line of its https section and the hops(udp) line
-// of its quic section, on port 443, as ACTUAL / LEARNED:
+// For each target, a host name or IPv4 address with a port, 443 by
+// default, it measures the hop counts of the hops(tcp) line of its https
+// section and the hops(udp) line of its quic section, on that port, as
+// ACTUAL / LEARNED:
 //
 //   - TCP ACTUAL: the smallest TTL whose SYN completes a handshake,
 //     minus 1.
@@ -50,25 +51,36 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/dns"
 )
 
 // Options configures a probe run.
 type Options struct {
-	// URLs are the targets, as ParseTarget accepts them.
-	URLs []string
+	// Hosts are the targets, as ParseTarget accepts them.
+	Hosts []string
+	// QUICHosts are the targets of Hosts whose QUIC checks run, as
+	// ParseTarget accepts them; nil means every target.
+	QUICHosts []string
 	Config
 	// DNS are the options host names are resolved with.
 	DNS config.DNSOptions
-	// DNSSource says where DNS comes from, such as "config /path" or "no
-	// config file", for the line Run prints.
-	DNSSource string
+	// DNSArgs are the --dns-* flags the user set, as "--name=value".
+	DNSArgs []string
+	// TryRecommended runs Livetest with the recommended cases after the
+	// report.
+	TryRecommended bool
+	// Livetest runs livetest with the targets, the ones that speak QUIC
+	// and the recommended cases, and with DNSArgs as the options of every
+	// case; it is needed only with TryRecommended.
+	Livetest livetest.RunFunc
 }
 
 // maxConcurrentTargets is the number of targets probed at a time. Each
@@ -97,16 +109,24 @@ type deps struct {
 	status statusFunc
 }
 
-// Run probes every target and writes the report to stdout. The DNS used
-// and warnings go to stderr, and, when stderr is a terminal, a status line
-// rewritten in place that shows the progress. Up to maxConcurrentTargets
-// targets run at a time, except that targets at the same address run one
-// after another: first the hop counts of all of them, then, per target,
-// its QUIC checks and its DPI checks. It returns an
-// error when the probe cannot run, for example because opts is invalid;
-// the measurements do not change it. SIGINT, SIGTERM and SIGHUP, or
-// cancelling ctx, stop the probe; Run then reports the targets that
+// Run probes every target and writes the report to stdout. The
+// DNS used and warnings go to stderr, and, when stderr is a terminal, a
+// status line rewritten in place that shows the progress. Up to
+// maxConcurrentTargets targets run at a time, except that targets at the
+// same address run one after another: first the hop counts of all of
+// them, then, per target, its QUIC checks, unless opts.QUICHosts leaves it
+// out, and its DPI checks. It returns an error when the probe cannot run,
+// for example because opts is invalid; the measurements do not change it. SIGINT, SIGTERM and SIGHUP,
+// or cancelling ctx, stop the probe; Run then reports the targets that
 // finished and returns an *InterruptedError.
+//
+// With opts.TryRecommended, after the report, Run waits for the residual
+// blocks at the targets to clear, drops the targets where one does not,
+// and runs opts.Livetest with the targets left, those of them whose QUIC
+// is clear or censored as the ones to check over QUIC, the recommended
+// cases, each against the targets left that recommend it, and
+// opts.DNSArgs, whose error it returns. It runs no livetest when it was
+// stopped, or when no case or no target is left.
 func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	dnsOpts := opts.DNS
 	client := dns.NewClient(zerolog.Nop(), nil)
@@ -133,9 +153,13 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	if err != nil {
 		return err
 	}
-	urls := make([]string, len(targets))
+	checkQUIC, err := opts.quicTargets(targets)
+	if err != nil {
+		return err
+	}
+	names := make([]string, len(targets))
 	for i, t := range targets {
-		urls[i] = t.Input
+		names[i] = t.String()
 	}
 	status := d.status
 	if status == nil {
@@ -143,11 +167,15 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	}
 	// The status is given stderr itself, to tell whether it is a
 	// terminal; the lines written meanwhile go through it.
-	reportProgress, lines, stopStatus := status(stderr, urls)
+	reportProgress, lines, stopStatus := status(stderr, names)
 	defer stopStatus()
+	livetestStderr := stderr
 	stderr = &syncWriter{w: lines}
-	_, _ = fmt.Fprintf(stderr, "probe: dns: %s\n", opts.DNSSource)
+	_, _ = fmt.Fprintf(stderr, "probe: dns: %s\n", describeDNS(opts.DNS))
 
+	// livetest handles the signals itself, so it runs on the context given
+	// to run.
+	livetestCtx := ctx
 	ctx, stop := stopOnSignal(ctx)
 	defer stop()
 	progress := func(i int) targetProgress {
@@ -187,7 +215,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 		quicAttempts: d.quicAttempts,
 		residual:     d.residual,
 	}
-	closeLearners := startLearners(p, d.openCapture, addrs, stderr)
+	closeLearners := sync.OnceFunc(startLearners(p, d.openCapture, addrs, stderr))
 	defer closeLearners()
 	// The fake checks confirm their fakes in the flow capture, so they need
 	// it; without it, its warning covers them.
@@ -228,8 +256,10 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 			if !acquire() {
 				return
 			}
-			results[i].QUIC = p.measureQUIC(
-				ctx, t, addrs[i], results[i].UDP, prevQUIC, progress(i))
+			if checkQUIC[i] {
+				results[i].QUIC = p.measureQUIC(
+					ctx, t, addrs[i], results[i].UDP, prevQUIC, progress(i))
+			}
 			if ctx.Err() != nil {
 				<-slots
 				return
@@ -245,9 +275,9 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 			// there. A clear target without one shows that it is gone.
 			switch quic := results[i].QUIC; {
 			case quic.Status == QUICCensored, quic.Status == QUICSkipped:
-				prevQUIC = t.Input
+				prevQUIC = t.String()
 			case quic.Status == QUICClear && quic.Server.State == StepSkipped:
-				prevQUIC = t.Input
+				prevQUIC = t.String()
 			case quic.Status == QUICClear:
 				prevQUIC = ""
 			}
@@ -257,10 +287,10 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 			switch block := results[i].DPI.Block; {
 			case block.State == StepDone &&
 				(block.Kind == BlockRST || block.Kind == BlockSilent || block.Kind == BlockOther):
-				prevTLS = t.Input
+				prevTLS = t.String()
 			case block.State == StepDone && block.Kind == BlockClear &&
 				results[i].Server.State == StepSkipped:
-				prevTLS = t.Input
+				prevTLS = t.String()
 			case block.State == StepDone && block.Kind == BlockClear:
 				prevTLS = ""
 			}
@@ -273,6 +303,8 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	}
 	wg.Wait()
 	stopStatus()
+	// The spoofdpi that livetest runs opens captures of its own.
+	closeLearners()
 
 	var report []Result
 	for i, r := range results {
@@ -284,34 +316,108 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 		return err
 	}
 	if ctx.Err() != nil {
-		var interrupted *InterruptedError
-		if errors.As(context.Cause(ctx), &interrupted) {
-			return interrupted
-		}
-		return &InterruptedError{}
+		return interruptedError(ctx)
 	}
-	return nil
+	if !opts.TryRecommended {
+		return nil
+	}
+
+	if len(recommendedCases(report)) == 0 {
+		_, _ = fmt.Fprintln(stderr, "probe: note: no recommended cases to try")
+		return nil
+	}
+	kept := p.clearedResults(ctx, report, stderr)
+	if ctx.Err() != nil {
+		return interruptedError(ctx)
+	}
+	if len(kept) == 0 {
+		_, _ = fmt.Fprintln(stderr, "probe: note: no hosts left to try")
+		return nil
+	}
+	// Only the targets left that recommend a case run it.
+	cases := recommendedCases(kept)
+	if len(cases) == 0 {
+		_, _ = fmt.Fprintln(stderr, "probe: note: no recommended cases to try")
+		return nil
+	}
+	// From here, livetest handles the signals. One that came before probe
+	// stopped handling them still stops the run.
+	stop()
+	var interrupted *InterruptedError
+	if errors.As(context.Cause(ctx), &interrupted) {
+		return interrupted
+	}
+	return opts.Livetest(livetestCtx, opts.DNSArgs, livetestHosts(kept),
+		livetestQUICHosts(kept), cases, stdout, livetestStderr)
 }
 
-// targets validates opts and returns the parsed targets.
+// interruptedError returns the *InterruptedError that ended ctx, the
+// context of stopOnSignal.
+func interruptedError(ctx context.Context) error {
+	var interrupted *InterruptedError
+	if errors.As(context.Cause(ctx), &interrupted) {
+		return interrupted
+	}
+	return &InterruptedError{}
+}
+
+// targets validates opts and returns the parsed targets. It rejects a
+// target given twice.
 func (opts Options) targets() ([]Target, error) {
 	switch {
-	case len(opts.URLs) == 0:
-		return nil, errors.New("at least one --url is required")
+	case len(opts.Hosts) == 0:
+		return nil, errors.New("at least one --host is required")
 	case opts.MaxTTL < 1 || opts.MaxTTL > 255:
 		return nil, errors.New("--max-ttl must be from 1 to 255")
 	case opts.Timeout <= 0:
 		return nil, errors.New("--timeout must be positive")
+	case opts.TryRecommended && opts.Livetest == nil:
+		return nil, errors.New("--try-recommended: no livetest to run")
 	}
-	targets := make([]Target, len(opts.URLs))
-	for i, u := range opts.URLs {
-		t, err := ParseTarget(u)
+	targets := make([]Target, len(opts.Hosts))
+	for i, h := range opts.Hosts {
+		t, err := ParseTarget(h)
 		if err != nil {
-			return nil, fmt.Errorf("--url: %w", err)
+			return nil, fmt.Errorf("--host: %w", err)
+		}
+		if slices.ContainsFunc(targets[:i], func(o Target) bool {
+			return o.Host == t.Host && o.Port == t.Port
+		}) {
+			return nil, fmt.Errorf("--host: %q is given twice", h)
 		}
 		targets[i] = t
 	}
 	return targets, nil
+}
+
+// quicTargets validates opts.QUICHosts, each one of targets, and reports,
+// for each of targets, whether its QUIC checks run: for every one when
+// opts.QUICHosts is nil.
+func (opts Options) quicTargets(targets []Target) ([]bool, error) {
+	checked := make([]bool, len(targets))
+	if opts.QUICHosts == nil {
+		for i := range checked {
+			checked[i] = true
+		}
+		return checked, nil
+	}
+	for _, h := range opts.QUICHosts {
+		t, err := ParseTarget(h)
+		if err != nil {
+			return nil, fmt.Errorf("--quic-host: %w", err)
+		}
+		i := slices.IndexFunc(targets, func(o Target) bool {
+			return o.Host == t.Host && o.Port == t.Port
+		})
+		switch {
+		case i < 0:
+			return nil, fmt.Errorf("--quic-host: %q is not a --host", h)
+		case checked[i]:
+			return nil, fmt.Errorf("--quic-host: %q is given twice", h)
+		}
+		checked[i] = true
+	}
+	return checked, nil
 }
 
 // validAddrs returns the valid addresses of addrs, those of the targets
@@ -479,25 +585,24 @@ type Prober struct {
 	residual     residualWait
 }
 
-// Probe measures the TCP hop counts of t at addr, an IPv4 address of
-// t.Host, on httpsPort, and its UDP hop counts on quicPort. The TCP and
-// UDP measurements run concurrently.
+// Probe measures the TCP and UDP hop counts of t at addr, an IPv4 address
+// of t.Host, on t.Port. The TCP and UDP measurements run concurrently.
 func (p *Prober) Probe(ctx context.Context, t Target, addr netip.Addr) Result {
 	r := Result{Target: t, Addr: addr}
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		r.TCP, r.TCPLearned = p.measureTCP(ctx, netip.AddrPortFrom(addr, httpsPort))
+		r.TCP, r.TCPLearned = p.measureTCP(ctx, t.addrPort(addr))
 	})
 	wg.Go(func() {
-		r.UDP, r.UDPLearned = p.measureUDP(ctx, netip.AddrPortFrom(addr, quicPort))
+		r.UDP, r.UDPLearned = p.measureUDP(ctx, t.addrPort(addr))
 	})
 	wg.Wait()
 	return r
 }
 
 // measureDPI runs the DPI checks of t at addr, an IPv4 address of t.Host,
-// then the server check. tcp is the TCP hop count measured. prev is the
-// URL of the target checked before at the same address, if any.
+// on t.Port, then the server check. tcp is the TCP hop count measured.
+// prev names the target checked before at the same address, if any.
 func (p *Prober) measureDPI(
 	ctx context.Context,
 	t Target,
@@ -506,7 +611,7 @@ func (p *Prober) measureDPI(
 	prev string,
 	progress targetProgress,
 ) (DPIResult, ServerResult) {
-	server := netip.AddrPortFrom(addr, httpsPort)
+	server := t.addrPort(addr)
 	attempts := p.attempts
 	if attempts == nil {
 		attempts = p.dpiAttempts

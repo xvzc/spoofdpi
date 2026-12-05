@@ -757,6 +757,73 @@ func TestRelayBidirectional(t *testing.T) {
 	})
 }
 
+func TestRelayBidirectional_PassesResetOn(t *testing.T) {
+	// readEnd reads from conn until it fails, within a deadline.
+	readEnd := func(t *testing.T, conn net.Conn) error {
+		t.Helper()
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, err := io.ReadAll(conn)
+		return err
+	}
+	abort := func(t *testing.T, conn net.Conn) {
+		t.Helper()
+		require.NoError(t, conn.(*net.TCPConn).SetLinger(0))
+		require.NoError(t, conn.Close())
+	}
+
+	wrappers := map[string]func(net.Conn) net.Conn{
+		"plain":    func(c net.Conn) net.Conn { return c },
+		"buffered": func(c net.Conn) net.Conn { return NewBufferedConn(c) },
+	}
+	for name, wrap := range wrappers {
+		t.Run("a reset of the remote reaches the client, "+name, func(t *testing.T) {
+			client, clientPeer, remote, remotePeer := relayEnds(t)
+			done := relayDone(
+				context.Background(), zerolog.Nop(), wrap(client), wrap(remote),
+				RelayOptions{},
+			)
+
+			abort(t, remotePeer)
+
+			err := readEnd(t, clientPeer)
+			assert.True(t, IsConnectionResetByPeer(err), "got %v", err)
+			err = awaitRelay(t, done)
+			assert.True(t, IsConnectionResetByPeer(err), "got %v", err)
+		})
+
+		t.Run("a reset of the client reaches the remote, "+name, func(t *testing.T) {
+			client, clientPeer, remote, remotePeer := relayEnds(t)
+			done := relayDone(
+				context.Background(), zerolog.Nop(), wrap(client), wrap(remote),
+				RelayOptions{},
+			)
+
+			abort(t, clientPeer)
+
+			err := readEnd(t, remotePeer)
+			assert.True(t, IsConnectionResetByPeer(err), "got %v", err)
+			err = awaitRelay(t, done)
+			assert.True(t, IsConnectionResetByPeer(err), "got %v", err)
+		})
+	}
+
+	t.Run("a clean close of the remote reaches the client as EOF", func(t *testing.T) {
+		client, clientPeer, remote, remotePeer := relayEnds(t)
+		done := relayDone(
+			context.Background(),
+			zerolog.Nop(),
+			client,
+			remote,
+			RelayOptions{},
+		)
+
+		require.NoError(t, remotePeer.Close())
+
+		assert.NoError(t, readEnd(t, clientPeer), "ReadAll returns nil on EOF")
+		require.NoError(t, awaitRelay(t, done))
+	})
+}
+
 // datagramConn is a net.Conn that reads and writes one datagram at a time,
 // as a UDP socket does: a read into a buffer smaller than the datagram
 // gets its head, and the rest is lost. A write of more than maxWrite bytes

@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"net/netip"
-	"slices"
 	"syscall"
 	"time"
 
@@ -74,60 +72,20 @@ func isVersionNegotiation(b, dcid, scid []byte) bool {
 	return len(rest) > 0 && len(rest)%4 == 0
 }
 
-// quicInitialCIDLen is the length of the connection IDs of the Initial.
-const quicInitialCIDLen = 8
-
-// newQUICInitial returns a client Initial of proto.QUICMinInitialSize
-// bytes, with fresh random connection IDs dcid and scid and packet number
-// 0, that carries the ClientHello for host in one CRYPTO frame.
-func newQUICInitial(host string) (pkt, dcid, scid []byte, err error) {
-	dcid = make([]byte, quicInitialCIDLen)
-	scid = make([]byte, quicInitialCIDLen)
-	_, _ = rand.Read(dcid)
-	_, _ = rand.Read(scid)
-
-	// The key exchange is pinned to X25519, so that the ClientHello fits
-	// one Initial packet.
-	hello, err := proto.BuildQUICClientHello(host, scid, []tls.CurveID{tls.X25519})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	keys, err := proto.QUICInitialKeysFor(dcid, false)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("QUIC Initial keys: %w", err)
-	}
-	pkt, err = proto.SealQUICInitial(proto.QUICInitialPacket{
-		DCID:    dcid,
-		SCID:    scid,
-		PNLen:   2,
-		Payload: proto.AppendQUICCryptoFrame(nil, 0, hello),
-	}, keys, proto.QUICMinInitialSize)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("seal QUIC Initial: %w", err)
-	}
-	// A ClientHello that does not fit would need a second Initial, which
-	// the QUIC check does not send.
-	if len(pkt) > proto.QUICMinInitialSize {
-		return nil, nil, nil, fmt.Errorf(
-			"QUIC ClientHello of %d bytes does not fit one Initial", len(hello))
-	}
-	return pkt, dcid, scid, nil
-}
-
 // quicFakeSNI is the server name of the fake Initials, spoofdpi's default
 // safe-sni.
 const quicFakeSNI = "www.google.com"
 
-// newQUICFakeInitial returns a fake client Initial for quicFakeSNI, of the
-// version, connection ID lengths and size of a client Initial of
-// newQUICInitial of size bytes, as spoofdpi crafts its fake Initials, and
-// its connection IDs dcid and scid.
+// newQUICFakeInitial returns a fake client Initial for quicFakeSNI, with
+// the version and connection ID lengths of proto.NewQUICClientInitial and
+// a size of size bytes, as spoofdpi crafts its fake Initials, and its
+// connection IDs dcid and scid.
 func newQUICFakeInitial(size int) (pkt, dcid, scid []byte, err error) {
 	pkt, err = proto.NewQUICFakeInitial(proto.QUICFakeSpec{
 		Version: proto.QUICVersion1,
 		SNI:     quicFakeSNI,
-		DCIDLen: quicInitialCIDLen,
-		SCIDLen: quicInitialCIDLen,
+		DCIDLen: proto.QUICClientCIDLen,
+		SCIDLen: proto.QUICClientCIDLen,
 		PadTo:   size,
 	})
 	if err != nil {
@@ -207,12 +165,12 @@ type quicSend struct {
 // waits for the answer to the client Initial.
 type quicAttemptFunc func(ctx context.Context, s quicSend) quicAttemptResult
 
-// measureQUIC runs the QUIC check of t at addr, an IPv4 address of t.Host:
-// it sends a QUIC v1 Initial for the benign name, then one for t.Host, up
-// to quicTries times each, and compares whether the server answers them.
-// The benign one goes first, so that a block the real one sets off cannot
-// spoil it. prev is the URL of the target at the same address whose QUIC
-// check may have left a residual block, if any: the benign Initial is then
+// measureQUIC runs the QUIC check of t at addr, an IPv4 address of t.Host,
+// on t.Port: it sends a QUIC v1 Initial for the benign name, then one for
+// t.Host, up to quicTries times each, and compares whether the server
+// answers them. The benign one goes first, so that a block the real one
+// sets off cannot spoil it. prev names the target at the same address whose
+// QUIC check may have left a residual block, if any: the benign Initial is then
 // retried until the server answers it, for up to the residual limit. It
 // then runs the fake and server checks; udp is the UDP hop count measured.
 func (p *Prober) measureQUIC(
@@ -227,7 +185,7 @@ func (p *Prober) measureQUIC(
 	if attempts == nil {
 		attempts = p.quicAttempt
 	}
-	attempt := attempts(netip.AddrPortFrom(addr, quicPort))
+	attempt := attempts(t.addrPort(addr))
 
 	progress.phase("quic")
 	var notes []string
@@ -369,7 +327,7 @@ const quicFakeGrace = 200 * time.Millisecond
 // after a fake Initial, with restoredTTL.
 func (p *Prober) quicAttempt(server netip.AddrPort) quicAttemptFunc {
 	return func(ctx context.Context, s quicSend) quicAttemptResult {
-		pkt, dcid, scid, err := newQUICInitial(s.sni)
+		pkt, dcid, scid, err := proto.NewQUICClientInitial(s.sni)
 		if err != nil {
 			return quicAttemptResult{outcome: quicLocalError, detail: err.Error()}
 		}
@@ -472,27 +430,13 @@ func (p *Prober) quicAttempt(server netip.AddrPort) quicAttemptFunc {
 }
 
 // quicAnswer returns the outcome a datagram b tells for an Initial with
-// the connection IDs dcid and scid, and false when it does not answer it:
-// a QUIC v1 Initial, Handshake or Retry packet to scid, or a Version
-// Negotiation packet that echoes both IDs. A Version Negotiation packet
-// that lists version 1, the version of the Initial, is ignored, as RFC
-// 9000, section 6.2, requires: it cannot answer it.
+// the connection IDs dcid and scid, and false when it does not answer it.
 func quicAnswer(b, dcid, scid []byte) (quicOutcome, bool) {
-	h, err := proto.ParseQUICLongHeader(b)
-	if err != nil {
-		return 0, false
-	}
-	switch {
-	case h.Type == proto.QUICVersionNegotiation:
-		if bytes.Equal(h.DCID, scid) && bytes.Equal(h.SCID, dcid) &&
-			!slices.Contains(h.SupportedVersions, proto.QUICVersion1) {
-			return quicVersionNegotiation, true
-		}
-	case h.Version == proto.QUICVersion1 && bytes.Equal(h.DCID, scid):
-		switch h.Type {
-		case proto.QUICInitial, proto.QUICHandshake, proto.QUICRetry:
-			return quicReply, true
-		}
+	switch proto.ClassifyQUICAnswer(b, dcid, scid) {
+	case proto.QUICAnswerVersionNegotiation:
+		return quicVersionNegotiation, true
+	case proto.QUICAnswerReply:
+		return quicReply, true
 	}
 	return 0, false
 }

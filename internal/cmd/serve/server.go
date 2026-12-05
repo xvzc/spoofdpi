@@ -78,9 +78,8 @@ func runApp(
 	}()
 
 	logger.Info().Str("version", info.Version).Msg("spoofdpi")
-	// the try command reads this message, and the dir field, to report the config
-	// file its baseline case loaded (internal/cmd/try/case.go). When no file
-	// is found, config.Load adds a warning to config.WarnMsgs instead.
+	// When no file is found, config.Load adds a warning to config.WarnMsgs
+	// instead.
 	if configDir != "" {
 		logger.Info().
 			Str("dir", configDir).
@@ -196,8 +195,8 @@ func runApp(
 		context.AfterFunc(shutdownCtx, stopServer)
 	}
 
-	// the try command waits for this message to know that spoofdpi is ready
-	// (internal/cmd/try/case.go), so it comes after the network jobs: TUN
+	// the livetest command waits for this message to know that spoofdpi is ready
+	// (internal/cmd/livetest/case.go), so it comes after the network jobs: TUN
 	// mode has no traffic before its routes exist.
 	logger.Info().Msgf("server started on %s", srv.Addr())
 

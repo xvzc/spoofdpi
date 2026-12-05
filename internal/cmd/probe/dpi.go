@@ -105,9 +105,9 @@ type dpiRunner struct {
 	residualLeft bool
 }
 
-// run runs the DPI checks. prev is the URL of the target at the same
-// address whose ClientHello was blocked last, if any: it may have left a
-// residual block.
+// run runs the DPI checks. prev names the target at the same address
+// whose ClientHello was blocked last, if any: it may have left a residual
+// block.
 func (r *dpiRunner) run(ctx context.Context, prev string) DPIResult {
 	res := DPIResult{Measured: true}
 
@@ -229,6 +229,7 @@ func (r *dpiRunner) takeBaseline(
 			return false
 		}
 		r.baseline, r.baselineAnswer = o.residualClass(), o
+		res.Baseline = r.baseline
 		if r.baseline != answered {
 			res.Notes = append(res.Notes, "benign baseline: "+r.baseline)
 		}
@@ -250,6 +251,7 @@ func (r *dpiRunner) takeBaseline(
 		return false
 	}
 	r.baseline = answered
+	res.Baseline = r.baseline
 	if waited > 0 {
 		res.Notes = append(res.Notes, fmt.Sprintf(
 			"waited %s for residual block from %s", seconds(waited), prev))
@@ -322,7 +324,9 @@ const answered = "answered"
 // awaitResidual sends the benign ClientHello until the server answers it
 // with TLS, every residual.recheck for up to residual.limit, and keeps the
 // answer as baselineAnswer. It returns how long it waited when the first
-// try was not answered, and whether one was.
+// try was not answered, and whether one was. It suits only a server that
+// answers the benign ClientHello with TLS when there is no block: for one
+// whose baseline is another class, it would wait out the limit.
 func (r *dpiRunner) awaitResidual(
 	ctx context.Context,
 ) (waited time.Duration, cleared bool) {
