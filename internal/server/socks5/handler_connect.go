@@ -10,47 +10,34 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
-	"github.com/xvzc/spoofdpi/internal/dns"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 type ConnectHandler struct {
-	logger   zerolog.Logger
-	desyncer *desync.TLSDesyncer
-	alerts   *server.TLSAlertWatcher
-	resolver dns.Resolver
-	ruleSet  *rule.RuleSet
-	// translator is the NAT64 translator of an IPv6-only network, else
-	// nil.
-	translator *nat64.Translator
+	logger     zerolog.Logger
+	desyncer   *desync.TLSDesyncer
+	alerts     *server.TLSAlertWatcher
+	dests      *server.Destinations
 	listenAddr net.TCPAddr
-	cfg        *config.RuntimeConfig
 }
 
 func NewConnectHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
 	alerts *server.TLSAlertWatcher,
-	resolver dns.Resolver,
-	ruleSet *rule.RuleSet,
-	translator *nat64.Translator,
+	dests *server.Destinations,
 	listenAddr net.TCPAddr,
-	cfg *config.RuntimeConfig,
 ) *ConnectHandler {
 	return &ConnectHandler{
 		logger:     logger,
 		desyncer:   desyncer,
 		alerts:     alerts,
-		resolver:   resolver,
-		ruleSet:    ruleSet,
-		translator: translator,
+		dests:      dests,
 		listenAddr: listenAddr,
-		cfg:        cfg,
 	}
 }
 
@@ -129,7 +116,7 @@ func (c *connectConn) checkDestination() error {
 		}
 	}
 
-	addrs, err := server.AllowedAddrs(c.matched, c.dst.Addrs, c.h.translator)
+	addrs, err := c.h.dests.Allowed(c.matched, c.dst.Addrs)
 	if err != nil {
 		c.logger.Info().
 			Str("dst", c.dst.String()).
@@ -143,7 +130,7 @@ func (c *connectConn) checkDestination() error {
 	// A link-local address is reachable only through the interface its zone
 	// names, and a SOCKS5 address has no zone; only a literal sent as a
 	// name can carry one.
-	if c.dst.Zone == "" && len(c.dst.Addrs) == 1 && netutil.NeedsZone(c.dst.Addrs[0]) {
+	if len(addrs) == 1 && ipv6.NeedsZone(addrs[0]) && addrs[0].Zone() == "" {
 		_ = proto.SOCKS5AddrNotSupportedResponse().Write(c.conn)
 		return fmt.Errorf("link-local address %s has no zone", c.dst.Addrs[0])
 	}
@@ -222,12 +209,7 @@ func (c *connectConn) forwardFirstMessage(
 	c.logger.Debug().
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
-	var n int
-	if c.cfg.HTTPS.Skip {
-		n, err = c.rConn.Write(tlsMsg.Raw())
-	} else {
-		n, err = c.h.desyncer.Desync(ctx, c.rConn, tlsMsg, &c.cfg.HTTPS, &c.cfg.Conn)
-	}
+	n, err := c.h.desyncer.Desync(ctx, c.rConn, tlsMsg, &c.cfg.HTTPS, &c.cfg.Conn)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
 	}
@@ -249,75 +231,48 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 }
 
 // resolveDestination resolves the request's destination and selects its
-// rule with server.SelectRule. A domain name is resolved with the DNS
-// options of the domain rule it matches, else with the base ones; the rule
-// is selected with the whole answer, which is then dialed as
-// server.NAT64Answer gives it. An IP
-// literal sent as a name is not looked up, and its zone, if any, is the
-// zone of the destination. An IPv4 address, sent as such or as a name, is
-// dialed at the address h.translator gives it (server.DialLiteral). It sets
-// the destination, the selected rule (nil when none matches) and the config
-// to apply. It leaves the destination nil, without an error, when the
-// request names no address to connect to.
+// rule with server.ResolveDestination: an IP address, sent as such or as a
+// name, is not looked up, and a domain name is. It sets the destination,
+// the selected rule (nil when none matches) and the config to apply. It
+// leaves the destination nil, without an error, when the request names no
+// address to connect to. An empty domain name is malformed: it gets the
+// failure reply, and the destination stays nil.
 func (c *connectConn) resolveDestination(ctx context.Context) error {
 	h, req, logger := c.h, c.req, c.logger
 
-	var addrs []net.IP
-	var zone string
-	var nameRule *config.Rule
-	isName := false
-
+	var host string
 	if req.IP != nil {
-		addrs = []net.IP{server.DialLiteral(logger, h.translator, req.IP)}
-	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN && len(req.FQDN) > 1 {
-		name := req.FQDN
-		if ip, err := netip.ParseAddr(name); err == nil {
-			addrs = []net.IP{server.DialLiteral(logger, h.translator, ip.AsSlice())}
-			zone = ip.Zone()
-		} else {
-			// Matching the name alone gives the DNS options to resolve it with.
-			var nameCfg *config.RuntimeConfig
-			nameRule, nameCfg = server.SelectRule(h.ruleSet, h.cfg, name, nil)
-			resolved, err := h.resolver.Resolve(ctx, &nameCfg.DNS, name)
-			if err != nil {
-				logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
-				_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
-				return err
-			}
-			addrs = netutil.IPsFromAddrs(resolved)
-			isName = true
+		// proto.ReadSocks5Request gives a 4- or 16-byte address; an
+		// IPv4-mapped one is taken as the IPv4 address it maps.
+		addr, ok := netip.AddrFromSlice(req.IP)
+		if !ok {
+			logger.Warn().Msg("invalid address in request")
+			_ = proto.SOCKS5FailureResponse().Write(c.conn)
+			return nil
 		}
+		host = addr.Unmap().String()
+	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN && req.FQDN == "" {
+		logger.Warn().Msg("empty domain name in request")
+		_ = proto.SOCKS5FailureResponse().Write(c.conn)
+		return nil
+	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN {
+		host = req.FQDN
 	} else {
 		logger.Trace().Msg("no addrs specified for this request. skipping")
 		return nil
 	}
 
-	c.matched, c.cfg = server.SelectRule(
-		h.ruleSet,
-		h.cfg,
-		"",
-		addrs,
-		nameRule,
-	)
-
-	if c.matched != nil && logger.GetLevel() == zerolog.TraceLevel {
-		logger.Trace().RawJSON("summary", c.matched.JSON()).Msg("match")
+	res, err := h.dests.Resolve(ctx, logger, host)
+	if err != nil {
+		logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
+		_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
+		return err
 	}
 
-	if isName {
-		dialed, err := server.NAT64Answer(logger, c.matched, req.FQDN, addrs, h.translator)
-		if err != nil {
-			logger.Error().Str("domain", req.FQDN).Err(err).Msgf("dns lookup failed")
-			_ = proto.SOCKS5HostUnreachableResponse().Write(c.conn)
-			return err
-		}
-		addrs = dialed
-	}
-
+	c.matched, c.cfg = res.Matched, res.Config
 	c.dst = &netutil.Destination{
 		Host:  req.FQDN,
-		Addrs: addrs,
-		Zone:  zone,
+		Addrs: res.Addrs,
 		Port:  req.Port,
 	}
 	return nil

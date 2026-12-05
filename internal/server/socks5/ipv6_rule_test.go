@@ -187,11 +187,12 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				server.NewTLSAlertWatcher(),
-				&multiAddrResolver{addrs: tc.answer},
-				rs,
-				nil,
+				&server.Destinations{
+					Resolver: &multiAddrResolver{addrs: tc.answer},
+					Rules:    rs,
+					Base:     base,
+				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-				base,
 			)
 
 			client, done := runConnect(t, h, tc.req)
@@ -281,10 +282,11 @@ func TestUdpAssociateHandler_SelectRule_RuleIPv6Off(t *testing.T) {
 			h := NewUdpAssociateHandler(
 				zerolog.Nop(),
 				nil,
-				&multiAddrResolver{addrs: tc.answer},
-				rs,
-				nil,
-				&config.RuntimeConfig{},
+				&server.Destinations{
+					Resolver: &multiAddrResolver{addrs: tc.answer},
+					Rules:    rs,
+					Base:     &config.RuntimeConfig{},
+				},
 			)
 			c := newUdpAssociateConn(h, nil, nil)
 			c.logger = zerolog.Nop()
@@ -328,10 +330,11 @@ func TestUdpAssociateHandler_SelectRule_WholeAnswer(t *testing.T) {
 		h := NewUdpAssociateHandler(
 			zerolog.Nop(),
 			nil,
-			&multiAddrResolver{addrs: dual},
-			rs,
-			nil,
-			&config.RuntimeConfig{},
+			&server.Destinations{
+				Resolver: &multiAddrResolver{addrs: dual},
+				Rules:    rs,
+				Base:     &config.RuntimeConfig{},
+			},
 		)
 		c := newUdpAssociateConn(h, nil, nil)
 		c.logger = zerolog.Nop()

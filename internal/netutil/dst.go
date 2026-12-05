@@ -3,21 +3,20 @@ package netutil
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 )
 
 // Destination identifies *where* to dial — domain name, candidate
-// IPs, and port. Per-dial concerns (timeout, bind hook, etc.) are
-// passed to DialFastest separately so a Destination value can be
-// reused across rule lookups without carrying stale settings.
+// IPs, and port. An IPv6 link-local address in Addrs carries the zone,
+// such as an interface name, that it is dialed with. Per-dial concerns
+// (timeout, bind hook, etc.) are passed to DialFastest separately so a
+// Destination value can be reused across rule lookups without carrying
+// stale settings.
 type Destination struct {
 	Host  string
-	Addrs []net.IP
-	// Zone is the IPv6 zone, such as an interface name, that the link-local
-	// addresses in Addrs are dialed with. net.IP has no zone, so it is
-	// kept here; it is set only for an address given as a literal.
-	Zone string
-	Port int
+	Addrs []netip.Addr
+	Port  int
 }
 
 func (d *Destination) String() string {
@@ -30,6 +29,7 @@ func (d *Destination) String() string {
 // address on the listen port, which is the proxy itself.
 func (d *Destination) IsValid(listenAddr *net.TCPAddr) (bool, error) {
 	for _, ip := range d.Addrs {
+		ip = ip.Unmap()
 		if ip.IsUnspecified() {
 			return false, fmt.Errorf("unspecified addr detected %v", ip.String())
 		}
@@ -44,17 +44,20 @@ func (d *Destination) IsValid(listenAddr *net.TCPAddr) (bool, error) {
 		return false, err
 	}
 
-	for _, dstAddr := range d.Addrs {
-		ip := dstAddr
+	for _, ip := range d.Addrs {
+		ip = ip.Unmap()
 		if ip.IsLoopback() {
 			return false, fmt.Errorf("loopback addr detected %v", ip.String())
 		}
 
 		for _, addr := range ifAddrs {
-			if ipnet, ok := addr.(*net.IPNet); ok {
-				if ipnet.IP.Equal(ip) {
-					return false, fmt.Errorf("interface addr detected %v", ipnet.String())
-				}
+			ipnet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ifaceAddr, ok := netip.AddrFromSlice(ipnet.IP)
+			if ok && ifaceAddr.Unmap() == ip.WithZone("") {
+				return false, fmt.Errorf("interface addr detected %v", ipnet.String())
 			}
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"syscall"
 	"testing"
 
@@ -111,7 +112,7 @@ func TestDialFastest_ControlRunsAfterBind(t *testing.T) {
 		return nil
 	}
 	dst := &Destination{
-		Addrs: []net.IP{net.IPv6loopback},
+		Addrs: []netip.Addr{netip.IPv6Loopback()},
 		Port:  ln.Addr().(*net.TCPAddr).Port,
 	}
 

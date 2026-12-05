@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
 // freeRulePrefs picks n consecutive unused rule preferences that sit below
@@ -21,9 +21,9 @@ import (
 // When there are several main rules, the lowest one is used, as the lookup
 // ends at it.
 func freeRulePrefs(
-	rules []route.Rule,
+	rules []tables.Rule,
 	n int,
-) (prefs []uint32, ahead []route.Rule, err error) {
+) (prefs []uint32, ahead []tables.Rule, err error) {
 	used := make(map[int64]bool)
 	mainPref := int64(-1)
 	for _, r := range rules {

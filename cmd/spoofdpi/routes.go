@@ -7,7 +7,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // routeFinder discovers the egress of the host. Tests replace it to fake
@@ -21,11 +21,8 @@ type routeFinder struct {
 }
 
 var osRouteFinder = routeFinder{
-	egress: route.DiscoverEgress,
-	hasIPv6Egress: func() bool {
-		_, ok := route.IPv6Egress()
-		return ok
-	},
+	egress:        route.DiscoverEgress,
+	hasIPv6Egress: route.IPv6Egress,
 }
 
 // ipv6OffCause is why discoverEgresses turned IPv6 off in the config.
@@ -181,7 +178,7 @@ func discoverWithoutIPv4(
 func logIPv6OnlyNetwork(logger zerolog.Logger, egress6 *route.Egress) {
 	logger.Info().
 		Str("kind", netIPv6Only.String()).
-		Str("egress6", egress6.Route.Iface.Name).
+		Str("egress6", egress6.Iface.Name).
 		Msg("network")
 }
 
@@ -244,7 +241,7 @@ func discoverEgressV6(
 
 // logEgress logs the egress of fam.
 func logEgress(logger zerolog.Logger, fam netutil.Family, egress *route.Egress) {
-	rt := &egress.Route
+	rt := egress
 	gateway := "-"
 	if rt.Gateway != nil {
 		gateway = rt.GatewayString()

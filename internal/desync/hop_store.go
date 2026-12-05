@@ -2,6 +2,7 @@ package desync
 
 import (
 	"net"
+	"net/netip"
 	"sync"
 
 	"github.com/xvzc/spoofdpi/internal/cache"
@@ -90,7 +91,7 @@ func (e HopEstimate) Learned() bool {
 // HopReader is what the desyncers need from a HopStore.
 type HopReader interface {
 	// Register registers addrs for hop-count learning over p.
-	Register(p Proto, addrs []net.IP)
+	Register(p Proto, addrs []netip.Addr)
 	// Lookup returns the hop count to ip over p.
 	Lookup(p Proto, ip net.IP) HopEstimate
 	// MarkWarned marks the destination ip over p as warned about, and
@@ -121,10 +122,10 @@ func newHopStore(entries cache.Cache[HopKey, HopEntry]) *HopStore {
 
 // Register registers addrs for hop-count learning over p. Destinations
 // that are already registered keep their entry.
-func (s *HopStore) Register(p Proto, addrs []net.IP) {
-	for _, ip := range addrs {
+func (s *HopStore) Register(p Proto, addrs []netip.Addr) {
+	for _, addr := range addrs {
 		s.entries.Set(
-			HopKey{Proto: p, IP: netutil.NewIPKey(ip)},
+			HopKey{Proto: p, IP: netutil.IPKeyFromAddr(addr)},
 			HopEntry{},
 			cache.Options().WithSkipExisting(true),
 		)

@@ -197,8 +197,7 @@ func TestVerifyDestination_RuleIPv6OffZoned(t *testing.T) {
 	off := false
 	dst := &netutil.Destination{
 		Host:  "fe80::1%lo0",
-		Addrs: []net.IP{net.ParseIP("fe80::1")},
-		Zone:  "lo0",
+		Addrs: []netip.Addr{netip.MustParseAddr("fe80::1%lo0")},
 		Port:  443,
 	}
 	matched := ipv6Rule(config.MatchAttrs{CIDRs: []string{"fe80::/10"}}, &off)

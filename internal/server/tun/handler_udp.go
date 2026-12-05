@@ -38,14 +38,19 @@ func (h *UDPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
 	dst *netutil.Destination,
-	sysNet TUNSystemNetwork,
+	netConfig NetworkConfigurator,
 ) {
 	defer netutil.CloseConns(lConn)
 
 	logger := logging.WithLocalScope(ctx, h.logger, "udp")
 
 	// Addr-based rule matching; no name is given.
-	matched, cfg := server.SelectRule(h.ruleSet, h.cfg, "", dst.Addrs)
+	matched, cfg := server.SelectRule(
+		h.ruleSet,
+		h.cfg,
+		"",
+		dst.Addrs,
+	)
 	if matched != nil {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}
@@ -56,7 +61,7 @@ func (h *UDPHandler) Handle(
 	// Dial remote connection
 	rawConn, err := netutil.DialFastest(
 		ctx, dst, "udp", netutil.DialOptions{
-			Bind:    sysNet.BindDialer,
+			Bind:    netConfig.BindDialer,
 			Control: netutil.NoAutoFlowLabelControl(logger),
 		},
 	)
@@ -74,9 +79,7 @@ func (h *UDPHandler) Handle(
 	)
 	lConnWrapped := netutil.NewIdleTimeoutConn(lConn, timeout)
 
-	if !cfg.UDP.Skip {
-		_, _ = h.desyncer.Desync(ctx, rConnWrapped, &cfg.UDP, &cfg.Conn)
-	}
+	_, _ = h.desyncer.Desync(ctx, rConnWrapped, &cfg.UDP, &cfg.Conn)
 
 	logger.Debug().
 		Str("local", rawConn.LocalAddr().String()).

@@ -235,11 +235,12 @@ func TestConnectHandler_Handle(t *testing.T) {
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				server.NewTLSAlertWatcher(),
-				dns.NewClient(zerolog.Nop(), &base.DNS, nil),
-				rs,
-				nil,
+				&server.Destinations{
+					Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+					Rules:    rs,
+					Base:     base,
+				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-				base,
 			)
 			acceptedBefore := accepted.Load()
 
@@ -291,11 +292,12 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
-		rs,
-		nil,
+		&server.Destinations{
+			Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+			Rules:    rs,
+			Base:     base,
+		},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	client, done := runConnect(t, h, &proto.SOCKS5Request{
@@ -313,31 +315,66 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	assert.Equal(t, int32(0), baseDNS.queries.Load())
 }
 
-func TestConnectHandler_Handle_NoAddress(t *testing.T) {
-	baseDNS := startFakeDNSServer(t, net.IPv4(127, 0, 0, 1))
-	base := &config.RuntimeConfig{DNS: dnsOptionsFor(baseDNS)}
+func TestConnectHandler_Handle_EmptyName(t *testing.T) {
+	resolver := &stubResolver{}
+	h := NewConnectHandler(
+		zerolog.Nop(),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		server.NewTLSAlertWatcher(),
+		&server.Destinations{
+			Resolver: resolver,
+			Rules:    rule.NewRuleSet(),
+			Base:     &config.RuntimeConfig{},
+		},
+		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+	)
+
+	// An empty name is malformed: it is not looked up, and the failure
+	// reply is sent.
+	client, done := runConnect(t, h, &proto.SOCKS5Request{
+		Cmd:  proto.SOCKS5CmdConnect,
+		ATYP: proto.SOCKS5AddrTypeFQDN,
+		FQDN: "",
+		Port: 443,
+	})
+
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	reply := make([]byte, 10)
+	_, err := io.ReadFull(client, reply)
+	require.NoError(t, err)
+	// VER 5, REP general failure, RSV, ATYP IPv4, BND.ADDR 0.0.0.0, BND.PORT 0.
+	assert.Equal(t, []byte{5, proto.SOCKS5RCodeGenFailure, 0, 1, 0, 0, 0, 0, 0, 0}, reply)
+	assert.NoError(t, <-done)
+	assert.Equal(t, int32(0), resolver.lookups.Load())
+}
+
+func TestConnectHandler_Handle_SingleCharName(t *testing.T) {
+	const name = "x"
+	echo, _ := startTCPEcho(t)
+	resolver := &stubResolver{names: map[string]net.IP{name: echo.IP}}
+	base := &config.RuntimeConfig{}
+	base.Conn.TCPTimeout = 2 * time.Second
 
 	h := NewConnectHandler(
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Resolver: resolver, Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
-	// A one-character name is not looked up, and no reply is sent.
-	_, done := runConnect(t, h, &proto.SOCKS5Request{
+	client, done := runConnect(t, h, &proto.SOCKS5Request{
 		Cmd:  proto.SOCKS5CmdConnect,
 		ATYP: proto.SOCKS5AddrTypeFQDN,
-		FQDN: "x",
-		Port: 443,
+		FQDN: name,
+		Port: echo.Port,
 	})
 
-	assert.NoError(t, <-done)
-	assert.Equal(t, int32(0), baseDNS.queries.Load())
+	require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
+	_ = client.Close()
+	<-done
+
+	assert.Equal(t, int32(1), resolver.lookups.Load())
 }
 
 func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
@@ -362,11 +399,12 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
-		rs,
-		nil,
+		&server.Destinations{
+			Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+			Rules:    rs,
+			Base:     base,
+		},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	client, done := runConnect(t, h, &proto.SOCKS5Request{
@@ -385,37 +423,49 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 }
 
 // A link-local destination without a zone can't be dialed, and a SOCKS5
-// address has no zone, so it gets "address type not supported".
+// address has no zone, so it gets "address type not supported". So does a
+// domain name whose only address is link-local, as the zones of a DNS
+// answer are dropped.
 func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 	reqs := []struct {
-		name string
-		req  *proto.SOCKS5Request
+		name        string
+		req         *proto.SOCKS5Request
+		wantLookups int32
 	}{
 		{"address", &proto.SOCKS5Request{
 			Cmd:  proto.SOCKS5CmdConnect,
 			ATYP: proto.SOCKS5AddrTypeIPv6,
 			IP:   net.ParseIP("fe80::1"),
 			Port: 443,
-		}},
+		}, 0},
 		{"name", &proto.SOCKS5Request{
 			Cmd:  proto.SOCKS5CmdConnect,
 			ATYP: proto.SOCKS5AddrTypeFQDN,
 			FQDN: "fe80::1",
 			Port: 443,
-		}},
+		}, 0},
+		{"resolved name", &proto.SOCKS5Request{
+			Cmd:  proto.SOCKS5CmdConnect,
+			ATYP: proto.SOCKS5AddrTypeFQDN,
+			FQDN: "link-local.test",
+			Port: 443,
+		}, 1},
 	}
 	for _, tc := range reqs {
 		t.Run(tc.name, func(t *testing.T) {
-			resolver := &stubResolver{}
+			resolver := &stubResolver{
+				names: map[string]net.IP{"link-local.test": net.ParseIP("fe80::1")},
+			}
 			h := NewConnectHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				server.NewTLSAlertWatcher(),
-				resolver,
-				rule.NewRuleSet(),
-				nil,
+				&server.Destinations{
+					Resolver: resolver,
+					Rules:    rule.NewRuleSet(),
+					Base:     &config.RuntimeConfig{},
+				},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-				&config.RuntimeConfig{},
 			)
 
 			client, done := runConnect(t, h, tc.req)
@@ -425,7 +475,7 @@ func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 				readReply(t, client),
 			)
 			assert.Error(t, <-done)
-			assert.Equal(t, int32(0), resolver.lookups.Load())
+			assert.Equal(t, tc.wantLookups, resolver.lookups.Load())
 		})
 	}
 }
@@ -455,11 +505,8 @@ func TestConnectHandler_Handle_LinkLocalNameWithZone(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		resolver,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Resolver: resolver, Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	client, done := runConnect(t, h, &proto.SOCKS5Request{
@@ -510,11 +557,12 @@ func TestConnectHandler_Handle_Unspecified(t *testing.T) {
 					zerolog.Nop(),
 					desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 					server.NewTLSAlertWatcher(),
-					&stubResolver{},
-					rule.NewRuleSet(),
-					nil,
+					&server.Destinations{
+						Resolver: &stubResolver{},
+						Rules:    rule.NewRuleSet(),
+						Base:     &config.RuntimeConfig{},
+					},
 					l.listen,
-					&config.RuntimeConfig{},
 				)
 
 				client, done := runConnect(t, h, req)
@@ -536,14 +584,11 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		resolver,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Resolver: resolver, Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
-	_, done := runConnect(t, h, &proto.SOCKS5Request{
+	client, done := runConnect(t, h, &proto.SOCKS5Request{
 		Cmd:  proto.SOCKS5CmdConnect,
 		ATYP: proto.SOCKS5AddrTypeFQDN,
 		FQDN: "fail.test",
@@ -553,6 +598,18 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 	assert.ErrorIs(t, <-done, errLookup)
 	assert.Equal(t, int32(1), resolver.lookups.Load())
 	assert.Same(t, &base.DNS, resolver.lookupOpts("fail.test"))
+
+	// The client gets a host-unreachable reply instead of the connection
+	// being closed without one.
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(2*time.Second)))
+	reply := make([]byte, 10)
+	_, err := io.ReadFull(client, reply)
+	require.NoError(t, err, "the client gets a reply for the failed lookup")
+	assert.Equal(t, byte(proto.SOCKSVersion), reply[0])
+	assert.Equal(t, byte(proto.SOCKS5RCodeHostUnreachable), reply[1])
+	assert.Equal(t, byte(0), reply[2], "RSV")
+	assert.Equal(t, byte(proto.SOCKS5AddrTypeIPv4), reply[3], "ATYP")
+	assert.Equal(t, make([]byte, 6), reply[4:10], "BND.ADDR and BND.PORT")
 }
 
 // listenLinkLocalLoopback returns a TCP listener on the IPv6 link-local
@@ -616,11 +673,8 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 		zerolog.New(&logs),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		nil,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	upstream := ln.Addr().(*net.TCPAddr)
@@ -679,11 +733,8 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 		zerolog.New(&logs),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		nil,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	upstream := ln.Addr().(*net.TCPAddr)
@@ -776,11 +827,8 @@ func TestConnectHandler_Handle_RelayDirections(t *testing.T) {
 		zerolog.New(zerolog.SyncWriter(&logs)),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		nil,
-		rule.NewRuleSet(),
-		nil,
+		&server.Destinations{Rules: rule.NewRuleSet(), Base: base},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
-		base,
 	)
 
 	upstream := ln.Addr().(*net.TCPAddr)

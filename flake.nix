@@ -23,7 +23,7 @@
         pkgs = nixpkgs.legacyPackages.${system};
         manifest = builtins.fromJSON (builtins.readFile ./.manifest.json);
         version = manifest.".";
-        go = pkgs.go_1_26;
+        go = pkgs.go_1_27;
       in
       {
         packages.default = pkgs.buildGoModule {

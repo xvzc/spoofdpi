@@ -1,22 +1,20 @@
 package netutil
 
 import (
-	"net"
 	"net/netip"
+
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 )
 
-// IPsFromAddrs returns addrs as net.IP values, in the same order.
-func IPsFromAddrs(addrs []netip.Addr) []net.IP {
-	ips := make([]net.IP, len(addrs))
-	for i, a := range addrs {
-		ips[i] = a.AsSlice()
+// NormalizeAddr returns a in the canonical form used at entry points: an
+// IPv4-mapped IPv6 address becomes IPv4, and the zone is kept only on IPv6
+// link-local unicast addresses, where it is meaningful. The zero Addr stays
+// zero.
+func NormalizeAddr(a netip.Addr) netip.Addr {
+	a = a.Unmap()
+	if !ipv6.NeedsZone(a) {
+		a = a.WithZone("")
 	}
 
-	return ips
-}
-
-// NeedsZone reports whether ip is an IPv6 link-local unicast address, which
-// is reachable only through the interface that a zone names.
-func NeedsZone(ip net.IP) bool {
-	return ip.To4() == nil && ip.IsLinkLocalUnicast()
+	return a
 }

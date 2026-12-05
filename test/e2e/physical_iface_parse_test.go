@@ -21,18 +21,18 @@ func TestIPRouteDev_NonRoot(t *testing.T) {
 		},
 		{
 			"ipv6 with src, metric and pref",
-			"2606:4700:4700::1111 from :: via fe80::1 dev wlan0 proto ra " +
+			"2001:4860:4860::8888 from :: via fe80::1 dev wlan0 proto ra " +
 				"src 2001:db8::2 metric 600 pref medium\n",
 			"wlan0",
 		},
 		{
 			"ipv6 without gateway",
-			"2606:4700:4700::1111 from :: dev ppp0 src 2001:db8::2 metric 1024\n",
+			"2001:4860:4860::8888 from :: dev ppp0 src 2001:db8::2 metric 1024\n",
 			"ppp0",
 		},
 		{
 			"ipv6 with expires",
-			"2606:4700:4700::1111 from :: via fe80::1 dev eth0 proto ra src 2001:db8::5 " +
+			"2001:4860:4860::8888 from :: via fe80::1 dev eth0 proto ra src 2001:db8::5 " +
 				"metric 100 expires 1797sec pref high\n",
 			"eth0",
 		},
@@ -49,7 +49,7 @@ func TestIPRouteDev_NonRoot(t *testing.T) {
 }
 
 // routeGet4 is the output of "route -n get default" on darwin, routeGet6 that
-// of "route -n get -inet6 2606:4700:4700::1111" on FreeBSD, and
+// of "route -n get -inet6 2001:4860:4860::8888" on FreeBSD, and
 // routeGet6Darwin the same on darwin.
 const (
 	routeGet4 = `   route to: default
@@ -61,7 +61,7 @@ destination: default
  recvpipe  sendpipe  ssthresh  rtt,msec    rttvar  hopcount      mtu     expire
        0         0         0         0         0         0      1500         0
 `
-	routeGet6 = `   route to: 2606:4700:4700::1111
+	routeGet6 = `   route to: 2001:4860:4860::8888
 destination: ::
        mask: ::
     gateway: fe80::1%vtnet1
@@ -71,7 +71,7 @@ destination: ::
  recvpipe  sendpipe  ssthresh  rtt,msec    mtu        weight    expire
        0         0         0         0      1500         1         0
 `
-	routeGet6Darwin = `   route to: 2606:4700:4700::1111
+	routeGet6Darwin = `   route to: 2001:4860:4860::8888
 destination: default
        mask: default
     gateway: fe80::1%en0
@@ -114,8 +114,8 @@ func TestIsIPv6EgressSource_NonRoot(t *testing.T) {
 	}{
 		{"2001:4860::1", true},
 		{"2a00:1450::5", true},
-		{"fd00::1", false},
-		{"fc00::1", false},
+		{"fd00::1", true},
+		{"fc00::1", true},
 		{"fe80::1", false},
 		{"::1", false},
 		{"192.0.2.1", false},
@@ -255,7 +255,7 @@ func TestSelectPhysicalIfaces_NonRoot(t *testing.T) {
 		route4        string
 		route6        string
 		tun           bool
-		globalSource6 bool
+		egressSource6 bool
 		want          physicalIfaces
 	}{
 		{
@@ -277,28 +277,28 @@ func TestSelectPhysicalIfaces_NonRoot(t *testing.T) {
 			route4:        "eth0",
 			route6:        "wlan0",
 			tun:           true,
-			globalSource6: true,
+			egressSource6: true,
 			want:          physicalIfaces{v4: "eth0", v6: "wlan0"},
 		},
 		{
-			name:   "tun, unique local source",
+			name:   "tun, link-local source only",
 			route4: "en0",
 			route6: "en0",
 			tun:    true,
 			want:   physicalIfaces{v4: "en0"},
 		},
-		{name: "tun, ipv6 only, unique local source", route6: "ens5", tun: true},
+		{name: "tun, ipv6 only, link-local source only", route6: "ens5", tun: true},
 		{
 			name:          "tun, ipv6 only, global source",
 			route6:        "ens5",
 			tun:           true,
-			globalSource6: true,
+			egressSource6: true,
 			want:          physicalIfaces{v6: "ens5"},
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			got := selectPhysicalIfaces(tc.route4, tc.route6, tc.tun, tc.globalSource6)
+			got := selectPhysicalIfaces(tc.route4, tc.route6, tc.tun, tc.egressSource6)
 			if got != tc.want {
 				t.Errorf("selectPhysicalIfaces = %v, want %v", got, tc.want)
 			}

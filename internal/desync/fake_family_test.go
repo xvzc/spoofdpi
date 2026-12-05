@@ -58,7 +58,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			)
 			opts := tlsOpts(1, 100)
 
-			d.PrepareHopTrack([]net.IP{remote.IP}, opts)
+			d.PrepareHopTrack(addrsOf(remote.IP), opts)
 			sniffer.processPacket(
 				context.Background(),
 				synAck(t, remote, local, 52, 7000, 1001),
@@ -114,7 +114,7 @@ func TestUDPDesync_FakesPerFamily(t *testing.T) {
 			)
 			opts := &config.UDPOptions{FakePreflight: 2, FakePacket: []byte("quic")}
 
-			d.PrepareHopTrack([]net.IP{remote.IP}, opts)
+			d.PrepareHopTrack(addrsOf(remote.IP), opts)
 			sniffer.processPacket(
 				context.Background(),
 				udpPacket(t, remote.IP, local.IP, 52),

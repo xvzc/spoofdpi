@@ -90,7 +90,7 @@ func TestTCPSniffer_RecordsSeqFromSynAck(t *testing.T) {
 
 	seqs := NewSeqTracker(time.Minute)
 	ts := newTestSniffer(seqs)
-	ts.hops.Register(ProtoTCP, []net.IP{remote.IP})
+	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
 
@@ -121,7 +121,7 @@ func TestTCPSniffer_DoesNotReinsertEvictedServer(t *testing.T) {
 	ts := newTestSniffer(seqs)
 	entries := evictOnGetCache{cache.NewLRUCache[HopKey, HopEntry](1, 16, nil)}
 	ts.hops = newHopStore(entries)
-	ts.hops.Register(ProtoTCP, []net.IP{remote.IP})
+	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
 
@@ -135,7 +135,7 @@ func TestTCPSniffer_LearnsFromIPv6SynAck(t *testing.T) {
 
 	seqs := NewSeqTracker(time.Minute)
 	ts := newTestSniffer(seqs)
-	ts.hops.Register(ProtoTCP, []net.IP{remote.IP})
+	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
 
@@ -162,7 +162,7 @@ func TestTCPSniffer_LearnsHops(t *testing.T) {
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
 	ts := newTestSniffer(nil)
-	ts.hops.Register(ProtoTCP, []net.IP{remote.IP})
+	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 	ts.processPacket(context.Background(), synAck(t, remote, local, 52, 7000, 1001))
 
 	hops, ok := learnedHops(ts.hops, ProtoTCP, remote.IP)
@@ -178,7 +178,7 @@ func TestTCPSniffer_LearnsFromPrivateServer(t *testing.T) {
 
 	seqs := NewSeqTracker(time.Minute)
 	ts := newTestSniffer(seqs)
-	ts.hops.Register(ProtoTCP, []net.IP{remote.IP})
+	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	// A server on the local link: its TTL arrives unchanged.
 	ts.processPacket(context.Background(), synAck(t, remote, local, 64, 7000, 1001))
@@ -198,7 +198,7 @@ func TestTCPSniffer_IgnoresPacketToItself(t *testing.T) {
 
 	seqs := NewSeqTracker(time.Minute)
 	ts := newTestSniffer(seqs)
-	ts.hops.Register(ProtoTCP, []net.IP{remote.IP})
+	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 
 	ts.processPacket(context.Background(), synAck(t, remote, self, 7, 7000, 1001))
 
@@ -243,7 +243,7 @@ func TestTCPSniffer_LogsConnectionAddresses(t *testing.T) {
 	remote := &net.TCPAddr{IP: net.ParseIP("203.0.113.1"), Port: 443}
 
 	ts := newTestSniffer(nil)
-	ts.hops.Register(ProtoTCP, []net.IP{remote.IP})
+	ts.hops.Register(ProtoTCP, addrsOf(remote.IP))
 	reply := synAck(t, remote, local, 52, 7000, 1001)
 
 	entries := sniffLogs(t, ts, reply, reply)

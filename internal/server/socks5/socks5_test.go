@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/proto"
+	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 func TestSOCKS5Proxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
@@ -24,7 +25,7 @@ func TestSOCKS5Proxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
 	for _, name := range []string{"x", "unresolvable.invalid"} {
 		t.Run(name, func(t *testing.T) {
 			p := &SOCKS5Proxy{
-				logger: zerolog.Nop(),
+				TCPServer: server.NewTCPServer(zerolog.Nop(), net.TCPAddr{}),
 				udpAssociateHandler: newRelayingUdpAssociateHandler(
 					t,
 					&config.RuntimeConfig{},
@@ -163,14 +164,14 @@ func TestSOCKS5Proxy_ServeStopsWithOpenConnection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			logger := zerolog.New(zerolog.SyncWriter(&logs))
+			listenAddr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
 			p := &SOCKS5Proxy{
-				logger:      logger,
+				TCPServer:   server.NewTCPServer(logger, listenAddr),
 				bindHandler: NewBindHandler(logger),
 				udpAssociateHandler: newRelayingUdpAssociateHandler(
 					t,
 					&config.RuntimeConfig{},
 				),
-				listenAddr: net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)},
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -179,11 +180,11 @@ func TestSOCKS5Proxy_ServeStopsWithOpenConnection(t *testing.T) {
 			served := make(chan error, 1)
 			go func() { served <- p.Serve(ctx) }()
 
-			client, err := net.Dial("tcp", p.listener.Addr().String())
+			client, err := net.Dial("tcp", p.BoundAddr().String())
 			require.NoError(t, err)
 			defer func() { _ = client.Close() }()
 			released := tc.open(t, client)
-			require.Eventually(t, func() bool { return p.conns.Active() == 1 },
+			require.Eventually(t, func() bool { return p.ActiveConns() == 1 },
 				time.Second, 5*time.Millisecond)
 
 			start := time.Now()
@@ -218,9 +219,9 @@ func TestSOCKS5Proxy_ListenAddressInUse(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = taken.Close() }()
 
+	listenAddr := *taken.Addr().(*net.TCPAddr)
 	p := &SOCKS5Proxy{
-		logger:     zerolog.Nop(),
-		listenAddr: *taken.Addr().(*net.TCPAddr),
+		TCPServer: server.NewTCPServer(zerolog.Nop(), listenAddr),
 	}
 
 	assert.Error(t, p.Listen(context.Background()))
@@ -234,7 +235,7 @@ func TestSOCKS5Proxy_HandleConnection_RequestTimeout(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &SOCKS5Proxy{
-				logger:         zerolog.Nop(),
+				TCPServer:      server.NewTCPServer(zerolog.Nop(), net.TCPAddr{}),
 				requestTimeout: 50 * time.Millisecond,
 			}
 			client, srv := net.Pipe()

@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 )
 
 // fixedResolver is a backend that answers every lookup with addrs.
@@ -205,6 +205,14 @@ func TestNAT64DialAddrs(t *testing.T) {
 	}
 	assert.Equal(t, []string{"64:ff9b::808:808", "2001:db8::1", "10.0.0.1"}, strs,
 		"translated, deduplicated, untranslatable IPv4 kept")
+}
+
+// Each address keeps its zone only when it is link-local.
+func TestNAT64DialAddrs_Zones(t *testing.T) {
+	got := nat64DialAddrs(wellKnownTranslator(t), parseAddrs(
+		"fe80::1%en0", "fe80::1%en1", "2001:db8::1%en0", "2001:db8::1",
+	))
+	assert.Equal(t, parseAddrs("fe80::1%en0", "fe80::1%en1", "2001:db8::1"), got)
 }
 
 // A DoH server given by an IPv4 literal is reached at its NAT64 address,

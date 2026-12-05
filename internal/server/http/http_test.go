@@ -28,9 +28,10 @@ import (
 
 func TestHTTPProxy_ServeStopsWithIdleConnection(t *testing.T) {
 	var logs bytes.Buffer
+	logger := zerolog.New(zerolog.SyncWriter(&logs))
+	listenAddr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
 	p := &HTTPProxy{
-		logger:     zerolog.New(zerolog.SyncWriter(&logs)),
-		listenAddr: net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)},
+		TCPServer: server.NewTCPServer(logger, listenAddr),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -40,10 +41,10 @@ func TestHTTPProxy_ServeStopsWithIdleConnection(t *testing.T) {
 	go func() { served <- p.Serve(ctx) }()
 
 	// The client sends nothing, so its handler waits in the request read.
-	client, err := net.Dial("tcp", p.listener.Addr().String())
+	client, err := net.Dial("tcp", p.BoundAddr().String())
 	require.NoError(t, err)
 	defer func() { _ = client.Close() }()
-	require.Eventually(t, func() bool { return p.conns.Active() == 1 },
+	require.Eventually(t, func() bool { return p.ActiveConns() == 1 },
 		time.Second, 5*time.Millisecond)
 
 	start := time.Now()
@@ -74,9 +75,9 @@ func TestHTTPProxy_ListenAddressInUse(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = taken.Close() }()
 
+	listenAddr := *taken.Addr().(*net.TCPAddr)
 	p := &HTTPProxy{
-		logger:     zerolog.Nop(),
-		listenAddr: *taken.Addr().(*net.TCPAddr),
+		TCPServer: server.NewTCPServer(zerolog.Nop(), listenAddr),
 	}
 
 	assert.Error(t, p.Listen(context.Background()))
@@ -110,18 +111,16 @@ func newTestProxy(
 	base *config.RuntimeConfig,
 	listenAddr net.TCPAddr,
 ) *HTTPProxy {
+	dests := &server.Destinations{Rules: rs, Resolver: resolver, Base: base}
 	return NewHTTPProxy(
 		logger,
-		NewHTTPHandler(logger, resolver, rs, nil, listenAddr, base),
+		NewHTTPHandler(logger, dests, listenAddr),
 		NewHTTPSHandler(
 			logger,
 			desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 			server.NewTLSAlertWatcher(),
-			resolver,
-			rs,
-			nil,
+			dests,
 			listenAddr,
-			base,
 		),
 		listenAddr,
 		0,
@@ -427,38 +426,6 @@ func TestHTTPProxy_HandleNewConnection_ConnectLinkLocal(t *testing.T) {
 	_ = client.Close()
 	<-done
 	assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
-}
-
-func TestResolveDestination_Zone(t *testing.T) {
-	tcs := []struct {
-		host     string
-		wantIP   string
-		wantZone string
-	}{
-		{"fe80::1%en0", "fe80::1", "en0"},
-		{"fe80::1", "fe80::1", ""},
-		{"192.0.2.1", "192.0.2.1", ""},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.host, func(t *testing.T) {
-			resolver := &fakeResolver{err: errors.New("lookup failed")}
-			dst, _, _, err := resolveDestination(
-				context.Background(),
-				zerolog.Nop(),
-				resolver,
-				rule.NewRuleSet(),
-				nil,
-				&config.RuntimeConfig{},
-				tc.host,
-				443,
-			)
-			require.NoError(t, err)
-			require.Len(t, dst.Addrs, 1)
-			assert.Equal(t, tc.wantIP, dst.Addrs[0].String())
-			assert.Equal(t, tc.wantZone, dst.Zone)
-			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
-		})
-	}
 }
 
 // A destination at the proxy's own address gets a 403, and then the conn

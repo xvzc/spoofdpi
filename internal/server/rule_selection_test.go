@@ -2,14 +2,14 @@ package server
 
 import (
 	"bytes"
-	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
@@ -36,10 +36,10 @@ func selectionRule(
 	return r
 }
 
-func ips(ss ...string) []net.IP {
-	out := make([]net.IP, len(ss))
+func ips(ss ...string) []netip.Addr {
+	out := make([]netip.Addr, len(ss))
 	for i, s := range ss {
-		out[i] = net.ParseIP(s)
+		out[i] = netip.MustParseAddr(s)
 	}
 	return out
 }
@@ -67,7 +67,7 @@ func TestSelectRule(t *testing.T) {
 		name     string
 		rules    []*config.Rule
 		host     string
-		addrs    []net.IP
+		addrs    []netip.Addr
 		wantRule string // "" for no rule
 	}{
 		{
@@ -133,6 +133,14 @@ func TestSelectRule(t *testing.T) {
 			},
 			host:  "192.0.2.1",
 			addrs: ips("198.51.100.1"),
+		},
+		{
+			name: "zoned ip literal name is matched as a name",
+			rules: []*config.Rule{
+				selectionRule("zoned", 10, []string{"fe80::1%en0"}, nil),
+			},
+			host:     "fe80::1%en0",
+			wantRule: "zoned",
 		},
 		{
 			name:  "no rule matches",
@@ -301,8 +309,8 @@ func TestAllowedAddrs(t *testing.T) {
 	tcs := []struct {
 		name    string
 		matched *config.Rule
-		addrs   []net.IP
-		want    []net.IP
+		addrs   []netip.Addr
+		want    []netip.Addr
 		wantErr error
 	}{
 		{
@@ -365,8 +373,8 @@ func TestSelectRule_NAT64Literal(t *testing.T) {
 	rs.SetTranslator(translator)
 	base := &config.RuntimeConfig{}
 
-	dialed := DialLiteral(zerolog.Nop(), translator, net.ParseIP("1.2.3.4"))
-	matched, _ := SelectRule(rs, base, "", []net.IP{dialed})
+	dialed := DialLiteral(zerolog.Nop(), translator, netip.MustParseAddr("1.2.3.4"))
+	matched, _ := SelectRule(rs, base, "", []netip.Addr{dialed})
 
 	require.NotNil(t, matched)
 	assert.Equal(t, "v4", matched.Name)
@@ -390,7 +398,7 @@ func TestDialLiteral(t *testing.T) {
 			var buf bytes.Buffer
 			logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
 
-			got := DialLiteral(logger, translator, net.ParseIP(tc.in))
+			got := DialLiteral(logger, translator, netip.MustParseAddr(tc.in))
 
 			assert.Equal(t, tc.want, got.String())
 			if tc.wantLog {
@@ -403,7 +411,7 @@ func TestDialLiteral(t *testing.T) {
 	}
 
 	t.Run("nil translator", func(t *testing.T) {
-		ip := net.ParseIP("1.2.3.4")
+		ip := netip.MustParseAddr("1.2.3.4")
 		assert.Equal(t, ip, DialLiteral(zerolog.Nop(), nil, ip))
 	})
 }
@@ -415,8 +423,8 @@ func TestNAT64Answer(t *testing.T) {
 	tcs := []struct {
 		name    string
 		matched *config.Rule
-		in      []net.IP
-		want    []net.IP
+		in      []netip.Addr
+		want    []netip.Addr
 		wantErr error
 		// wantVia is the address the debug line names, "" for no line.
 		wantVia string

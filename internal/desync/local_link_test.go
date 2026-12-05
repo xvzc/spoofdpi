@@ -42,7 +42,7 @@ func hopStoreWith(p Proto, hops uint8, servers ...string) *HopStore {
 	store := NewHopStore()
 	for _, s := range servers {
 		ip := net.ParseIP(s)
-		store.Register(p, []net.IP{ip})
+		store.Register(p, addrsOf(ip))
 		store.Learn(p, ip, hops)
 	}
 	return store
@@ -136,7 +136,7 @@ func TestDesync_NoLocalLinkWarningWhenFakesAreSent(t *testing.T) {
 		}},
 		{"registered, not learned", func(p Proto) *HopStore {
 			store := NewHopStore()
-			store.Register(p, []net.IP{net.ParseIP(server)})
+			store.Register(p, addrsOf(net.ParseIP(server)))
 			return store
 		}},
 		{"not in the store", func(Proto) *HopStore {

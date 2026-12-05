@@ -16,8 +16,9 @@ import (
 var ipv6EgressProbe = &net.UDPAddr{IP: net.ParseIP("2001:4860:4860::8888"), Port: 53}
 
 // ipv6RouteProbe is the global IPv6 address whose route physicalIface6 looks
-// up, as spoofdpi looks up its route to the internet.
-const ipv6RouteProbe = "2606:4700:4700::1111"
+// up. It is the address spoofdpi probes for its route to the internet, kept
+// as a separate copy so that the harness does not import spoofdpi.
+const ipv6RouteProbe = "2001:4860:4860::8888"
 
 // ipv6OnlyRefusals are the starts of the errors with which spoofdpi refuses TUN
 // mode on an IPv6-only host whose setup it cannot use: an interface with an
@@ -52,16 +53,16 @@ func findPhysicalIfaces(tun bool) physicalIfaces {
 // selectPhysicalIfaces returns the physical interfaces of a mode from route4
 // and route6, the interfaces of the IPv4 and the IPv6 route to the internet, or
 // "". It mirrors spoofdpi: the proxy mode sends IPv6 fakes through any IPv6
-// route, while TUN mode uses IPv6 only when globalSource6 tells that the kernel
-// picks a global source address outside the unique local range for a global
-// destination. In TUN mode, a host with link-local or unique local IPv6
-// addresses only has no IPv6 interface.
+// route, while TUN mode uses IPv6 only when egressSource6 tells that the kernel
+// picks a source address of global scope, a unique local one included, for a
+// global destination. In TUN mode, a host with link-local IPv6 addresses only
+// has no IPv6 interface.
 func selectPhysicalIfaces(
 	route4, route6 string,
-	tun, globalSource6 bool,
+	tun, egressSource6 bool,
 ) physicalIfaces {
 	p := physicalIfaces{v4: route4, v6: route6}
-	if tun && !globalSource6 {
+	if tun && !egressSource6 {
 		p.v6 = ""
 	}
 	return p
@@ -136,10 +137,10 @@ func hasIPv6Egress() bool {
 	return isIPv6EgressSource(conn.LocalAddr().(*net.UDPAddr).IP)
 }
 
-// isIPv6EgressSource reports whether ip is a global unicast IPv6 address
-// outside the unique local range (fc00::/7).
+// isIPv6EgressSource reports whether ip is an IPv6 address of global scope,
+// a unique local one (fc00::/7) included, as behind NAT66.
 func isIPv6EgressSource(ip net.IP) bool {
-	return ip.To4() == nil && ip.IsGlobalUnicast() && !ip.IsPrivate()
+	return ip.To4() == nil && ip.IsGlobalUnicast()
 }
 
 // ipRouteDev returns the interface after "dev" in the output of Linux's

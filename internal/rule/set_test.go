@@ -1,13 +1,13 @@
 package rule
 
 import (
-	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 )
 
 func mkRule(
@@ -47,7 +47,7 @@ func TestRuleSet_Add(t *testing.T) {
 		rs := NewRuleSet()
 		assert.NoError(t, rs.Add(mkRule("low", 10, []string{"dup.com"}, nil)))
 		assert.NoError(t, rs.Add(mkRule("high", 20, []string{"dup.com"}, nil)))
-		r := rs.Search([]Query{{MatchTypeDomain, "dup.com"}})
+		r := rs.search([]query{{matchTypeDomain, "dup.com"}})
 		assert.NotNil(t, r)
 		assert.Equal(t, "high", r.Name)
 	})
@@ -81,7 +81,7 @@ func TestRuleSet_Add(t *testing.T) {
 						}
 						assert.NoError(t, rs.Add(first))
 						assert.NoError(t, rs.Add(second))
-						r := rs.Search([]Query{{MatchTypeAddr, "10.1.2.3"}})
+						r := rs.search([]query{{matchTypeAddr, "10.1.2.3"}})
 						if assert.NotNil(t, r) {
 							assert.Equal(t, "high", r.Name)
 						}
@@ -95,7 +95,7 @@ func TestRuleSet_Add(t *testing.T) {
 		rs := NewRuleSet()
 		assert.NoError(t, rs.Add(mkRule("high", 20, []string{"dup.com"}, nil)))
 		assert.NoError(t, rs.Add(mkRule("low", 10, []string{"dup.com"}, nil)))
-		r := rs.Search([]Query{{MatchTypeDomain, "dup.com"}})
+		r := rs.search([]query{{matchTypeDomain, "dup.com"}})
 		assert.NotNil(t, r)
 		assert.Equal(t, "high", r.Name)
 	})
@@ -123,7 +123,7 @@ func TestRuleSet_Search_Domain(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			r := rs.Search([]Query{{MatchTypeDomain, tc.domain}})
+			r := rs.search([]query{{matchTypeDomain, tc.domain}})
 			if tc.want == "" {
 				assert.Nil(t, r)
 			} else {
@@ -140,13 +140,13 @@ func TestRuleSet_Search_CIDR(t *testing.T) {
 	assert.NoError(t, rs.Add(mkRule("narrow", 4, nil, []string{"172.16.1.0/24"})))
 
 	t.Run("longer prefix wins over higher priority", func(t *testing.T) {
-		r := rs.Search([]Query{{MatchTypeAddr, "172.16.1.5"}})
+		r := rs.search([]query{{matchTypeAddr, "172.16.1.5"}})
 		assert.NotNil(t, r)
 		assert.Equal(t, "narrow", r.Name)
 	})
 
 	t.Run("falls back to wider prefix", func(t *testing.T) {
-		r := rs.Search([]Query{{MatchTypeAddr, "172.16.2.5"}})
+		r := rs.search([]query{{matchTypeAddr, "172.16.2.5"}})
 		assert.NotNil(t, r)
 		assert.Equal(t, "wide", r.Name)
 	})
@@ -157,12 +157,12 @@ func TestRuleSet_Search_DomainVsCIDR(t *testing.T) {
 	assert.NoError(t, rs.Add(mkRule("by-domain", 10, []string{"example.com"}, nil)))
 	assert.NoError(t, rs.Add(mkRule("by-cidr", 20, nil, []string{"1.2.3.0/24"})))
 
-	queries := []Query{
-		{MatchTypeDomain, "example.com"},
-		{MatchTypeAddr, "1.2.3.4"},
+	queries := []query{
+		{matchTypeDomain, "example.com"},
+		{matchTypeAddr, "1.2.3.4"},
 	}
 
-	r := rs.Search(queries)
+	r := rs.search(queries)
 	assert.NotNil(t, r)
 	assert.Equal(t, "by-cidr", r.Name)
 }
@@ -171,8 +171,8 @@ func TestRuleSet_Search_ReturnsClone(t *testing.T) {
 	rs := NewRuleSet()
 	assert.NoError(t, rs.Add(mkRule("r", 10, []string{"example.com"}, nil)))
 
-	r1 := rs.Search([]Query{{MatchTypeDomain, "example.com"}})
-	r2 := rs.Search([]Query{{MatchTypeDomain, "example.com"}})
+	r1 := rs.search([]query{{matchTypeDomain, "example.com"}})
+	r2 := rs.search([]query{{matchTypeDomain, "example.com"}})
 	assert.NotNil(t, r1)
 	assert.NotSame(t, r1, r2)
 }
@@ -242,10 +242,12 @@ func TestRuleSet_MatchAddrs(t *testing.T) {
 	assert.NoError(t, rs.Add(mkRule("high", 20, nil, []string{"198.51.100.0/24"})))
 	assert.NoError(t, rs.Add(mkRule("domain", 30, []string{"example.com"}, nil)))
 
-	ips := func(ss ...string) []net.IP {
-		out := make([]net.IP, len(ss))
+	assert.NoError(t, rs.Add(mkRule("link-local", 5, nil, []string{"fe80::/10"})))
+
+	ips := func(ss ...string) []netip.Addr {
+		out := make([]netip.Addr, len(ss))
 		for i, s := range ss {
-			out[i] = net.ParseIP(s)
+			out[i] = netip.MustParseAddr(s)
 		}
 		return out
 	}
@@ -253,10 +255,12 @@ func TestRuleSet_MatchAddrs(t *testing.T) {
 	tcs := []struct {
 		name  string
 		rs    *RuleSet
-		addrs []net.IP
+		addrs []netip.Addr
 		want  string
 	}{
 		{"address matches", rs, ips("192.0.2.1"), "low"},
+		{"IPv4-mapped address matches the IPv4 CIDR", rs, ips("::ffff:192.0.2.1"), "low"},
+		{"zoned link-local address matches", rs, ips("fe80::1%en0"), "link-local"},
 		{"higher priority of all addresses", rs, ips("192.0.2.1", "198.51.100.1"), "high"},
 		{"no address matches", rs, ips("203.0.113.1"), ""},
 		{"no addresses", rs, nil, ""},
@@ -295,7 +299,7 @@ func TestRuleSet_SetTranslator(t *testing.T) {
 	nat64Range := mkRule("nat64", 20, nil, []string{"64:ff9b::/96"})
 	nat64Low := mkRule("nat64-low", 5, nil, []string{"64:ff9b::/96"})
 	nat64Tie := mkRule("nat64-tie", 10, nil, []string{"64:ff9b::/96"})
-	addr := []net.IP{net.ParseIP("64:ff9b::102:304")}
+	addr := []netip.Addr{netip.MustParseAddr("64:ff9b::102:304")}
 
 	tcs := []struct {
 		name string

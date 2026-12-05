@@ -81,7 +81,11 @@ func TestMain(m *testing.M) {
 	}
 	repoRoot = filepath.Join(pkgDir, "..", "..")
 	if len(urlsFlag) == 0 {
-		urlsFlag = urlList{"https://www.youtube.com/", "https://example.com/"}
+		urlsFlag = urlList{
+			"https://www.youtube.com/",
+			"https://discord.com/",
+			"https://www.pornhub.com/",
+		}
 	}
 
 	// The tests never build spoofdpi: under sudo, root has no Go toolchain.
@@ -419,7 +423,23 @@ func fetchStatus(rawURL, proxyURL string) (int, error) {
 			return http.ErrUseLastResponse
 		},
 	}
-	resp, err := client.Get(rawURL)
+	return getStatus(client, rawURL)
+}
+
+// browserUserAgent is the User-Agent of every fetch. Some sites answer the
+// Go default with 403, which looks like a failed fetch.
+const browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
+	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+// getStatus sends a GET for rawURL with browserUserAgent and returns the
+// response status.
+func getStatus(client *http.Client, rawURL string) (int, error) {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", browserUserAgent)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}

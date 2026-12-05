@@ -3,7 +3,6 @@ package http
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -17,17 +16,12 @@ import (
 )
 
 type HTTPProxy struct {
-	logger zerolog.Logger
-
+	*server.TCPServer
 	httpHandler  *HTTPHandler
 	httpsHandler *HTTPSHandler
-	listenAddr   net.TCPAddr
 	// requestTimeout bounds the wait for the first request of a
 	// connection. Zero means no bound.
 	requestTimeout time.Duration
-
-	listener *net.TCPListener
-	conns    server.ConnTracker
 }
 
 func NewHTTPProxy(
@@ -38,80 +32,31 @@ func NewHTTPProxy(
 	requestTimeout time.Duration,
 ) server.Server {
 	return &HTTPProxy{
-		logger:         logger,
+		TCPServer:      server.NewTCPServer(logger, listenAddr),
 		httpHandler:    httpHandler,
 		httpsHandler:   httpsHandler,
-		listenAddr:     listenAddr,
 		requestTimeout: requestTimeout,
 	}
 }
 
 func (p *HTTPProxy) Listen(_ context.Context) error {
-	listener, err := net.ListenTCP("tcp", &p.listenAddr)
-	if err != nil {
-		return fmt.Errorf(
-			"error creating listener on %s: %w",
-			p.listenAddr.String(),
-			err,
-		)
-	}
-	p.listener = listener
-
-	return nil
+	return p.TCPServer.Listen()
 }
 
 func (p *HTTPProxy) Serve(ctx context.Context) error {
-	// Closing the listener when ctx ends makes Accept return net.ErrClosed.
-	stop := context.AfterFunc(ctx, func() { _ = p.listener.Close() })
-	defer stop()
-
-	var backoff server.Backoff
-	for {
-		conn, err := p.listener.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				break
-			}
-
-			p.logger.Error().Err(err).Msgf("failed to accept new connection")
-			backoff.Wait(ctx)
-
-			continue
-		}
-		backoff.Reset()
-
-		p.conns.Go(ctx, conn, func(ctx context.Context) {
-			p.handleNewConnection(ctx, conn)
-		})
-	}
-
-	if !p.conns.Wait(server.ShutdownSafetyTimeout) {
-		p.logger.Warn().
-			Int64("count", p.conns.Active()).
-			Msg("connections still open at shutdown")
-	}
-
-	return nil
+	return p.TCPServer.Serve(ctx, p.handleNewConnection)
 }
 
 func (p *HTTPProxy) SetupNetworkJobs(ctx context.Context) ([]server.NetworkJob, error) {
 	return server.SetupSystemProxy(
 		ctx,
-		p.logger,
-		"PROXY "+server.PACProxyHostPort(p.listenAddr),
+		p.Logger(),
+		"PROXY "+server.PACProxyHostPort(p.ListenAddr()),
 	)
 }
 
-func (p *HTTPProxy) Addr() string {
-	return p.listenAddr.String()
-}
-
-func (p *HTTPProxy) ActiveConns() int64 {
-	return p.conns.Active()
-}
-
 func (p *HTTPProxy) handleNewConnection(ctx context.Context, conn net.Conn) {
-	logger := logging.WithLocalScope(ctx, p.logger, "conn_init")
+	logger := logging.WithLocalScope(ctx, p.Logger(), "conn_init")
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
