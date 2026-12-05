@@ -3,6 +3,7 @@ package packet
 import (
 	"net"
 
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -10,9 +11,50 @@ type Sniffer interface {
 	StartCapturing()
 	Register(addrs []net.IP)
 	GetOptimalTTL(key netutil.IPKey) uint8
-	// HopLearned reports whether the hop count for key has been learned
-	// from a captured packet, rather than being the registered default.
-	HopLearned(key netutil.IPKey) bool
+	// LearnedHops returns the hop count for key and whether it has been
+	// learned from a captured packet, rather than being the registered
+	// default.
+	LearnedHops(key netutil.IPKey) (hops uint8, ok bool)
+}
+
+// HopPolicy turns a cached hop count into the TTL of fake packets.
+type HopPolicy struct {
+	Default uint8 // hop count assumed until it is learned
+	Min     uint8 // lower bound of the hop count
+	Max     uint8 // upper bound of the hop count; 0 means no bound
+	Offset  int8  // added to a learned hop count
+}
+
+// NewHopPolicy builds a HopPolicy from the connection options.
+func NewHopPolicy(o config.ConnOptions) HopPolicy {
+	return HopPolicy{
+		Default: o.HopCountDefault,
+		Min:     o.HopCountMin,
+		Max:     o.HopCountMax,
+		Offset:  o.HopCountOffset,
+	}
+}
+
+// TTL returns the TTL for fake packets to a server whose cache entry is e
+// (ok is false if the server is not cached): the hop count, with Offset
+// added if it was learned, clamped to [Min, Max], minus 1. The result is
+// at least 1.
+func (p HopPolicy) TTL(e HopEntry, ok bool) uint8 {
+	hops := 255
+	if ok {
+		hops = int(e.Hops)
+		if e.Learned {
+			hops += int(p.Offset)
+		}
+	}
+	upper := int(p.Max)
+	if upper == 0 {
+		upper = 255
+	}
+	hops = min(max(hops, int(p.Min)), upper)
+	hops = min(max(hops, 2), 255)
+
+	return uint8(hops - 1)
 }
 
 // HopEntry is a hop-count cache entry.
@@ -21,9 +63,11 @@ type HopEntry struct {
 	Learned bool // learned from a captured packet, not the default
 }
 
-// estimateHops estimates the number of hops based on TTL.
+// estimateHops estimates the number of hops based on TTL, assuming the
+// sender started from the nearest common initial TTL (64, 128 or 255).
 // This logic is based on the hop counting mechanism from GoodbyeDPI.
-// It returns 0 if the TTL is not recognizable.
+// It returns 0 when the TTL is unchanged, i.e. the sender is on the local
+// link.
 func estimateHops(ttlLeft uint8) uint8 {
 	// Unrecognizable initial TTL
 	estimatedInitialHops := uint8(255)
@@ -37,40 +81,4 @@ func estimateHops(ttlLeft uint8) uint8 {
 	}
 
 	return estimatedInitialHops - ttlLeft
-}
-
-// isLocalIP checks if an IP address is in a local/private range.
-// This is used to filter out outgoing packets from local machine.
-// Private ranges: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8
-func isLocalIP(ip []byte) bool {
-	if len(ip) < 4 {
-		return false
-	}
-
-	// 10.0.0.0/8
-	if ip[0] == 10 {
-		return true
-	}
-
-	// 127.0.0.0/8 (loopback)
-	if ip[0] == 127 {
-		return true
-	}
-
-	// 172.16.0.0/12 (172.16.x.x - 172.31.x.x)
-	if ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31 {
-		return true
-	}
-
-	// 192.168.0.0/16
-	if ip[0] == 192 && ip[1] == 168 {
-		return true
-	}
-
-	// 169.254.0.0/16 (link-local)
-	if ip[0] == 169 && ip[1] == 254 {
-		return true
-	}
-
-	return false
 }

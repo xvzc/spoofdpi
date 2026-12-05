@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -124,6 +125,39 @@ func MustParseDNSQueryType(s string) DNSQueryType {
 	}
 }
 
+// DefaultChunkSize is the chunk size of split-mode "chunk" without a size.
+const DefaultChunkSize uint8 = 35
+
+// parseSplitMode parses a split-mode value: one of the modes, or
+// "chunk:N" for chunks of N bytes (1-255). Bare "chunk" means chunks of
+// DefaultChunkSize bytes. size is 0 for modes other than chunk.
+func parseSplitMode(s string) (mode HTTPSSplitModeType, size uint8, err error) {
+	if s == "chunk" {
+		return HTTPSSplitModeChunk, DefaultChunkSize, nil
+	}
+	if n, ok := strings.CutPrefix(s, "chunk:"); ok {
+		v, perr := strconv.ParseInt(n, 10, 64)
+		if perr != nil || v < 1 || v > math.MaxUint8 {
+			return 0, 0, fmt.Errorf(
+				"value '%s' has an invalid chunk size (allowed: 1-%d)", s, math.MaxUint8,
+			)
+		}
+		return HTTPSSplitModeChunk, uint8(v), nil
+	}
+	if err := checkOneOf(availableHTTPSModeValues...)(s); err != nil {
+		return 0, 0, err
+	}
+	return mustParseHTTPSSplitModeType(s), 0, nil
+}
+
+func mustParseSplitMode(s string) (HTTPSSplitModeType, uint8) {
+	mode, size, err := parseSplitMode(s)
+	if err != nil {
+		panic(err)
+	}
+	return mode, size
+}
+
 func mustParseHTTPSSplitModeType(s string) HTTPSSplitModeType {
 	switch s {
 	case "sni":
@@ -223,38 +257,4 @@ func parseByteFn(validator func(byte) error) func(any) (byte, error) {
 
 		return val, nil
 	}
-}
-
-// parseSeqMode parses "rand" or "offset:<N>", where |N| < 2^32.
-func parseSeqMode(s string) (SeqMode, error) {
-	if s == "rand" {
-		return SeqMode{Random: true}, nil
-	}
-
-	v, ok := strings.CutPrefix(s, "offset:")
-	if !ok {
-		return SeqMode{}, fmt.Errorf(
-			"value '%s' is invalid (allowed: rand, offset:<N>)", s,
-		)
-	}
-
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return SeqMode{}, fmt.Errorf("value '%s' has an invalid offset", s)
-	}
-	if n <= -(1<<32) || n >= 1<<32 {
-		return SeqMode{}, fmt.Errorf(
-			"value '%s' is out of range (|N| must be less than 2^32)", s,
-		)
-	}
-
-	return SeqMode{Offset: n}, nil
-}
-
-func mustParseSeqMode(s string) SeqMode {
-	m, err := parseSeqMode(s)
-	if err != nil {
-		panic(err)
-	}
-	return m
 }

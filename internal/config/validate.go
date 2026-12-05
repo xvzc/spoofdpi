@@ -22,8 +22,8 @@ func isOk[T any](p *T, err error) bool {
 	return true
 }
 
-func checkSeqMode(v string) error {
-	_, err := parseSeqMode(v)
+func checkHTTPSSplitMode(v string) error {
+	_, _, err := parseSplitMode(v)
 	return err
 }
 
@@ -53,16 +53,18 @@ func int64Range(mini, maxi int64) func(int64) error {
 }
 
 var (
-	checkUint8          = int64Range(0, math.MaxUint8)
-	checkUint16         = int64Range(0, math.MaxUint16)
-	checkUint8NonZero   = int64Range(1, math.MaxUint8)
-	checkAppMode        = checkOneOf(availableAppModeValues...)
-	checkDNSMode        = checkOneOf(availableDNSModeValues...)
-	checkDNSQueryType   = checkOneOf(availableDNSQueryValues...)
-	checkHTTPSSplitMode = checkOneOf(availableHTTPSModeValues...)
-	checkLogLevel       = checkOneOf(availableLogLevelValues...)
-	checkSegmentFrom    = checkOneOf(availableSegmentFromValues...)
-	checkFreeBSDFibID   = int64Range(1, 15)
+	checkUint8        = int64Range(0, math.MaxUint8)
+	checkInt8         = int64Range(math.MinInt8, math.MaxInt8)
+	checkUint16       = int64Range(0, math.MaxUint16)
+	checkUint8NonZero = int64Range(1, math.MaxUint8)
+	// checkSeqOffset accepts offsets with |N| < 2^32.
+	checkSeqOffset    = int64Range(-math.MaxUint32, math.MaxUint32)
+	checkAppMode      = checkOneOf(availableAppModeValues...)
+	checkDNSMode      = checkOneOf(availableDNSModeValues...)
+	checkDNSQueryType = checkOneOf(availableDNSQueryValues...)
+	checkLogLevel     = checkOneOf(availableLogLevelValues...)
+	checkSegmentFrom  = checkOneOf(availableSegmentFromValues...)
+	checkFreeBSDFibID = int64Range(1, 15)
 )
 
 func checkDomainPattern(v string) error {
@@ -174,39 +176,27 @@ func checkMatchAttrs(m MatchAttrs) error {
 // can only be detected once defaults+TOML+CLI are merged and rules are
 // eager-resolved.
 func (c *Config) Validate() error {
+	if err := checkHopCountRange(c.Conn); err != nil {
+		return err
+	}
 	for i, rule := range c.Rules {
 		if err := checkRule(rule); err != nil {
 			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
-	}
-
-	warnFakeSeqOverlap("tls", c.HTTPS)
-	for i, rule := range c.Rules {
-		// Rules inherit the base options; warn only when the rule changes
-		// something the check depends on.
-		if rule.Config.HTTPS.FakeSeq != c.HTTPS.FakeSeq ||
-			fakePacketLen(rule.Config.HTTPS.FakePacket) != fakePacketLen(c.HTTPS.FakePacket) {
-			warnFakeSeqOverlap(fmt.Sprintf("rule %d", i), rule.Config.HTTPS)
+		if err := checkHopCountRange(rule.Config.Conn); err != nil {
+			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
 	}
 
 	return nil
 }
 
-// warnFakeSeqOverlap warns when a negative fake-seq offset is smaller than
-// the fake packet: the end of each fake then overlaps the real data's
-// sequence space, and the server may accept those bytes if a fake reaches
-// it.
-func warnFakeSeqOverlap(scope string, o HTTPSOptions) {
-	n := fakePacketLen(o.FakePacket)
-	if o.FakeCount == 0 || o.FakeSeq.Random || o.FakeSeq.Offset >= 0 ||
-		-o.FakeSeq.Offset >= int64(n) {
-		return
+func checkHopCountRange(o ConnOptions) error {
+	if o.HopCountMin > o.HopCountMax {
+		return fmt.Errorf(
+			"'hop-count-min' (%d) must not be greater than 'hop-count-max' (%d)",
+			o.HopCountMin, o.HopCountMax,
+		)
 	}
-
-	AddWarnMsg(fmt.Sprintf(
-		"%s: 'fake-seq' offset %d is smaller than the fake packet (%d bytes); "+
-			"fakes may overlap real data",
-		scope, o.FakeSeq.Offset, n,
-	))
+	return nil
 }
