@@ -69,24 +69,6 @@ func (c evictOnGetCache) Get(key HopKey) (HopEntry, bool) {
 	return e, ok
 }
 
-// ttlBeforeOffsetChange is the TTL formula before hop-count-offset applied
-// to every hop count and replaced the fixed minus 1: Offset added to a
-// learned hop count only, the result clamped to [Min, Max] and to at least
-// 2, minus 1.
-func ttlBeforeOffsetChange(p HopPolicy, est HopEstimate) uint8 {
-	hops := int(p.Default)
-	if est.Learned() {
-		hops = int(est.Hops) + int(p.Offset)
-	}
-	upper := int(p.Max)
-	if upper == 0 {
-		upper = 255
-	}
-	hops = min(max(hops, int(p.Min)), upper)
-	hops = min(max(hops, 2), 255)
-	return uint8(hops - 1)
-}
-
 // learned returns the estimate of a hop count learned over the protocol it
 // is looked up for.
 func learned(hops uint8) HopEstimate {

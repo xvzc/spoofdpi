@@ -70,7 +70,7 @@ Running `sudo -v` first caches your credentials, so the test binaries don't each
 
 ## End-to-End Tests
 
-The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--tls-fake-preflight 1`. They capture the fake packets, those to port 443 with an IPv4 TTL or IPv6 hop limit below the default of 64, with libpcap on the physical interfaces and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
+The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--desync-tls-fake-preflight 1`. They capture the fake packets, those to port 443 with an IPv4 TTL or IPv6 hop limit below the default of 64, with libpcap on the physical interfaces and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
 
 Run them with `make test-e2e`, which builds spoofdpi first and then runs the commands below. The tests never build spoofdpi themselves, because the Go toolchain is usually not on root's `PATH` under `sudo`. When you run the commands by hand, build it first, and again after every source change:
 
@@ -142,7 +142,7 @@ Some failures come from the network, not from spoofdpi:
 
 ## Proxy Mode Test
 
-`TestProxyModes_NonRoot` checks the HTTP and SOCKS5 modes on whatever network the host is on: IPv4-only, dual-stack, or IPv6-only with NAT64 (see [IPv6-only Networks](../user-guide/app.md#ipv6-only-networks)). Its expectations follow the network kind that spoofdpi logs at startup, so it needs no setting per network. It reaches real sites and DNS servers: github.com, www.google.com, example.org, www.cloudflare.com, 1.1.1.1, 8.8.8.8, dns.google, and the system resolver; a site that is down, or whose addresses no longer fit its case, fails it (see the end of this section). It needs no root: fake packets are off (`--tls-fake-preflight 0 --udp-fake-preflight 0`). On a dual-stack macOS host, a run took about 40 seconds.
+`TestProxyModes_NonRoot` checks the HTTP and SOCKS5 modes on whatever network the host is on: IPv4-only, dual-stack, or IPv6-only with NAT64 (see [IPv6-only Networks](../user-guide/app.md#ipv6-only-networks)). Its expectations follow the network kind that spoofdpi logs at startup, so it needs no setting per network. It reaches real sites and DNS servers: github.com, www.google.com, example.org, www.cloudflare.com, 1.1.1.1, 8.8.8.8, dns.google, and the system resolver; a site that is down, or whose addresses no longer fit its case, fails it (see the end of this section). It needs no root: fake packets are off (`--desync-tls-fake-preflight 0 --desync-udp-fake-preflight 0`). On a dual-stack macOS host, a run took about 40 seconds.
 
 Run it with `make test-e2e-proxy`, which builds spoofdpi first, or by hand after building it:
 

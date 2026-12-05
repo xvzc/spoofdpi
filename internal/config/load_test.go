@@ -20,7 +20,7 @@ func writeTOML(t *testing.T, dir, content string) string {
 }
 
 func TestLoadDNS_explicitPathDecodesOnlyDNS(t *testing.T) {
-	// The [tls] and [[rules]] values are invalid; LoadDNS must not
+	// The [desync] and [[rules]] values are invalid; LoadDNS must not
 	// look at them.
 	p := writeTOML(t, t.TempDir(), `
 [connection]
@@ -31,7 +31,7 @@ func TestLoadDNS_explicitPathDecodesOnlyDNS(t *testing.T) {
     https-url = "https://1.1.1.1/dns-query"
     timeout = 1500
 
-[tls]
+[desync.tls]
     split-mode = "bogus"
 
 [[rules]]
@@ -196,9 +196,9 @@ func TestLoad_configNotFoundWarning(t *testing.T) {
 
 func TestResolveRules_inheritsFromBase(t *testing.T) {
 	base := DefaultConfig().RuntimeConfig
-	base.HTTPS.FakePreflight = 5
-	base.HTTPS.SplitMode = HTTPSSplitModeChunk
-	base.HTTPS.ChunkSize = 99
+	base.Desync.TLS.FakePreflight = 5
+	base.Desync.TLS.SplitMode = HTTPSSplitModeChunk
+	base.Desync.TLS.ChunkSize = 99
 
 	raw := []map[string]any{
 		{
@@ -206,10 +206,12 @@ func TestResolveRules_inheritsFromBase(t *testing.T) {
 			"match": map[string]any{
 				"domains": []any{"example.com"},
 			},
-			"tls": map[string]any{
-				// Only override fake-preflight; other TLS fields should
-				// inherit from the base RuntimeConfig (eager-resolve at load).
-				"fake-preflight": int64(2),
+			"desync": map[string]any{
+				"tls": map[string]any{
+					// Only override fake-preflight; other TLS fields should
+					// inherit from the base RuntimeConfig (eager-resolve at load).
+					"fake-preflight": int64(2),
+				},
 			},
 		},
 	}
@@ -222,26 +224,26 @@ func TestResolveRules_inheritsFromBase(t *testing.T) {
 	assert.Equal(
 		t,
 		uint8(2),
-		rule.Config.HTTPS.FakePreflight,
+		rule.Config.Desync.TLS.FakePreflight,
 		"rule overrides fake-preflight",
 	)
 	assert.Equal(
-		t, HTTPSSplitModeChunk, rule.Config.HTTPS.SplitMode,
+		t, HTTPSSplitModeChunk, rule.Config.Desync.TLS.SplitMode,
 		"rule inherits split-mode from base",
 	)
 	assert.Equal(
 		t,
 		uint8(99),
-		rule.Config.HTTPS.ChunkSize,
+		rule.Config.Desync.TLS.ChunkSize,
 		"rule inherits chunk-size from base",
 	)
 }
 
 // TestResolveRules_skipNotInheritedFromBase pins the rule that
-// tls.skip is NEVER inherited from base into a rule:
+// desync.tls.skip is NEVER inherited from base into a rule:
 // the override starts at skip=false regardless of what the static
 // config or CLI set, and only the rule's own TOML can flip it back
-// on. This keeps a global tls.skip=true from silently turning
+// on. This keeps a global desync.tls.skip=true from silently turning
 // otherwise-tuned override rules into no-ops.
 func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
 	tcs := []struct {
@@ -257,7 +259,7 @@ func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
 			wantSkip:  false,
 		},
 		{
-			name:      "base true, rule has no https section → false",
+			name:      "base true, rule has no tls section → false",
 			baseSkip:  true,
 			ruleHTTPS: nil,
 			wantSkip:  false,
@@ -291,20 +293,20 @@ func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			base := DefaultConfig().RuntimeConfig
-			base.HTTPS.Skip = tc.baseSkip
+			base.Desync.TLS.Skip = tc.baseSkip
 
 			item := map[string]any{
 				"name":  "r",
 				"match": map[string]any{"domains": []any{"example.com"}},
 			}
 			if tc.ruleHTTPS != nil {
-				item["https"] = tc.ruleHTTPS
+				item["desync"] = map[string]any{"tls": tc.ruleHTTPS}
 			}
 
 			rules, err := resolveRules([]map[string]any{item}, base)
 			require.NoError(t, err)
 			require.Len(t, rules, 1)
-			assert.Equal(t, tc.wantSkip, rules[0].Config.HTTPS.Skip)
+			assert.Equal(t, tc.wantSkip, rules[0].Config.Desync.TLS.Skip)
 		})
 	}
 }
@@ -367,14 +369,14 @@ func TestRulesFromMap(t *testing.T) {
 // so a regression that broke base→rule plumbing could slip through.
 func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	tomlContent := `
-[tls]
+[desync.tls]
     split-mode = "chunk:20"
     syn-ack-timeout = 50
 
 [[rules]]
     name = "partial-rule"
     match = { domains = ["example.com"] }
-    tls = { split-mode = "chunk:50", skip = true }
+    desync.tls = { split-mode = "chunk:50", skip = true }
 `
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "spoofdpi.toml")
@@ -393,7 +395,7 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 		"spoofdpi",
 		"--config", configPath,
 		// CLI sets a key the TOML and the rule both leave alone:
-		"--tls-fake-preflight", "10",
+		"--desync-tls-fake-preflight", "10",
 	}
 	require.NoError(t, cmd.Run(context.Background(), args))
 	require.NotNil(t, capturedCfg)
@@ -405,20 +407,20 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	assert.Equal(
 		t,
 		uint8(50),
-		rule.Config.HTTPS.ChunkSize,
+		rule.Config.Desync.TLS.ChunkSize,
 		"rule overrides the chunk size",
 	)
-	assert.True(t, rule.Config.HTTPS.Skip, "rule sets skip explicitly")
+	assert.True(t, rule.Config.Desync.TLS.Skip, "rule sets skip explicitly")
 
 	// TOML inherited (rule didn't set, CLI didn't touch)
-	assert.Equal(t, 50*time.Millisecond, rule.Config.HTTPS.SynAckTimeout,
+	assert.Equal(t, 50*time.Millisecond, rule.Config.Desync.TLS.SynAckTimeout,
 		"rule inherits syn-ack-timeout from static TOML")
 
 	// CLI inherited (rule didn't set, TOML didn't set) — the key claim
-	assert.Equal(t, uint8(10), rule.Config.HTTPS.FakePreflight,
+	assert.Equal(t, uint8(10), rule.Config.Desync.TLS.FakePreflight,
 		"rule inherits fake-preflight from CLI override")
 
 	// Package default inherited (no one set it)
-	assert.False(t, rule.Config.HTTPS.Disorder,
+	assert.False(t, rule.Config.Desync.TLS.Disorder,
 		"rule inherits disorder=false from package default")
 }

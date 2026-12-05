@@ -100,13 +100,11 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid server options",
 			input: map[string]any{
-				"hop-count-default": int64(64),
-				"tcp-timeout":       int64(1000),
-				"udp-idle-timeout":  int64(1000),
+				"tcp-timeout":      int64(1000),
+				"udp-idle-timeout": int64(1000),
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o ConnOptions) {
-				assert.Equal(t, uint8(64), o.HopCountDefault)
 				assert.Equal(t, 1000*time.Millisecond, o.TCPTimeout)
 				assert.Equal(t, 1000*time.Millisecond, o.UDPIdleTimeout)
 			},
@@ -142,6 +140,26 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFakeTTLOptions_UnmarshalTOML(t *testing.T) {
+	t.Run("reads the hop count keys", func(t *testing.T) {
+		var o FakeTTLOptions
+		err := o.UnmarshalTOML(map[string]any{
+			"fake-ttl-default": int64(64),
+			"fake-ttl-min":     int64(3),
+			"fake-ttl-max":     int64(20),
+			"fake-ttl-offset":  int64(-2),
+			"tcp-timeout":      int64(1000),
+		})
+		assert.NoError(t, err)
+		assert.Equal(t, FakeTTLOptions{Default: 64, Min: 3, Max: 20, Offset: -2}, o)
+	})
+
+	t.Run("invalid type", func(t *testing.T) {
+		var o FakeTTLOptions
+		assert.Error(t, o.UnmarshalTOML("invalid"))
+	})
 }
 
 func TestConnOptions_UnmarshalTOML_timeoutRange(t *testing.T) {
@@ -246,17 +264,17 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid https options",
 			input: map[string]any{
-				"disorder":       true,
-				"fake-preflight": int64(5),
-				"fake-packet":    []any{int64(0x01), int64(0x02)},
-				"split-mode":     "chunk:20",
-				"skip":           true,
+				"disorder":            true,
+				"fake-preflight":      int64(5),
+				"fake-preflight-data": []any{int64(0x01), int64(0x02)},
+				"split-mode":          "chunk:20",
+				"skip":                true,
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o HTTPSOptions) {
 				assert.True(t, o.Disorder)
 				assert.Equal(t, uint8(5), o.FakePreflight)
-				assert.Equal(t, []byte{0x01, 0x02}, o.FakePacket)
+				assert.Equal(t, []byte{0x01, 0x02}, o.FakePreflightData)
 				assert.Equal(t, HTTPSSplitModeChunk, o.SplitMode)
 				assert.Equal(t, uint8(20), o.ChunkSize)
 				assert.True(t, o.Skip)
@@ -393,7 +411,7 @@ func TestRule_UnmarshalTOML(t *testing.T) {
 			assert: func(t *testing.T, r Rule) {
 				assert.Equal(t, "rule2", r.Name)
 				// Rule.UnmarshalTOML deliberately ignores the config
-				// section keys (dns/https/udp/connection); resolveRules
+				// section keys (dns/desync/connection); resolveRules
 				// in load.go applies them on top of the base RuntimeConfig.
 				assert.Equal(t, time.Duration(0), r.Config.Conn.TCPTimeout)
 			},
@@ -538,15 +556,37 @@ func TestEnums_MarshalText_StringForms(t *testing.T) {
 
 func TestConnOptions_MarshalJSON_durationsAsString(t *testing.T) {
 	o := ConnOptions{
-		HopCountDefault: 8,
-		TCPTimeout:      10000 * time.Millisecond,
-		UDPIdleTimeout:  120000 * time.Millisecond,
+		TCPTimeout:     10000 * time.Millisecond,
+		UDPIdleTimeout: 120000 * time.Millisecond,
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
-	const want = `{"hop-count-default":8,"hop-count-min":0,"hop-count-max":0,"hop-count-offset":0,` +
-		`"tcp-timeout":"10s","udp-idle-timeout":"2m0s"}`
+	const want = `{"tcp-timeout":"10s","udp-idle-timeout":"2m0s"}`
 	assert.JSONEq(t, want, string(b))
+}
+
+func TestDesyncOptions_MarshalJSON_flattensFakeTTL(t *testing.T) {
+	o := DesyncOptions{
+		FakeTTL: FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1},
+		TLS:     HTTPSOptions{Skip: true},
+		UDP:     UDPOptions{Skip: true},
+	}
+	b, err := json.Marshal(o)
+	assert.NoError(t, err)
+
+	var got map[string]json.RawMessage
+	assert.NoError(t, json.Unmarshal(b, &got))
+	assert.JSONEq(t, `8`, string(got["fake-ttl-default"]))
+	assert.JSONEq(t, `1`, string(got["fake-ttl-min"]))
+	assert.JSONEq(t, `255`, string(got["fake-ttl-max"]))
+	assert.JSONEq(t, `-1`, string(got["fake-ttl-offset"]))
+	tls, err := json.Marshal(o.TLS)
+	assert.NoError(t, err)
+	assert.JSONEq(t, string(tls), string(got["tls"]))
+	udp, err := json.Marshal(o.UDP)
+	assert.NoError(t, err)
+	assert.JSONEq(t, string(udp), string(got["udp"]))
+	assert.Len(t, got, 6)
 }
 
 func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
@@ -565,20 +605,20 @@ func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
 	assert.JSONEq(t, want, string(b))
 }
 
-func TestHTTPSOptions_MarshalJSON_omitsFakePacketBytes(t *testing.T) {
+func TestHTTPSOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
 	o := HTTPSOptions{
-		Disorder:      false,
-		FakePreflight: 2,
-		FakePacket:    []byte{0x01, 0x02, 0x03},
-		SplitMode:     HTTPSSplitModeChunk,
-		ChunkSize:     8,
-		Skip:          false,
+		Disorder:          false,
+		FakePreflight:     2,
+		FakePreflightData: []byte{0x01, 0x02, 0x03},
+		SplitMode:         HTTPSSplitModeChunk,
+		ChunkSize:         8,
+		Skip:              false,
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	got := string(b)
-	assert.NotContains(t, got, "fake-packet\":")
-	assert.Contains(t, got, `"fake-packet-len":3`)
+	assert.NotContains(t, got, "fake-preflight-data\":")
+	assert.Contains(t, got, `"fake-preflight-data-len":3`)
 	assert.Contains(t, got, `"split-mode":"chunk"`)
 }
 
@@ -592,15 +632,15 @@ func TestUDPOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid udp options",
 			input: map[string]any{
-				"skip":           true,
-				"fake-preflight": int64(3),
-				"fake-packet":    []any{int64(0xAA), int64(0xBB)},
+				"skip":                true,
+				"fake-preflight":      int64(3),
+				"fake-preflight-data": []any{int64(0xAA), int64(0xBB)},
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o UDPOptions) {
 				assert.True(t, o.Skip)
 				assert.Equal(t, uint8(3), o.FakePreflight)
-				assert.Equal(t, []byte{0xAA, 0xBB}, o.FakePacket)
+				assert.Equal(t, []byte{0xAA, 0xBB}, o.FakePreflightData)
 			},
 		},
 		{
@@ -626,23 +666,23 @@ func TestUDPOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-func TestUDPOptions_MarshalJSON_omitsFakePacketBytes(t *testing.T) {
+func TestUDPOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
 	o := UDPOptions{
-		FakePreflight: 0,
-		FakePacket:    make([]byte, 64),
+		FakePreflight:     0,
+		FakePreflightData: make([]byte, 64),
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	got := string(b)
-	assert.NotContains(t, got, "fake-packet\":")
-	assert.Contains(t, got, `"fake-packet-len":64`)
+	assert.NotContains(t, got, "fake-preflight-data\":")
+	assert.Contains(t, got, `"fake-preflight-data-len":64`)
 }
 
 func TestRule_JSON_includesConfig(t *testing.T) {
 	cfg := DefaultConfig()
 	rCfg := cfg.RuntimeConfig
-	rCfg.HTTPS.SplitMode = HTTPSSplitModeChunk
-	rCfg.HTTPS.ChunkSize = 8
+	rCfg.Desync.TLS.SplitMode = HTTPSSplitModeChunk
+	rCfg.Desync.TLS.ChunkSize = 8
 
 	rule := &Rule{
 		Name:     "rule",
@@ -787,4 +827,39 @@ ipv6 = false
 			}
 		})
 	}
+}
+
+func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
+	t.Run("reads hop count keys and the tls and udp tables", func(t *testing.T) {
+		o := DefaultConfig().Desync
+		err := o.UnmarshalTOML(map[string]any{
+			"fake-ttl-offset": int64(-3),
+			"tls":             map[string]any{"disorder": true},
+			"udp":             map[string]any{"fake-preflight": int64(4)},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int8(-3), o.FakeTTL.Offset)
+		assert.True(t, o.TLS.Disorder)
+		assert.Equal(t, uint8(4), o.UDP.FakePreflight)
+	})
+
+	t.Run("keeps the values of absent keys", func(t *testing.T) {
+		o := DefaultConfig().Desync
+		require.NoError(t, o.UnmarshalTOML(map[string]any{}))
+		assert.Equal(t, DefaultConfig().Desync, o)
+	})
+
+	t.Run("errors", func(t *testing.T) {
+		for name, in := range map[string]any{
+			"not a table":        "x",
+			"tls is not a table": map[string]any{"tls": int64(1)},
+			"udp is not a table": map[string]any{"udp": int64(1)},
+			"invalid fake ttl":   map[string]any{"fake-ttl-max": int64(0)},
+		} {
+			o := DefaultConfig().Desync
+			assert.Error(t, o.UnmarshalTOML(in), name)
+		}
+		o := DefaultConfig().Desync
+		assert.EqualError(t, o.UnmarshalTOML(1), "'desync' must be table type")
+	})
 }

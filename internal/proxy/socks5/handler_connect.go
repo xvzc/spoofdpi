@@ -105,7 +105,7 @@ func (c *connectConn) dial(ctx context.Context) error {
 	// The hop count and sequence numbers are learned only for a destination
 	// that fakes may be sent to, so that the others do not evict it from the
 	// hop estimator.
-	if https := &c.cfg.HTTPS; !https.Skip && https.UsesFakes() {
+	if https := &c.cfg.Desync.TLS; !https.Skip && https.UsesFakes() {
 		c.h.desyncer.PreparePassiveLearning(c.addrs)
 	}
 
@@ -175,7 +175,13 @@ func (c *connectConn) forwardFirstMessage(
 	c.logger.Debug().
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
-	n, err := c.h.desyncer.Desync(ctx, c.rConn, tlsMsg, &c.cfg.HTTPS, &c.cfg.Conn)
+	n, err := c.h.desyncer.Desync(
+		ctx,
+		c.rConn,
+		tlsMsg,
+		&c.cfg.Desync.TLS,
+		&c.cfg.Desync.FakeTTL,
+	)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
 	}
@@ -199,9 +205,8 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 // resolve resolves the request's destination, selects its rule and
 // checks the destination. An IP address, sent as such or as a name, is not
 // looked up, and a domain name is. It sets the addresses its rule allows,
-// and the config to apply. It leaves the config nil, without an error, when
-// the request names no address to connect to. An empty domain name is
-// malformed: it gets the failure reply, and the config stays nil.
+// and the config to apply. A malformed address, such as an empty domain
+// name, gets the failure reply, and the config stays nil without an error.
 //
 // It refuses a destination that is the proxy itself, that has no IPv4
 // address while the selected rule sets ipv6 = false, or that is a
@@ -224,11 +229,9 @@ func (c *connectConn) resolve(ctx context.Context) error {
 		logger.Warn().Msg("empty domain name in request")
 		_ = proto.SOCKS5FailureResponse().Write(c.conn)
 		return nil
-	} else if req.ATYP == proto.SOCKS5AddrTypeFQDN {
-		host = req.FQDN
 	} else {
-		logger.Trace().Msg("no addrs specified for this request. skipping")
-		return nil
+		// proto.ReadSocks5Request rejects the other address types.
+		host = req.FQDN
 	}
 
 	resolved, err := h.hosts.Resolve(ctx, logger, host)

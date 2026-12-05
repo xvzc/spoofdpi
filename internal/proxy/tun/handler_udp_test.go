@@ -110,7 +110,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 
 			v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
 			cfg := config.DefaultConfig().RuntimeConfig
-			cfg.UDP.FakePreflight = 2
+			cfg.Desync.UDP.FakePreflight = 2
 			h := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(

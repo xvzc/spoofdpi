@@ -22,7 +22,7 @@ This project uses cgo for low-level networking, so it needs a C toolchain and a 
 To run the application without building an executable, use `go run`. Command-line arguments can be passed directly after the package path.
 
 ```console
-$ go run ./cmd/spoofdpi --tls-split-mode chunk:1
+$ go run ./cmd/spoofdpi --desync-tls-split-mode chunk:1
 ```
 
 ## Building an Executable

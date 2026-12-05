@@ -37,12 +37,8 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 		Rules: nil,
 		RuntimeConfig: RuntimeConfig{ //exhaustruct:enforce
 			Conn: ConnOptions{ //exhaustruct:enforce
-				HopCountDefault: 8,
-				HopCountMin:     0,
-				HopCountMax:     255,
-				HopCountOffset:  -1,
-				TCPTimeout:      10000 * time.Millisecond,
-				UDPIdleTimeout:  120000 * time.Millisecond,
+				TCPTimeout:     10000 * time.Millisecond,
+				UDPIdleTimeout: 120000 * time.Millisecond,
 			},
 			DNS: DNSOptions{ //exhaustruct:enforce
 				Mode:     DNSModeUDP,
@@ -51,24 +47,32 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				QType:    DNSQueryIPv4,
 				Timeout:  5000 * time.Millisecond,
 			},
-			HTTPS: HTTPSOptions{ //exhaustruct:enforce
-				Disorder:      false,
-				FakePreflight: 0,
-				FakeStutter:   0,
-				FakePacket:    []byte(FakeClientHello),
-				FakeSeqOffset: 0,
-				FakeAckOffset: 0,
-				FakeBadMD5Sig: false,
-				SynAckTimeout: 100 * time.Millisecond,
-				SplitMode:     HTTPSSplitModeSNI,
-				ChunkSize:     DefaultChunkSize,
-				CustomSplit:   nil,
-				Skip:          false,
-			},
-			UDP: UDPOptions{ //exhaustruct:enforce
-				Skip:          false,
-				FakePreflight: 0,
-				FakePacket:    make([]byte, 64),
+			Desync: DesyncOptions{ //exhaustruct:enforce
+				FakeTTL: FakeTTLOptions{ //exhaustruct:enforce
+					Default: 7,
+					Offset:  -1,
+					Min:     1,
+					Max:     255,
+				},
+				TLS: HTTPSOptions{ //exhaustruct:enforce
+					Disorder:          false,
+					FakePreflight:     0,
+					FakeStutter:       0,
+					FakePreflightData: []byte(FakeClientHello),
+					FakeSeqOffset:     0,
+					FakeAckOffset:     0,
+					FakeBadMD5Sig:     false,
+					SynAckTimeout:     100 * time.Millisecond,
+					SplitMode:         HTTPSSplitModeSNI,
+					ChunkSize:         DefaultChunkSize,
+					CustomSplit:       nil,
+					Skip:              false,
+				},
+				UDP: UDPOptions{ //exhaustruct:enforce
+					Skip:              false,
+					FakePreflight:     0,
+					FakePreflightData: make([]byte, 64),
+				},
 			},
 			IPv6: true,
 		},
@@ -90,7 +94,8 @@ func CreateCommand(
 	// They are applied before cliOverrides so the current names win.
 	//
 	// TODO(deprecated): remove once no deprecated flag names are left
-	// (--https-*, --default-fake-ttl).
+	// (--https-*, --udp-fake-count, --udp-fake-packet, --udp-skip,
+	// --default-fake-ttl).
 	var deprecatedOverrides []func(*Config)
 	defaultCfg := DefaultConfig()
 
@@ -141,91 +146,96 @@ func CreateCommand(
 			},
 
 			&cli.Int64Flag{
-				Name: "hop-count-default",
+				Name: "desync-fake-ttl-default",
 				Usage: fmt.Sprintf(`
-				Hop count to the server assumed until it is learned. Fake packets
-				are sent with a TTL of the hop count plus --hop-count-offset.
+				TTL of fake packets until the hop count to the server is learned.
 				(default: %v)`,
-					defaultCfg.Conn.HopCountDefault,
+					defaultCfg.Desync.FakeTTL.Default,
 				),
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Conn.HopCountDefault = n
+						cfg.Desync.FakeTTL.Default = n
 					})
 					return nil
 				},
 			},
 
-			// Deprecated name of --hop-count-default.
+			// Deprecated name of --desync-fake-ttl-default; its value is
+			// converted, see legacyFakeTTLDefault.
 			//
-			// TODO(deprecated): renamed to --hop-count-default after v1.6.0;
-			// remove with the default-fake-ttl TOML key (types.go).
+			// TODO(deprecated): renamed to --desync-fake-ttl-default after
+			// v1.6.1; remove with the default-fake-ttl TOML key (legacy.go).
 			&cli.Int64Flag{
 				Name:      "default-fake-ttl",
 				Hidden:    true,
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-					AddWarnMsg("'--default-fake-ttl' is deprecated; use '--hop-count-default'")
-					n := uint8(v)
+					// v1.6.1's hop count, as the TTL it gave (see
+					// legacyFakeTTLDefault).
+					n := uint8(legacyFakeTTLDefault(v))
+					AddWarnMsg(fmt.Sprintf(
+						"'--default-fake-ttl' is deprecated; "+
+							"use '--desync-fake-ttl-default %d', the TTL it gave", n))
 					deprecatedOverrides = append(deprecatedOverrides, func(cfg *Config) {
-						cfg.Conn.HopCountDefault = n
+						cfg.Desync.FakeTTL.Default = n
 					})
 					return nil
 				},
 			},
 
 			&cli.Int64Flag{
-				Name: "hop-count-min",
+				Name: "desync-fake-ttl-min",
 				Usage: fmt.Sprintf(`
-				Lower bound of the hop count used for fake packets. (default: %v)`,
-					defaultCfg.Conn.HopCountMin,
-				),
-				OnlyOnce:  true,
-				Validator: checkUint8,
-				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-					n := uint8(v)
-					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Conn.HopCountMin = n
-					})
-					return nil
-				},
-			},
-
-			&cli.Int64Flag{
-				Name: "hop-count-max",
-				Usage: fmt.Sprintf(`
-				Upper bound of the hop count used for fake packets. (default: %v)`,
-					defaultCfg.Conn.HopCountMax,
+				Lower bound of the TTL of fake packets. (default: %v)`,
+					defaultCfg.Desync.FakeTTL.Min,
 				),
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Conn.HopCountMax = n
+						cfg.Desync.FakeTTL.Min = n
 					})
 					return nil
 				},
 			},
 
 			&cli.Int64Flag{
-				Name: "hop-count-offset",
+				Name: "desync-fake-ttl-max",
 				Usage: fmt.Sprintf(`
-				Added to the hop count, learned or default, to set the TTL of fake
-				packets; use '--hop-count-offset=-N' for negative values.
+				Upper bound of the TTL of fake packets. (default: %v)`,
+					defaultCfg.Desync.FakeTTL.Max,
+				),
+				OnlyOnce:  true,
+				Validator: checkUint8NonZero,
+				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
+					n := uint8(v)
+					cliOverrides = append(cliOverrides, func(cfg *Config) {
+						cfg.Desync.FakeTTL.Max = n
+					})
+					return nil
+				},
+			},
+
+			&cli.Int64Flag{
+				Name: "desync-fake-ttl-offset",
+				Usage: fmt.Sprintf(`
+				Added to the learned hop count to set the TTL of fake packets;
+				not applied to --desync-fake-ttl-default. Use '--desync-fake-ttl-offset=-N' for
+				negative values.
 				(default: %v)`,
-					defaultCfg.Conn.HopCountOffset,
+					defaultCfg.Desync.FakeTTL.Offset,
 				),
 				OnlyOnce:  true,
 				Validator: checkInt8,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := int8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Conn.HopCountOffset = n
+						cfg.Desync.FakeTTL.Offset = n
 					})
 					return nil
 				},
@@ -268,99 +278,18 @@ func CreateCommand(
 					apply(&cfg.DNS)
 				})
 			}),
-			tlsFlags("tls-", false, defaultCfg, &cliOverrides),
-			// TODO(deprecated): --https-* were renamed to --tls-* after
-			// v1.6.0; remove with the [https] fallback (config.go), then
+			tlsFlags(desyncTLSFlagPrefix, false, defaultCfg, &cliOverrides),
+			// TODO(deprecated): --https-* were renamed to --desync-tls-* after
+			// v1.6.1; remove with the [https] fallback (legacy.go), then
 			// drop tlsFlags' deprecated parameter.
 			tlsFlags("https-", true, defaultCfg, &deprecatedOverrides),
+			udpFlags(desyncUDPFlagPrefix, false, defaultCfg, &cliOverrides),
+			// TODO(deprecated): --udp-fake-count, --udp-fake-packet and
+			// --udp-skip were renamed to --desync-udp-* after v1.6.1; remove
+			// them with the [udp] fallback (legacy.go), then drop udpFlags'
+			// deprecated parameter.
+			udpFlags("udp-", true, defaultCfg, &deprecatedOverrides),
 			[]cli.Flag{
-				&cli.Int64Flag{
-					Name: "udp-fake-preflight",
-					Usage: fmt.Sprintf(`
-				Number of fake packets to be sent before the first datagram.
-				(default: %v)`,
-						defaultCfg.UDP.FakePreflight,
-					),
-					Value:     0,
-					OnlyOnce:  true,
-					Validator: int64Range(0, math.MaxUint8),
-					Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-						n := uint8(v)
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.UDP.FakePreflight = n
-						})
-						return nil
-					},
-				},
-
-				// Deprecated flags renamed after v1.6.0.
-				//
-				// TODO(deprecated): remove --udp-fake-count and --tls-fake-count
-				// with the TOML fallbacks in types.go.
-				&cli.Int64Flag{
-					Name:      "udp-fake-count",
-					Hidden:    true,
-					OnlyOnce:  true,
-					Validator: int64Range(0, math.MaxUint8),
-					Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-						AddWarnMsg("'--udp-fake-count' is deprecated; use '--udp-fake-preflight'")
-						n := uint8(v)
-						deprecatedOverrides = append(deprecatedOverrides, func(cfg *Config) {
-							cfg.UDP.FakePreflight = n
-						})
-						return nil
-					},
-				},
-
-				&cli.Int64Flag{
-					Name:      "tls-fake-count",
-					Hidden:    true,
-					OnlyOnce:  true,
-					Validator: checkUint8,
-					Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-						AddWarnMsg("'--tls-fake-count' is deprecated; use '--tls-fake-preflight'")
-						n := uint8(v)
-						deprecatedOverrides = append(deprecatedOverrides, func(cfg *Config) {
-							cfg.HTTPS.FakePreflight = n
-						})
-						return nil
-					},
-				},
-
-				&cli.StringFlag{
-					Name: "udp-fake-packet",
-					Usage: `<byte_array>
-				Comma-separated hexadecimal byte array used for fake packet. 
-				(default: built-in fake packet)`,
-					Value:     MustParseHexCSV(defaultCfg.UDP.FakePacket),
-					OnlyOnce:  true,
-					Validator: checkHexBytesStr,
-					Action: func(ctx context.Context, cmd *cli.Command, v string) error {
-						pkt := MustParseBytes(v)
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.UDP.FakePacket = pkt
-						})
-						return nil
-					},
-				},
-
-				&cli.BoolFlag{
-					Name: "udp-skip",
-					Usage: fmt.Sprintf(`
-				If set, UDP traffic will be processed without any DPI bypass techniques.
-				(default: %v)`,
-						defaultCfg.UDP.Skip,
-					),
-					OnlyOnce: true,
-					Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
-						skip := v
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.UDP.Skip = skip
-						})
-						return nil
-					},
-				},
-
 				&cli.Int64Flag{
 					Name: "udp-idle-timeout",
 					Usage: fmt.Sprintf(`
@@ -689,11 +618,124 @@ func DNSFlags(override func(apply func(*DNSOptions))) []cli.Flag {
 	}
 }
 
-// tlsFlags builds the flags for the [tls] section, named prefix+<option>.
+// Prefixes of the flags for the [desync.tls] and [desync.udp] sections.
+const (
+	desyncTLSFlagPrefix = "desync-tls-"
+	desyncUDPFlagPrefix = "desync-udp-"
+)
+
+// overrideAdder returns the function the flags of one section call from their
+// Action to record the override fn of the flag name. For a deprecated flag it
+// also warns, naming the flag with the same option under newPrefix; renamed
+// maps the options whose name changed too (old option → new option). The
+// overrides of deprecated flags go to a separate list that Load applies
+// before the current ones, so the current name wins when both are given.
+func overrideAdder(
+	prefix string,
+	newPrefix string,
+	deprecated bool,
+	renamed map[string]string,
+	overrides *[]func(*Config),
+) func(name string, fn func(*Config)) {
+	return func(name string, fn func(*Config)) {
+		if deprecated {
+			opt := strings.TrimPrefix(name, prefix)
+			if r, ok := renamed[opt]; ok {
+				opt = r
+			}
+			AddWarnMsg(
+				fmt.Sprintf("'--%s' is deprecated; use '--%s%s'", name, newPrefix, opt),
+			)
+		}
+		*overrides = append(*overrides, fn)
+	}
+}
+
+// udpFlags builds the flags for the [desync.udp] section, named prefix+<option>.
+// The deprecated --udp-* names are built from the same definitions with
+// deprecated set: they are hidden from the help and warn when used; see
+// overrideAdder.
+func udpFlags(
+	prefix string,
+	deprecated bool,
+	defaultCfg *Config,
+	overrides *[]func(*Config),
+) []cli.Flag {
+	// The deprecated --udp-* flags keep the option names they had, so
+	// one of them points to a renamed --desync-udp-* flag.
+	add := overrideAdder(prefix, desyncUDPFlagPrefix, deprecated,
+		map[string]string{
+			"fake-count":  "fake-preflight",
+			"fake-packet": "fake-preflight-data",
+		}, overrides)
+	preflight, preflightData := "fake-preflight", "fake-preflight-data"
+	if deprecated {
+		preflight, preflightData = "fake-count", "fake-packet"
+	}
+
+	return []cli.Flag{
+		&cli.Int64Flag{
+			Name:   prefix + preflight,
+			Hidden: deprecated,
+			Usage: fmt.Sprintf(`
+				Number of fake packets to be sent before the first datagram.
+				(default: %v)`,
+				defaultCfg.Desync.UDP.FakePreflight,
+			),
+			Value:     0,
+			OnlyOnce:  true,
+			Validator: int64Range(0, math.MaxUint8),
+			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
+				n := uint8(v)
+				add(prefix+preflight, func(cfg *Config) {
+					cfg.Desync.UDP.FakePreflight = n
+				})
+				return nil
+			},
+		},
+
+		&cli.StringFlag{
+			Name:   prefix + preflightData,
+			Hidden: deprecated,
+			Usage: `<byte_array>
+				Comma-separated hexadecimal byte array sent as the fake packets
+				before the first datagram. (default: 64 zero bytes)`,
+			Value:     MustParseHexCSV(defaultCfg.Desync.UDP.FakePreflightData),
+			OnlyOnce:  true,
+			Validator: checkHexBytesStr,
+			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
+				pkt := MustParseBytes(v)
+				add(prefix+preflightData, func(cfg *Config) {
+					cfg.Desync.UDP.FakePreflightData = pkt
+				})
+				return nil
+			},
+		},
+
+		&cli.BoolFlag{
+			Name:   prefix + "skip",
+			Hidden: deprecated,
+			Usage: fmt.Sprintf(`
+				If set, UDP traffic will be processed without any DPI bypass techniques.
+				(default: %v)`,
+				defaultCfg.Desync.UDP.Skip,
+			),
+			OnlyOnce: true,
+			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
+				skip := v
+				add(prefix+"skip", func(cfg *Config) {
+					cfg.Desync.UDP.Skip = skip
+				})
+				return nil
+			},
+		},
+	}
+}
+
+// tlsFlags builds the flags for the [desync.tls] section, named prefix+<option>.
 // The deprecated --https-* names are built from the same definitions with
-// deprecated set: they are hidden from the help, warn when used, and their
-// overrides go to a separate list that Load applies before the --tls-*
-// ones, so --tls-* wins when both are given.
+// deprecated set: they are hidden from the help and warn when used; see
+// overrideAdder.
 func tlsFlags(
 	prefix string,
 	deprecated bool,
@@ -701,23 +743,15 @@ func tlsFlags(
 	overrides *[]func(*Config),
 ) []cli.Flag {
 	// The deprecated --https-* flags keep the option names they had, so
-	// some of them point to a renamed --tls-* flag.
-	renamed := map[string]string{
-		"fake-count": "fake-preflight",
-	}
-	add := func(name string, fn func(*Config)) {
-		if deprecated {
-			opt := strings.TrimPrefix(name, prefix)
-			if r, ok := renamed[opt]; ok {
-				opt = r
-			}
-			AddWarnMsg(fmt.Sprintf("'--%s' is deprecated; use '--tls-%s'", name, opt))
-		}
-		*overrides = append(*overrides, fn)
-	}
-	preflight := "fake-preflight"
+	// some of them point to a renamed --desync-tls-* flag.
+	add := overrideAdder(prefix, desyncTLSFlagPrefix, deprecated,
+		map[string]string{
+			"fake-count":  "fake-preflight",
+			"fake-packet": "fake-preflight-data",
+		}, overrides)
+	preflight, preflightData := "fake-preflight", "fake-preflight-data"
 	if deprecated {
-		preflight = "fake-count"
+		preflight, preflightData = "fake-count", "fake-packet"
 	}
 
 	flags := []cli.Flag{
@@ -727,7 +761,7 @@ func tlsFlags(
 			Usage: fmt.Sprintf(`
 				Number of fake packets to be sent before the Client Hello.
 				(default: %v)`,
-				defaultCfg.HTTPS.FakePreflight,
+				defaultCfg.Desync.TLS.FakePreflight,
 			),
 			Value:     0,
 			OnlyOnce:  true,
@@ -735,25 +769,25 @@ func tlsFlags(
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
 				add(prefix+preflight, func(cfg *Config) {
-					cfg.HTTPS.FakePreflight = n
+					cfg.Desync.TLS.FakePreflight = n
 				})
 				return nil
 			},
 		},
 
 		&cli.StringFlag{
-			Name:   prefix + "fake-packet",
+			Name:   prefix + preflightData,
 			Hidden: deprecated,
 			Usage: `<byte_array>
-				Comma-separated hexadecimal byte array used for fake Client Hello. 
-				(default: built-in fake packet)`,
+				Comma-separated hexadecimal byte array sent as the fake packets
+				before the Client Hello. (default: built-in fake Client Hello)`,
 			Value:     MustParseHexCSV([]byte(FakeClientHello)),
 			OnlyOnce:  true,
 			Validator: checkHexBytesStr,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				pkt := MustParseBytes(v)
-				add(prefix+"fake-packet", func(cfg *Config) {
-					cfg.HTTPS.FakePacket = pkt
+				add(prefix+preflightData, func(cfg *Config) {
+					cfg.Desync.TLS.FakePreflightData = pkt
 				})
 				return nil
 			},
@@ -764,13 +798,13 @@ func tlsFlags(
 			Hidden: deprecated,
 			Usage: fmt.Sprintf(`
 				If set, sends fragmented Client Hello packets out-of-order. (default: %v)`,
-				defaultCfg.HTTPS.Disorder,
+				defaultCfg.Desync.TLS.Disorder,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				disorder := v
 				add(prefix+"disorder", func(cfg *Config) {
-					cfg.HTTPS.Disorder = disorder
+					cfg.Desync.TLS.Disorder = disorder
 				})
 				return nil
 			},
@@ -784,8 +818,8 @@ func tlsFlags(
 				'chunk:N' splits into chunks of N bytes; 'chunk' alone uses %v.
 				(default: %q)`,
 				enumUsage(availableHTTPSModeValues),
-				defaultCfg.HTTPS.ChunkSize,
-				defaultCfg.HTTPS.SplitMode.String(),
+				defaultCfg.Desync.TLS.ChunkSize,
+				defaultCfg.Desync.TLS.SplitMode.String(),
 			),
 			Value:     "chunk",
 			OnlyOnce:  true,
@@ -793,9 +827,9 @@ func tlsFlags(
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				mode, size := mustParseSplitMode(v)
 				add(prefix+"split-mode", func(cfg *Config) {
-					cfg.HTTPS.SplitMode = mode
+					cfg.Desync.TLS.SplitMode = mode
 					if size > 0 {
-						cfg.HTTPS.ChunkSize = size
+						cfg.Desync.TLS.ChunkSize = size
 					}
 				})
 				return nil
@@ -808,13 +842,13 @@ func tlsFlags(
 			Usage: fmt.Sprintf(`
 				If set, TLS traffic will be processed without any DPI bypass techniques. 
 				(default: %v)`,
-				defaultCfg.HTTPS.Skip,
+				defaultCfg.Desync.TLS.Skip,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				skip := v
 				add(prefix+"skip", func(cfg *Config) {
-					cfg.HTTPS.Skip = skip
+					cfg.Desync.TLS.Skip = skip
 				})
 				return nil
 			},
@@ -824,7 +858,7 @@ func tlsFlags(
 	// Options added after the rename have no deprecated --https-* name.
 	if deprecated {
 		// --https-chunk-size is no longer supported: chunk sizes are part
-		// of --tls-split-mode now. The flag is kept only to warn.
+		// of --desync-tls-split-mode now. The flag is kept only to warn.
 		//
 		// TODO(deprecated): remove with the chunk-size warning in types.go.
 		return append(flags,
@@ -835,7 +869,7 @@ func tlsFlags(
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					AddWarnMsg(
 						"'--https-chunk-size' is no longer supported and is ignored; " +
-							"use '--tls-split-mode chunk:N'",
+							"use '--desync-tls-split-mode chunk:N'",
 					)
 					return nil
 				},
@@ -850,14 +884,14 @@ func tlsFlags(
 				Number of fake copies of each segment of the Client Hello to
 				send with it; the real segment goes at a random position among
 				them. (default: %v)`,
-				defaultCfg.HTTPS.FakeStutter,
+				defaultCfg.Desync.TLS.FakeStutter,
 			),
 			OnlyOnce:  true,
 			Validator: checkUint8,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
 				add(prefix+"fake-stutter", func(cfg *Config) {
-					cfg.HTTPS.FakeStutter = n
+					cfg.Desync.TLS.FakeStutter = n
 				})
 				return nil
 			},
@@ -868,13 +902,13 @@ func tlsFlags(
 			Usage: fmt.Sprintf(`
 				Offset added (mod 2^32) to the connection's real sequence number
 				in fake packets. (default: %v)`,
-				defaultCfg.HTTPS.FakeSeqOffset,
+				defaultCfg.Desync.TLS.FakeSeqOffset,
 			),
 			OnlyOnce:  true,
 			Validator: checkSeqOffset,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				add(prefix+"fake-seq-offset", func(cfg *Config) {
-					cfg.HTTPS.FakeSeqOffset = v
+					cfg.Desync.TLS.FakeSeqOffset = v
 				})
 				return nil
 			},
@@ -885,13 +919,13 @@ func tlsFlags(
 			Usage: fmt.Sprintf(`
 				Offset added (mod 2^32) to the connection's real acknowledgment
 				number in fake packets. (default: %v)`,
-				defaultCfg.HTTPS.FakeAckOffset,
+				defaultCfg.Desync.TLS.FakeAckOffset,
 			),
 			OnlyOnce:  true,
 			Validator: checkSeqOffset,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				add(prefix+"fake-ack-offset", func(cfg *Config) {
-					cfg.HTTPS.FakeAckOffset = v
+					cfg.Desync.TLS.FakeAckOffset = v
 				})
 				return nil
 			},
@@ -903,12 +937,12 @@ func tlsFlags(
 				If set, fake packets carry a TCP MD5 signature option with a
 				random digest, so that a server they reach may drop them.
 				(default: %v)`,
-				defaultCfg.HTTPS.FakeBadMD5Sig,
+				defaultCfg.Desync.TLS.FakeBadMD5Sig,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				add(prefix+"fake-bad-md5sig", func(cfg *Config) {
-					cfg.HTTPS.FakeBadMD5Sig = v
+					cfg.Desync.TLS.FakeBadMD5Sig = v
 				})
 				return nil
 			},
@@ -920,7 +954,7 @@ func tlsFlags(
 				Maximum time in milliseconds to wait for the server's SYN/ACK
 				to learn sequence numbers and the hop count before sending
 				fake packets. 0 disables waiting. (default: %v, max: %v)`,
-				defaultCfg.HTTPS.SynAckTimeout.Milliseconds(),
+				defaultCfg.Desync.TLS.SynAckTimeout.Milliseconds(),
 				math.MaxUint16,
 			),
 			OnlyOnce:  true,
@@ -928,7 +962,7 @@ func tlsFlags(
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				dur := time.Duration(v) * time.Millisecond
 				add(prefix+"syn-ack-timeout", func(cfg *Config) {
-					cfg.HTTPS.SynAckTimeout = dur
+					cfg.Desync.TLS.SynAckTimeout = dur
 				})
 				return nil
 			},

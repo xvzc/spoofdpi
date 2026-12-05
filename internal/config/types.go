@@ -113,35 +113,19 @@ func (t AppModeType) MarshalText() ([]byte, error) {
 // └────────────────────┘
 
 type ConnOptions struct {
-	// Hop count to the server, which sets the TTL of fake packets.
-	// HopCountDefault is assumed until the hop count is learned. The hop
-	// count, learned or default, is clamped to [HopCountMin, HopCountMax],
-	// and HopCountOffset is then added to it to give the TTL.
-	HopCountDefault uint8         `toml:"hop-count-default"`
-	HopCountMin     uint8         `toml:"hop-count-min"`
-	HopCountMax     uint8         `toml:"hop-count-max"`
-	HopCountOffset  int8          `toml:"hop-count-offset"`
-	TCPTimeout      time.Duration `toml:"tcp-timeout"`
-	UDPIdleTimeout  time.Duration `toml:"udp-idle-timeout"`
+	TCPTimeout     time.Duration `toml:"tcp-timeout"`
+	UDPIdleTimeout time.Duration `toml:"udp-idle-timeout"`
 }
 
 // MarshalJSON renders durations via String() (e.g. "10s") instead of
 // raw nanoseconds so trace logs are readable.
 func (o ConnOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		HopCountDefault uint8  `json:"hop-count-default"`
-		HopCountMin     uint8  `json:"hop-count-min"`
-		HopCountMax     uint8  `json:"hop-count-max"`
-		HopCountOffset  int8   `json:"hop-count-offset"`
-		TCPTimeout      string `json:"tcp-timeout"`
-		UDPIdleTimeout  string `json:"udp-idle-timeout"`
+		TCPTimeout     string `json:"tcp-timeout"`
+		UDPIdleTimeout string `json:"udp-idle-timeout"`
 	}{
-		HopCountDefault: o.HopCountDefault,
-		HopCountMin:     o.HopCountMin,
-		HopCountMax:     o.HopCountMax,
-		HopCountOffset:  o.HopCountOffset,
-		TCPTimeout:      o.TCPTimeout.String(),
-		UDPIdleTimeout:  o.UDPIdleTimeout.String(),
+		TCPTimeout:     o.TCPTimeout.String(),
+		UDPIdleTimeout: o.UDPIdleTimeout.String(),
 	})
 }
 
@@ -151,53 +135,6 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 		return fmt.Errorf("non-table type connection config")
 	}
 
-	// default-fake-ttl is the deprecated name of hop-count-default. When
-	// both are present, the deprecated one is ignored.
-	//
-	// TODO(deprecated): renamed to hop-count-default after v1.6.0. Remove
-	// with the --default-fake-ttl flag (cli.go) and the note in
-	// docs/user-guide/connection.md.
-	if p := findFrom(
-		v,
-		renamedKey(v, "hop-count-default", "default-fake-ttl"),
-		parseIntFn[uint8](checkUint8NonZero),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.HopCountDefault = *p
-	}
-	if p := findFrom(
-		v,
-		"hop-count-min",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.HopCountMin = *p
-	}
-	if p := findFrom(
-		v,
-		"hop-count-max",
-		parseIntFn[uint8](checkUint8NonZero),
-		&err,
-	); isOk(p, err) {
-		o.HopCountMax = *p
-	}
-	if p := findFrom(
-		v,
-		"hop-count-offset",
-		parseIntFn[int8](checkInt8),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.HopCountOffset = *p
-	}
 	if p := findFrom(
 		v,
 		"tcp-timeout",
@@ -219,6 +156,121 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 		err,
 	) {
 		o.UDPIdleTimeout = time.Duration(*p) * time.Millisecond
+	}
+
+	return err
+}
+
+// ┌────────────────┐
+// │ DESYNC OPTIONS │
+// └────────────────┘
+
+// FakeTTLOptions sets the TTL of fake packets. The TTL is Default until the
+// hop count to the server is learned, and the learned hop count plus Offset
+// after. Either way, it is then clamped to [Min, Max].
+type FakeTTLOptions struct {
+	Default uint8 // TTL while the hop count is unknown
+	Offset  int8  // added to a learned hop count
+	Min     uint8 // lower bound of the TTL
+	Max     uint8 // upper bound of the TTL
+}
+
+// DesyncOptions groups the options that desynchronize traffic from DPI.
+type DesyncOptions struct {
+	FakeTTL FakeTTLOptions
+	TLS     HTTPSOptions
+	UDP     UDPOptions
+}
+
+// UnmarshalTOML reads the [desync] table: the fake-ttl-* keys and the tls
+// and udp sub-tables.
+func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
+	m, ok := data.(map[string]any)
+	if !ok {
+		return fmt.Errorf("'desync' must be table type")
+	}
+
+	if err = o.FakeTTL.UnmarshalTOML(m); err != nil {
+		return err
+	}
+	if v, ok := m["tls"]; ok {
+		if err = o.TLS.UnmarshalTOML(v); err != nil {
+			return err
+		}
+	}
+	if v, ok := m["udp"]; ok {
+		err = o.UDP.UnmarshalTOML(v)
+	}
+	return err
+}
+
+// MarshalJSON flattens FakeTTL into fake-ttl-* keys and reuses the TLS
+// and UDP marshalers.
+func (o DesyncOptions) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		FakeTTLDefault uint8        `json:"fake-ttl-default"`
+		FakeTTLMin     uint8        `json:"fake-ttl-min"`
+		FakeTTLMax     uint8        `json:"fake-ttl-max"`
+		FakeTTLOffset  int8         `json:"fake-ttl-offset"`
+		TLS            HTTPSOptions `json:"tls"`
+		UDP            UDPOptions   `json:"udp"`
+	}{
+		FakeTTLDefault: o.FakeTTL.Default,
+		FakeTTLMin:     o.FakeTTL.Min,
+		FakeTTLMax:     o.FakeTTL.Max,
+		FakeTTLOffset:  o.FakeTTL.Offset,
+		TLS:            o.TLS,
+		UDP:            o.UDP,
+	})
+}
+
+// UnmarshalTOML reads the fake-ttl-* keys of the [desync] table.
+func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
+	v, ok := data.(map[string]any)
+	if !ok {
+		return fmt.Errorf("non-table type desync config")
+	}
+
+	if p := findFrom(
+		v,
+		"fake-ttl-default",
+		parseIntFn[uint8](checkUint8NonZero),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.Default = *p
+	}
+	if p := findFrom(
+		v,
+		"fake-ttl-min",
+		parseIntFn[uint8](checkUint8NonZero),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.Min = *p
+	}
+	if p := findFrom(
+		v,
+		"fake-ttl-max",
+		parseIntFn[uint8](checkUint8NonZero),
+		&err,
+	); isOk(p, err) {
+		o.Max = *p
+	}
+	if p := findFrom(
+		v,
+		"fake-ttl-offset",
+		parseIntFn[int8](checkInt8),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.Offset = *p
 	}
 
 	return err
@@ -517,18 +569,18 @@ func renamedKey(m map[string]any, key, old string) string {
 }
 
 type HTTPSOptions struct {
-	Disorder      bool               `toml:"disorder"`
-	FakePreflight uint8              `toml:"fake-preflight"`
-	FakeStutter   uint8              `toml:"fake-stutter"`
-	FakePacket    []byte             `toml:"fake-packet"`
-	FakeSeqOffset int64              `toml:"fake-seq-offset"`
-	FakeAckOffset int64              `toml:"fake-ack-offset"`
-	FakeBadMD5Sig bool               `toml:"fake-bad-md5sig"`
-	SynAckTimeout time.Duration      `toml:"syn-ack-timeout"`
-	SplitMode     HTTPSSplitModeType `toml:"split-mode"`
-	ChunkSize     uint8              `toml:"-"`
-	Skip          bool               `toml:"skip"`
-	CustomSplit   []SegmentPlan      `toml:"custom-split"`
+	Disorder          bool               `toml:"disorder"`
+	FakePreflight     uint8              `toml:"fake-preflight"`
+	FakeStutter       uint8              `toml:"fake-stutter"`
+	FakePreflightData []byte             `toml:"fake-preflight-data"`
+	FakeSeqOffset     int64              `toml:"fake-seq-offset"`
+	FakeAckOffset     int64              `toml:"fake-ack-offset"`
+	FakeBadMD5Sig     bool               `toml:"fake-bad-md5sig"`
+	SynAckTimeout     time.Duration      `toml:"syn-ack-timeout"`
+	SplitMode         HTTPSSplitModeType `toml:"split-mode"`
+	ChunkSize         uint8              `toml:"-"`
+	Skip              bool               `toml:"skip"`
+	CustomSplit       []SegmentPlan      `toml:"custom-split"`
 }
 
 // UsesFakes reports whether fake packets are sent: before the Client
@@ -537,37 +589,37 @@ func (o HTTPSOptions) UsesFakes() bool {
 	return o.FakePreflight > 0 || o.FakeStutter > 0
 }
 
-// MarshalJSON omits FakePacket (a 64-byte buffer that's noise in trace
-// logs), surfaces fake-packet length separately, and renders
+// MarshalJSON omits FakePreflightData (a 64-byte buffer that's noise in trace
+// logs), surfaces the fake-preflight-data length separately, and renders
 // CustomSplit as a compact "N items" count for the same reason
 // MatchAttrs does — segment plans are static config the user defined,
 // not something to re-dump on every match trace.
 func (o HTTPSOptions) MarshalJSON() ([]byte, error) {
 	out := struct {
-		Disorder      bool               `json:"disorder"`
-		FakePreflight uint8              `json:"fake-preflight"`
-		FakeStutter   uint8              `json:"fake-stutter"`
-		FakePacketLen int                `json:"fake-packet-len,omitempty"`
-		FakeSeqOffset int64              `json:"fake-seq-offset"`
-		FakeAckOffset int64              `json:"fake-ack-offset"`
-		FakeBadMD5Sig bool               `json:"fake-bad-md5sig"`
-		SynAckTimeout string             `json:"syn-ack-timeout"`
-		SplitMode     HTTPSSplitModeType `json:"split-mode"`
-		ChunkSize     uint8              `json:"chunk-size"`
-		Skip          bool               `json:"skip"`
-		CustomSplit   string             `json:"custom-split,omitempty"`
+		Disorder             bool               `json:"disorder"`
+		FakePreflight        uint8              `json:"fake-preflight"`
+		FakeStutter          uint8              `json:"fake-stutter"`
+		FakePreflightDataLen int                `json:"fake-preflight-data-len,omitempty"`
+		FakeSeqOffset        int64              `json:"fake-seq-offset"`
+		FakeAckOffset        int64              `json:"fake-ack-offset"`
+		FakeBadMD5Sig        bool               `json:"fake-bad-md5sig"`
+		SynAckTimeout        string             `json:"syn-ack-timeout"`
+		SplitMode            HTTPSSplitModeType `json:"split-mode"`
+		ChunkSize            uint8              `json:"chunk-size"`
+		Skip                 bool               `json:"skip"`
+		CustomSplit          string             `json:"custom-split,omitempty"`
 	}{
-		Disorder:      o.Disorder,
-		FakePreflight: o.FakePreflight,
-		FakeStutter:   o.FakeStutter,
-		FakePacketLen: len(o.FakePacket),
-		FakeSeqOffset: o.FakeSeqOffset,
-		FakeAckOffset: o.FakeAckOffset,
-		FakeBadMD5Sig: o.FakeBadMD5Sig,
-		SynAckTimeout: o.SynAckTimeout.String(),
-		SplitMode:     o.SplitMode,
-		ChunkSize:     o.ChunkSize,
-		Skip:          o.Skip,
+		Disorder:             o.Disorder,
+		FakePreflight:        o.FakePreflight,
+		FakeStutter:          o.FakeStutter,
+		FakePreflightDataLen: len(o.FakePreflightData),
+		FakeSeqOffset:        o.FakeSeqOffset,
+		FakeAckOffset:        o.FakeAckOffset,
+		FakeBadMD5Sig:        o.FakeBadMD5Sig,
+		SynAckTimeout:        o.SynAckTimeout.String(),
+		SplitMode:            o.SplitMode,
+		ChunkSize:            o.ChunkSize,
+		Skip:                 o.Skip,
 	}
 	if n := len(o.CustomSplit); n > 0 {
 		out.CustomSplit = fmt.Sprintf("%d items", n)
@@ -585,8 +637,8 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		o.Disorder = *p
 	}
 	// TODO(deprecated): fake-count was renamed to fake-preflight after
-	// v1.6.0; remove the fallback with --tls-fake-count and
-	// --https-fake-count (cli.go) and the note in docs/user-guide/tls.md.
+	// v1.6.0; remove the fallback with --https-fake-count
+	// (cli.go) and the note in docs/user-guide/tls.md.
 	if p := findFrom(
 		m,
 		renamedKey(m, "fake-preflight", "fake-count"),
@@ -608,13 +660,16 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		o.FakeStutter = *p
 	}
 
-	if fakePacket := findSliceFrom(
+	// TODO(deprecated): fake-packet was renamed to fake-preflight-data after
+	// v1.6.1; remove the fallback with --https-fake-packet and
+	// --udp-fake-packet (cli.go) and the note in docs/user-guide/tls.md.
+	if data := findSliceFrom(
 		m,
-		"fake-packet",
+		renamedKey(m, "fake-preflight-data", "fake-packet"),
 		parseByteFn(nil),
 		&err,
-	); fakePacket != nil {
-		o.FakePacket = fakePacket
+	); data != nil {
+		o.FakePreflightData = data
 	}
 
 	if p := findFrom(
@@ -701,23 +756,23 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 // └─────────────┘
 
 type UDPOptions struct {
-	Skip          bool   `toml:"skip"`
-	FakePreflight uint8  `toml:"fake-preflight"`
-	FakePacket    []byte `toml:"fake-packet"`
+	Skip              bool   `toml:"skip"`
+	FakePreflight     uint8  `toml:"fake-preflight"`
+	FakePreflightData []byte `toml:"fake-preflight-data"`
 }
 
-// MarshalJSON omits the raw FakePacket bytes (default is 64 zeros,
+// MarshalJSON omits the raw FakePreflightData bytes (default is 64 zeros,
 // dumped as base64 they're trace-log noise) but surfaces the length
 // so the user can tell whether a packet is configured.
 func (o UDPOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		Skip          bool  `json:"skip"`
-		FakePreflight uint8 `json:"fake-preflight"`
-		FakePacketLen int   `json:"fake-packet-len,omitempty"`
+		Skip                 bool  `json:"skip"`
+		FakePreflight        uint8 `json:"fake-preflight"`
+		FakePreflightDataLen int   `json:"fake-preflight-data-len,omitempty"`
 	}{
-		Skip:          o.Skip,
-		FakePreflight: o.FakePreflight,
-		FakePacketLen: len(o.FakePacket),
+		Skip:                 o.Skip,
+		FakePreflight:        o.FakePreflight,
+		FakePreflightDataLen: len(o.FakePreflightData),
 	})
 }
 
@@ -741,8 +796,16 @@ func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
 	); isOk(p, err) {
 		o.FakePreflight = *p
 	}
-	if fp := findSliceFrom(m, "fake-packet", parseByteFn(nil), &err); fp != nil {
-		o.FakePacket = fp
+	// TODO(deprecated): fake-packet was renamed to fake-preflight-data after
+	// v1.6.1; remove the fallback with --udp-fake-packet (cli.go) and the
+	// note in docs/user-guide/udp.md.
+	if data := findSliceFrom(
+		m,
+		renamedKey(m, "fake-preflight-data", "fake-packet"),
+		parseByteFn(nil),
+		&err,
+	); data != nil {
+		o.FakePreflightData = data
 	}
 
 	return err
@@ -828,7 +891,7 @@ func (r *Rule) IPv4Only() bool {
 }
 
 // UnmarshalTOML decodes the standalone fields of a Rule. The per-section
-// config overrides (dns/tls/udp/connection) are NOT decoded here —
+// config overrides (dns/desync/connection) are NOT decoded here —
 // resolveRules in load.go handles them so it can pre-fill from the
 // finalized base RuntimeConfig before overlaying the rule's TOML.
 func (r *Rule) UnmarshalTOML(data any) (err error) {
@@ -865,7 +928,7 @@ func (r *Rule) Clone() *Rule {
 
 // JSON returns the rule serialized for trace logging. Per-section
 // MarshalJSON handles enum-as-string, addr-as-"host:port",
-// duration-as-string, IPNet-as-CIDR, and elides large fake-packet
+// duration-as-string, IPNet-as-CIDR, and elides large fake-preflight-data
 // buffers in favor of a length, so the output is compact and
 // human-readable on a single line.
 func (r *Rule) JSON() []byte {

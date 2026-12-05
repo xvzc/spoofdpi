@@ -55,8 +55,8 @@ func TestFakeSenderError(t *testing.T) {
 	err := fakeSenderError(needsRoot)
 	assert.ErrorIs(t, err, inject.ErrNeedsRoot)
 	assert.Contains(t, err.Error(), "fake packet sender: ")
-	assert.Contains(t, err.Error(), "run as root, or set tls.fake-preflight, "+
-		"tls.fake-stutter and udp.fake-preflight to 0, globally and in every "+
+	assert.Contains(t, err.Error(), "run as root, or set desync.tls.fake-preflight, "+
+		"desync.tls.fake-stutter and desync.udp.fake-preflight to 0, globally and in every "+
 		"[[rules]] entry that sets them")
 
 	other := errors.New("on eth0: network is unreachable")
@@ -698,8 +698,8 @@ func TestSetupNetworkStack(t *testing.T) {
 	}
 	withStacks := func() *config.Config {
 		cfg := config.DefaultConfig()
-		cfg.HTTPS.FakePreflight = 1
-		cfg.UDP.FakePreflight = 1
+		cfg.Desync.TLS.FakePreflight = 1
+		cfg.Desync.UDP.FakePreflight = 1
 		return cfg
 	}
 	both := netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6)
@@ -848,7 +848,7 @@ func TestSetupNetworkStack(t *testing.T) {
 			startErrs: map[string][]error{"en0": {errRejected, errRejected}},
 		}
 		cfg := withStacks()
-		cfg.UDP.FakePreflight = 0
+		cfg.Desync.UDP.FakePreflight = 0
 		var logs bytes.Buffer
 
 		tcp, _, fakesV4, fakesV6, err := setupNetworkStack(
@@ -1022,12 +1022,12 @@ func TestSetupNetworkStack_CaptureFailures(t *testing.T) {
 	}{
 		{"tcp", func() *config.Config {
 			cfg := config.DefaultConfig()
-			cfg.HTTPS.FakePreflight = 1
+			cfg.Desync.TLS.FakePreflight = 1
 			return cfg
 		}},
 		{"udp", func() *config.Config {
 			cfg := config.DefaultConfig()
-			cfg.UDP.FakePreflight = 1
+			cfg.Desync.UDP.FakePreflight = 1
 			return cfg
 		}},
 	}

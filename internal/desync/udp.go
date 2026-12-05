@@ -59,7 +59,7 @@ func (d *UDPDesyncer) Desync(
 	ctx context.Context,
 	rConn net.Conn,
 	opts *config.UDPOptions,
-	connOpts *config.ConnOptions,
+	fakeTTL *config.FakeTTLOptions,
 ) (int, error) {
 	if d == nil || opts.Skip {
 		return 0, nil
@@ -100,30 +100,29 @@ func (d *UDPDesyncer) Desync(
 			Msg("server is on the local link, skipping fake packets")
 		return 0, nil
 	}
-	policy := HopPolicy{ //exhaustruct:enforce
-		Default: connOpts.HopCountDefault,
-		Min:     connOpts.HopCountMin,
-		Max:     connOpts.HopCountMax,
-		Offset:  connOpts.HopCountOffset,
+	policy := FakeTTLPolicy{ //exhaustruct:enforce
+		Default: fakeTTL.Default,
+		Offset:  fakeTTL.Offset,
+		Min:     fakeTTL.Min,
+		Max:     fakeTTL.Max,
 	}
 	oTTL := policy.TTL(est)
 
 	var totalSent int
 	for range opts.FakePreflight {
-		err := d.writeFake(rConn, oTTL, opts.FakePacket)
+		err := d.writeFake(rConn, oTTL, opts.FakePreflightData)
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to send fake packet")
 			continue
 		}
-		totalSent += len(opts.FakePacket)
+		totalSent += len(opts.FakePreflightData)
 	}
 
 	if totalSent > 0 {
 		logger.Debug().
 			Uint8("count", opts.FakePreflight).
 			Int("bytes", totalSent).
-			Stringer("hop_source", est.Source).
-			Uint8("hops", policy.Hops(est)).
+			EmbedObject(est).
 			Uint8("ttl", oTTL).
 			Msg("sent fake packets")
 	}

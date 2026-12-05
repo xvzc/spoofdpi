@@ -126,7 +126,10 @@ func (p *Proxy) handleNewConnection(ctx context.Context, conn net.Conn) {
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
-	logger.Debug().Str("from", conn.RemoteAddr().String()).Str("host", req.Host).
+	logger.Debug().
+		Str("method", req.Method).
+		Str("host", req.Host).
+		Str("from", conn.RemoteAddr().String()).
 		Msg("new request")
 
 	if !req.IsValidMethod() {
@@ -135,11 +138,6 @@ func (p *Proxy) handleNewConnection(ctx context.Context, conn net.Conn) {
 
 		return
 	}
-
-	logger.Debug().
-		Str("method", req.Method).
-		Str("from", conn.RemoteAddr().String()).
-		Msg("new request")
 
 	var handleErr error
 	if req.IsConnectMethod() {
