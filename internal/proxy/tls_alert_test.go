@@ -99,7 +99,11 @@ func watchedRead(
 	got, err := io.ReadAll(client)
 	require.NoError(t, err)
 	select {
-	case <-done:
+	case err := <-done:
+		// The relay ends when the pipe that stands in for the server closes.
+		if err != nil {
+			require.ErrorIs(t, err, io.ErrClosedPipe)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the relay outlived the end of the replies")
 	}
