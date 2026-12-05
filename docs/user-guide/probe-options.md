@@ -6,7 +6,8 @@
 | `--quic-host` | - | `--host` whose QUIC is checked, as `host` or `host:port`. When given, only these targets get the checks of the `quic` section; the others show only `hops(udp)` there. Repeatable. |
 | `--max-ttl` | `32` | Highest TTL to try, from 1 to 255. |
 | `--timeout` | `2s` | Timeout of each connection attempt, each wait for a UDP answer, and each wait for an answer in the DPI checks. |
-| `--try-recommended` | off | After the report, run [`spoofdpi livetest`](livetest.md) with the [recommended cases](probe.md#recommended-cases), with livetest's defaults. |
+| `--safe-sni` | picked at start | A server name that is not blocked, carried by the fake QUIC Initials and fake ClientHellos. Without it, probe picks one as [spoofdpi does](desync.md#safe-sni) and prints it after the `dns` line. |
+| `--try-recommended` | off | After the report, run [`spoofdpi livetest`](livetest.md) with the [recommended cases](probe.md#recommended-cases), with livetest's defaults and the same safe-sni name. |
 | `--dns-addr` | - | As for the server. See [DNS](dns.md). |
 | `--dns-mode` | - | As for the server. |
 | `--dns-https-url` | - | As for the server. |

@@ -3,7 +3,11 @@ package probe
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"time"
+
+	"github.com/xvzc/spoofdpi/internal/measure"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
 // The residual block wait: before the DPI checks of a target at the
@@ -14,10 +18,6 @@ const (
 	defaultResidualLimit   = 60 * time.Second
 )
 
-// connectTries is the most attempts of the connect that starts the DPI
-// checks. Every other attempt of the DPI checks is made once.
-const connectTries = 5
-
 // chunkSizes are the chunk sizes of the chunks check, largest first.
 var chunkSizes = []int{35, 32, 29, 26, 23, 20, 17, 14, 11, 8, 5, 2}
 
@@ -25,34 +25,24 @@ var chunkSizes = []int{35, 32, 29, 26, 23, 20, 17, 14, 11, 8, 5, 2}
 type dpiStep int
 
 const (
-	// stepConnect connects, without sending anything.
-	stepConnect dpiStep = iota
-	// stepUnsplit sends the ClientHello in one write.
-	stepUnsplit
-	// stepChunks sends it in chunks of size bytes.
+	// stepBenign sends a ClientHello for the benign name in one write.
+	stepBenign dpiStep = iota
+	// stepChunks sends the ClientHello in chunks of size bytes.
 	stepChunks
 	// stepDisorder sends it in chunks of size bytes with disorder.
 	stepDisorder
-	// stepBenign sends a ClientHello for benignSNI in one write.
-	stepBenign
-	// stepPositionRST sends the ClientHello with TTL ttl, for a reset.
-	stepPositionRST
-	// stepPositionSilent sends the ClientHello with TTL ttl, then a byte
-	// past it that reaches the server; it passes when the server's
-	// duplicate ACK of that byte comes back.
-	stepPositionSilent
 	// stepFake sends a fake ClientHello crafted as variant with TTL ttl,
 	// then the ClientHello in one write.
 	stepFake
 	// stepServerFake sends a fake ClientHello crafted as variant with
-	// restoredTTL, then a ClientHello for benignSNI in one write.
+	// restoredTTL, then a ClientHello for the benign name in one write.
 	stepServerFake
 	// stepServerFakeHost is stepServerFake with the ClientHello for the
 	// target's host.
 	stepServerFakeHost
 )
 
-// attempt is one attempt of the DPI checks.
+// attempt is one attempt of the DPI checks that follow the block check.
 type attempt struct {
 	step    dpiStep
 	size    int
@@ -68,7 +58,7 @@ type attempt struct {
 
 // attemptFunc makes one attempt of the DPI checks on a connection of its
 // own.
-type attemptFunc func(ctx context.Context, a attempt) outcome
+type attemptFunc func(ctx context.Context, a attempt) measure.TLSAnswer
 
 // residualWait is how a target waits for the residual block of the
 // target checked before it at the same address.
@@ -76,9 +66,13 @@ type residualWait struct {
 	recheck, limit time.Duration
 }
 
-// dpiRunner runs the DPI checks of one target.
+// dpiRunner runs the DPI checks of one target, host at addr.
 type dpiRunner struct {
-	timeout time.Duration
+	// cfg is how the scans of measure connect and wait, and report their
+	// steps.
+	cfg  measure.Config
+	addr netip.AddrPort
+	host string
 	// hops is the hop count to the server, and hopsMeasured is set when it
 	// is the measured one rather than the maximum TTL.
 	hops         int
@@ -87,20 +81,24 @@ type dpiRunner struct {
 	// at the default TTL.
 	reachedTCP bool
 	attempt    attemptFunc
+	scanTLS    scanTLSFunc
+	locate     locateFunc
 	// fakesReady returns why fake packets cannot be sent, or "" when they
 	// can; nil means they cannot without root.
 	fakesReady func() string
-	// canWatch is set when the TCP packets of the attempts are captured.
+	// canWatch is set when the TCP packets of the connections to the
+	// server are captured, by flows.
 	canWatch bool
-	residual residualWait
+	flows    *capture.FlowWatch
 	progress targetProgress
 	// baseline is the residual class of the benign ClientHello's answer
 	// before any ClientHello of the target was sent, and baselineAnswer
 	// that answer.
 	baseline       string
-	baselineAnswer outcome
-	// rtt is the time a connection to the server took.
-	rtt time.Duration
+	baselineAnswer measure.TLSAnswer
+	// answerWait is how long an attempt to the server waits for an answer
+	// when it can be shorter than the timeout.
+	answerWait time.Duration
 	// residualLeft is set when a residual block spoiled the checks.
 	residualLeft bool
 }
@@ -111,25 +109,17 @@ type dpiRunner struct {
 func (r *dpiRunner) run(ctx context.Context, prev string) DPIResult {
 	res := DPIResult{Measured: true}
 
-	// The connect is tried up to connectTries times: one lost SYN, for
-	// example right after the TTL scan, must not report a reachable server
-	// as unreachable.
-	r.progress.phase("dpi connect")
-	var conn outcome
-	for range connectTries {
-		var ok bool
-		if conn, ok = r.once(ctx, attempt{step: stepConnect, wait: r.timeout}); !ok {
-			return res
-		}
-		if conn.kind == outPass || conn.kind == outLocal {
-			break
-		}
+	c, ok := r.scanTLS(ctx, r.cfg, r.addr, r.host, prev != "")
+	if !ok {
+		return res
 	}
 	switch {
-	case conn.kind == outPass:
-		r.rtt = conn.rtt
-	case conn.kind == outLocal:
-		res.Block = BlockResult{State: StepDone, Kind: BlockUnknown, Reason: conn.detail}
+	case c.Connect.Kind == measure.TLSPass:
+		r.answerWait = c.AnswerWait
+	case c.Connect.Kind == measure.TLSLocal:
+		res.Block = BlockResult{
+			State: StepDone, Kind: BlockUnknown, Reason: c.Connect.Detail,
+		}
 		return res
 	case r.reachedTCP:
 		// The hop measurement connected, so the server is not
@@ -145,16 +135,11 @@ func (r *dpiRunner) run(ctx context.Context, prev string) DPIResult {
 		return res
 	}
 
-	if !r.takeBaseline(ctx, &res, prev) {
+	if !r.takeBaseline(&res, c, prev) {
 		return res
 	}
 
-	r.progress.phase("dpi block")
-	block, ok := r.once(ctx, attempt{step: stepUnsplit, wait: r.timeout})
-	if !ok {
-		return res
-	}
-	res.Block = blockResult(block)
+	res.Block = blockResult(c.Block)
 	if res.Block.Kind == BlockClear || res.Block.Kind == BlockUnknown {
 		return res
 	}
@@ -175,7 +160,7 @@ func (r *dpiRunner) run(ctx context.Context, prev string) DPIResult {
 	}
 
 	var attempted bool
-	res.Position, attempted = r.position(ctx, res.Block, conn.rtt, &res.Notes)
+	res.Position, attempted = r.position(ctx, c, &res.Notes)
 	if res.Position.State == StepSkipped {
 		r.residualLeft = true
 		skipFrom(&res, "fake")
@@ -210,25 +195,20 @@ func (r *dpiRunner) fakesUsable() string {
 	return r.fakesReady()
 }
 
-// takeBaseline sets the baseline the residual checks compare with, before
-// any ClientHello of the target is sent. Without prev, it is the answer to
-// one benign ClientHello, noted when the server does not answer it with
-// TLS. With prev, the target before may have left a residual block, so the
-// benign ClientHello is retried until the server answers it with TLS; if
-// it does not within residual.limit, every check is skipped and
-// takeBaseline returns false. It also returns false when ctx ends.
+// takeBaseline sets the baseline the residual checks compare with, from
+// the scan c, taken before any ClientHello of the target was sent.
+// Without prev, it is the answer to one benign ClientHello, noted when the
+// server does not answer it with TLS. With prev, the target before may
+// have left a residual block, so the scan retried the benign ClientHello
+// until the server answered it with TLS; if it did not within the residual
+// limit, every check is skipped and takeBaseline returns false.
 func (r *dpiRunner) takeBaseline(
-	ctx context.Context,
 	res *DPIResult,
+	c measure.TLSCensorship,
 	prev string,
 ) bool {
 	if prev == "" {
-		r.progress.phase("dpi baseline")
-		o := r.attempt(ctx, attempt{step: stepBenign, wait: r.timeout})
-		if ctx.Err() != nil {
-			return false
-		}
-		r.baseline, r.baselineAnswer = o.residualClass(), o
+		r.baseline, r.baselineAnswer = c.Baseline.Class(), c.Baseline
 		res.Baseline = r.baseline
 		if r.baseline != answered {
 			res.Notes = append(res.Notes, "benign baseline: "+r.baseline)
@@ -236,25 +216,21 @@ func (r *dpiRunner) takeBaseline(
 		return true
 	}
 
-	waited, cleared := r.awaitResidual(ctx)
-	if ctx.Err() != nil {
-		return false
-	}
-	if !cleared {
+	if c.Residual {
 		res.Block.State = StepSkipped
 		skipFrom(res, "chunks")
 		res.Notes = append(res.Notes, fmt.Sprintf(
 			"residual block from %s (not cleared after %s)",
 			prev,
-			seconds(r.residual.limit),
+			seconds(r.cfg.Limit),
 		))
 		return false
 	}
-	r.baseline = answered
+	r.baseline, r.baselineAnswer = answered, c.Baseline
 	res.Baseline = r.baseline
-	if waited > 0 {
+	if c.Waited > 0 {
 		res.Notes = append(res.Notes, fmt.Sprintf(
-			"waited %s for residual block from %s", seconds(waited), prev))
+			"waited %s for residual block from %s", seconds(c.Waited), prev))
 	}
 	return true
 }
@@ -313,50 +289,13 @@ func (r *dpiRunner) residualCleared(
 // false when it is not, or when ctx ends.
 func (r *dpiRunner) residualOK(ctx context.Context) bool {
 	r.progress.phase("dpi residual check")
-	o := r.attempt(ctx, attempt{step: stepBenign, wait: r.timeout})
-	return ctx.Err() == nil && o.residualClass() == r.baseline
+	o := r.attempt(ctx, attempt{step: stepBenign, wait: r.cfg.Timeout})
+	return ctx.Err() == nil && o.Class() == r.baseline
 }
 
 // answered is the residual class of a benign ClientHello the server
 // answers with TLS.
-const answered = "answered"
-
-// awaitResidual sends the benign ClientHello until the server answers it
-// with TLS, every residual.recheck for up to residual.limit, and keeps the
-// answer as baselineAnswer. It returns how long it waited when the first
-// try was not answered, and whether one was. It suits only a server that
-// answers the benign ClientHello with TLS when there is no block: for one
-// whose baseline is another class, it would wait out the limit.
-func (r *dpiRunner) awaitResidual(
-	ctx context.Context,
-) (waited time.Duration, cleared bool) {
-	start := time.Now()
-	r.progress.phase("dpi residual check")
-	for {
-		o := r.attempt(ctx, attempt{step: stepBenign, wait: r.timeout})
-		if ctx.Err() != nil {
-			return 0, false
-		}
-		if o.residualClass() == answered {
-			r.baselineAnswer = o
-			if waited = time.Since(start); waited < r.residual.recheck {
-				waited = 0
-			}
-			return waited, true
-		}
-		if time.Since(start) >= r.residual.limit {
-			return 0, false
-		}
-		r.progress.wait("waiting for residual block", start, r.residual.limit)
-		timer := time.NewTimer(r.residual.recheck)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return 0, false
-		}
-	}
-}
+var answered = measure.TLSAnswer{Kind: measure.TLSPass}.Class()
 
 // seconds formats d in whole seconds, such as "15s".
 func seconds(d time.Duration) string {
@@ -364,25 +303,28 @@ func seconds(d time.Duration) string {
 }
 
 // once makes a. ok is false when ctx ended.
-func (r *dpiRunner) once(ctx context.Context, a attempt) (o outcome, ok bool) {
+func (r *dpiRunner) once(
+	ctx context.Context,
+	a attempt,
+) (o measure.TLSAnswer, ok bool) {
 	o = r.attempt(ctx, a)
 	return o, ctx.Err() == nil
 }
 
-// blockResult classifies the outcome of the block check.
-func blockResult(o outcome) BlockResult {
+// blockResult classifies the answer of the block check.
+func blockResult(a measure.TLSAnswer) BlockResult {
 	b := BlockResult{State: StepDone}
-	switch o.kind {
-	case outPass:
+	switch a.Kind {
+	case measure.TLSPass:
 		b.Kind = BlockClear
-	case outRST:
+	case measure.TLSReset:
 		b.Kind = BlockRST
-	case outDrop:
+	case measure.TLSSilent:
 		b.Kind = BlockSilent
-	case outLocal:
-		b.Kind, b.Reason = BlockUnknown, o.detail
+	case measure.TLSLocal:
+		b.Kind, b.Reason = BlockUnknown, a.Detail
 	default:
-		b.Kind, b.Reason = BlockOther, o.detail
+		b.Kind, b.Reason = BlockOther, a.Detail
 	}
 	return b
 }
@@ -394,17 +336,17 @@ func (r *dpiRunner) chunks(ctx context.Context) ChunksResult {
 loop:
 	for _, n := range chunkSizes {
 		r.progress.phase(fmt.Sprintf("dpi chunks %d bytes", n))
-		o, ok := r.once(ctx, attempt{step: stepChunks, size: n, wait: r.timeout})
+		o, ok := r.once(ctx, attempt{step: stepChunks, size: n, wait: r.cfg.Timeout})
 		if !ok {
 			break
 		}
-		switch o.kind {
-		case outPass:
+		switch o.Kind {
+		case measure.TLSPass:
 			c.PassAt = n
 			c.Reassembled = n != chunkSizes[0]
 			break loop
-		case outLocal:
-			c.Reason = o.detail
+		case measure.TLSLocal:
+			c.Reason = o.Detail
 			break loop
 		default:
 			c.SmallestBlocked = n
@@ -423,116 +365,41 @@ loop:
 func (r *dpiRunner) disorder(ctx context.Context, c ChunksResult) DisorderResult {
 	size := c.SmallestBlocked
 	r.progress.phase(fmt.Sprintf("dpi disorder %d bytes", size))
-	o, ok := r.once(ctx, attempt{step: stepDisorder, size: size, wait: 2 * r.timeout})
+	o, ok := r.once(ctx, attempt{step: stepDisorder, size: size, wait: 2 * r.cfg.Timeout})
 	if !ok {
 		return DisorderResult{}
 	}
 	d := DisorderResult{State: StepDone, Size: size}
-	switch o.kind {
-	case outPass:
+	switch o.Kind {
+	case measure.TLSPass:
 		d.Pass = true
-	case outLocal:
-		d.Reason = o.detail
+	case measure.TLSLocal:
+		d.Reason = o.Detail
 	}
 	return d
 }
 
-// The bounds of the wait for an answer in the position check.
-const (
-	minPositionWait = 500 * time.Millisecond
-	positionWaitPad = 200 * time.Millisecond
-)
-
-// positionWait is how long a position attempt waits for an answer: four
-// round trips plus some slack, but at least minPositionWait and at most
-// timeout.
-func positionWait(rtt, timeout time.Duration) time.Duration {
-	return min(max(4*rtt+positionWaitPad, minPositionWait), timeout)
-}
-
-// position finds the hop the DPI acts at, by how it blocks. rtt is the
-// round trip time of a connection. A note is added to notes when a
-// residual block cuts the check short. attempted is set when it sent
-// ClientHellos.
+// position finds the hop the DPI acts at, by how it blocked the scan c. A
+// note is added to notes when a residual block cuts the check short.
+// attempted is set when it sent ClientHellos.
 func (r *dpiRunner) position(
 	ctx context.Context,
-	block BlockResult,
-	rtt time.Duration,
+	c measure.TLSCensorship,
 	notes *[]string,
 ) (p PositionResult, attempted bool) {
-	wait := positionWait(rtt, r.timeout)
-	switch {
-	case block.Kind == BlockRST:
-		p = r.rstPosition(ctx, wait)
-	case block.Kind == BlockSilent && !r.canWatch:
+	// canWatch, not a nil flows, decides here, so that tests can turn
+	// watching on without a FlowWatch; measure guards a nil watch on its
+	// own.
+	if c.Block.Kind == measure.TLSSilent && !r.canWatch {
 		return PositionResult{State: StepDone, Reason: "needs root"}, false
-	case block.Kind == BlockSilent:
-		p = r.silentPosition(ctx, wait)
-	default:
-		return PositionResult{
-			State: StepDone, Reason: "block is neither RST nor silent",
-		}, false
 	}
-	if p.State == StepSkipped {
+	loc, ok := r.locate(ctx, r.cfg, r.addr, r.host, c, r.hops, r.flows)
+	switch {
+	case !ok:
+		return PositionResult{}, r.hops > 0
+	case loc.Residual:
 		*notes = append(*notes, "residual block during the position check")
+		return PositionResult{State: StepSkipped}, loc.Sent
 	}
-	return p, r.hops > 0
-}
-
-// rstPosition sends the ClientHello with TTL 1 up to the hop count: the
-// DPI is at the first TTL that is reset.
-func (r *dpiRunner) rstPosition(
-	ctx context.Context,
-	wait time.Duration,
-) PositionResult {
-	for ttl := 1; ttl <= r.hops; ttl++ {
-		r.progress.phase(fmt.Sprintf("dpi position TTL %d", ttl))
-		o, ok := r.once(ctx, attempt{step: stepPositionRST, ttl: ttl, wait: wait})
-		switch {
-		case !ok:
-			return PositionResult{}
-		case o.connectFailed:
-			return PositionResult{State: StepSkipped}
-		case o.kind == outLocal:
-			return PositionResult{State: StepDone, Reason: o.detail}
-		case o.kind == outRST:
-			return PositionResult{State: StepDone, Hop: ttl}
-		}
-	}
-	return PositionResult{State: StepDone}
-}
-
-// silentPosition sends the ClientHello with TTL 1 up to the hop count,
-// then a byte past it that reaches the server. A TTL up to the hop count
-// dies at a router at the latest, so the server never gets the
-// ClientHello. Until the ClientHello reaches the DPI, the server
-// acknowledges the byte with a duplicate ACK; once it does, the DPI drops
-// the connection. The DPI is at the first TTL that gets no duplicate ACK.
-// An attempt that failed on this host, such as one whose packets did not
-// leave with the TTL set, ends the check with its reason.
-func (r *dpiRunner) silentPosition(
-	ctx context.Context,
-	wait time.Duration,
-) PositionResult {
-	for ttl := 1; ttl <= r.hops; ttl++ {
-		r.progress.phase(fmt.Sprintf("dpi position TTL %d", ttl))
-		o, ok := r.once(ctx, attempt{step: stepPositionSilent, ttl: ttl, wait: wait})
-		switch {
-		case !ok:
-			return PositionResult{}
-		case o.connectFailed:
-			return PositionResult{State: StepSkipped}
-		case o.kind == outPass:
-			continue
-		case o.kind != outDrop:
-			return PositionResult{State: StepDone, Reason: o.detail}
-		case ttl == 1:
-			// No duplicate ACK even when the ClientHello dies at the
-			// first hop: the server or the path does not answer the
-			// byte, so the check cannot tell where the DPI is.
-			return PositionResult{State: StepDone, Reason: "no dup ACK"}
-		}
-		return PositionResult{State: StepDone, Hop: ttl}
-	}
-	return PositionResult{State: StepDone, Reason: "per-packet drop"}
+	return PositionResult{State: StepDone, Hop: loc.Hop, Reason: loc.Reason}, loc.Sent
 }

@@ -55,6 +55,12 @@ func (p targetProgress) wait(text string, start time.Time, limit time.Duration) 
 	}
 }
 
+// residualWaiting reports that the target waits for a residual block to
+// clear, for up to limit since start, as a measure.Config's Waiting.
+func (p targetProgress) residualWaiting(start time.Time, limit time.Duration) {
+	p.wait("waiting for residual block", start, limit)
+}
+
 // done reports that the target is finished.
 func (p targetProgress) done() {
 	if p.report != nil {
@@ -111,6 +117,7 @@ type activity int
 
 const (
 	activityNone activity = iota - 1
+	activitySafeSNI
 	activityResolving
 	activityHops
 	activityQUIC
@@ -123,6 +130,7 @@ const (
 
 // activityWords are the words the status line shows, per activity.
 var activityWords = [activityCount]string{
+	activitySafeSNI:      "finding safe-sni",
 	activityResolving:    "resolving",
 	activityHops:         "measuring hops",
 	activityQUIC:         "checking QUIC",
@@ -136,6 +144,8 @@ var activityWords = [activityCount]string{
 // the phase is none of them.
 func phaseActivity(phase string) (activity, bool) {
 	switch {
+	case phase == "safe-sni":
+		return activitySafeSNI, true
 	case phase == "resolving":
 		return activityResolving, true
 	case phase == "hops":

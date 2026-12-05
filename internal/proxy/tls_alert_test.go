@@ -15,7 +15,6 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
@@ -270,6 +269,8 @@ func TestSNI(t *testing.T) {
 		require.NoError(t, err)
 		return msg
 	}
-	assert.NotEmpty(t, SNI(read([]byte(config.FakeClientHello))))
+	hello, err := proto.NewTLSFakeClientHello("www.google.com", 0)
+	require.NoError(t, err)
+	assert.NotEmpty(t, SNI(read(hello)))
 	assert.Empty(t, SNI(read([]byte{0x16, 0x03, 0x01, 0x00, 0x01, 0x01})))
 }

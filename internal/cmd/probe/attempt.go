@@ -1,25 +1,25 @@
 package probe
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
-	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
+	"github.com/xvzc/spoofdpi/internal/measure"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 const (
-	// ttlConfirmWait bounds the wait for a packet of the silent position
-	// check to be captured leaving.
+	// ttlConfirmWait bounds the wait for the ClientHello of a fake try to
+	// be captured leaving.
 	ttlConfirmWait = 200 * time.Millisecond
 	// restoredTTL is the TTL a packet that must reach the server leaves
 	// with, as in spoofdpi's disorder.
@@ -29,299 +29,83 @@ const (
 	fakeTries = 3
 )
 
-// inconclusive is the outcome of a silent position try whose packets did
-// not leave as they should.
-var inconclusive = localOutcome("could not control TTL")
+// localAnswer is the answer of an attempt that failed on this host for
+// reason.
+func localAnswer(reason string) measure.TLSAnswer {
+	return measure.TLSAnswer{Kind: measure.TLSLocal, Detail: reason}
+}
 
 // dpiAttempts returns the attempts of the DPI checks of host at server.
 func (p *Prober) dpiAttempts(server netip.AddrPort, host string) attemptFunc {
-	return func(ctx context.Context, a attempt) outcome {
+	return func(ctx context.Context, a attempt) measure.TLSAnswer {
 		switch a.step {
-		case stepConnect:
-			return p.connectAttempt(ctx, server)
-		case stepPositionRST:
-			return p.rstPositionAttempt(ctx, server, host, a)
-		case stepPositionSilent:
-			return p.silentPositionAttempt(ctx, server, host, a)
 		case stepFake:
 			return p.fakeAttempt(ctx, server, host, uint8(a.ttl), a)
 		case stepServerFake:
-			return p.fakeAttempt(ctx, server, benignSNI, restoredTTL, a)
+			return p.fakeAttempt(ctx, server, measure.BenignSNI, restoredTTL, a)
 		case stepServerFakeHost:
 			return p.fakeAttempt(ctx, server, host, restoredTTL, a)
 		}
-		sni, opts := host, unsplitOpts()
+		h := measure.TLSHello{SNI: host, Wait: a.wait}
 		switch a.step {
 		case stepBenign:
-			sni = benignSNI
+			h.SNI = measure.BenignSNI
 		case stepChunks:
-			opts = chunkOpts(a.size)
+			h.Send = p.helloSend(chunkOpts(a.size))
 		case stepDisorder:
-			opts = disorderOpts(a.size)
+			h.Send = p.helloSend(disorderOpts(a.size))
 		}
-		return p.helloAttempt(ctx, server, sni, opts, a.wait)
+		return measure.SendTLSHello(ctx, p.measureConfig(), server, h)
 	}
 }
 
-// connectAttempt connects to server at the default TTL. Its outcome
-// passes when the connection completes, with the time it took.
-func (p *Prober) connectAttempt(ctx context.Context, server netip.AddrPort) outcome {
-	start := time.Now()
-	conn, err := p.dialTCPAttempt(ctx, 0, server)
-	if err != nil {
-		return dialOutcome(err)
-	}
-	rtt := time.Since(start)
-	closeReset(conn)
-	return outcome{kind: outPass, rtt: rtt}
-}
-
-// dialForHello connects to server at the default TTL, with a deadline wait
-// from now that ctx ending moves to the past. closeConn closes the
-// connection with an RST.
-func (p *Prober) dialForHello(
-	ctx context.Context,
-	server netip.AddrPort,
-	wait time.Duration,
-) (conn net.Conn, closeConn func(), err error) {
-	conn, err = p.dialTCPAttempt(ctx, 0, server)
-	if err != nil {
-		return nil, nil, err
-	}
-	_ = conn.SetDeadline(time.Now().Add(wait))
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) })
-	return conn, func() {
-		stop()
-		closeReset(conn)
-	}, nil
-}
-
-// helloAttempt sends a ClientHello for sni to server with opts, and reads
-// the answer.
-func (p *Prober) helloAttempt(
-	ctx context.Context,
-	server netip.AddrPort,
-	sni string,
+// helloSend returns the TLSHello.Send that sends the ClientHello with opts
+// through p's sender.
+func (p *Prober) helloSend(
 	opts *config.HTTPSOptions,
-	wait time.Duration,
-) outcome {
-	msg, err := buildClientHello(sni)
-	if err != nil {
-		return localOutcome(err.Error())
-	}
-	conn, closeConn, err := p.dialForHello(ctx, server, wait)
-	if err != nil {
-		return dialOutcome(err)
-	}
-	defer closeConn()
-	if err := sendHello(ctx, p.sender, conn, msg, opts); err != nil {
-		if errors.Is(err, errCannotSetTTL) {
-			return localOutcome(err.Error())
-		}
-		return errOutcome(err)
-	}
-	return readOutcome(conn)
-}
-
-// rstPositionAttempt sends the ClientHello for host with TTL a.ttl, and
-// reads the answer. The connection is reset with the same TTL, so that the
-// RST does not reach the DPI either.
-func (p *Prober) rstPositionAttempt(
-	ctx context.Context,
-	server netip.AddrPort,
-	host string,
-	a attempt,
-) outcome {
-	msg, err := buildClientHello(host)
-	if err != nil {
-		return localOutcome(err.Error())
-	}
-	conn, closeConn, err := p.dialForHello(ctx, server, a.wait)
-	if err != nil {
-		return dialOutcome(err)
-	}
-	defer closeConn()
-	if err := netutil.SetTTL(conn, true, uint8(a.ttl)); err != nil {
-		return localOutcome(errCannotSetTTL.Error())
-	}
-	if _, err := conn.Write(msg.Raw()); err != nil {
-		return errOutcome(err)
-	}
-	return readOutcome(conn)
-}
-
-// silentPositionAttempt sends the ClientHello for host with TTL a.ttl,
-// then one byte past it with restoredTTL, which reaches the server unless
-// the DPI drops the connection. Its outcome passes when the server's
-// duplicate ACK of the byte is captured, and drops when none is within
-// a.wait. Each packet is confirmed in the capture to have left with its
-// TTL; the outcome is inconclusive otherwise.
-func (p *Prober) silentPositionAttempt(
-	ctx context.Context,
-	server netip.AddrPort,
-	host string,
-	a attempt,
-) outcome {
-	msg, err := buildClientHello(host)
-	if err != nil {
-		return localOutcome(err.Error())
-	}
-	hello := msg.Raw()
-	conn, closeConn, err := p.dialForHello(ctx, server, p.cfg.Timeout)
-	if err != nil {
-		return dialOutcome(err)
-	}
-	// The RST of the close leaves with TTL a.ttl too.
-	defer closeConn()
-
-	local, _ := conn.LocalAddr().(*net.TCPAddr)
-	if local == nil {
-		return inconclusive
-	}
-	flow := flowKey{server: server, localPort: uint16(local.Port)}
-	untrack := p.flows.track(flow)
-	defer untrack()
-
-	ttl := uint8(a.ttl)
-	if err := netutil.SetTTL(conn, true, ttl); err != nil {
-		return inconclusive
-	}
-	if _, err := conn.Write(hello); err != nil {
-		return errOutcome(err)
-	}
-	var helloStart, helloEnd uint32
-	sent := p.flows.await(ctx, flow, ttlConfirmWait, func(segs []flowSegment) verdict {
-		var v verdict
-		helloStart, helloEnd, v = helloSent(segs, len(hello), ttl)
-		return v
-	})
-	if sent != matched {
-		return inconclusive
-	}
-
-	// The byte must leave on its own: the ClientHello has left, so it is
-	// not appended to it.
-	if err := netutil.SetTTL(conn, true, restoredTTL); err != nil {
-		return inconclusive
-	}
-	if _, err := conn.Write([]byte{0}); err != nil {
-		return errOutcome(err)
-	}
-	sent = p.flows.await(ctx, flow, ttlConfirmWait, func(segs []flowSegment) verdict {
-		return byteSent(segs, helloEnd, ttl)
-	})
-	// Retransmissions of the ClientHello leave with TTL a.ttl again.
-	if err := netutil.SetTTL(conn, true, ttl); err != nil || sent != matched {
-		return inconclusive
-	}
-
-	acked := p.flows.await(ctx, flow, a.wait, func(segs []flowSegment) verdict {
-		return dupAcked(segs, helloStart, helloEnd)
-	})
-	if acked == matched {
-		return outcome{kind: outPass}
-	}
-	return outcome{kind: outDrop}
-}
-
-// seqBefore reports whether sequence number a comes before b.
-func seqBefore(a, b uint32) bool { return int32(a-b) < 0 }
-
-// helloSent checks that the size bytes of the ClientHello left with TTL
-// ttl, and returns the sequence numbers of its first byte and of the byte
-// past it.
-func helloSent(segs []flowSegment, size int, ttl uint8) (start, end uint32, v verdict) {
-	found := false
-	for _, s := range segs {
-		if !s.out || s.PayloadLen == 0 {
-			continue
-		}
-		if s.TTL != ttl {
-			return 0, 0, failed
-		}
-		if !found || seqBefore(s.Seq, start) {
-			start, found = s.Seq, true
-		}
-	}
-	if !found {
-		return 0, 0, undecided
-	}
-	end = start + uint32(size)
-	for _, s := range segs {
-		if s.out && s.Seq+uint32(s.PayloadLen) == end {
-			return start, end, matched
-		}
-	}
-	return start, end, undecided
-}
-
-// byteSent checks that the byte at seq helloEnd left on its own with
-// restoredTTL, and that no part of the ClientHello left with a TTL other
-// than ttl meanwhile.
-func byteSent(segs []flowSegment, helloEnd uint32, ttl uint8) verdict {
-	for _, s := range segs {
-		if !s.out || s.PayloadLen == 0 {
-			continue
-		}
-		switch {
-		case s.Seq == helloEnd:
-			if s.PayloadLen == 1 && s.TTL == restoredTTL {
-				return matched
+) func(context.Context, net.Conn, *proto.TLSMessage) (string, error) {
+	return func(ctx context.Context, conn net.Conn, msg *proto.TLSMessage) (string, error) {
+		if err := sendHello(ctx, p.sender, conn, msg, opts); err != nil {
+			if errors.Is(err, errCannotSetTTL) {
+				return err.Error(), nil
 			}
-			return failed
-		case seqBefore(s.Seq, helloEnd) && s.TTL != ttl:
-			return failed
+			return "", err
 		}
+		return "", nil
 	}
-	return undecided
 }
 
-// dupAcked checks for the server's duplicate ACK of the byte past the
-// ClientHello: one that acknowledges only up to the ClientHello, with no
-// SACK or a SACK of the byte.
-func dupAcked(segs []flowSegment, helloStart, helloEnd uint32) verdict {
-	for _, s := range segs {
-		if s.out || !s.ACK || s.SYN || s.RST || s.PayloadLen > 0 || s.Ack != helloStart {
-			continue
-		}
-		if len(s.SACK) == 0 {
-			return matched
-		}
-		for _, b := range s.SACK {
-			if b[0] == helloEnd {
-				return matched
-			}
-		}
-	}
-	return undecided
-}
-
-// fakeSessionID is the session ID of the fake ClientHello.
-var fakeSessionID = sessionID([]byte(config.FakeClientHello))
-
-// fakeAttempt sends a fake ClientHello crafted as a.variant with TTL ttl,
-// then a ClientHello for sni in one write, as spoofdpi's desyncer does, and
-// reads the answer. The fake must carry the connection's sequence numbers
-// plus the variant's offsets, as the capture shows them; otherwise the
-// attempt is made again on a new connection, up to fakeTries times.
+// fakeAttempt sends a fake ClientHello for p.safeSNI crafted as a.variant
+// with TTL ttl, then a ClientHello for sni in one write, as spoofdpi's
+// desyncer does, and reads the answer. The fake must carry the
+// connection's sequence numbers plus the variant's offsets, as the capture
+// shows them; otherwise the attempt is made again on a new connection, up
+// to fakeTries times.
 func (p *Prober) fakeAttempt(
 	ctx context.Context,
 	server netip.AddrPort,
 	sni string,
 	ttl uint8,
 	a attempt,
-) outcome {
+) measure.TLSAnswer {
 	stack, reason := p.fakeStack()
 	if stack == nil {
-		return localOutcome(reason)
+		return localAnswer(reason)
 	}
 	if p.flows == nil {
-		return localOutcome("needs root")
+		return localAnswer("needs root")
 	}
-	var o outcome
+	var o measure.TLSAnswer
 	for range fakeTries {
 		var again bool
-		o, again = p.fakeTry(ctx, stack, server, sni, ttl, a)
+		var fake []byte
+		o = measure.SendTLSHello(ctx, p.measureConfig(), server, measure.TLSHello{
+			SNI:    sni,
+			Wait:   a.wait,
+			Send:   p.fakeSend(stack, server, ttl, a.variant, &fake, &again),
+			Others: func() [][]byte { return [][]byte{fake} },
+			Linger: a.linger,
+		})
 		if !again || ctx.Err() != nil {
 			break
 		}
@@ -329,105 +113,116 @@ func (p *Prober) fakeAttempt(
 	return o
 }
 
-// fakeTry makes one try of fakeAttempt. again is set when the fake's
-// sequence numbers could not be confirmed.
-func (p *Prober) fakeTry(
-	ctx context.Context,
+// fakeSend returns the TLSHello.Send of one try of fakeAttempt: it sends
+// the fake and the ClientHello with stack's desyncer, and confirms the
+// fake's sequence numbers in the capture. The fake is a ClientHello for
+// p.safeSNI of the ClientHello's size, as spoofdpi's default one; it sets
+// *fake to it once built. It sets *again when the sequence numbers could
+// not be confirmed.
+func (p *Prober) fakeSend(
 	stack fakeStack,
 	server netip.AddrPort,
-	sni string,
 	ttl uint8,
-	a attempt,
-) (o outcome, again bool) {
-	msg, err := buildClientHello(sni)
-	if err != nil {
-		return localOutcome(err.Error()), false
-	}
-	// No later than the deadline dialForHello sets.
-	deadline := time.Now().Add(a.wait)
-	conn, closeConn, err := p.dialForHello(ctx, server, a.wait)
-	if err != nil {
-		return dialOutcome(err), false
-	}
-	defer closeConn()
+	v fakeVariant,
+	fake *[]byte,
+	again *bool,
+) func(context.Context, net.Conn, *proto.TLSMessage) (string, error) {
+	return func(ctx context.Context, conn net.Conn, msg *proto.TLSMessage) (string, error) {
+		var err error
+		if *fake, err = proto.NewTLSFakeClientHello(p.safeSNI, len(msg.Raw())); err != nil {
+			return err.Error(), nil
+		}
+		local, _ := conn.LocalAddr().(*net.TCPAddr)
+		if local == nil {
+			return "seq not verified", nil
+		}
+		flow := capture.FlowKey{Server: server, LocalPort: uint16(local.Port)}
+		untrack := p.flows.Track(flow)
+		defer untrack()
 
-	local, _ := conn.LocalAddr().(*net.TCPAddr)
-	if local == nil {
-		return localOutcome("seq not verified"), false
+		sender, log := stack.desyncer(ttl)
+		// The stack sends the fakes with ttl, whatever the fake-ttl options;
+		// they are valid ones, as a config's, only so that the desyncer gets
+		// a TTL.
+		fakeTTL := config.FakeTTLOptions{Default: 1, Offset: 0, Min: 1, Max: 255}
+		// The fake is given as data, so that what was sent is known; the
+		// desyncer would build the same kind from p.safeSNI.
+		opts := fakeOpts(v)
+		opts.FakePreflightData = *fake
+		if _, err := sender.Desync(ctx, conn, msg, opts, p.safeSNI, &fakeTTL); err != nil {
+			return "", err
+		}
+		// The desyncer sends the real ClientHello even when the fake fails.
+		if log.sent == 0 || log.err != nil {
+			return "fake not sent", nil
+		}
+		var real desync.TCPFlowCursor
+		var sent verdict
+		p.flows.Await(ctx, flow, ttlConfirmWait, func(segs []capture.FlowSegment) bool {
+			real, sent = helloStart(segs, len(msg.Raw()), log.pieces)
+			return sent != undecided
+		})
+		switch {
+		case sent != matched:
+			*again = true
+			return "seq not verified", nil
+		case log.first != real.Offset(v.seqOffset, v.ackOffset):
+			// The desyncer falls back to random sequence numbers when it
+			// does not learn them, and the sniffer may hand it those of an
+			// earlier connection from the same port.
+			*again = true
+			return "seq not learned", nil
+		}
+		return "", nil
 	}
-	flow := flowKey{server: server, localPort: uint16(local.Port)}
-	untrack := p.flows.track(flow)
-	defer untrack()
-
-	sender, log := stack.desyncer(ttl)
-	// The stack sends the fakes with ttl, whatever the fake-ttl options; they
-	// are valid ones, as a config's, only so that the desyncer gets a TTL.
-	fakeTTL := config.FakeTTLOptions{Default: 1, Offset: 0, Min: 1, Max: 255}
-	if _, err := sender.Desync(
-		ctx, conn, msg, fakeOpts(a.variant), &fakeTTL,
-	); err != nil {
-		return errOutcome(err), false
-	}
-	// The desyncer sends the real ClientHello even when the fake fails.
-	if log.sent == 0 || log.err != nil {
-		return localOutcome("fake not sent"), false
-	}
-	var real desync.TCPFlowCursor
-	sent := p.flows.await(ctx, flow, ttlConfirmWait, func(segs []flowSegment) verdict {
-		var v verdict
-		real, v = helloStart(segs, len(msg.Raw()), log.pieces)
-		return v
-	})
-	switch {
-	case sent != matched:
-		return localOutcome("seq not verified"), true
-	case log.first != real.Offset(a.variant.seqOffset, a.variant.ackOffset):
-		// The desyncer falls back to random sequence numbers when it does
-		// not learn them, and the sniffer may hand it those of an earlier
-		// connection from the same port.
-		return localOutcome("seq not learned"), true
-	}
-	return readHello(ctx, conn, &helloCheck{
-		real:     sessionID(msg.Raw()),
-		fake:     fakeSessionID,
-		linger:   a.linger,
-		deadline: deadline,
-	}), false
 }
+
+// verdict is what a check of the captured segments of a connection
+// found.
+type verdict int
+
+const (
+	// undecided: the segments looked for have not been captured yet.
+	undecided verdict = iota
+	// matched: they have.
+	matched
+)
 
 // helloStart returns the sequence numbers of the first segment of the
 // size bytes of the ClientHello this host sent: those of the segments
-// from the one starting it to the one ending it. A segment that is one of
-// fakes, the fake packets sent before it, starts the ClientHello only when
-// no other segment does: a fake whose seq offset is minus the length of
-// the ClientHello past its first segment ends size bytes later just where
-// that segment does, and a fake with the connection's own sequence numbers
-// and the length of the first segment cannot be told from it.
+// from the one starting it to the one ending it, both real ones. Each of
+// fakes, the fake packets sent before it, marks one captured segment with
+// its sequence numbers and length as fake; further identical segments are
+// real. A fake of the ClientHello's length can otherwise not be told from
+// it: the ttl and bad_md5 fakes carry its very sequence numbers, a fake at
+// an ack offset ends just where it does, and a fake whose seq offset is
+// minus the length of the ClientHello past its first segment ends size
+// bytes later just where that segment does.
 func helloStart(
-	segs []flowSegment,
+	segs []capture.FlowSegment,
 	size int,
 	fakes []fakePiece,
 ) (desync.TCPFlowCursor, verdict) {
-	isFake := func(s flowSegment) bool {
-		for _, f := range fakes {
-			if s.Seq == f.Seq && s.Ack == f.Ack && s.PayloadLen == f.length {
-				return true
-			}
+	unmarked := slices.Clone(fakes)
+	var real []capture.FlowSegment
+	for _, s := range segs {
+		if !s.Out || s.PayloadLen == 0 {
+			continue
 		}
-		return false
+		i := slices.IndexFunc(unmarked, func(f fakePiece) bool {
+			return s.Seq == f.Seq && s.Ack == f.Ack && s.PayloadLen == f.length
+		})
+		if i >= 0 {
+			unmarked = slices.Delete(unmarked, i, i+1)
+			continue
+		}
+		real = append(real, s)
 	}
-	for _, fakeStarts := range []bool{false, true} {
-		for _, start := range segs {
-			if !start.out || start.PayloadLen == 0 || isFake(start) != fakeStarts {
-				continue
-			}
-			end := start.Seq + uint32(size)
-			for _, last := range segs {
-				if last.out && last.PayloadLen > 0 && last.Seq+uint32(last.PayloadLen) == end {
-					// The last segment is the real one even when the fake
-					// starts at the same sequence number.
-					return desync.TCPFlowCursor{Seq: start.Seq, Ack: last.Ack}, matched
-				}
+	for _, start := range real {
+		end := start.Seq + uint32(size)
+		for _, last := range real {
+			if last.Seq+uint32(last.PayloadLen) == end {
+				return desync.TCPFlowCursor{Seq: start.Seq, Ack: last.Ack}, matched
 			}
 		}
 	}
@@ -442,6 +237,7 @@ type helloSender interface {
 		conn net.Conn,
 		msg *proto.TLSMessage,
 		opts *config.HTTPSOptions,
+		safeSNI string,
 		fakeTTL *config.FakeTTLOptions,
 	) (int, error)
 }
@@ -449,11 +245,6 @@ type helloSender interface {
 // newHelloSender returns spoofdpi's own desyncer, without fake packets.
 func newHelloSender() helloSender {
 	return desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
-}
-
-// unsplitOpts sends the ClientHello in one write.
-func unsplitOpts() *config.HTTPSOptions {
-	return &config.HTTPSOptions{SplitMode: config.HTTPSSplitModeNone}
 }
 
 // chunkOpts sends the ClientHello in writes of size bytes, as spoofdpi's
@@ -492,80 +283,8 @@ func sendHello(
 			return errCannotSetTTL
 		}
 	}
-	// No fake packets are sent, so no fake-ttl options are needed.
-	_, err := s.Desync(ctx, conn, msg, opts, &config.FakeTTLOptions{})
+	// No fake packets are sent, so neither a safe SNI nor fake-ttl options
+	// are needed.
+	_, err := s.Desync(ctx, conn, msg, opts, "", &config.FakeTTLOptions{})
 	return err
-}
-
-// benignSNI is the server name of the residual block check: one the DPI
-// is not expected to block.
-const benignSNI = "example.com"
-
-// errFirstFlight stops the TLS handshake once the ClientHello is written.
-var errFirstFlight = errors.New("first flight captured")
-
-// helloRecorder is a net.Conn that records what the TLS client writes and
-// fails every call, so that the handshake stops after the ClientHello.
-type helloRecorder struct {
-	buf bytes.Buffer
-}
-
-func (c *helloRecorder) Write(b []byte) (int, error) {
-	c.buf.Write(b)
-	return 0, errFirstFlight
-}
-
-func (c *helloRecorder) Read([]byte) (int, error)         { return 0, errFirstFlight }
-func (c *helloRecorder) Close() error                     { return nil }
-func (c *helloRecorder) LocalAddr() net.Addr              { return &net.TCPAddr{} }
-func (c *helloRecorder) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
-func (c *helloRecorder) SetDeadline(time.Time) error      { return nil }
-func (c *helloRecorder) SetReadDeadline(time.Time) error  { return nil }
-func (c *helloRecorder) SetWriteDeadline(time.Time) error { return nil }
-
-// buildClientHello returns the ClientHello Go's TLS client sends to host,
-// with fresh random values and key shares. An IP literal host gets no SNI,
-// as in browsers. The key exchanges are pinned, so that the size does not
-// change with the Go version.
-func buildClientHello(host string) (*proto.TLSMessage, error) {
-	rec := &helloRecorder{}
-	conn := tls.Client(rec, &tls.Config{
-		ServerName: host,
-		NextProtos: []string{"h2", "http/1.1"},
-		MinVersion: tls.VersionTLS12,
-		MaxVersion: tls.VersionTLS13,
-		CurvePreferences: []tls.CurveID{
-			tls.X25519MLKEM768, tls.X25519, tls.CurveP256,
-		},
-	})
-	err := conn.HandshakeContext(context.Background())
-	if !errors.Is(err, errFirstFlight) {
-		return nil, fmt.Errorf("build ClientHello: %w", err)
-	}
-	msg, err := proto.ReadTLSMessage(bytes.NewReader(rec.buf.Bytes()))
-	if err != nil {
-		return nil, fmt.Errorf("build ClientHello: %w", err)
-	}
-	if !msg.IsClientHello() {
-		return nil, errors.New("build ClientHello: not a ClientHello")
-	}
-	return msg, nil
-}
-
-// sessionIDOffset is the offset of the session ID length in a record
-// holding a ClientHello or a ServerHello: record header 5, handshake
-// header 4, version 2 and random 32.
-const sessionIDOffset = 43
-
-// sessionID returns the session ID of the ClientHello record raw, or nil
-// if raw is too short.
-func sessionID(raw []byte) []byte {
-	if len(raw) <= sessionIDOffset {
-		return nil
-	}
-	end := sessionIDOffset + 1 + int(raw[sessionIDOffset])
-	if len(raw) < end {
-		return nil
-	}
-	return raw[sessionIDOffset+1 : end]
 }

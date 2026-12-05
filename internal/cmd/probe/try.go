@@ -61,8 +61,6 @@ func livetestHost(t Target) string { return livetest.JoinHost(t.Host, t.Port) }
 // block.
 type residualSite struct {
 	server netip.AddrPort
-	// host is the host of the first target at server.
-	host string
 	// names name the targets at server.
 	names []string
 	// tls is set unless the benign ClientHello to server had a baseline
@@ -97,7 +95,7 @@ func (p *Prober) clearedResults(
 		server := r.Target.addrPort(r.Addr)
 		s, ok := byServer[server]
 		if !ok {
-			s = &residualSite{server: server, host: r.Target.Host, tls: true}
+			s = &residualSite{server: server, tls: true}
 			byServer[server] = s
 			sites = append(sites, s)
 		}
@@ -160,30 +158,15 @@ func (p *Prober) awaitResidualClear(
 		})
 	}}
 
-	attempts := p.attempts
-	if attempts == nil {
-		attempts = p.dpiAttempts
-	}
-	tls := dpiRunner{
-		timeout:  p.cfg.Timeout,
-		attempt:  attempts(s.server, s.host),
-		residual: p.residual,
-		progress: progress,
-	}
+	cfg := p.measureConfig()
+	cfg.Waiting = progress.residualWaiting
 	tlsCleared, quicCleared := true, true
 	var wg sync.WaitGroup
 	if s.tls {
-		wg.Go(func() { _, tlsCleared = tls.awaitResidual(ctx) })
+		wg.Go(func() { _, _, tlsCleared = p.waitTLS(ctx, cfg, s.server) })
 	}
 	if s.quic {
-		quicAttempts := p.quicAttempts
-		if quicAttempts == nil {
-			quicAttempts = p.quicAttempt
-		}
-		wg.Go(func() {
-			_, _, quicCleared = p.awaitQUICResidual(
-				ctx, quicAttempts(s.server), progress)
-		})
+		wg.Go(func() { _, _, quicCleared = p.waitQUIC(ctx, cfg, s.server) })
 	}
 	wg.Wait()
 	return tlsCleared && quicCleared

@@ -87,13 +87,15 @@ func (d *TLSDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 	d.hops.Register(ProtoTCP, addrs)
 }
 
-// Desync sends msg on conn, desynchronized as httpsOpts says. A nil d sends
-// msg as is.
+// Desync sends msg on conn, desynchronized as httpsOpts says. Without
+// httpsOpts.FakePreflightData, the preflight fakes are a Client Hello for
+// safeSNI. A nil d sends msg as is.
 func (d *TLSDesyncer) Desync(
 	ctx context.Context,
 	conn net.Conn,
 	msg *proto.TLSMessage,
 	httpsOpts *config.HTTPSOptions,
+	safeSNI string,
 	fakeTTL *config.FakeTTLOptions,
 ) (int, error) {
 	if d == nil {
@@ -186,12 +188,18 @@ func (d *TLSDesyncer) Desync(
 			Int64("ack_offset", httpsOpts.FakeAckOffset).
 			Msg("fake sequence numbers")
 		if httpsOpts.FakePreflight > 0 {
-			n, err := d.sendPreflight(ctx, fakes, cuts, fakeStart, httpsOpts)
+			fake, fakeSNI, err := preflightData(msg, httpsOpts, safeSNI)
+			var n int
+			if err == nil {
+				n, err = d.sendPreflight(ctx, fakes, fake, cuts, fakeStart, httpsOpts)
+			}
 			if err != nil {
 				logger.Warn().Err(err).Msg("failed to send fake packets")
 			} else {
 				logger.Debug().
 					Int("len", n).
+					Str("fake_sni", fakeSNI).
+					Int("fake_len", len(fake)).
 					EmbedObject(est).
 					Uint8("ttl", oTTL).
 					Msg("sent fake packets")
@@ -327,18 +335,37 @@ func (d *TLSDesyncer) sendSegments(
 	return total, nil
 }
 
+// preflightData returns the fake Client Hello sent before msg, and the SNI
+// it was built for: opts.FakePreflightData if it is set, with an empty SNI,
+// or else a Client Hello for safeSNI padded to the length of msg.
+func preflightData(
+	msg *proto.TLSMessage,
+	opts *config.HTTPSOptions,
+	safeSNI string,
+) ([]byte, string, error) {
+	if len(opts.FakePreflightData) > 0 {
+		return opts.FakePreflightData, "", nil
+	}
+	fake, err := proto.NewTLSFakeClientHello(safeSNI, msg.Len())
+	if err != nil {
+		return nil, "", fmt.Errorf("build fake client hello: %w", err)
+	}
+	return fake, safeSNI, nil
+}
+
 // sendPreflight sends opts.FakePreflight copies of the fake Client Hello
-// with fakes, each from cursor and cut by cuts, the cuts of the real one.
-// The pieces go out in order, whatever opts.Disorder says. Fakes do not
+// fake with fakes, each from cursor and cut by cuts, the cuts of the real
+// one. The pieces go out in order, whatever opts.Disorder says. Fakes do not
 // consume the connection's sequence space.
 func (d *TLSDesyncer) sendPreflight(
 	ctx context.Context,
 	fakes *tcpFakeSender,
+	fake []byte,
 	cuts []cut,
 	cursor TCPFlowCursor,
 	opts *config.HTTPSOptions,
 ) (int, error) {
-	segments := applyCuts(opts.FakePreflightData, cuts)
+	segments := applyCuts(fake, cuts)
 	pieces := make([][]byte, 0, len(segments))
 	for _, s := range segments {
 		pieces = append(pieces, s.Packet)

@@ -16,6 +16,7 @@ func TestPhaseActivity(t *testing.T) {
 		phase string
 		want  activity
 	}{
+		{"safe-sni", activitySafeSNI},
 		{"resolving", activityResolving},
 		{"hops", activityHops},
 		{"quic", activityQUIC},

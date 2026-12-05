@@ -41,6 +41,11 @@
 //
 // Hop counts are numbers of routers, the unit spoofdpi learns them in. Only
 // IPv4 is probed.
+//
+// The measurements that need nothing of spoofdpi, such as the TTL scans
+// and the censorship and position scans, are package measure's; probe
+// schedules them, sends spoofdpi's fake packets and split ClientHellos
+// through its hooks, and opens the captures.
 package probe
 
 import (
@@ -60,6 +65,8 @@ import (
 	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/dns"
+	"github.com/xvzc/spoofdpi/internal/measure"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
 // Options configures a probe run.
@@ -74,12 +81,15 @@ type Options struct {
 	DNS config.DNSOptions
 	// DNSArgs are the --dns-* flags the user set, as "--name=value".
 	DNSArgs []string
+	// SafeSNI is the server name of the fake ClientHellos and Initials;
+	// empty means one found with measure.FindSafeSNI.
+	SafeSNI string
 	// TryRecommended runs Livetest with the recommended cases after the
 	// report.
 	TryRecommended bool
 	// Livetest runs livetest with the targets, the ones that speak QUIC
-	// and the recommended cases, and with DNSArgs as the options of every
-	// case; it is needed only with TryRecommended.
+	// and the recommended cases, and with DNSArgs and the safe-sni as the
+	// options of every case; it is needed only with TryRecommended.
 	Livetest livetest.RunFunc
 }
 
@@ -90,7 +100,9 @@ const maxConcurrentTargets = 4
 
 // deps are what run measures with; tests replace them.
 type deps struct {
-	resolve     resolveFunc
+	resolve resolveFunc
+	// dialTCP and dialUDP open the connections of the measurements; nil
+	// means the system's.
 	dialTCP     dialFunc
 	dialUDP     dialFunc
 	openCapture openCaptureFunc
@@ -104,13 +116,20 @@ type deps struct {
 	// quicAttempts returns the attempt of the QUIC checks of a target; nil
 	// means the real one.
 	quicAttempts func(server netip.AddrPort) quicAttemptFunc
-	residual     residualWait
+	// scans are the scans of the TLS and QUIC checks.
+	scans
+	residual residualWait
 	// status shows the progress; nil shows nothing.
 	status statusFunc
+	// findSafeSNI finds the safe-sni when Options.SafeSNI is empty.
+	findSafeSNI func(ctx context.Context) (string, error)
 }
 
-// Run probes every target and writes the report to stdout. The
-// DNS used and warnings go to stderr, and, when stderr is a terminal, a
+// Run probes every target and writes the report to stdout. Unless
+// opts.SafeSNI is given, it first looks for the safe-sni, the server name
+// of its fake packets, with measure.FindSafeSNI, and uses
+// measure.FallbackSafeSNI when none verifies. The DNS and the safe-sni
+// used and warnings go to stderr, and, when stderr is a terminal, a
 // status line rewritten in place that shows the progress. Up to
 // maxConcurrentTargets targets run at a time, except that targets at the
 // same address run one after another: first the hop counts of all of
@@ -125,8 +144,9 @@ type deps struct {
 // and runs opts.Livetest with the targets left, those of them whose QUIC
 // is clear or censored as the ones to check over QUIC, the recommended
 // cases, each against the targets left that recommend it, and
-// opts.DNSArgs, whose error it returns. It runs no livetest when it was
-// stopped, or when no case or no target is left.
+// opts.DNSArgs and --desync-safe-sni with the safe-sni used, whose error
+// it returns. It runs no livetest when it was stopped, or when no case or
+// no target is left.
 func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	dnsOpts := opts.DNS
 	client := dns.NewClient(zerolog.Nop(), nil)
@@ -134,17 +154,20 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return client.Resolve(ctx, &dnsOpts, host)
 		},
-		dialTCP:     dialer("tcp4"),
-		dialUDP:     dialer("udp4"),
 		openCapture: openCapture,
 		openFakes:   openFakeStack,
 		stagger:     defaultStagger,
 		learnWait:   defaultLearnWait,
+		scans:       measureScans,
 		residual: residualWait{
 			recheck: defaultResidualRecheck,
 			limit:   defaultResidualLimit,
 		},
 		status: terminalStatus,
+		findSafeSNI: func(ctx context.Context) (string, error) {
+			return measure.FindSafeSNI(
+				ctx, measure.SafeSNICandidates, measure.SafeSNITimeout)
+		},
 	}, stdout, stderr)
 }
 
@@ -181,6 +204,16 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	progress := func(i int) targetProgress {
 		return targetProgress{report: reportProgress, target: i}
 	}
+	// The search holds up every target, so the status line says so.
+	if opts.SafeSNI == "" {
+		for i := range targets {
+			progress(i).phase("safe-sni")
+		}
+	}
+	safeSNI := chooseSafeSNI(ctx, opts.SafeSNI, d.findSafeSNI, stderr)
+	if ctx.Err() != nil {
+		return interruptedError(ctx)
+	}
 
 	results := make([]Result, len(targets))
 	finished := make([]bool, len(targets))
@@ -213,7 +246,9 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 		sender:       newHelloSender(),
 		attempts:     d.attempts,
 		quicAttempts: d.quicAttempts,
+		scans:        d.scans,
 		residual:     d.residual,
+		safeSNI:      safeSNI,
 	}
 	closeLearners := sync.OnceFunc(startLearners(p, d.openCapture, addrs, stderr))
 	defer closeLearners()
@@ -347,8 +382,37 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	if errors.As(context.Cause(ctx), &interrupted) {
 		return interrupted
 	}
-	return opts.Livetest(livetestCtx, opts.DNSArgs, livetestHosts(kept),
+	// Each case's spoofdpi then uses the same safe-sni, without a search.
+	commonArgs := append(slices.Clone(opts.DNSArgs), "--desync-safe-sni="+p.safeSNI)
+	return opts.Livetest(livetestCtx, commonArgs, livetestHosts(kept),
 		livetestQUICHosts(kept), cases, stdout, livetestStderr)
+}
+
+// chooseSafeSNI returns the safe-sni to use: given, if not empty, or else
+// the one find finds, or measure.FallbackSafeSNI when it finds none. It
+// says which on stderr, unless ctx ended.
+func chooseSafeSNI(
+	ctx context.Context,
+	given string,
+	find func(ctx context.Context) (string, error),
+	stderr io.Writer,
+) string {
+	if given != "" {
+		_, _ = fmt.Fprintf(stderr, "probe: safe-sni: %s (given)\n", given)
+		return given
+	}
+	name, err := find(ctx)
+	switch {
+	case ctx.Err() != nil:
+		return ""
+	case err != nil:
+		_, _ = fmt.Fprintf(stderr,
+			"probe: warning: no safe-sni candidate verified; using %s\n",
+			measure.FallbackSafeSNI)
+		return measure.FallbackSafeSNI
+	}
+	_, _ = fmt.Fprintf(stderr, "probe: safe-sni: %s\n", name)
+	return name
 }
 
 // interruptedError returns the *InterruptedError that ended ctx, the
@@ -472,11 +536,11 @@ func startLearners(
 	if err == nil {
 		udp, err = start(captureUDP, parseUDP, servers)
 	}
-	var flows *flowWatch
+	var flows *capture.FlowWatch
 	if err == nil {
 		var src packetSource
 		if src, err = openFor(captureTCPFlows, servers); src != nil {
-			flows = newFlowWatch(src)
+			flows = capture.NewFlowWatch(src)
 			closers = append(closers, flows.Close)
 		}
 	}
@@ -541,12 +605,6 @@ func (w *syncWriter) Write(p []byte) (int, error) {
 	return w.w.Write(p)
 }
 
-// hopTries is the most attempts at the default TTL, and the most rounds of
-// the TTL scan, of a hop count measurement: they are cheap, and a lost
-// packet would otherwise report a reachable server as unreachable, or
-// raise its hop count.
-const hopTries = 5
-
 // Config sets how hard a Prober tries.
 type Config struct {
 	// MaxTTL is the highest TTL tried, 1 to 255.
@@ -566,7 +624,7 @@ type Prober struct {
 	tcpLearner *learner
 	udpLearner *learner
 	// flows is nil when packet capture is unavailable.
-	flows     *flowWatch
+	flows     *capture.FlowWatch
 	stagger   time.Duration
 	learnWait time.Duration
 
@@ -582,7 +640,81 @@ type Prober struct {
 	// quicAttempts returns the attempt of the QUIC checks of a target; nil
 	// means quicAttempt.
 	quicAttempts func(server netip.AddrPort) quicAttemptFunc
-	residual     residualWait
+	scans
+	residual residualWait
+	// safeSNI is the server name of the fake ClientHellos and Initials.
+	safeSNI string
+}
+
+// scanTLSFunc, locateFunc, waitTLSFunc, scanQUICFunc and waitQUICFunc are
+// the scans of measure the TLS and QUIC checks run.
+type (
+	scanTLSFunc func(
+		ctx context.Context,
+		cfg measure.Config,
+		server netip.AddrPort,
+		host string,
+		residual bool,
+	) (measure.TLSCensorship, bool)
+	locateFunc func(
+		ctx context.Context,
+		cfg measure.Config,
+		server netip.AddrPort,
+		host string,
+		c measure.TLSCensorship,
+		hops int,
+		watch *capture.FlowWatch,
+	) (measure.DPILocation, bool)
+	waitTLSFunc func(
+		ctx context.Context,
+		cfg measure.Config,
+		server netip.AddrPort,
+	) (measure.TLSAnswer, time.Duration, bool)
+	scanQUICFunc func(
+		ctx context.Context,
+		cfg measure.Config,
+		server netip.AddrPort,
+		host string,
+		residual bool,
+	) (measure.QUICCensorship, bool)
+	waitQUICFunc func(
+		ctx context.Context,
+		cfg measure.Config,
+		server netip.AddrPort,
+	) (measure.QUICAnswer, time.Duration, bool)
+)
+
+// scans are the scans of measure the TLS and QUIC checks run; tests
+// replace them.
+type scans struct {
+	scanTLS  scanTLSFunc
+	locate   locateFunc
+	waitTLS  waitTLSFunc
+	scanQUIC scanQUICFunc
+	waitQUIC waitQUICFunc
+}
+
+// measureScans are measure's own scans.
+var measureScans = scans{
+	scanTLS:  measure.ScanTLSCensorship,
+	locate:   measure.ScanDPILocation,
+	waitTLS:  measure.WaitTLSResidual,
+	scanQUIC: measure.ScanQUICCensorship,
+	waitQUIC: measure.WaitQUICResidual,
+}
+
+// measureConfig is the configuration of p's measurements, without steps
+// or waits to report.
+func (p *Prober) measureConfig() measure.Config {
+	return measure.Config{
+		Timeout: p.cfg.Timeout,
+		DialTCP: p.dialTCP,
+		DialUDP: p.dialUDP,
+		MaxTTL:  p.cfg.MaxTTL,
+		Stagger: p.stagger,
+		Recheck: p.residual.recheck,
+		Limit:   p.residual.limit,
+	}
 }
 
 // Probe measures the TCP and UDP hop counts of t at addr, an IPv4 address
@@ -616,18 +748,25 @@ func (p *Prober) measureDPI(
 	if attempts == nil {
 		attempts = p.dpiAttempts
 	}
+	cfg := p.measureConfig()
+	cfg.Step = func(name string) { progress.phase("dpi " + name) }
+	cfg.Waiting = progress.residualWaiting
 	r := dpiRunner{
-		timeout:      p.cfg.Timeout,
+		cfg:          cfg,
+		addr:         server,
+		host:         t.Host,
 		hops:         dpiHops(tcp, p.cfg.MaxTTL),
 		hopsMeasured: tcp.Status == TCPMeasured,
 		reachedTCP:   tcp.Status == TCPMeasured || tcp.Status == TCPAboveMax,
 		attempt:      attempts(server, t.Host),
+		scanTLS:      p.scanTLS,
+		locate:       p.locate,
 		fakesReady: func() string {
 			_, reason := p.fakeStack()
 			return reason
 		},
 		canWatch: p.flows != nil,
-		residual: p.residual,
+		flows:    p.flows,
 		progress: progress,
 	}
 	res := r.run(ctx, prev)

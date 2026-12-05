@@ -126,6 +126,45 @@ func (c *Config) DisableIPv6() {
 	}
 }
 
+// NeedsPickedSafeSNI reports whether a safe-sni must be picked at startup:
+// the base config or a rule has an empty safe-sni and sends fakes that carry
+// it. Those are TLS preflight fakes without fake-preflight-data, which are a
+// Client Hello for it, and fake QUIC packets, outside HTTP mode, which has
+// no UDP path.
+func (c *Config) NeedsPickedSafeSNI() bool {
+	quic := c.App.Mode != AppModeHTTP
+	if c.Desync.SafeSNI == "" && c.sendsSafeSNIFakes(quic) {
+		return true
+	}
+	for _, r := range c.Rules {
+		if r.Config.Desync.SafeSNI == "" && r.Config.sendsSafeSNIFakes(quic) {
+			return true
+		}
+	}
+	return false
+}
+
+// sendsSafeSNIFakes reports whether rc sends fakes that carry its safe-sni,
+// counting the fake QUIC packets only when quic is true.
+func (rc *RuntimeConfig) sendsSafeSNIFakes(quic bool) bool {
+	tls := rc.Desync.TLS
+	tlsFakes := !tls.Skip && tls.FakePreflight > 0 && len(tls.FakePreflightData) == 0
+	return tlsFakes || (quic && rc.Desync.QUIC.UsesFakes())
+}
+
+// SetSafeSNI sets the safe-sni of the base config to name, and of every rule
+// that inherits it, whose safe-sni is still empty. A rule that sets its own
+// safe-sni keeps it.
+func (c *Config) SetSafeSNI(name string) {
+	c.Desync.SafeSNI = name
+	for i := range c.Rules {
+		r := &c.Rules[i].Config
+		if r.Desync.SafeSNI == "" {
+			r.Desync.SafeSNI = name
+		}
+	}
+}
+
 // NeedsRoute reports whether the IPv4 egress, or the IPv6 one on an
 // IPv6-only network, must be discovered at startup: packet capture runs on
 // its interface and fake packets follow it, and TUN mode routes its own

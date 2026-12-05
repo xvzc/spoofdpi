@@ -141,7 +141,9 @@ fake-stutter = 1
 
 ### Description
 
-Customizes the content of the fake packets used by [`fake-preflight`](#fake-preflight). [`fake-stutter`](#fake-stutter) does not use it: its fakes are copies of the real segments. `(default: built-in fake packet)`
+Customizes the content of the fake packets used by [`fake-preflight`](#fake-preflight). [`fake-stutter`](#fake-stutter) does not use it: its fakes are copies of the real segments. `(default: a Client Hello for the safe-sni name, padded to the length of the real one)`
+
+When empty, each fake is a Client Hello for the [`safe-sni`](desync.md#safe-sni) name, padded to the length of the real Client Hello. If the real one is shorter than the smallest fake, the fake is longer. Bytes you set are sent as they are. To turn the fakes off, set [`fake-preflight`](#fake-preflight) to `0`.
 
 !!! note
     This option was previously named `fake-packet` (`--https-fake-packet`). The old name still works but is deprecated. If both are set in the TOML config, `fake-packet` is ignored.

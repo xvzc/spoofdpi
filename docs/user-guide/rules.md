@@ -119,7 +119,7 @@ The fields mirror the global [Desync Configuration](desync.md), and the `tls`, `
 | `desync.fake-ttl-offset`  | Int  | Added to a learned hop count to give the TTL of fakes.        |
 | `desync.fake-ttl-min`     | Int  | Lower bound of the TTL of fake packets.                       |
 | `desync.fake-ttl-max`     | Int  | Upper bound of the TTL of fake packets.                       |
-| `desync.safe-sni`         | String | Server name, not blocked, that fakes such as fake QUIC Initials carry. |
+| `desync.safe-sni`         | String | Server name, not blocked, that fakes carry (fake QUIC Initials and TLS fake Client Hellos). |
 
 ### TLS (`desync.tls`)
 
@@ -128,7 +128,7 @@ The fields mirror the global [Desync Configuration](desync.md), and the `tls`, `
 | `disorder`            | Bool   | Send Client Hello packets out of order.                       |
 | `fake-preflight`      | Int    | Number of fake packets to send before the Client Hello.       |
 | `fake-stutter`        | Int    | Number of fake copies to send with each segment.              |
-| `fake-preflight-data` | Array  | List of bytes for the fake packet (e.g., `[0x16]`).           |
+| `fake-preflight-data` | Array  | List of bytes for the fake packet (e.g., `[0x16]`); empty sends a Client Hello for the safe-sni name. |
 | `fake-seq-offset`     | Int    | Offset added to the sequence number of fake packets.          |
 | `fake-ack-offset`     | Int    | Offset added to the acknowledgment number of fake packets.    |
 | `fake-bad-md5sig`     | Bool   | Add a TCP MD5 signature option with a random digest to fakes. |

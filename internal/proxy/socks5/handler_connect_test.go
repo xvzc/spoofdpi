@@ -666,7 +666,8 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
-	clientHello := []byte(config.FakeClientHello)
+	clientHello, err := proto.NewTLSFakeClientHello("www.google.com", 0)
+	require.NoError(t, err)
 	gotHello := make(chan []byte, 1)
 	go func() {
 		conn, err := ln.Accept()

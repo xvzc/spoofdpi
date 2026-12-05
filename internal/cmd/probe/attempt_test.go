@@ -1,13 +1,14 @@
 package probe
 
 import (
-	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
+	"github.com/xvzc/spoofdpi/internal/measure"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
@@ -60,8 +62,55 @@ func stayQuiet(conn net.Conn, _ *proto.TLSMessage) {
 	_, _ = io.Copy(io.Discard, conn)
 }
 
+// clientHello returns a ClientHello for host, as measure sends it.
+func clientHello(t *testing.T, host string) *proto.TLSMessage {
+	t.Helper()
+	got := make(chan *proto.TLSMessage, 1)
+	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+		got <- hello
+		serverHello(conn, hello)
+	})
+	measure.SendTLSHello(context.Background(), measure.Config{Timeout: time.Second},
+		server, measure.TLSHello{SNI: host, Wait: time.Second})
+	return <-got
+}
+
+// sniOf returns the server name of hello.
+func sniOf(t *testing.T, hello *proto.TLSMessage) string {
+	t.Helper()
+	start, end, err := hello.ExtractSNIOffset()
+	require.NoError(t, err)
+	return string(hello.Raw()[start:end])
+}
+
+// sessionIDOffset is the offset of the session ID length in a record
+// holding a ClientHello or a ServerHello.
+const sessionIDOffset = 43
+
+// sessionID returns the session ID of the ClientHello record raw.
+func sessionID(raw []byte) []byte {
+	return raw[sessionIDOffset+1 : sessionIDOffset+1+int(raw[sessionIDOffset])]
+}
+
+// serverHelloRecord returns a record holding a ServerHello that echoes
+// sid.
+func serverHelloRecord(sid []byte) []byte {
+	// The handshake type and length, then the version and the random.
+	body := []byte{0x02, 0, 0, 0, 3, 3}
+	body = append(body, make([]byte, 32)...)
+	body = append(body, byte(len(sid)))
+	body = append(body, sid...)
+	// The cipher suite, the compression method and no extensions.
+	body = append(body, 0x13, 0x01, 0, 0, 0)
+	n := len(body) - 4
+	body[1], body[2], body[3] = byte(n>>16), byte(n>>8), byte(n)
+	rec := []byte{0x16, 3, 3, 0, 0}
+	binary.BigEndian.PutUint16(rec[3:], uint16(len(body)))
+	return append(rec, body...)
+}
+
 func attemptProber() *Prober {
-	p := testProber(dialer("tcp4"), nil)
+	p := testProber(nil, nil)
 	p.sender = newHelloSender()
 	return p
 }
@@ -70,18 +119,17 @@ func TestHelloAttempt(t *testing.T) {
 	tcs := []struct {
 		name  string
 		serve func(net.Conn, *proto.TLSMessage)
-		want  outcomeKind
+		want  measure.TLSKind
 	}{
-		{name: "pass", serve: serverHello, want: outPass},
-		{name: "rst", serve: resetConn, want: outRST},
-		{name: "silent", serve: stayQuiet, want: outDrop},
+		{name: "pass", serve: serverHello, want: measure.TLSPass},
+		{name: "rst", serve: resetConn, want: measure.TLSReset},
+		{name: "silent", serve: stayQuiet, want: measure.TLSSilent},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			server := fakeTLSServer(t, tc.serve)
 			attempts := attemptProber().dpiAttempts(server, "www.example.com")
 			for _, a := range []attempt{
-				{step: stepUnsplit},
 				{step: stepChunks, size: 5},
 				{step: stepDisorder, size: 5},
 				{step: stepBenign},
@@ -90,7 +138,7 @@ func TestHelloAttempt(t *testing.T) {
 				assert.Equal(
 					t,
 					tc.want,
-					attempts(context.Background(), a).kind,
+					attempts(context.Background(), a).Kind,
 					"step %d",
 					a.step,
 				)
@@ -102,227 +150,62 @@ func TestHelloAttempt(t *testing.T) {
 func TestHelloAttempt_SNI(t *testing.T) {
 	snis := make(chan string, 2)
 	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
-		start, end, err := hello.ExtractSNIOffset()
-		if err == nil {
-			snis <- string(hello.Raw()[start:end])
-		}
+		snis <- sniOf(t, hello)
 		serverHello(conn, hello)
 	})
 	attempts := attemptProber().dpiAttempts(server, "blocked.example")
-	attempts(context.Background(), attempt{step: stepUnsplit, wait: time.Second})
+	attempts(context.Background(), attempt{step: stepChunks, size: 20, wait: time.Second})
 	attempts(context.Background(), attempt{step: stepBenign, wait: time.Second})
 	assert.Equal(t, "blocked.example", <-snis)
-	assert.Equal(t, benignSNI, <-snis)
+	assert.Equal(t, measure.BenignSNI, <-snis)
 }
 
-func TestConnectAttempt(t *testing.T) {
-	server := fakeTLSServer(t, stayQuiet)
-	o := attemptProber().dpiAttempts(server, "a.test")(context.Background(),
-		attempt{step: stepConnect})
-	assert.Equal(t, outPass, o.kind)
-	assert.Positive(t, o.rtt)
-
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	closed := netip.MustParseAddrPort(ln.Addr().String())
-	require.NoError(t, ln.Close())
-	o = attemptProber().dpiAttempts(closed, "a.test")(context.Background(),
-		attempt{step: stepConnect})
-	assert.Equal(t, outcome{kind: outRST, connectFailed: true}, o)
-}
-
-func TestHelloAttempt_Interrupted(t *testing.T) {
-	server := fakeTLSServer(t, stayQuiet)
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(50*time.Millisecond, cancel)
-	start := time.Now()
-	attemptProber().dpiAttempts(server, "a.test")(
-		ctx,
-		attempt{step: stepUnsplit, wait: time.Minute},
-	)
-	assert.Less(t, time.Since(start), 5*time.Second)
-}
-
-func TestRSTPositionAttempt(t *testing.T) {
-	// On loopback the TTL does not matter: the server gets the ClientHello.
-	attempts := attemptProber().dpiAttempts(fakeTLSServer(t, resetConn), "a.test")
-	o := attempts(
-		context.Background(),
-		attempt{step: stepPositionRST, ttl: 5, wait: time.Second},
-	)
-	assert.Equal(t, outRST, o.kind)
-
-	attempts = attemptProber().dpiAttempts(fakeTLSServer(t, stayQuiet), "a.test")
-	o = attempts(context.Background(),
-		attempt{step: stepPositionRST, ttl: 5, wait: 200 * time.Millisecond})
-	assert.Equal(t, outDrop, o.kind)
-}
-
-// silentServer answers like a server behind a path where every packet
-// gets through, and feeds src the segments a capture would see: the
-// ClientHello leaving with helloTTL, the byte with byteTTL, and the
-// server's duplicate ACK unless dupAck is false.
-func silentServer(
-	t *testing.T,
-	src *fakeSource,
-	helloTTL, byteTTL uint8,
-	dupAck bool,
-) netip.AddrPort {
-	t.Helper()
-	return fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
-		client := netip.MustParseAddrPort(conn.RemoteAddr().String())
-		self := netip.MustParseAddrPort(conn.LocalAddr().String())
-		const isn = 1000
-		end := uint32(isn + hello.Len())
-		src.frames <- segmentFrame(t, segment{
-			src: client, dst: self, ttl: helloTTL,
-			seq: isn, payload: hello.Len(),
-		})
-		var b [1]byte
-		if _, err := io.ReadFull(conn, b[:]); err != nil {
-			return
-		}
-		src.frames <- segmentFrame(t, segment{
-			src: client, dst: self, ttl: byteTTL,
-			seq: end, payload: 1,
-		})
-		if dupAck {
-			src.frames <- segmentFrame(t, segment{
-				src: self, dst: client, ttl: 64,
-				ack: isn, sack: [][2]uint32{{end, end + 1}},
-			})
-		}
-		_, _ = io.Copy(io.Discard, conn)
-	})
-}
-
-func TestSilentPositionAttempt(t *testing.T) {
-	tcs := []struct {
-		name              string
-		helloTTL, byteTTL uint8
-		dupAck            bool
-		want              outcome
-	}{
-		{
-			name:     "dup ACK",
-			helloTTL: 3,
-			byteTTL:  64,
-			dupAck:   true,
-			want:     outcome{kind: outPass},
-		},
-		{name: "no dup ACK", helloTTL: 3, byteTTL: 64, want: outcome{kind: outDrop}},
-		{
-			name:     "hello with wrong TTL",
-			helloTTL: 64,
-			byteTTL:  64,
-			dupAck:   true,
-			want:     inconclusive,
-		},
-		{
-			name:     "byte with wrong TTL",
-			helloTTL: 3,
-			byteTTL:  3,
-			dupAck:   true,
-			want:     inconclusive,
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			src := newFakeSource(t)
-			server := silentServer(t, src, tc.helloTTL, tc.byteTTL, tc.dupAck)
-			p := attemptProber()
-			p.flows = newFlowWatch(src)
-			defer p.flows.Close()
-
-			o := p.dpiAttempts(server, "a.test")(context.Background(),
-				attempt{step: stepPositionSilent, ttl: 3, wait: 300 * time.Millisecond})
-			assert.Equal(t, tc.want, o)
-		})
-	}
-}
-
-func TestSilentPositionAttempt_NothingCaptured(t *testing.T) {
-	server := fakeTLSServer(t, stayQuiet)
+func TestHelloAttempt_DisorderNeedsTTL(t *testing.T) {
+	server := fakeTLSServer(t, serverHello)
 	p := attemptProber()
-	p.flows = newFlowWatch(newFakeSource(t))
-	defer p.flows.Close()
-	o := p.dpiAttempts(server, "a.test")(context.Background(),
-		attempt{step: stepPositionSilent, ttl: 3, wait: time.Second})
-	assert.Equal(t, inconclusive, o)
+	p.dialTCP = func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
+		var d net.Dialer
+		conn, err := d.DialContext(ctx, "tcp4", addr.String())
+		// Not a *net.TCPConn, whose TTL can be set.
+		return struct{ net.Conn }{conn}, err
+	}
+	got := p.dpiAttempts(server, "a.test")(context.Background(),
+		attempt{step: stepDisorder, size: 5, wait: time.Second})
+	assert.Equal(t, localAnswer("cannot set TTL"), got)
 }
 
 func tcpSeg(seq, ack uint32, payload int, ttl uint8) capture.TCPSegment {
 	return capture.TCPSegment{Seq: seq, Ack: ack, PayloadLen: payload, TTL: ttl}
 }
 
-func TestSegmentChecks(t *testing.T) {
-	out := func(seq uint32, n int, ttl uint8) flowSegment {
-		return flowSegment{out: true, TCPSegment: tcpSeg(seq, 0, n, ttl)}
-	}
-	in := func(ack uint32, sack ...[2]uint32) flowSegment {
-		s := flowSegment{TCPSegment: tcpSeg(0, ack, 0, 50)}
-		s.ACK, s.SACK = true, sack
-		return s
-	}
-
-	// The ClientHello wraps around the sequence space.
-	start := uint32(0xffffff00)
-	segs := []flowSegment{out(start, 0x100, 3)}
-	_, _, v := helloSent(segs, 0x180, 3)
-	assert.Equal(t, undecided, v, "not all of it left yet")
-	segs = append(segs, out(0, 0x80, 3))
-	s, e, v := helloSent(segs, 0x180, 3)
-	assert.Equal(t, matched, v)
-	assert.Equal(t, start, s)
-	assert.Equal(t, uint32(0x80), e)
-	_, _, v = helloSent([]flowSegment{out(start, 0x180, 4)}, 0x180, 3)
-	assert.Equal(t, failed, v)
-
-	assert.Equal(t, matched, byteSent([]flowSegment{out(e, 1, restoredTTL)}, e, 3))
-	assert.Equal(t, failed, byteSent([]flowSegment{out(e, 1, 3)}, e, 3))
-	assert.Equal(
-		t,
-		failed,
-		byteSent([]flowSegment{out(e, 2, restoredTTL)}, e, 3),
-		"merged",
-	)
-	assert.Equal(t, failed, byteSent([]flowSegment{out(start, 0x10, restoredTTL)}, e, 3),
-		"a retransmission with the restored TTL")
-	assert.Equal(t, undecided, byteSent([]flowSegment{out(start, 0x10, 3)}, e, 3))
-
-	assert.Equal(
-		t,
-		matched,
-		dupAcked([]flowSegment{in(start, [2]uint32{e, e + 1})}, start, e),
-	)
-	assert.Equal(t, matched, dupAcked([]flowSegment{in(start)}, start, e), "no SACK")
-	assert.Equal(
-		t,
-		undecided,
-		dupAcked([]flowSegment{in(start, [2]uint32{5, 6})}, start, e),
-	)
-	assert.Equal(
-		t,
-		undecided,
-		dupAcked([]flowSegment{in(e + 1)}, start, e),
-		"acks it all",
-	)
-}
-
 // scriptedFakes is a fake stack whose desyncer writes the ClientHello and
-// shows the flow watch the fake and the ClientHello leaving, as the
-// capture would, on a connection whose next sequence numbers are real.
+// feeds src the fake and the ClientHello leaving, as the capture would see
+// them, on a connection whose next sequence numbers are real.
 type scriptedFakes struct {
-	flows *flowWatch
-	real  desync.TCPFlowCursor
+	t    *testing.T
+	src  *fakeSource
+	real desync.TCPFlowCursor
 	// wrongSeq makes every fake carry other sequence numbers, and
 	// wrongFirst only the first one.
 	wrongSeq, wrongFirst bool
-	sendErr              error
+	// sendErr fails the fakes, and desyncErr the desyncer.
+	sendErr, desyncErr error
 
 	mu    sync.Mutex
 	ttls  []uint8
 	tries int
+	// fakes are the fakes sent, the safeSNIs given to the desyncer and
+	// helloLens the lengths of the ClientHellos, one per try.
+	fakes     [][]byte
+	safeSNIs  []string
+	helloLens []int
+}
+
+// lastFake returns the fake of the last try.
+func (f *scriptedFakes) lastFake() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fakes[len(f.fakes)-1]
 }
 
 func (f *scriptedFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
@@ -349,16 +232,23 @@ func (s scriptedSender) Desync(
 	conn net.Conn,
 	msg *proto.TLSMessage,
 	opts *config.HTTPSOptions,
+	safeSNI string,
 	_ *config.FakeTTLOptions,
 ) (int, error) {
-	local := conn.LocalAddr().(*net.TCPAddr)
-	remote := conn.RemoteAddr().(*net.TCPAddr)
-	seg := func(sa desync.TCPFlowCursor, payload int) capture.TCPSegment {
-		return capture.TCPSegment{
-			Src: local.IP, Dst: remote.IP,
-			SrcPort: uint16(local.Port), DstPort: uint16(remote.Port),
-			Seq: sa.Seq, Ack: sa.Ack, ACK: true, PayloadLen: payload, TTL: 64,
-		}
+	s.f.mu.Lock()
+	s.f.fakes = append(s.f.fakes, opts.FakePreflightData)
+	s.f.safeSNIs = append(s.f.safeSNIs, safeSNI)
+	s.f.helloLens = append(s.f.helloLens, msg.Len())
+	s.f.mu.Unlock()
+	if s.f.desyncErr != nil {
+		return 0, s.f.desyncErr
+	}
+	local := netip.MustParseAddrPort(conn.LocalAddr().String())
+	remote := netip.MustParseAddrPort(conn.RemoteAddr().String())
+	seg := func(sa desync.TCPFlowCursor, payload int) []byte {
+		return segmentFrame(s.f.t, segment{
+			src: local, dst: remote, ttl: 64, seq: sa.Seq, ack: sa.Ack, payload: payload,
+		})
 	}
 	fake := desync.TCPFlowCursor{
 		Seq: s.f.real.Seq + uint32(opts.FakeSeqOffset),
@@ -372,10 +262,13 @@ func (s scriptedSender) Desync(
 	} else {
 		s.log.sent = 1
 		s.log.first = fake
-		s.f.flows.keep(seg(fake, len(config.FakeClientHello)))
+		s.log.pieces = []fakePiece{
+			{TCPFlowCursor: fake, length: len(opts.FakePreflightData)},
+		}
+		s.f.src.frames <- seg(fake, len(opts.FakePreflightData))
 	}
 	n, err := conn.Write(msg.Raw())
-	s.f.flows.keep(seg(s.f.real, len(msg.Raw())))
+	s.f.src.frames <- seg(s.f.real, len(msg.Raw()))
 	return n, err
 }
 
@@ -388,9 +281,10 @@ func echoServerHello(conn net.Conn, hello *proto.TLSMessage) {
 func fakeProber(t *testing.T, fakes *scriptedFakes) *Prober {
 	t.Helper()
 	p := attemptProber()
-	p.flows = newFlowWatch(newFakeSource(t))
+	src := newFakeSource(t)
+	p.flows = capture.NewFlowWatch(src)
 	t.Cleanup(p.flows.Close)
-	fakes.flows = p.flows
+	fakes.t, fakes.src = t, src
 	fakes.real = desync.TCPFlowCursor{Seq: 1000, Ack: 70000}
 	p.fakes = func() (fakeStack, string) { return fakes, "" }
 	return p
@@ -398,60 +292,81 @@ func fakeProber(t *testing.T, fakes *scriptedFakes) *Prober {
 
 func TestFakeAttempt(t *testing.T) {
 	v := seqVariant(10)
+	// answersFake and answersSecondFake are fakes whose server answers the
+	// fake of the last try.
+	answersFake, answersSecondFake := &scriptedFakes{}, &scriptedFakes{wrongFirst: true}
+	echoFake := func(f *scriptedFakes) func(net.Conn, *proto.TLSMessage) {
+		return func(conn net.Conn, _ *proto.TLSMessage) {
+			_, _ = conn.Write(serverHelloRecord(sessionID(f.lastFake())))
+		}
+	}
+	answeredOther := measure.TLSAnswer{
+		Kind:          measure.TLSOther,
+		Detail:        "answered other ClientHello",
+		ServerReplied: true,
+		AnsweredOther: true,
+	}
 	tcs := []struct {
 		name      string
 		fakes     *scriptedFakes
 		serve     func(net.Conn, *proto.TLSMessage)
-		want      outcome
+		want      measure.TLSAnswer
 		wantTries int
 	}{
 		{
 			name:      "pass",
 			fakes:     &scriptedFakes{},
 			serve:     echoServerHello,
-			want:      outcome{kind: outPass},
+			want:      pass,
 			wantTries: 1,
 		},
 		{
 			name:      "blocked",
 			fakes:     &scriptedFakes{},
 			serve:     resetConn,
-			want:      outcome{kind: outRST},
+			want:      rst,
 			wantTries: 1,
 		},
 		{
-			name:  "server answers the fake",
-			fakes: &scriptedFakes{},
-			serve: func(conn net.Conn, _ *proto.TLSMessage) {
-				_, _ = conn.Write(serverHelloRecord(fakeSessionID))
-			},
-			want: outcome{
-				kind:          outOther,
-				detail:        "answered fake",
-				serverReplied: true,
-				answeredFake:  true,
-			},
+			name:      "server answers the fake",
+			fakes:     answersFake,
+			serve:     echoFake(answersFake),
+			want:      answeredOther,
 			wantTries: 1,
+		},
+		{
+			name:      "server answers the fake of the second connection",
+			fakes:     answersSecondFake,
+			serve:     echoFake(answersSecondFake),
+			want:      answeredOther,
+			wantTries: 2,
 		},
 		{
 			name:      "seq learned on the second connection",
 			fakes:     &scriptedFakes{wrongFirst: true},
 			serve:     echoServerHello,
-			want:      outcome{kind: outPass},
+			want:      pass,
 			wantTries: 2,
 		},
 		{
 			name:      "seq not learned",
 			fakes:     &scriptedFakes{wrongSeq: true},
 			serve:     echoServerHello,
-			want:      localOutcome("seq not learned"),
+			want:      localAnswer("seq not learned"),
 			wantTries: fakeTries,
 		},
 		{
 			name:      "fake not sent",
 			fakes:     &scriptedFakes{sendErr: errors.New("boom")},
 			serve:     echoServerHello,
-			want:      localOutcome("fake not sent"),
+			want:      localAnswer("fake not sent"),
+			wantTries: 1,
+		},
+		{
+			name:      "desync fails",
+			fakes:     &scriptedFakes{desyncErr: syscall.ECONNRESET},
+			serve:     echoServerHello,
+			want:      rst,
 			wantTries: 1,
 		},
 	}
@@ -468,16 +383,33 @@ func TestFakeAttempt(t *testing.T) {
 	}
 }
 
+func TestFakeAttempt_Fake(t *testing.T) {
+	server := fakeTLSServer(t, echoServerHello)
+	fakes := &scriptedFakes{wrongFirst: true}
+	p := fakeProber(t, fakes)
+	p.safeSNI = "safe.example"
+	o := p.dpiAttempts(server, "a.test")(context.Background(),
+		attempt{step: stepFake, ttl: 7, variant: ttlVariant, wait: time.Second})
+	assert.Equal(t, pass, o)
+	require.Len(t, fakes.fakes, 2)
+	assert.Equal(t, []string{"safe.example", "safe.example"}, fakes.safeSNIs)
+	for i, fake := range fakes.fakes {
+		assert.Len(t, fake, fakes.helloLens[i], "the fake has the ClientHello's length")
+		assert.Contains(t, string(fake), "safe.example", "the fake is for p.safeSNI")
+	}
+	assert.NotEqual(t, fakes.fakes[0], fakes.fakes[1], "each try builds its own fake")
+}
+
 func TestFakeAttempt_NotCaptured(t *testing.T) {
 	server := fakeTLSServer(t, echoServerHello)
 	fakes := &scriptedFakes{}
 	p := fakeProber(t, fakes)
 	// The ClientHello does not show up in the capture.
-	p.flows = newFlowWatch(newFakeSource(t))
+	p.flows = capture.NewFlowWatch(newFakeSource(t))
 	t.Cleanup(p.flows.Close)
 	o := p.dpiAttempts(server, "a.test")(context.Background(),
 		attempt{step: stepFake, ttl: 7, variant: ttlVariant, wait: time.Second})
-	assert.Equal(t, localOutcome("seq not verified"), o)
+	assert.Equal(t, localAnswer("seq not verified"), o)
 	assert.Equal(t, fakeTries, fakes.tries)
 }
 
@@ -496,27 +428,27 @@ func TestServerFakeAttempt(t *testing.T) {
 		step: stepServerFake, variant: badMD5Variant, wait: time.Second,
 		linger: 100 * time.Millisecond,
 	})
-	assert.Equal(t, outcome{kind: outPass}, o)
-	assert.Equal(t, benignSNI, <-snis)
+	assert.Equal(t, pass, o)
+	assert.Equal(t, measure.BenignSNI, <-snis)
 	assert.Equal(t, []uint8{restoredTTL}, fakes.ttls, "the fake reaches the server")
 }
 
 func TestServerFakeHostAttempt(t *testing.T) {
 	snis := make(chan string, 1)
+	fakes := &scriptedFakes{}
 	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		start, end, err := hello.ExtractSNIOffset()
 		if err == nil {
 			snis <- string(hello.Raw()[start:end])
 		}
-		_, _ = conn.Write(serverHelloRecord(fakeSessionID))
+		_, _ = conn.Write(serverHelloRecord(sessionID(fakes.lastFake())))
 	})
-	fakes := &scriptedFakes{}
 	p := fakeProber(t, fakes)
 	o := p.dpiAttempts(server, "clear.example")(context.Background(), attempt{
 		step: stepServerFakeHost, variant: ackVariant(50), wait: time.Second,
 		linger: 100 * time.Millisecond,
 	})
-	assert.True(t, o.answeredFake, "the server answered the fake")
+	assert.True(t, o.AnsweredOther, "the server answered the fake")
 	assert.Equal(t, "clear.example", <-snis)
 	assert.Equal(t, []uint8{restoredTTL}, fakes.ttls)
 }
@@ -526,43 +458,51 @@ func TestFakeAttempt_Unavailable(t *testing.T) {
 	p := attemptProber()
 	a := attempt{step: stepFake, ttl: 7, wait: time.Second}
 	o := p.dpiAttempts(server, "a.test")(context.Background(), a)
-	assert.Equal(t, localOutcome("needs root"), o, "without a fake stack")
+	assert.Equal(t, localAnswer("needs root"), o, "without a fake stack")
 
 	p.fakes = func() (fakeStack, string) { return nil, "fake packets unavailable" }
 	o = p.dpiAttempts(server, "a.test")(context.Background(), a)
-	assert.Equal(t, localOutcome("fake packets unavailable"), o)
+	assert.Equal(t, localAnswer("fake packets unavailable"), o)
 
 	p.fakes = func() (fakeStack, string) { return &scriptedFakes{}, "" }
 	o = p.dpiAttempts(server, "a.test")(context.Background(), a)
-	assert.Equal(t, localOutcome("needs root"), o, "without the flow capture")
+	assert.Equal(t, localAnswer("needs root"), o, "without the flow capture")
 }
 
 func TestHelloStart(t *testing.T) {
-	out := func(seq, ack uint32, payload int) flowSegment {
-		return flowSegment{out: true, TCPSegment: tcpSeg(seq, ack, payload, 64)}
+	out := func(seq, ack uint32, payload int) capture.FlowSegment {
+		return capture.FlowSegment{Out: true, TCPSegment: tcpSeg(seq, ack, payload, 64)}
 	}
 	tcs := []struct {
 		name  string
-		segs  []flowSegment
+		segs  []capture.FlowSegment
 		fakes []fakePiece
 		want  desync.TCPFlowCursor
 		v     verdict
 	}{
 		{
 			name: "one segment",
-			segs: []flowSegment{out(1000, 7, 1500)},
+			segs: []capture.FlowSegment{out(1000, 7, 1500)},
 			want: desync.TCPFlowCursor{Seq: 1000, Ack: 7},
 			v:    matched,
 		},
 		{
 			name: "two segments after a fake at an offset",
-			segs: []flowSegment{out(990, 7, 517), out(1000, 7, 1400), out(2400, 7, 100)},
+			segs: []capture.FlowSegment{
+				out(990, 7, 517),
+				out(1000, 7, 1400),
+				out(2400, 7, 100),
+			},
 			want: desync.TCPFlowCursor{Seq: 1000, Ack: 7},
 			v:    matched,
 		},
 		{
 			name: "a fake at the same seq with another ack",
-			segs: []flowSegment{out(1000, 9, 517), out(1000, 7, 1400), out(2400, 7, 100)},
+			segs: []capture.FlowSegment{
+				out(1000, 9, 517),
+				out(1000, 7, 1400),
+				out(2400, 7, 100),
+			},
 			want: desync.TCPFlowCursor{Seq: 1000, Ack: 7},
 			v:    matched,
 		},
@@ -571,7 +511,11 @@ func TestHelloStart(t *testing.T) {
 			// first segment, ends 1500 bytes later where that segment
 			// does.
 			name: "a fake whose offset ends it where the first segment does",
-			segs: []flowSegment{out(900, 7, 517), out(1000, 7, 1400), out(2400, 7, 100)},
+			segs: []capture.FlowSegment{
+				out(900, 7, 517),
+				out(1000, 7, 1400),
+				out(2400, 7, 100),
+			},
 			fakes: []fakePiece{
 				{TCPFlowCursor: desync.TCPFlowCursor{Seq: 900, Ack: 7}, length: 517},
 			},
@@ -580,7 +524,11 @@ func TestHelloStart(t *testing.T) {
 		},
 		{
 			name: "a fake the same as the first segment",
-			segs: []flowSegment{out(1000, 7, 1400), out(1000, 7, 1400), out(2400, 7, 100)},
+			segs: []capture.FlowSegment{
+				out(1000, 7, 1400),
+				out(1000, 7, 1400),
+				out(2400, 7, 100),
+			},
 			fakes: []fakePiece{
 				{TCPFlowCursor: desync.TCPFlowCursor{Seq: 1000, Ack: 7}, length: 1400},
 			},
@@ -589,12 +537,12 @@ func TestHelloStart(t *testing.T) {
 		},
 		{
 			name: "the end not captured yet",
-			segs: []flowSegment{out(1000, 7, 1400)},
+			segs: []capture.FlowSegment{out(1000, 7, 1400)},
 			v:    undecided,
 		},
 		{
 			name: "incoming data does not count",
-			segs: []flowSegment{{TCPSegment: tcpSeg(1000, 7, 1500, 50)}},
+			segs: []capture.FlowSegment{{TCPSegment: tcpSeg(1000, 7, 1500, 50)}},
 			v:    undecided,
 		},
 	}
@@ -603,6 +551,73 @@ func TestHelloStart(t *testing.T) {
 			got, v := helloStart(tc.segs, 1500, tc.fakes)
 			assert.Equal(t, tc.v, v)
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// tcpMD5OptionLen is the length of the TCP MD5 signature option, by which
+// a bad_md5 fake's pieces are shorter than the ClientHello's segments.
+const tcpMD5OptionLen = 18
+
+// TestHelloStart_EqualLengthFakes checks helloStart with fakes of the
+// ClientHello's length, as spoofdpi builds them, of each variant, in one
+// piece or split as the ClientHello is.
+func TestHelloStart_EqualLengthFakes(t *testing.T) {
+	out := func(c desync.TCPFlowCursor, payload int) capture.FlowSegment {
+		return capture.FlowSegment{Out: true, TCPSegment: tcpSeg(c.Seq, c.Ack, payload, 64)}
+	}
+	piece := func(c desync.TCPFlowCursor, length int) fakePiece {
+		return fakePiece{TCPFlowCursor: c, length: length}
+	}
+	real := desync.TCPFlowCursor{Seq: 1000, Ack: 7}
+	// The ClientHello in one segment, R, or in two, R1 and R2.
+	r := out(real, 1500)
+	r1, r2 := out(real, 1400), out(desync.TCPFlowCursor{Seq: 2400, Ack: 7}, 100)
+	variants := []fakeVariant{ttlVariant, seqVariant(100), ackVariant(2), badMD5Variant}
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			fake := real.Offset(v.seqOffset, v.ackOffset)
+			// The fake in one piece, F, or split as the ClientHello is, F1
+			// and F2.
+			first := 1400
+			if v.badMD5 {
+				first -= tcpMD5OptionLen
+			}
+			single := []fakePiece{piece(fake, 1500)}
+			split := []fakePiece{
+				piece(fake, first),
+				piece(desync.TCPFlowCursor{Seq: fake.Seq + uint32(first), Ack: fake.Ack},
+					1500-first),
+			}
+			f := out(fake, 1500)
+			f1, f2 := out(split[0].TCPFlowCursor, split[0].length),
+				out(split[1].TCPFlowCursor, split[1].length)
+			tcs := []struct {
+				name  string
+				segs  []capture.FlowSegment
+				fakes []fakePiece
+				v     verdict
+			}{
+				{"F R", []capture.FlowSegment{f, r}, single, matched},
+				{"R F", []capture.FlowSegment{r, f}, single, matched},
+				{"F R1 R2", []capture.FlowSegment{f, r1, r2}, single, matched},
+				{"F R R", []capture.FlowSegment{f, r, r}, single, matched},
+				{"F1 F2 R1 R2", []capture.FlowSegment{f1, f2, r1, r2}, split, matched},
+				{"F1 F2 R1 R2 R1", []capture.FlowSegment{f1, f2, r1, r2, r1}, split, matched},
+				{"F1 F2 R1", []capture.FlowSegment{f1, f2, r1}, split, undecided},
+				{"F1 R1", []capture.FlowSegment{f1, r1}, split, undecided},
+				{"only F", []capture.FlowSegment{f}, single, undecided},
+				{"only F1 F2", []capture.FlowSegment{f1, f2}, split, undecided},
+			}
+			for _, tc := range tcs {
+				t.Run(tc.name, func(t *testing.T) {
+					got, verdict := helloStart(tc.segs, 1500, tc.fakes)
+					assert.Equal(t, tc.v, verdict)
+					if tc.v == matched {
+						assert.Equal(t, real, got)
+					}
+				})
+			}
 		})
 	}
 }
@@ -623,7 +638,6 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 		name string
 		opts *config.HTTPSOptions
 	}{
-		{name: "unsplit", opts: unsplitOpts()},
 		{name: "chunk 2", opts: chunkOpts(2)},
 		{name: "chunk 35", opts: chunkOpts(35)},
 		// On loopback a TTL of 1 still delivers, so the disordered chunks
@@ -633,8 +647,7 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := loopbackPair(t)
-			msg, err := buildClientHello("www.example.com")
-			require.NoError(t, err)
+			msg := clientHello(t, "www.example.com")
 
 			require.NoError(
 				t,
@@ -643,7 +656,7 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 
 			got := make([]byte, msg.Len())
 			require.NoError(t, server.SetReadDeadline(time.Now().Add(5*time.Second)))
-			_, err = io.ReadFull(server, got)
+			_, err := io.ReadFull(server, got)
 			require.NoError(t, err)
 			assert.Equal(t, msg.Raw(), got)
 			if tc.opts.Disorder {
@@ -654,9 +667,8 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 }
 
 func TestSendHello_DisorderNeedsTTL(t *testing.T) {
-	msg, err := buildClientHello("www.example.com")
-	require.NoError(t, err)
-	err = sendHello(
+	msg := clientHello(t, "www.example.com")
+	err := sendHello(
 		context.Background(),
 		newHelloSender(),
 		newFakeConn(),
@@ -673,45 +685,4 @@ func TestChunkOpts(t *testing.T) {
 	assert.False(t, o.Disorder)
 	assert.False(t, o.UsesFakes())
 	assert.True(t, disorderOpts(20).Disorder)
-	assert.Equal(t, config.HTTPSSplitModeNone, unsplitOpts().SplitMode)
-}
-
-func TestBuildClientHello(t *testing.T) {
-	msg, err := buildClientHello("www.example.com")
-	require.NoError(t, err)
-	assert.True(t, msg.IsClientHello())
-
-	raw := msg.Raw()
-	start, end, err := msg.ExtractSNIOffset()
-	require.NoError(t, err)
-	assert.Equal(t, "www.example.com", string(raw[start:end]))
-	assert.True(t, bytes.Contains(raw, []byte("\x02h2\x08http/1.1")), "ALPN is offered")
-	// The X25519MLKEM768 key share alone is over a kilobyte.
-	assert.Greater(t, len(raw), 1200)
-
-	again, err := buildClientHello("www.example.com")
-	require.NoError(t, err)
-	assert.NotEqual(t, raw, again.Raw(), "each ClientHello has fresh random values")
-}
-
-func TestBuildClientHello_IPLiteralHasNoSNI(t *testing.T) {
-	msg, err := buildClientHello("192.0.2.1")
-	require.NoError(t, err)
-	assert.True(t, msg.IsClientHello())
-	_, _, err = msg.ExtractSNIOffset()
-	assert.Error(t, err)
-	assert.False(t, bytes.Contains(msg.Raw(), []byte("192.0.2.1")))
-}
-
-func TestSessionID(t *testing.T) {
-	fake := []byte(config.FakeClientHello)
-	assert.Equal(t, fake[44:76], sessionID(fake))
-
-	msg, err := buildClientHello("www.example.com")
-	require.NoError(t, err)
-	assert.Len(t, sessionID(msg.Raw()), 32, "Go sends a session ID for TLS 1.3")
-	assert.NotEqual(t, sessionID(fake), sessionID(msg.Raw()))
-
-	assert.Nil(t, sessionID(fake[:43]), "too short for the length")
-	assert.Nil(t, sessionID(fake[:50]), "too short for the session ID")
 }

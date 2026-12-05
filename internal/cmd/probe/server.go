@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xvzc/spoofdpi/internal/measure"
 )
 
 // alertNames are the names of the TLS alerts a server commonly sends a
@@ -32,7 +34,7 @@ var alertNames = map[int]string{
 // bad_md5 fake. A residual block after it is noted in res.
 //
 // For a clear site, that ClientHello is the site's own. For a blocked one,
-// it is the one for benignSNI, which works only when the server answers it
+// it is the one for the benign name, which works only when the server answers it
 // with a ServerHello: a server that rejects names it does not host would
 // reject the fake's name too, so taking the fake would look the same as
 // dropping it.
@@ -48,13 +50,13 @@ func (r *dpiRunner) server(ctx context.Context, res *DPIResult) ServerResult {
 	}
 	step := stepServerFakeHost
 	if res.Block.State != StepDone || res.Block.Kind != BlockClear {
-		switch r.baselineAnswer.kind {
-		case outPass:
+		switch r.baselineAnswer.Kind {
+		case measure.TLSPass:
 			step = stepServerFake
-		case outLocal:
+		case measure.TLSLocal:
 			// The baseline failed on this host, which says nothing about
 			// the server.
-			s.Reason = r.baselineAnswer.detail
+			s.Reason = r.baselineAnswer.Detail
 			return s
 		default:
 			s.Reason = "server rejects unknown SNI"
@@ -67,7 +69,7 @@ func (r *dpiRunner) server(ctx context.Context, res *DPIResult) ServerResult {
 		return s
 	}
 
-	sr := serverRunner{dpiRunner: r, step: step, linger: positionWait(r.rtt, r.timeout)}
+	sr := serverRunner{dpiRunner: r, step: step, linger: r.answerWait}
 	var ok bool
 	if s.SeqOffset, ok = sr.offsets(ctx, seqVariant); !ok {
 		return ServerResult{}
@@ -93,25 +95,25 @@ func serverChecked(b BlockResult) bool {
 
 // badSNIValue returns the value of the bad_sni line for the answer to the
 // benign ClientHello.
-func badSNIValue(o outcome) string {
+func badSNIValue(o measure.TLSAnswer) string {
 	switch {
-	case o.kind == outLocal:
-		return "unknown (" + o.detail + ")"
-	case o.kind == outPass:
+	case o.Kind == measure.TLSLocal:
+		return "unknown (" + o.Detail + ")"
+	case o.Kind == measure.TLSPass:
 		return "answers"
-	case o.kind == outRST:
+	case o.Kind == measure.TLSReset:
 		return "reset"
-	case o.kind == outDrop:
+	case o.Kind == measure.TLSSilent:
 		return "silent"
-	case o.serverReplied:
-		alert := strings.TrimPrefix(o.detail, "TLS ")
+	case o.ServerReplied:
+		alert := strings.TrimPrefix(o.Detail, "TLS ")
 		code, err := strconv.Atoi(strings.TrimPrefix(alert, "alert "))
 		if name, ok := alertNames[code]; ok && err == nil {
 			return alert + " (" + name + ")"
 		}
 		return alert
 	}
-	return o.detail
+	return o.Detail
 }
 
 // serverRunner makes the attempts of the server check of a target.
@@ -130,7 +132,7 @@ func (sr serverRunner) variant(
 ) (res ServerVariantResult, ok bool) {
 	sr.progress.phase("server " + v.name)
 	o, ok := sr.once(ctx, attempt{
-		step: sr.step, variant: v, wait: sr.timeout, linger: sr.linger,
+		step: sr.step, variant: v, wait: sr.cfg.Timeout, linger: sr.linger,
 	})
 	if !ok {
 		return ServerVariantResult{}, false
@@ -177,11 +179,11 @@ func serverPoint(v ServerVariantResult) searchPoint {
 	return searchPoint{side: sideBefore, detail: v.Break}
 }
 
-// serverVariantResult classifies the outcome of a fake of the server
+// serverVariantResult classifies the answer of a fake of the server
 // check.
-func serverVariantResult(o outcome) ServerVariantResult {
-	if o.kind == outLocal {
-		return ServerVariantResult{State: StepDone, Reason: o.detail}
+func serverVariantResult(o measure.TLSAnswer) ServerVariantResult {
+	if o.Kind == measure.TLSLocal {
+		return ServerVariantResult{State: StepDone, Reason: o.Detail}
 	}
 	if b := serverBreak(o); b != "" {
 		return ServerVariantResult{State: StepDone, Break: b}
@@ -192,18 +194,18 @@ func serverVariantResult(o outcome) ServerVariantResult {
 // serverBreak returns how the connection of a try of the server check
 // went otherwise than without the fake, or "" when the server answered the
 // real ClientHello with a ServerHello, as it does without the fake.
-func serverBreak(o outcome) string {
+func serverBreak(o measure.TLSAnswer) string {
 	switch {
-	case o.answeredFake:
+	case o.AnsweredOther:
 		return "bad sni"
-	case o.kind == outPass:
+	case o.Kind == measure.TLSPass:
 		return ""
-	case o.kind == outRST:
+	case o.Kind == measure.TLSReset:
 		return "reset"
-	case o.kind == outDrop:
+	case o.Kind == measure.TLSSilent:
 		return "timeout"
-	case o.serverReplied:
-		return strings.TrimPrefix(o.detail, "TLS ")
+	case o.ServerReplied:
+		return strings.TrimPrefix(o.Detail, "TLS ")
 	}
-	return o.detail
+	return o.Detail
 }

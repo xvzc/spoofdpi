@@ -166,6 +166,7 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 		c.rConn,
 		tlsMsg,
 		&c.cfg.Desync.TLS,
+		c.cfg.Desync.SafeSNI,
 		&c.cfg.Desync.FakeTTL,
 	)
 	if err != nil {

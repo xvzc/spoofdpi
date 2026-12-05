@@ -21,10 +21,11 @@ var errRejected = errors.New("program rejected")
 // fakeHandle is a capture handle on link type lt that records the filter
 // installed on it, or rejects the first rejects filters with errRejected,
 // and reads each of its packets once and then reports the end of the
-// capture.
+// capture. If start is not nil, reads wait until it is closed.
 type fakeHandle struct {
 	lt      layers.LinkType
 	rejects int
+	start   chan struct{}
 
 	mu      sync.Mutex
 	filter  []BPFInstruction
@@ -35,6 +36,9 @@ type fakeHandle struct {
 }
 
 func (h *fakeHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+	if h.start != nil {
+		<-h.start
+	}
 	h.reads.Add(1)
 	h.mu.Lock()
 	defer h.mu.Unlock()

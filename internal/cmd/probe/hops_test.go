@@ -2,13 +2,10 @@ package probe
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"strconv"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -82,49 +79,6 @@ func TestMeasureTCP(t *testing.T) {
 	}
 }
 
-func TestMeasureTCP_BaselineTries(t *testing.T) {
-	var calls atomic.Int32
-	p := testProber(
-		func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
-			if ttl == 0 && calls.Add(1) < hopTries {
-				return nil, context.DeadlineExceeded
-			}
-			return newFakeConn(), nil
-		},
-		nil,
-	)
-	got, _ := p.measureTCP(context.Background(), testServer)
-	assert.Equal(t, TCPResult{Status: TCPMeasured, Hops: 0}, got)
-	assert.Equal(t, int32(hopTries), calls.Load(), "the last baseline attempt completes")
-
-	calls.Store(0)
-	p = testProber(
-		func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
-			calls.Add(1)
-			return nil, context.DeadlineExceeded
-		},
-		nil,
-	)
-	got, _ = p.measureTCP(context.Background(), testServer)
-	assert.Equal(t, TCPResult{Status: TCPNoHandshake, Reason: "timeout"}, got)
-	assert.Equal(t, int32(hopTries), calls.Load(), "no scan without a baseline")
-}
-
-func TestMeasureTCP_AttemptTimeout(t *testing.T) {
-	p := testProber(
-		func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
-			<-ctx.Done()
-			return nil, ctx.Err()
-		},
-		nil,
-	)
-	p.cfg.Timeout = 50 * time.Millisecond
-	start := time.Now()
-	got, _ := p.measureTCP(context.Background(), testServer)
-	assert.Equal(t, TCPResult{Status: TCPNoHandshake, Reason: "timeout"}, got)
-	assert.Less(t, time.Since(start), time.Second)
-}
-
 func TestMeasureTCP_Unstable(t *testing.T) {
 	reach := fakeTCP(9, nil)
 	p := testProber(
@@ -171,63 +125,6 @@ func TestMeasureTCP_LocalError(t *testing.T) {
 			LocalError: "too many open files",
 		}, got, "the TTL that failed locally does not count as a miss silently")
 	})
-}
-
-func TestTCPFailure(t *testing.T) {
-	opErr := func(errno syscall.Errno) error {
-		return &net.OpError{
-			Op:  "dial",
-			Net: "tcp4",
-			Err: os.NewSyscallError("connect", errno),
-		}
-	}
-	for err, want := range map[error]string{
-		opErr(syscall.ECONNREFUSED):                    "reset",
-		opErr(syscall.ECONNRESET):                      "reset",
-		opErr(syscall.EHOSTUNREACH):                    "unreachable",
-		opErr(syscall.ENETUNREACH):                     "unreachable",
-		opErr(syscall.EMFILE):                          "local error: too many open files",
-		opErr(syscall.EADDRNOTAVAIL):                   "local error: " + syscall.EADDRNOTAVAIL.Error(),
-		context.DeadlineExceeded:                       "timeout",
-		fmt.Errorf("dial: %w", os.ErrDeadlineExceeded): "timeout",
-		errors.New("boom"):                             "boom",
-	} {
-		assert.Equal(t, want, tcpFailure(err), err.Error())
-	}
-}
-
-func TestTCPFailure_ClosedLoopbackPort(t *testing.T) {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := netip.MustParseAddrPort(ln.Addr().String())
-	require.NoError(t, ln.Close())
-
-	_, err = dialer("tcp4")(context.Background(), 0, addr)
-	require.Error(t, err)
-	assert.Equal(t, "reset", tcpFailure(err))
-}
-
-func TestCloseReset(t *testing.T) {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-
-	conn, err := dialer(
-		"tcp4",
-	)(
-		context.Background(),
-		0,
-		netip.MustParseAddrPort(ln.Addr().String()),
-	)
-	require.NoError(t, err)
-	server, err := ln.Accept()
-	require.NoError(t, err)
-	defer func() { _ = server.Close() }()
-
-	closeReset(conn)
-	require.NoError(t, server.SetReadDeadline(time.Now().Add(5*time.Second)))
-	_, err = server.Read(make([]byte, 1))
-	assert.ErrorIs(t, err, syscall.ECONNRESET, "the server gets an RST, not a FIN")
 }
 
 func TestMeasureTCP_Learned(t *testing.T) {
@@ -285,10 +182,10 @@ func quicServer(t *testing.T, reply func(req []byte) [][]byte) netip.AddrPort {
 	return netip.MustParseAddrPort(pc.LocalAddr().String())
 }
 
-// answerVN answers a probe with a Version Negotiation packet, after a
-// datagram that is not one.
+// answerVN answers a probe of the UDP hop scan, a datagram of 1200 bytes,
+// with a Version Negotiation packet, after a datagram that is not one.
 func answerVN(req []byte) [][]byte {
-	if len(req) != quicRequestSize {
+	if len(req) != 1200 {
 		return nil
 	}
 	dcid, scid := req[6:14], req[15:23]
@@ -308,17 +205,25 @@ func closedUDPPort(t *testing.T) netip.AddrPort {
 	return addr
 }
 
-func udpProber() *Prober {
-	p := testProber(nil, dialer("udp4"))
-	p.cfg = Config{MaxTTL: 4, Timeout: 300 * time.Millisecond}
-	return p
+// udpDial opens a UDP socket to addr whose packets leave with TTL ttl, or
+// the default one when it is 0.
+func udpDial(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "udp4", addr.String())
+	if err != nil || ttl == 0 {
+		return conn, err
+	}
+	if err := setSocketTTL(conn, ttl); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
-func TestMeasureUDP_VersionNegotiation(t *testing.T) {
-	addr := quicServer(t, answerVN)
-	got, learned := udpProber().measureUDP(context.Background(), addr)
-	assert.Equal(t, UDPResult{Status: UDPMeasured, Hops: 0}, got)
-	assert.Equal(t, LearnedResult{Status: LearnedSkipped}, learned)
+func udpProber() *Prober {
+	p := testProber(nil, nil)
+	p.cfg = Config{MaxTTL: 4, Timeout: 300 * time.Millisecond}
+	return p
 }
 
 func TestMeasureUDP_PortUnreachable(t *testing.T) {
@@ -326,31 +231,6 @@ func TestMeasureUDP_PortUnreachable(t *testing.T) {
 	assert.Equal(t, UDPResult{Status: UDPMeasured, Hops: 0}, got,
 		"a port unreachable comes from the server's host")
 	assert.Equal(t, LearnedResult{Status: LearnedNoUDPReply}, learned)
-}
-
-func TestMeasureUDP_NoReply(t *testing.T) {
-	addr := quicServer(t, func([]byte) [][]byte { return nil })
-	p := udpProber()
-	p.cfg.Timeout = 100 * time.Millisecond
-	got, learned := p.measureUDP(context.Background(), addr)
-	assert.Equal(t, UDPResult{Status: UDPNoReply, Reason: "no reply"}, got)
-	assert.Equal(t, LearnedResult{}, learned)
-}
-
-func TestMeasureUDP_BaselineTries(t *testing.T) {
-	var requests atomic.Int32
-	addr := quicServer(t, func(req []byte) [][]byte {
-		// The first two baseline probes go unanswered.
-		if requests.Add(1) <= 2 {
-			return nil
-		}
-		return answerVN(req)
-	})
-	p := udpProber()
-	p.cfg.Timeout = 100 * time.Millisecond
-	got, _ := p.measureUDP(context.Background(), addr)
-	assert.Equal(t, UDPResult{Status: UDPMeasured, Hops: 0}, got,
-		"the third baseline probe reaches the server")
 }
 
 // unreachableConn is a connected UDP socket whose reads fail as macOS
@@ -362,45 +242,6 @@ func (c unreachableConn) Read([]byte) (int, error) {
 		Op:  "read",
 		Err: os.NewSyscallError("recvfrom", syscall.EHOSTUNREACH),
 	}
-}
-
-func TestMeasureUDP_UnreachableEndsAttempt(t *testing.T) {
-	addr := quicServer(t, answerVN)
-	p := udpProber()
-	p.cfg.Timeout = 5 * time.Second
-	p.dialUDP = func(ctx context.Context, ttl int, a netip.AddrPort) (net.Conn, error) {
-		conn, err := dialer("udp4")(ctx, ttl, a)
-		if err != nil || ttl == 0 || ttl >= 3 {
-			return conn, err
-		}
-		return unreachableConn{conn}, nil
-	}
-
-	start := time.Now()
-	got, _ := p.measureUDP(context.Background(), addr)
-	assert.Equal(t, UDPResult{Status: UDPMeasured, Hops: 2}, got)
-	assert.Less(
-		t,
-		time.Since(start),
-		2*time.Second,
-		"unreachable attempts do not wait for the timeout",
-	)
-
-	assert.Equal(t, udpUnreachable, p.udpAttempt(context.Background(), 1, addr).outcome)
-}
-
-func TestMeasureUDP_Unreachable(t *testing.T) {
-	addr := quicServer(t, answerVN)
-	p := udpProber()
-	p.dialUDP = func(ctx context.Context, ttl int, a netip.AddrPort) (net.Conn, error) {
-		conn, err := dialer("udp4")(ctx, ttl, a)
-		if err != nil {
-			return conn, err
-		}
-		return unreachableConn{conn}, nil
-	}
-	got, _ := p.measureUDP(context.Background(), addr)
-	assert.Equal(t, UDPResult{Status: UDPNoReply, Reason: "unreachable"}, got)
 }
 
 func TestMeasureUDP_LocalError(t *testing.T) {
@@ -426,7 +267,7 @@ func TestMeasureUDP_LocalError(t *testing.T) {
 			if ttl == 1 {
 				return nil, emfile
 			}
-			return dialer("udp4")(ctx, ttl, a)
+			return udpDial(ctx, ttl, a)
 		}
 		got, _ := p.measureUDP(context.Background(), addr)
 		assert.Equal(t, UDPResult{
@@ -435,21 +276,6 @@ func TestMeasureUDP_LocalError(t *testing.T) {
 			LocalError: "too many open files",
 		}, got)
 	})
-}
-
-func TestUDPFailure(t *testing.T) {
-	opErr := func(errno syscall.Errno) error {
-		return &net.OpError{Op: "read", Err: os.NewSyscallError("recvfrom", errno)}
-	}
-	assert.Equal(t, udpPortUnreachable, udpFailure(opErr(syscall.ECONNREFUSED)).outcome)
-	assert.Equal(t, udpUnreachable, udpFailure(opErr(syscall.EHOSTUNREACH)).outcome)
-	assert.Equal(t, udpUnreachable, udpFailure(opErr(syscall.ENETUNREACH)).outcome)
-	assert.Equal(t, udpNoReply, udpFailure(os.ErrDeadlineExceeded).outcome)
-	assert.Equal(t,
-		udpAttemptResult{outcome: udpLocalError, localErr: syscall.ENOBUFS},
-		udpFailure(opErr(syscall.ENOBUFS)))
-	assert.Equal(t, "local error: "+syscall.ENOBUFS.Error(),
-		udpFailure(opErr(syscall.ENOBUFS)).reason())
 }
 
 func TestMeasureUDP_Learned(t *testing.T) {
@@ -467,7 +293,7 @@ func TestMeasureUDP_Learned(t *testing.T) {
 
 			var baselines atomic.Int32
 			p.dialUDP = func(ctx context.Context, ttl int, a netip.AddrPort) (net.Conn, error) {
-				conn, err := dialer("udp4")(ctx, ttl, a)
+				conn, err := udpDial(ctx, ttl, a)
 				if err != nil {
 					return conn, err
 				}
@@ -511,36 +337,9 @@ func socketTTL(t *testing.T, conn syscall.Conn) int {
 	return ttl
 }
 
-func TestDialer_TCPSetsTTL(t *testing.T) {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-	addr := netip.MustParseAddrPort(ln.Addr().String())
-
-	// Loopback is 0 hops away, so a SYN with TTL 1 completes the
-	// handshake.
-	conn, err := dialer("tcp4")(context.Background(), 1, addr)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-	assert.Equal(t, 1, socketTTL(t, conn.(*net.TCPConn)))
-
-	def, err := dialer("tcp4")(context.Background(), 0, addr)
-	require.NoError(t, err)
-	defer func() { _ = def.Close() }()
-	assert.NotEqual(t, 1, socketTTL(t, def.(*net.TCPConn)), "TTL 0 keeps the default")
-}
-
-func TestDialer_UDPSetsTTL(t *testing.T) {
-	addr := netip.MustParseAddrPort("127.0.0.1:9")
-	conn, err := dialer("udp4")(context.Background(), 7, addr)
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-	assert.Equal(t, 7, socketTTL(t, conn.(*net.UDPConn)))
-}
-
 func TestSetSocketTTL(t *testing.T) {
 	addr := netip.MustParseAddrPort("127.0.0.1:9")
-	conn, err := dialer("udp4")(context.Background(), 3, addr)
+	conn, err := udpDial(context.Background(), 3, addr)
 	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
 	require.NoError(t, setSocketTTL(conn, 64))
@@ -549,191 +348,6 @@ func TestSetSocketTTL(t *testing.T) {
 	client, server := net.Pipe()
 	defer func() { _ = client.Close(); _ = server.Close() }()
 	assert.ErrorIs(t, setSocketTTL(client, 64), errCannotSetTTL, "not a socket")
-}
-
-// attempts records the attempts of a scan by TTL.
-type attempts struct {
-	mu    sync.Mutex
-	calls map[int]int
-}
-
-// reach returns a reachFunc that records each attempt and reaches when
-// ok returns true for the TTL and the attempt number (1 for the first).
-func (a *attempts) reach(ok func(ttl, n int) bool) reachFunc {
-	a.calls = map[int]int{}
-	return func(ctx context.Context, ttl int) (bool, error) {
-		a.mu.Lock()
-		a.calls[ttl]++
-		n := a.calls[ttl]
-		a.mu.Unlock()
-		return ok(ttl, n), nil
-	}
-}
-
-func TestScan(t *testing.T) {
-	tcs := []struct {
-		name         string
-		maxTTL       int
-		rounds       int
-		ok           func(ttl, n int) bool
-		wantMin      int
-		wantUnstable bool
-		wantCalls    map[int]int
-	}{
-		{
-			name:   "threshold",
-			maxTTL: 6, rounds: 2,
-			ok:        func(ttl, n int) bool { return ttl >= 4 },
-			wantMin:   4,
-			wantCalls: map[int]int{1: 2, 2: 2, 3: 2, 4: 1, 5: 1, 6: 1},
-		},
-		{
-			name:   "loss at the threshold is retried",
-			maxTTL: 6, rounds: 2,
-			ok:        func(ttl, n int) bool { return ttl >= 5 || (ttl == 4 && n > 1) },
-			wantMin:   4,
-			wantCalls: map[int]int{1: 2, 2: 2, 3: 2, 4: 2, 5: 1, 6: 1},
-		},
-		{
-			name:   "loss at the threshold with one round",
-			maxTTL: 6, rounds: 1,
-			ok:      func(ttl, n int) bool { return ttl >= 5 || (ttl == 4 && n > 1) },
-			wantMin: 5,
-		},
-		{
-			name:   "loss above the threshold is retried",
-			maxTTL: 6, rounds: 2,
-			ok:      func(ttl, n int) bool { return ttl >= 4 && (ttl != 5 || n > 1) },
-			wantMin: 4,
-		},
-		{
-			name:   "a higher TTL that never reaches is unstable",
-			maxTTL: 6, rounds: 3,
-			ok:           func(ttl, n int) bool { return ttl >= 3 && ttl != 5 },
-			wantMin:      3,
-			wantUnstable: true,
-			wantCalls:    map[int]int{1: 3, 2: 3, 3: 1, 4: 1, 5: 3, 6: 1},
-		},
-		{
-			name:   "nothing reaches",
-			maxTTL: 4, rounds: 2,
-			ok:        func(ttl, n int) bool { return false },
-			wantMin:   0,
-			wantCalls: map[int]int{1: 2, 2: 2, 3: 2, 4: 2},
-		},
-		{
-			name:   "stops early when every TTL reached",
-			maxTTL: 4, rounds: hopTries,
-			ok:        func(ttl, n int) bool { return true },
-			wantMin:   1,
-			wantCalls: map[int]int{1: 1, 2: 1, 3: 1, 4: 1},
-		},
-		{
-			name:   "stops once the TTLs left reach",
-			maxTTL: 4, rounds: hopTries,
-			ok:        func(ttl, n int) bool { return n > 1 },
-			wantMin:   1,
-			wantCalls: map[int]int{1: 2, 2: 2, 3: 2, 4: 2},
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			var a attempts
-			got := scan(context.Background(), tc.maxTTL, tc.rounds, 0, a.reach(tc.ok))
-			assert.Equal(t, scanResult{minTTL: tc.wantMin, unstable: tc.wantUnstable}, got)
-			if tc.wantCalls != nil {
-				assert.Equal(t, tc.wantCalls, a.calls)
-			}
-		})
-	}
-}
-
-func TestScan_RoundRunsConcurrently(t *testing.T) {
-	const maxTTL = 8
-	var started sync.WaitGroup
-	started.Add(maxTTL)
-	allStarted := make(chan struct{})
-	go func() { started.Wait(); close(allStarted) }()
-
-	got := scan(context.Background(), maxTTL, 1, time.Millisecond,
-		func(ctx context.Context, ttl int) (bool, error) {
-			started.Done()
-			select {
-			case <-allStarted:
-				return true, nil
-			case <-time.After(5 * time.Second):
-				return false, nil
-			}
-		})
-	assert.Equal(t, 1, got.minTTL, "every attempt ran while the others waited")
-}
-
-func TestScan_Cancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	var a attempts
-	reach := a.reach(func(ttl, n int) bool { return false })
-
-	start := time.Now()
-	got := scan(
-		ctx,
-		32,
-		5,
-		10*time.Millisecond,
-		func(ctx context.Context, ttl int) (bool, error) {
-			if ttl == 3 {
-				cancel()
-			}
-			<-ctx.Done()
-			return reach(ctx, ttl)
-		},
-	)
-	assert.Less(t, time.Since(start), 2*time.Second)
-	assert.Equal(t, scanResult{}, got)
-	assert.Equal(
-		t,
-		map[int]int{1: 1, 2: 1, 3: 1},
-		a.calls,
-		"no attempt starts after the cancel",
-	)
-}
-
-func TestScan_LocalError(t *testing.T) {
-	var calls sync.Map
-	got := scan(
-		context.Background(),
-		6,
-		2,
-		0,
-		func(ctx context.Context, ttl int) (bool, error) {
-			n, _ := calls.LoadOrStore(ttl, new(int))
-			*n.(*int)++
-			// TTL 3, the threshold, fails locally in the first round only.
-			if ttl == 3 && *n.(*int) == 1 {
-				return false, syscall.EMFILE
-			}
-			return ttl >= 3, nil
-		},
-	)
-	assert.Equal(t, scanResult{minTTL: 3, localErr: syscall.EMFILE}, got,
-		"the local error is kept, and its TTL retried")
-}
-
-func TestScan_LocalErrorIsNotUnstable(t *testing.T) {
-	got := scan(
-		context.Background(),
-		6,
-		3,
-		0,
-		func(ctx context.Context, ttl int) (bool, error) {
-			// TTL 5, above the threshold, only ever fails locally.
-			if ttl == 5 {
-				return false, syscall.EMFILE
-			}
-			return ttl >= 3, nil
-		},
-	)
-	assert.Equal(t, scanResult{minTTL: 3, localErr: syscall.EMFILE}, got,
-		"a TTL that only failed locally says nothing about the path")
 }
 
 // scriptedSearch is a searchProbe whose points side says, recording the

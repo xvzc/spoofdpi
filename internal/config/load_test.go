@@ -339,7 +339,7 @@ func TestLoad_QUICDefaults(t *testing.T) {
 		QUICOptions{Skip: false, Mode: QUICModeFake, FakePreflight: 0},
 		cfg.Desync.QUIC,
 	)
-	assert.Equal(t, "www.google.com", cfg.Desync.SafeSNI)
+	assert.Empty(t, cfg.Desync.SafeSNI, "picked at startup")
 	assert.Empty(t, warns)
 }
 

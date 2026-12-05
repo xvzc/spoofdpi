@@ -26,6 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/measure"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 )
 
 // hosts resolves the host names of a test to fixed addresses.
@@ -43,17 +45,78 @@ func noCapture(captureKind, []netip.Addr) (packetSource, error) {
 	return nil, errors.New("permission denied")
 }
 
+var (
+	pass  = measure.TLSAnswer{Kind: measure.TLSPass}
+	rst   = measure.TLSAnswer{Kind: measure.TLSReset}
+	drop  = measure.TLSAnswer{Kind: measure.TLSSilent}
+	reply = measure.QUICAnswer{Kind: measure.QUICReply}
+)
+
 // clearPath answers every attempt of the DPI checks as a path without
 // DPI.
 func clearPath(netip.AddrPort, string) attemptFunc {
-	return func(context.Context, attempt) outcome { return outcome{kind: outPass} }
+	return func(context.Context, attempt) measure.TLSAnswer { return pass }
 }
 
-// clearQUIC answers every Initial of the QUIC check as a path without
+// clearQUIC answers every attempt of the QUIC checks as a path without
 // DPI.
 func clearQUIC(netip.AddrPort) quicAttemptFunc {
-	return func(context.Context, quicSend) quicAttemptResult {
-		return quicAttemptResult{outcome: quicReply}
+	return func(context.Context, quicSend) measure.QUICAnswer { return reply }
+}
+
+// clearScans are the scans of a path without DPI.
+func clearScans() scans {
+	dpi := &fakeDPI{}
+	quic := &scriptedQUIC{scan: measure.QUICCensorship{Verdict: measure.QUICClear}}
+	return scans{
+		scanTLS:  dpi.scanTLS,
+		locate:   dpi.locate,
+		waitTLS:  dpi.waitTLS,
+		scanQUIC: quic.scanQUIC,
+		waitQUIC: quic.waitQUIC,
+	}
+}
+
+// useDPI makes the DPI checks of d answer, for each target, as the
+// fakeDPI dpi returns for its host does, and its residual waits over TLS
+// as the one of the last target checked at their server.
+func useDPI(d *deps, dpi func(host string) *fakeDPI) {
+	var mu sync.Mutex
+	byHost := map[string]*fakeDPI{}
+	byServer := map[netip.AddrPort]*fakeDPI{}
+	get := func(server netip.AddrPort, host string) *fakeDPI {
+		mu.Lock()
+		defer mu.Unlock()
+		f, ok := byHost[host]
+		if !ok {
+			f = dpi(host)
+			byHost[host] = f
+		}
+		byServer[server] = f
+		return f
+	}
+	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
+		return get(server, host).attempt
+	}
+	d.scanTLS = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.TLSCensorship, bool) {
+		return get(server, host).scanTLS(ctx, cfg, server, host, residual)
+	}
+	d.locate = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		c measure.TLSCensorship, hops int, watch *capture.FlowWatch,
+	) (measure.DPILocation, bool) {
+		return get(server, host).locate(ctx, cfg, server, host, c, hops, watch)
+	}
+	d.waitTLS = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort,
+	) (measure.TLSAnswer, time.Duration, bool) {
+		mu.Lock()
+		f := byServer[server]
+		mu.Unlock()
+		return f.waitTLS(ctx, cfg, server)
 	}
 }
 
@@ -71,10 +134,12 @@ func testDeps(resolve resolveFunc, dialTCP, dialUDP dialFunc) deps {
 		learnWait:    100 * time.Millisecond,
 		attempts:     clearPath,
 		quicAttempts: clearQUIC,
+		scans:        clearScans(),
 		residual: residualWait{
 			recheck: 10 * time.Millisecond,
 			limit:   50 * time.Millisecond,
 		},
+		findSafeSNI: func(context.Context) (string, error) { return "safe.test", nil },
 	}
 }
 
@@ -126,8 +191,89 @@ func TestRun(t *testing.T) {
 
 	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
 	assert.Equal(t, "probe: dns: udp (192.0.2.53:53)", lines[0])
-	assert.Equal(t, captureWarning, lines[1])
-	assert.Len(t, lines, 2, "no per-target lines on stderr")
+	assert.Equal(t, "probe: safe-sni: safe.test", lines[1])
+	assert.Equal(t, captureWarning, lines[2])
+	assert.Len(t, lines, 3, "no per-target lines on stderr")
+}
+
+func TestRun_SafeSNI(t *testing.T) {
+	tcs := []struct {
+		name      string
+		given     string
+		found     string
+		findErr   error
+		wantLine  string
+		wantFinds int
+		wantSNI   string
+	}{
+		{
+			name:      "found",
+			found:     "found.test",
+			wantLine:  "probe: safe-sni: found.test",
+			wantFinds: 1,
+			wantSNI:   "found.test",
+		},
+		{
+			name:     "given",
+			given:    "given.test",
+			wantLine: "probe: safe-sni: given.test (given)",
+			wantSNI:  "given.test",
+		},
+		{
+			name:    "none verified",
+			findErr: context.DeadlineExceeded,
+			wantLine: "probe: warning: no safe-sni candidate verified; " +
+				"using www.google.com",
+			wantFinds: 1,
+			wantSNI:   measure.FallbackSafeSNI,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}),
+				fakeTCP(3, nil), nil)
+			finds := 0
+			d.findSafeSNI = func(context.Context) (string, error) {
+				finds++
+				return tc.found, tc.findErr
+			}
+			chunkDPI(&d, map[string]int{"a.test": 8})
+			lt := &livetestCall{}
+			opts := testOptions("a.test")
+			opts.MaxTTL = 4
+			opts.SafeSNI = tc.given
+			opts.DNSArgs = []string{"--dns-mode=https"}
+			opts.TryRecommended = true
+			opts.Livetest = lt.run
+
+			var stdout, stderr bytes.Buffer
+			require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
+			assert.Equal(t, tc.wantFinds, finds)
+			lines := strings.Split(stderr.String(), "\n")
+			assert.Equal(t, tc.wantLine, lines[1], "after the dns line")
+			assert.Equal(t, 1, strings.Count(stderr.String(), "safe-sni"))
+			assert.Equal(t,
+				[]string{"--dns-mode=https", "--desync-safe-sni=" + tc.wantSNI},
+				lt.commonArgs, "livetest's spoofdpi uses the same safe-sni")
+		})
+	}
+}
+
+func TestRun_SafeSNIInterrupted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}), fakeTCP(3, nil), nil)
+	d.findSafeSNI = func(ctx context.Context) (string, error) {
+		cancel()
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	var stdout, stderr bytes.Buffer
+	err := run(ctx, testOptions("a.test"), d, &stdout, &stderr)
+	var interrupted *InterruptedError
+	require.ErrorAs(t, err, &interrupted)
+	assert.Empty(t, stdout.String(), "nothing probed")
+	assert.NotContains(t, stderr.String(), "safe-sni")
 }
 
 func TestRun_CaptureKinds(t *testing.T) {
@@ -472,14 +618,12 @@ type timeline struct {
 	events    []string
 	activeDPI map[string]bool
 	overlaps  map[[2]string]bool
-	firstStep map[string]dpiStep
 }
 
 func newTimeline() *timeline {
 	return &timeline{
 		activeDPI: map[string]bool{},
 		overlaps:  map[[2]string]bool{},
-		firstStep: map[string]dpiStep{},
 	}
 }
 
@@ -497,33 +641,50 @@ func (tl *timeline) dial(inner dialFunc) dialFunc {
 }
 
 func (tl *timeline) quicAttempts(server netip.AddrPort) quicAttemptFunc {
-	return func(_ context.Context, s quicSend) quicAttemptResult {
+	return func(_ context.Context, s quicSend) measure.QUICAnswer {
 		tl.record("quic " + server.Addr().String() + " " + s.sni)
-		return quicAttemptResult{outcome: quicReply}
+		return reply
 	}
 }
 
+func (tl *timeline) scanQUIC(
+	_ context.Context, _ measure.Config, server netip.AddrPort, host string, _ bool,
+) (measure.QUICCensorship, bool) {
+	tl.record("quic " + server.Addr().String() + " " + host + " scan")
+	return measure.QUICCensorship{Verdict: measure.QUICClear}, true
+}
+
 func (tl *timeline) attempts(_ netip.AddrPort, host string) attemptFunc {
-	return func(ctx context.Context, a attempt) outcome {
-		tl.mu.Lock()
-		tl.events = append(tl.events, "dpi "+host)
-		if _, ok := tl.firstStep[host]; !ok {
-			tl.firstStep[host] = a.step
-		}
-		for other, active := range tl.activeDPI {
-			if other != host && active {
-				tl.overlaps[[2]string{min(host, other), max(host, other)}] = true
-			}
-		}
-		tl.activeDPI[host] = true
-		tl.mu.Unlock()
-		// Long enough for the other targets to start.
-		time.Sleep(5 * time.Millisecond)
-		tl.mu.Lock()
-		tl.activeDPI[host] = false
-		tl.mu.Unlock()
-		return outcome{kind: outPass}
+	return func(context.Context, attempt) measure.TLSAnswer {
+		tl.dpi(host, "attempt")
+		return pass
 	}
+}
+
+func (tl *timeline) scanTLS(
+	_ context.Context, _ measure.Config, _ netip.AddrPort, host string, _ bool,
+) (measure.TLSCensorship, bool) {
+	tl.dpi(host, "scan")
+	return measure.TLSCensorship{Connect: pass, Baseline: pass, Block: pass}, true
+}
+
+// dpi records event of the DPI checks of host, and whether they overlap
+// with those of another host.
+func (tl *timeline) dpi(host, event string) {
+	tl.mu.Lock()
+	tl.events = append(tl.events, "dpi "+host+" "+event)
+	for other, active := range tl.activeDPI {
+		if other != host && active {
+			tl.overlaps[[2]string{min(host, other), max(host, other)}] = true
+		}
+	}
+	tl.activeDPI[host] = true
+	tl.mu.Unlock()
+	// Long enough for the other targets to start.
+	time.Sleep(5 * time.Millisecond)
+	tl.mu.Lock()
+	tl.activeDPI[host] = false
+	tl.mu.Unlock()
 }
 
 // index returns the index of the first event that starts with prefix, or
@@ -550,6 +711,8 @@ func TestRun_CheckPhases(t *testing.T) {
 	d.dialUDP = tl.dial(refusedUDP)
 	d.attempts = tl.attempts
 	d.quicAttempts = tl.quicAttempts
+	d.scanTLS = tl.scanTLS
+	d.scanQUIC = tl.scanQUIC
 
 	opts := testOptions("a.test", "b.test", "a-alias.test")
 	opts.MaxTTL = 4
@@ -561,8 +724,6 @@ func TestRun_CheckPhases(t *testing.T) {
 		"the hops of every target at an address come before their checks")
 	assert.Less(t, tl.index("quic "+a+" a.test", true), tl.index("dpi a.test", false),
 		"the QUIC check of a target comes before its DPI checks")
-	assert.Less(t, tl.index("quic "+a+" "+benignSNI, false),
-		tl.index("quic "+a+" a.test", false), "the benign Initial goes first")
 	assert.Less(
 		t,
 		tl.index("dpi a.test", true),
@@ -583,13 +744,10 @@ func TestRun_CheckPhases(t *testing.T) {
 		"DPI checks at different addresses run concurrently",
 	)
 
-	assert.Equal(t, stepConnect, tl.firstStep["a.test"], "the DPI checks connect first")
-	assert.Equal(
-		t,
-		stepConnect,
-		tl.firstStep["a-alias.test"],
-		"the DPI checks connect first",
-	)
+	for _, host := range []string{"a.test", "a-alias.test"} {
+		assert.Equal(t, tl.index("dpi "+host+" scan", false), tl.index("dpi "+host, false),
+			"the DPI checks start with the scan")
+	}
 }
 
 func TestRun_InterruptedDuringDPI(t *testing.T) {
@@ -600,15 +758,17 @@ func TestRun_InterruptedDuringDPI(t *testing.T) {
 		hosts(map[string]string{"fast.test": "203.0.113.1", "slow.test": "203.0.113.2"}),
 		fakeTCP(1, nil), nil)
 	var once sync.Once
-	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
+	clear := d.scanTLS
+	d.scanTLS = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.TLSCensorship, bool) {
 		if host == "fast.test" {
-			return clearPath(server, host)
+			return clear(ctx, cfg, server, host, residual)
 		}
-		return func(ctx context.Context, a attempt) outcome {
-			once.Do(func() { time.AfterFunc(100*time.Millisecond, cancel) })
-			<-ctx.Done()
-			return outcome{kind: outDrop}
-		}
+		once.Do(func() { time.AfterFunc(100*time.Millisecond, cancel) })
+		<-ctx.Done()
+		return measure.TLSCensorship{}, false
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -640,22 +800,28 @@ func TestRun_InterruptedDuringQUIC(t *testing.T) {
 		hosts(map[string]string{"fast.test": "203.0.113.1", "slow.test": "203.0.113.2"}),
 		fakeTCP(1, nil), nil)
 	var once sync.Once
-	d.quicAttempts = func(server netip.AddrPort) quicAttemptFunc {
-		if server.Addr() == netip.MustParseAddr("203.0.113.1") {
-			return clearQUIC(server)
+	clearQUICScan := d.scanQUIC
+	d.scanQUIC = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.QUICCensorship, bool) {
+		if host == "fast.test" {
+			return clearQUICScan(ctx, cfg, server, host, residual)
 		}
-		return func(ctx context.Context, _ quicSend) quicAttemptResult {
-			once.Do(func() { time.AfterFunc(100*time.Millisecond, cancel) })
-			<-ctx.Done()
-			return quicAttemptResult{outcome: quicNoReply}
-		}
+		once.Do(func() { time.AfterFunc(100*time.Millisecond, cancel) })
+		<-ctx.Done()
+		return measure.QUICCensorship{}, false
 	}
 	var dpiSlow atomic.Bool
-	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
+	clearTLSScan := d.scanTLS
+	d.scanTLS = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.TLSCensorship, bool) {
 		if host == "slow.test" {
 			dpiSlow.Store(true)
 		}
-		return clearPath(server, host)
+		return clearTLSScan(ctx, cfg, server, host, residual)
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -760,6 +926,7 @@ func TestRun_Progress(t *testing.T) {
 	assert.Equal(
 		t,
 		[]string{
+			"safe-sni",
 			"resolving",
 			"hops",
 			"queued for checks",
@@ -767,13 +934,13 @@ func TestRun_Progress(t *testing.T) {
 			"quic server",
 			"dpi connect",
 		},
-		phases[0][:6],
+		phases[0][:7],
 		"the QUIC checks come before the DPI checks",
 	)
 	assert.Contains(t, phases[0], "dpi block")
-	assert.Equal(t, []string{"resolving"}, phases[1], "an unresolved target")
+	assert.Equal(t, []string{"safe-sni", "resolving"}, phases[1], "an unresolved target")
 	assert.Equal(t, captureWarning+"\n",
-		strings.SplitAfterN(stderr.String(), "\n", 2)[1], "warnings still reach stderr")
+		strings.SplitAfterN(stderr.String(), "\n", 3)[2], "warnings still reach stderr")
 }
 
 func TestRun_ResidualFromBlockedTarget(t *testing.T) {
@@ -797,27 +964,18 @@ func TestRun_ResidualFromBlockedTarget(t *testing.T) {
 			d := testDeps(hosts(map[string]string{
 				"a.test": "203.0.113.1", "a-alias.test": "203.0.113.1",
 			}), fakeTCP(1, nil), nil)
-			var mu sync.Mutex
-			secondBenign := 0
-			d.attempts = func(_ netip.AddrPort, host string) attemptFunc {
-				return func(_ context.Context, a attempt) outcome {
-					mu.Lock()
-					defer mu.Unlock()
-					switch {
-					case host == "a.test" && a.step == stepUnsplit && tc.firstRST:
-						return outcome{kind: outRST}
-					case host == "a.test" && a.step == stepPositionRST:
-						return outcome{kind: outRST}
-					case host == "a-alias.test" && a.step == stepBenign:
-						// The first benign ClientHello of the second
-						// target is dropped.
-						if secondBenign++; secondBenign == 1 {
-							return outcome{kind: outDrop}
-						}
+			useDPI(&d, func(host string) *fakeDPI {
+				if host == "a.test" {
+					f := &fakeDPI{hop: 1, passChunk: 35, disorderPasses: true}
+					if tc.firstRST {
+						f.blocked = measure.TLSReset
 					}
-					return outcome{kind: outPass}
+					return f
 				}
-			}
+				// The first benign ClientHello of the second target is
+				// dropped.
+				return &fakeDPI{dropsFirstBenign: true}
+			})
 			opts := testOptions("a.test", "a-alias.test")
 			opts.MaxTTL = 2
 			var stdout, stderr bytes.Buffer
@@ -848,16 +1006,17 @@ func TestRun_FakeAndServer(t *testing.T) {
 		servers = s
 		return &scriptedFakes{}, nil
 	}
-	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
+	useDPI(&d, func(host string) *fakeDPI {
 		f := &fakeDPI{
-			fakePass:     fooled(true, 9999, 66000, true),
-			serverAnswer: breaksBelow(517, 0, outcome{kind: outOther, detail: "closed"}),
+			fakePass: fooled(true, 9999, 66000, true),
+			serverAnswer: breaksBelow(517, 0,
+				measure.TLSAnswer{Kind: measure.TLSOther, Detail: "closed"}),
 		}
 		if host == "blocked.test" {
-			f.blocked, f.hop = outRST, 3
+			f.blocked, f.hop = measure.TLSReset, 3
 		}
-		return f.attempt
-	}
+		return f
+	})
 
 	var stdout, stderr bytes.Buffer
 	opts := testOptions("blocked.test", "clear.test")
@@ -952,9 +1111,9 @@ func TestRun_FakesUnavailable(t *testing.T) {
 			d.openFakes = func(context.Context, []netip.Addr) (fakeStack, error) {
 				return nil, tc.err
 			}
-			d.attempts = func(netip.AddrPort, string) attemptFunc {
-				return (&fakeDPI{blocked: outRST, hop: 2}).attempt
-			}
+			useDPI(&d, func(string) *fakeDPI {
+				return &fakeDPI{blocked: measure.TLSReset, hop: 2}
+			})
 			var stdout, stderr bytes.Buffer
 			opts := testOptions("a.test", "b.test")
 			opts.MaxTTL = 8
@@ -1010,27 +1169,19 @@ func TestRun_ResidualFromServerCheck(t *testing.T) {
 			d.openFakes = func(context.Context, []netip.Addr) (fakeStack, error) {
 				return &scriptedFakes{}, nil
 			}
-			var mu sync.Mutex
-			benign := map[string]int{}
-			d.attempts = func(_ netip.AddrPort, host string) attemptFunc {
-				return func(_ context.Context, a attempt) outcome {
-					mu.Lock()
-					defer mu.Unlock()
-					if a.step != stepBenign {
-						return outcome{kind: outPass}
+			useDPI(&d, func(host string) *fakeDPI {
+				if host == "a.test" {
+					f := &fakeDPI{}
+					if tc.residual {
+						// The residual check after the server check.
+						f.dropBenignFrom = 1
 					}
-					benign[host]++
-					switch {
-					case host == "a.test" && benign[host] == 2 && tc.residual:
-						return outcome{kind: outDrop}
-					case host == "a-alias.test" && benign[host] == 1:
-						// The first benign ClientHello of the second
-						// target is dropped.
-						return outcome{kind: outDrop}
-					}
-					return outcome{kind: outPass}
+					return f
 				}
-			}
+				// The first benign ClientHello of the second target is
+				// dropped.
+				return &fakeDPI{dropsFirstBenign: true}
+			})
 			opts := testOptions("a.test", "a-alias.test")
 			opts.MaxTTL = 8
 			var stdout, stderr bytes.Buffer
@@ -1050,21 +1201,20 @@ func TestRun_ResidualFromServerCheck(t *testing.T) {
 func TestRun_QUICResidual(t *testing.T) {
 	tcs := []struct {
 		name string
-		// clearAfter is the number of benign Initials of the second target
-		// that go unanswered; -1 means all.
-		clearAfter int
-		wantQUIC   string
+		// cleared is set when the residual block clears for the second
+		// target.
+		cleared  bool
+		wantQUIC string
 	}{
 		{
-			name:       "cleared after waiting",
-			clearAfter: 1,
+			name:    "cleared after waiting",
+			cleared: true,
 			wantQUIC: "" +
 				"    status      clear\n" +
 				"    note        waited 0s for residual block from a.test\n",
 		},
 		{
-			name:       "not cleared",
-			clearAfter: -1,
+			name: "not cleared",
 			wantQUIC: "" +
 				"    status      ?\n" +
 				"    note        residual block from a.test (not cleared after 0s)\n",
@@ -1076,29 +1226,24 @@ func TestRun_QUICResidual(t *testing.T) {
 				"a.test": "203.0.113.1", "a-alias.test": "203.0.113.1",
 			}), fakeTCP(1, nil), nil)
 			var mu sync.Mutex
-			var sent []string
-			blocked := false
-			unanswered := 0
-			d.quicAttempts = func(netip.AddrPort) quicAttemptFunc {
-				return func(_ context.Context, s quicSend) quicAttemptResult {
-					mu.Lock()
-					defer mu.Unlock()
-					sent = append(sent, s.sni)
-					switch {
-					case s.fakeTTL > 0:
-						// The last Initial of a.test, of its server check,
-						// leaves a residual block.
-						blocked = true
-						return quicAttemptResult{outcome: quicReply}
-					case s.sni == "a.test":
-						// The Initial for a.test is blocked.
-						return quicAttemptResult{outcome: quicNoReply}
-					case blocked && (tc.clearAfter < 0 || unanswered < tc.clearAfter):
-						unanswered++
-						return quicAttemptResult{outcome: quicNoReply}
-					}
-					return quicAttemptResult{outcome: quicReply}
+			var scans []string
+			d.scanQUIC = func(
+				_ context.Context, cfg measure.Config, _ netip.AddrPort, host string,
+				residual bool,
+			) (measure.QUICCensorship, bool) {
+				mu.Lock()
+				defer mu.Unlock()
+				scans = append(scans, fmt.Sprintf("%s %t", host, residual))
+				switch {
+				case host == "a.test":
+					// The Initial for a.test is blocked.
+					return measure.QUICCensorship{Verdict: measure.QUICCensored}, true
+				case tc.cleared:
+					return measure.QUICCensorship{
+						Verdict: measure.QUICClear, Waited: cfg.Recheck,
+					}, true
 				}
+				return measure.QUICCensorship{Residual: true}, true
 			}
 			var stdout, stderr bytes.Buffer
 			opts := testOptions("a.test", "a-alias.test")
@@ -1109,9 +1254,8 @@ func TestRun_QUICResidual(t *testing.T) {
 			second := out[strings.Index(out, "a-alias.test ("):]
 			assert.Contains(t, first, "  quic\n    status      censored\n")
 			assert.Contains(t, second, "  quic\n"+tc.wantQUIC)
-			if tc.clearAfter < 0 {
-				assert.NotContains(t, sent, "a-alias.test", "the real Initial is not sent")
-			}
+			assert.Equal(t, []string{"a.test false", "a-alias.test true"}, scans,
+				"a-alias.test waits for the residual block of a.test")
 		})
 	}
 }
@@ -1124,29 +1268,19 @@ func TestRun_QUICResidualPastUncheckedTarget(t *testing.T) {
 		"a.test": "203.0.113.1", "b.test": "203.0.113.1", "c.test": "203.0.113.1",
 	}), fakeTCP(1, nil), nil)
 	var mu sync.Mutex
-	var sent []string
-	blocked := false
-	unanswered := 0
-	d.quicAttempts = func(netip.AddrPort) quicAttemptFunc {
-		return func(_ context.Context, s quicSend) quicAttemptResult {
-			mu.Lock()
-			defer mu.Unlock()
-			sent = append(sent, s.sni)
-			switch {
-			case s.fakeTTL > 0:
-				// The server check of a.test leaves a residual block.
-				blocked = true
-				return quicAttemptResult{outcome: quicReply}
-			case s.sni == "a.test":
-				// The Initial for a.test is blocked.
-				return quicAttemptResult{outcome: quicNoReply}
-			case blocked && unanswered < 1:
-				// The first benign Initial after it goes unanswered.
-				unanswered++
-				return quicAttemptResult{outcome: quicNoReply}
-			}
-			return quicAttemptResult{outcome: quicReply}
+	var scans []string
+	d.scanQUIC = func(
+		_ context.Context, cfg measure.Config, _ netip.AddrPort, host string,
+		residual bool,
+	) (measure.QUICCensorship, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		scans = append(scans, fmt.Sprintf("%s %t", host, residual))
+		if host == "a.test" {
+			// The Initial for a.test is blocked.
+			return measure.QUICCensorship{Verdict: measure.QUICCensored}, true
 		}
+		return measure.QUICCensorship{Verdict: measure.QUICClear, Waited: cfg.Recheck}, true
 	}
 	opts := testOptions("a.test", "b.test", "c.test")
 	opts.QUICHosts = []string{"a.test", "c.test"}
@@ -1155,8 +1289,8 @@ func TestRun_QUICResidualPastUncheckedTarget(t *testing.T) {
 	var stdout bytes.Buffer
 	require.NoError(t, run(context.Background(), opts, d, &stdout, &bytes.Buffer{}))
 	out := stdout.String()
-	assert.NotContains(t, sent, "b.test", "b.test's QUIC is not checked")
-	assert.Equal(t, 1, unanswered, "c.test waits for the residual block")
+	assert.Equal(t, []string{"a.test false", "c.test true"}, scans,
+		"b.test's QUIC is not checked, and c.test waits for the residual block")
 	assert.Contains(t, out[strings.Index(out, "c.test ("):], ""+
 		"  quic\n"+
 		"    status      clear\n"+
@@ -1167,23 +1301,22 @@ func TestRun_QUICServerResidual(t *testing.T) {
 	d := testDeps(hosts(map[string]string{
 		"a.test": "203.0.113.1", "a-alias.test": "203.0.113.1",
 	}), fakeTCP(1, nil), nil)
-	var mu sync.Mutex
-	benign := 0
-	d.quicAttempts = func(netip.AddrPort) quicAttemptFunc {
-		return func(_ context.Context, s quicSend) quicAttemptResult {
-			mu.Lock()
-			defer mu.Unlock()
-			if s.sni == benignSNI && s.fakeTTL == 0 {
-				// Only the benign Initial of a.test's QUIC check is
-				// answered: a residual block keeps its server check
-				// from running.
-				benign++
-				if benign > 1 {
-					return quicAttemptResult{outcome: quicNoReply}
-				}
-			}
-			return quicAttemptResult{outcome: quicReply}
+	// A residual block keeps a.test's server check from running.
+	quic := &scriptedQUIC{
+		scan: measure.QUICCensorship{Verdict: measure.QUICClear},
+		scripts: map[string][]measure.QUICKind{
+			measure.BenignSNI: {measure.QUICNoReply},
+		},
+	}
+	d.waitQUIC = quic.waitQUIC
+	d.scanQUIC = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.QUICCensorship, bool) {
+		if residual {
+			return measure.QUICCensorship{Residual: true}, true
 		}
+		return quic.scanQUIC(ctx, cfg, server, host, residual)
 	}
 	var stdout, stderr bytes.Buffer
 	opts := testOptions("a.test", "a-alias.test")
@@ -1242,29 +1375,27 @@ func (l *livetestCall) run(
 	return l.err
 }
 
-// chunkDPI returns the attempts of a DPI that resets the ClientHello of
-// every host, unless sent in chunks of up to passChunk[host] bytes. Once
-// the checks of every target are done, the benign ClientHello to the
-// hosts of stuck goes unanswered: they keep a residual block. It sets
-// d.status to tell when the checks are done.
-func chunkDPI(
-	d *deps,
-	passChunk map[string]int,
-	stuck ...string,
-) func(netip.AddrPort, string) attemptFunc {
-	var checked atomic.Bool
+// chunkDPI makes the DPI of d reset the ClientHello of every host of
+// passChunk, unless sent in chunks of up to passChunk[host] bytes; the
+// other hosts are clear. Once the checks of every target are done, the
+// benign ClientHello to the hosts of stuck goes unanswered: they keep a
+// residual block. It sets d.status to tell when the checks are done.
+func chunkDPI(d *deps, passChunk map[string]int, stuck ...string) {
+	checked := &atomic.Bool{}
 	d.status = func(stderr io.Writer, _ []string) (progressFunc, io.Writer, func()) {
 		return nil, stderr, func() { checked.Store(true) }
 	}
-	return func(_ netip.AddrPort, host string) attemptFunc {
-		f := &fakeDPI{blocked: outRST, passChunk: passChunk[host]}
-		return func(ctx context.Context, a attempt) outcome {
-			if a.step == stepBenign && checked.Load() && slices.Contains(stuck, host) {
-				return outcome{kind: outDrop}
-			}
-			return f.attempt(ctx, a)
+	useDPI(d, func(host string) *fakeDPI {
+		n, ok := passChunk[host]
+		if !ok {
+			return &fakeDPI{}
 		}
-	}
+		f := &fakeDPI{blocked: measure.TLSReset, passChunk: n}
+		if slices.Contains(stuck, host) {
+			f.stuck = checked
+		}
+		return f
+	})
 }
 
 func TestRun_TryRecommended(t *testing.T) {
@@ -1281,17 +1412,7 @@ func TestRun_TryRecommended(t *testing.T) {
 		sources = append(sources, src)
 		return src, nil
 	}
-	blocked := chunkDPI(
-		&d,
-		map[string]int{"a.test": 8, "b.test": 8, "c.test": 5},
-		"c.test",
-	)
-	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
-		if host == "clear.test" {
-			return clearPath(server, host)
-		}
-		return blocked(server, host)
-	}
+	chunkDPI(&d, map[string]int{"a.test": 8, "b.test": 8, "c.test": 5}, "c.test")
 
 	lt := &livetestCall{}
 	lt.atCall = func() {
@@ -1322,8 +1443,9 @@ func TestRun_TryRecommended(t *testing.T) {
 		"recommend it; c.test's case has none left")
 	assert.Equal(t, []string{"a.test", "b.test:8443", "clear.test"}, lt.quicHosts,
 		"the hosts left whose QUIC is clear")
-	assert.Equal(t, []string{"--dns-mode=https"}, lt.commonArgs,
-		"the --dns-* options go to livetest once, as common options")
+	assert.Equal(t, []string{"--dns-mode=https", "--desync-safe-sni=safe.test"},
+		lt.commonArgs,
+		"the --dns-* options and the safe-sni go to livetest once, as common options")
 
 	out := stdout.String()
 	assert.True(t, strings.HasSuffix(out, "livetest report\n"), out)
@@ -1343,7 +1465,7 @@ func TestRun_TryRecommended(t *testing.T) {
 
 func TestRun_TryRecommendedReturnsLivetestError(t *testing.T) {
 	d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}), fakeTCP(3, nil), nil)
-	d.attempts = chunkDPI(&d, map[string]int{"a.test": 8})
+	chunkDPI(&d, map[string]int{"a.test": 8})
 	errLivetest := errors.New("livetest failed")
 	lt := &livetestCall{err: errLivetest}
 	opts := testOptions("a.test")
@@ -1359,18 +1481,11 @@ func TestRun_TryRecommendedReturnsLivetestError(t *testing.T) {
 func TestRun_TryRecommendedUnansweredBaseline(t *testing.T) {
 	d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}), fakeTCP(3, nil), nil)
 	d.residual.limit = time.Minute
-	chunks := chunkDPI(&d, map[string]int{"a.test": 8})
-	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
-		dpi := chunks(server, host)
-		return func(ctx context.Context, a attempt) outcome {
-			// The DPI resets the benign ClientHello too, with or without
-			// a residual block.
-			if a.step == stepBenign {
-				return outcome{kind: outRST}
-			}
-			return dpi(ctx, a)
-		}
-	}
+	useDPI(&d, func(string) *fakeDPI {
+		// The DPI resets the benign ClientHello too, with or without a
+		// residual block.
+		return &fakeDPI{blocked: measure.TLSReset, passChunk: 8, baseline: rst}
+	})
 	lt := &livetestCall{}
 	opts := testOptions("a.test")
 	opts.MaxTTL = 4
@@ -1424,14 +1539,8 @@ func TestRun_TryRecommendedRunsNoLivetest(t *testing.T) {
 				"a.test": "203.0.113.1", "blocked.test": "203.0.113.2",
 				"stuck.test": "203.0.113.3",
 			}), fakeTCP(3, nil), nil)
-			blocked := chunkDPI(&d,
+			chunkDPI(&d,
 				map[string]int{"blocked.test": 8, "stuck.test": 8}, "stuck.test")
-			d.attempts = func(server netip.AddrPort, host string) attemptFunc {
-				if host == "a.test" {
-					return clearPath(server, host)
-				}
-				return blocked(server, host)
-			}
 			lt := &livetestCall{}
 			opts := testOptions(tc.targets...)
 			opts.MaxTTL = 4
@@ -1479,7 +1588,7 @@ func TestRun_TryRecommendedInterrupted(t *testing.T) {
 			defer cancel()
 			d := testDeps(hosts(map[string]string{"stuck.test": "203.0.113.3"}),
 				fakeTCP(3, nil), nil)
-			d.attempts = chunkDPI(&d, map[string]int{"stuck.test": 8}, "stuck.test")
+			chunkDPI(&d, map[string]int{"stuck.test": 8}, "stuck.test")
 			d.residual.limit = time.Minute
 			lt := &livetestCall{}
 			opts := testOptions("stuck.test")
@@ -1557,6 +1666,12 @@ func (s *fakeSource) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
 func (s *fakeSource) LinkType() layers.LinkType { return layers.LinkTypeEthernet }
 
 func (s *fakeSource) Close() { s.closed.Store(true) }
+
+func (s *fakeSource) SetBPFRawInstructionFilter([]capture.BPFInstruction) error {
+	return nil
+}
+
+func (s *fakeSource) ClearBPF() error { return nil }
 
 // frame builds an Ethernet/IP/TCP frame from src to dst:dstPort.
 func frame(
@@ -1731,12 +1846,16 @@ func (tc learnedCase) reply(
 	}
 }
 
-// fakeDPI answers the attempts of the DPI checks as a DPI on the path
-// would. Its zero value is a clear path.
+// testAnswerWait is the AnswerWait of the scans of a fakeDPI: four round
+// trips of 10ms, raised to the least wait.
+const testAnswerWait = 500 * time.Millisecond
+
+// fakeDPI answers the scans and attempts of the DPI checks as a DPI on the
+// path would. Its zero value is a clear path.
 type fakeDPI struct {
-	// blocked is the outcome of a blocked ClientHello; outPass means none
-	// is blocked.
-	blocked outcomeKind
+	// blocked is the answer kind of a blocked ClientHello; 0 or TLSPass
+	// means none is blocked.
+	blocked measure.TLSKind
 	// passChunk is the largest chunk size that gets through, 0 for none.
 	passChunk int
 	// disorderPasses is set when disordered chunks get through.
@@ -1745,69 +1864,188 @@ type fakeDPI struct {
 	hop int
 	// unreachable fails every connection.
 	unreachable bool
-	// residual blocks the benign ClientHello, and every connection once
-	// the position check reaches the DPI.
+	// residual blocks the benign ClientHello, and so does stuck once it is
+	// set.
 	residual bool
+	stuck    *atomic.Bool
+	// baseline, if its Kind is set, is the answer to the benign
+	// ClientHello.
+	baseline measure.TLSAnswer
+	// dropsFirstBenign drops the first benign ClientHello of the scan: its
+	// residual wait waits a recheck for it, and its baseline is silent.
+	dropsFirstBenign bool
+	// dropBenignFrom, if not 0, drops the benign ClientHellos of the
+	// attempts from the dropBenignFrom-th on, from 1.
+	dropBenignFrom int
 	// fakePass says whether the fake of a variant fools the DPI; nil
 	// fools it with none.
 	fakePass func(v fakeVariant) bool
 	// serverAnswer is the answer to the ClientHello after the fake of a
 	// variant in the server check; nil, or a false ok, means the server
 	// drops the fake.
-	serverAnswer func(v fakeVariant) (o outcome, ok bool)
+	serverAnswer func(v fakeVariant) (a measure.TLSAnswer, ok bool)
 
 	mu       sync.Mutex
 	attempts []attempt
+	benigns  int
+	// scans are the residual arguments of the scans, and located the hop
+	// counts of the position scans.
+	scans   []bool
+	located []int
 }
 
-func (f *fakeDPI) attempt(_ context.Context, a attempt) outcome {
+// block is the answer to a ClientHello of the site that is blocked.
+func (f *fakeDPI) block() measure.TLSAnswer {
+	if f.blocked == 0 {
+		return pass
+	}
+	return measure.TLSAnswer{Kind: f.blocked}
+}
+
+// benign is the answer to the benign ClientHello.
+func (f *fakeDPI) benign() measure.TLSAnswer {
+	switch {
+	case f.residual, f.stuck != nil && f.stuck.Load():
+		return drop
+	case f.baseline.Kind != 0:
+		return f.baseline
+	}
+	return pass
+}
+
+func (f *fakeDPI) scanTLS(
+	ctx context.Context,
+	cfg measure.Config,
+	_ netip.AddrPort,
+	_ string,
+	residual bool,
+) (measure.TLSCensorship, bool) {
+	f.mu.Lock()
+	f.scans = append(f.scans, residual)
+	f.mu.Unlock()
+	step := func(name string) {
+		if cfg.Step != nil {
+			cfg.Step(name)
+		}
+	}
+
+	step("connect")
+	if ctx.Err() != nil {
+		return measure.TLSCensorship{}, false
+	}
+	if f.unreachable {
+		return measure.TLSCensorship{Connect: drop}, true
+	}
+	c := measure.TLSCensorship{Connect: pass, AnswerWait: testAnswerWait}
+	c.Baseline = f.benign()
+	if residual {
+		step("residual check")
+		if c.Baseline.Class() != answered {
+			if cfg.Waiting != nil {
+				cfg.Waiting(time.Now(), cfg.Limit)
+			}
+			return measure.TLSCensorship{Connect: pass, Residual: true}, true
+		}
+		if f.dropsFirstBenign {
+			if cfg.Waiting != nil {
+				cfg.Waiting(time.Now(), cfg.Limit)
+			}
+			c.Waited = cfg.Recheck
+		}
+	} else {
+		step("baseline")
+		if f.dropsFirstBenign {
+			c.Baseline = drop
+		}
+	}
+	step("block")
+	c.Block = f.block()
+	return c, true
+}
+
+func (f *fakeDPI) locate(
+	ctx context.Context,
+	cfg measure.Config,
+	_ netip.AddrPort,
+	_ string,
+	c measure.TLSCensorship,
+	hops int,
+	_ *capture.FlowWatch,
+) (measure.DPILocation, bool) {
+	f.mu.Lock()
+	f.located = append(f.located, hops)
+	f.mu.Unlock()
+	silent := c.Block.Kind == measure.TLSSilent
+	if c.Block.Kind != measure.TLSReset && !silent {
+		return measure.DPILocation{Reason: "block is neither RST nor silent"}, true
+	}
+	for ttl := 1; ttl <= hops; ttl++ {
+		if cfg.Step != nil {
+			cfg.Step(fmt.Sprintf("position TTL %d", ttl))
+		}
+		if ctx.Err() != nil {
+			return measure.DPILocation{}, false
+		}
+		if f.hop > 0 && ttl >= f.hop {
+			return measure.DPILocation{Hop: ttl, Sent: true}, true
+		}
+	}
+	if silent {
+		return measure.DPILocation{Reason: "per-packet drop", Sent: hops > 0}, true
+	}
+	return measure.DPILocation{Sent: hops > 0}, true
+}
+
+// waitTLS answers at once when the benign ClientHello is answered, and
+// waits out the limit otherwise.
+func (f *fakeDPI) waitTLS(
+	ctx context.Context,
+	cfg measure.Config,
+	_ netip.AddrPort,
+) (measure.TLSAnswer, time.Duration, bool) {
+	if b := f.benign(); b.Class() == answered {
+		return b, 0, true
+	}
+	if cfg.Waiting != nil {
+		cfg.Waiting(time.Now(), cfg.Limit)
+	}
+	select {
+	case <-time.After(cfg.Limit):
+	case <-ctx.Done():
+	}
+	return measure.TLSAnswer{}, 0, false
+}
+
+func (f *fakeDPI) attempt(_ context.Context, a attempt) measure.TLSAnswer {
 	f.mu.Lock()
 	f.attempts = append(f.attempts, a)
 	f.mu.Unlock()
 
-	pass := outcome{kind: outPass}
-	block := outcome{kind: f.blocked}
-	if f.blocked == outPass {
-		block = pass
-	}
 	switch a.step {
-	case stepConnect:
-		if f.unreachable {
-			return outcome{kind: outDrop, connectFailed: true}
-		}
-		return outcome{kind: outPass, rtt: 10 * time.Millisecond}
-	case stepUnsplit:
-		return block
 	case stepChunks:
 		if a.size <= f.passChunk {
 			return pass
 		}
-		return block
+		return f.block()
 	case stepDisorder:
 		if f.disorderPasses {
 			return pass
 		}
-		return block
+		return f.block()
 	case stepBenign:
-		if f.residual {
-			return outcome{kind: outDrop}
+		f.mu.Lock()
+		f.benigns++
+		n := f.benigns
+		f.mu.Unlock()
+		if f.dropBenignFrom > 0 && n >= f.dropBenignFrom {
+			return drop
 		}
-		return pass
-	case stepPositionRST:
-		if f.hop > 0 && a.ttl >= f.hop {
-			return outcome{kind: outRST}
-		}
-		return outcome{kind: outDrop}
-	case stepPositionSilent:
-		if f.hop > 0 && a.ttl >= f.hop {
-			return outcome{kind: outDrop}
-		}
-		return outcome{kind: outPass}
+		return f.benign()
 	case stepFake:
 		if f.fakePass != nil && f.fakePass(a.variant) {
 			return pass
 		}
-		return block
+		return f.block()
 	case stepServerFake, stepServerFakeHost:
 		if f.serverAnswer == nil {
 			return pass
@@ -1833,17 +2071,131 @@ func (f *fakeDPI) steps(step dpiStep) []attempt {
 	return out
 }
 
-func testRunner(attempt attemptFunc) *dpiRunner {
+// testRunner returns the runner of the DPI checks of a target of f, with a
+// measured hop count of 12.
+func testRunner(f *fakeDPI) *dpiRunner {
 	return &dpiRunner{
-		timeout:      time.Second,
+		cfg: measure.Config{
+			Timeout: time.Second,
+			Recheck: 10 * time.Millisecond,
+			Limit:   50 * time.Millisecond,
+		},
+		addr:         testServer,
+		host:         "a.test",
 		hops:         12,
 		hopsMeasured: true,
-		attempt:      attempt,
-		residual: residualWait{
-			recheck: 10 * time.Millisecond,
-			limit:   50 * time.Millisecond,
-		},
+		attempt:      f.attempt,
+		scanTLS:      f.scanTLS,
+		locate:       f.locate,
 	}
+}
+
+// scriptedQUIC is the QUIC side of a server: the scan of its QUIC check
+// finds scan, and it answers the benign Initials of the residual waits, and
+// the attempts of the fake and server checks, from scripts of answers per
+// quicSend key, the last one repeating; it records the keys. A key without
+// a script is answered.
+type scriptedQUIC struct {
+	scan    measure.QUICCensorship
+	scripts map[string][]measure.QUICKind
+	// answersFake is set when the server answers the fake Initials.
+	answersFake bool
+
+	mu      sync.Mutex
+	sent    []string
+	servers []netip.AddrPort
+	// scans are the residual arguments of the scans.
+	scans []bool
+}
+
+// next records an Initial of key and returns the next answer of its
+// script, and whether it is the last one.
+func (s *scriptedQUIC) next(key string) (measure.QUICKind, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sent = append(s.sent, key)
+	script := s.scripts[key]
+	if len(script) == 0 {
+		return measure.QUICReply, true
+	}
+	if len(script) > 1 {
+		s.scripts[key] = script[1:]
+	}
+	return script[0], len(script) == 1
+}
+
+func (s *scriptedQUIC) attempts(server netip.AddrPort) quicAttemptFunc {
+	s.mu.Lock()
+	s.servers = append(s.servers, server)
+	s.mu.Unlock()
+	return func(_ context.Context, q quicSend) measure.QUICAnswer {
+		k, _ := s.next(q.key())
+		return measure.QUICAnswer{Kind: k, AnsweredOther: q.fakeTTL > 0 && s.answersFake}
+	}
+}
+
+func (s *scriptedQUIC) scanQUIC(
+	ctx context.Context,
+	cfg measure.Config,
+	_ netip.AddrPort,
+	_ string,
+	residual bool,
+) (measure.QUICCensorship, bool) {
+	s.mu.Lock()
+	s.scans = append(s.scans, residual)
+	s.mu.Unlock()
+	if cfg.Step != nil {
+		cfg.Step("censorship")
+	}
+	return s.scan, ctx.Err() == nil
+}
+
+// waitQUIC answers the benign Initials from the script of the benign
+// name until one is answered, or the script ends unanswered. Each
+// unanswered one waits a recheck.
+func (s *scriptedQUIC) waitQUIC(
+	ctx context.Context,
+	cfg measure.Config,
+	_ netip.AddrPort,
+) (measure.QUICAnswer, time.Duration, bool) {
+	start := time.Now()
+	var waited time.Duration
+	for ctx.Err() == nil {
+		k, last := s.next(measure.BenignSNI)
+		a := measure.QUICAnswer{Kind: k}
+		if quicAnswered(a) || k == measure.QUICLocal {
+			return a, waited, true
+		}
+		if last {
+			return a, 0, false
+		}
+		if cfg.Waiting != nil {
+			cfg.Waiting(start, cfg.Limit)
+		}
+		waited += cfg.Recheck
+	}
+	return measure.QUICAnswer{}, 0, false
+}
+
+// key is the key of the script of q: its server name, after "fake <TTL> "
+// when it sends a fake Initial.
+func (q quicSend) key() string {
+	if q.fakeTTL == 0 {
+		return q.sni
+	}
+	return fmt.Sprintf("fake %d %s", q.fakeTTL, q.sni)
+}
+
+func (s *scriptedQUIC) count(key string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, sent := range s.sent {
+		if sent == key {
+			n++
+		}
+	}
+	return n
 }
 
 var testServer = netip.MustParseAddrPort("203.0.113.10:443")
@@ -1873,6 +2225,8 @@ func testProber(dialTCP, dialUDP dialFunc) *Prober {
 		dialTCP:   dialTCP,
 		dialUDP:   dialUDP,
 		learnWait: 200 * time.Millisecond,
+		scans:     measureScans,
+		safeSNI:   "safe.test",
 	}
 }
 
@@ -2109,9 +2463,24 @@ func TestRun_TargetPort(t *testing.T) {
 		recordPort("dpi", server.Port())
 		return clearPath(server, host)
 	}
+	scanTLS, scanQUIC := d.scanTLS, d.scanQUIC
+	d.scanTLS = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.TLSCensorship, bool) {
+		recordPort("dpi", server.Port())
+		return scanTLS(ctx, cfg, server, host, residual)
+	}
 	d.quicAttempts = func(server netip.AddrPort) quicAttemptFunc {
 		recordPort("quic", server.Port())
 		return clearQUIC(server)
+	}
+	d.scanQUIC = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.QUICCensorship, bool) {
+		recordPort("quic", server.Port())
+		return scanQUIC(ctx, cfg, server, host, residual)
 	}
 
 	var stdout bytes.Buffer
