@@ -33,6 +33,10 @@ type TLSDesyncer struct {
 	hops   HopReader
 	seqs   SeqSource
 	caps   FakeCapability
+
+	// realPosition returns where, among the n sends of a stuttered
+	// segment, the real one goes: a number in [0, n).
+	realPosition func(n int) int
 }
 
 // NewTLSDesyncer returns a desyncer that sends fake packets with writer,
@@ -50,6 +54,8 @@ func NewTLSDesyncer(
 		hops:   hops,
 		seqs:   seqs,
 		caps:   caps,
+
+		realPosition: rand.IntN,
 	}
 }
 
@@ -98,6 +104,10 @@ func (d *TLSDesyncer) Desync(
 		logger = logger.With().Str("sni", string(msg.Raw()[start:end])).Logger()
 	}
 
+	// The fakes sent before the Client Hello are cut where it is, so it is
+	// split once, before them.
+	segments := split(logger, msg.Raw(), httpsOpts)
+
 	// seq tracks the connection's next sequence number while segments are
 	// sent; fakes sends the fake packets. Both are nil when no fake packets
 	// are sent.
@@ -107,25 +117,11 @@ func (d *TLSDesyncer) Desync(
 		dstIP := conn.RemoteAddr().(*net.TCPAddr).IP
 		if linkScoped(dstIP) {
 			logLinkScoped(logger, dstIP)
-			return d.sendSegments(
-				ctx,
-				conn,
-				logger,
-				split(logger, "real", msg.Raw(), httpsOpts),
-				nil,
-				nil,
-			)
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
 		}
 		if err := checkFake(d.caps, dstIP); err != nil {
 			logCannotFake(logger, dstIP, err)
-			return d.sendSegments(
-				ctx,
-				conn,
-				logger,
-				split(logger, "real", msg.Raw(), httpsOpts),
-				nil,
-				nil,
-			)
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
 		}
 
 		// Wait for the SYN/ACK first: the sniffer learns the hop count from
@@ -138,14 +134,7 @@ func (d *TLSDesyncer) Desync(
 			} else {
 				logger.Debug().Msg("server is on the local link, skipping fake packets")
 			}
-			return d.sendSegments(
-				ctx,
-				conn,
-				logger,
-				split(logger, "real", msg.Raw(), httpsOpts),
-				nil,
-				nil,
-			)
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
 		}
 		seq = &real
 		policy := hopPolicy(connOpts)
@@ -158,7 +147,7 @@ func (d *TLSDesyncer) Desync(
 			Int64("ack_offset", httpsOpts.FakeAckOffset).
 			Msg("fake sequence numbers")
 		if httpsOpts.FakePreflight > 0 {
-			n, err := fakes.preflight(ctx, logger)
+			n, err := fakes.preflight(ctx, segments)
 			if err != nil {
 				logger.Warn().Err(err).Msg("failed to send fake packets")
 			} else {
@@ -171,8 +160,6 @@ func (d *TLSDesyncer) Desync(
 			}
 		}
 	}
-
-	segments := split(logger, "real", msg.Raw(), httpsOpts)
 
 	return d.sendSegments(ctx, conn, logger, segments, seq, fakes)
 }
@@ -315,7 +302,8 @@ func fakeSeqAck(real SeqAck, opts *config.HTTPSOptions) SeqAck {
 // sendSegments sends the segmented Client Hello sequentially. If seq is not
 // nil, it is advanced by every byte written so that it always holds the
 // connection's next sequence number. If fakes is not nil and stutter is
-// enabled, the fake segments for each segment are sent right before it.
+// enabled, each segment goes out with opts.FakeStutter fake copies of it,
+// at a random position among them.
 func (d *TLSDesyncer) sendSegments(
 	ctx context.Context,
 	conn net.Conn,
@@ -340,14 +328,30 @@ func (d *TLSDesyncer) sendSegments(
 	defaultTTL := getDefaultTTL()
 	stuttering := fakes != nil && seq != nil && fakes.opts.FakeStutter > 0
 
-	total, offset, stuttered := 0, 0, 0
+	total, stuttered := 0, 0
 	var stutterErr error
-	for _, chunk := range segments {
-		if stuttering && stutterErr == nil {
-			n, err := fakes.stutter(ctx, *seq, offset, len(chunk.Packet))
-			stuttered += n
-			stutterErr = err
+	// stutter sends count copies of chunk, which starts at real, until a
+	// copy fails; after that, no more copies are sent.
+	stutter := func(chunk []byte, real SeqAck, count int) {
+		if stutterErr != nil || count == 0 {
+			return
 		}
+		n, err := fakes.stutter(ctx, chunk, real, count)
+		stuttered += n
+		stutterErr = err
+	}
+	for _, chunk := range segments {
+		var before, after int
+		if stuttering {
+			copies := int(fakes.opts.FakeStutter)
+			before = d.realPosition(copies + 1)
+			after = copies - before
+		}
+		var start SeqAck
+		if seq != nil {
+			start = *seq
+		}
+		stutter(chunk.Packet, start, before)
 
 		if !ttlErrored && chunk.Lazy {
 			setTTLWrap(1)
@@ -355,7 +359,6 @@ func (d *TLSDesyncer) sendSegments(
 
 		n, err := conn.Write(chunk.Packet)
 		total += n
-		offset += n
 		if seq != nil {
 			seq.Seq += uint32(n)
 		}
@@ -366,6 +369,8 @@ func (d *TLSDesyncer) sendSegments(
 		if !ttlErrored && chunk.Lazy {
 			setTTLWrap(defaultTTL)
 		}
+
+		stutter(chunk.Packet, start, after)
 	}
 
 	if stutterErr != nil {
@@ -380,11 +385,9 @@ func (d *TLSDesyncer) sendSegments(
 	return total, nil
 }
 
-// split cuts raw as opts.SplitMode says. kind names what raw is, "real" or
-// "fake", in the logs.
+// split cuts the real Client Hello raw as opts.SplitMode says.
 func split(
 	logger zerolog.Logger,
-	kind string,
 	raw []byte,
 	opts *config.HTTPSOptions,
 ) []Segment {
@@ -418,13 +421,13 @@ func split(
 	logger.Debug().
 		Int("len", len(segments)).
 		Str("mode", mode.String()).
-		Str("kind", kind).
+		Str("kind", "real").
 		Bool("disorder", opts.Disorder).
 		Msg("segments ready")
 
 	if err != nil {
 		logger.Debug().Err(err).
-			Str("kind", kind).
+			Str("kind", "real").
 			Msgf("error processing split mode '%s', fallback to 'none'", mode)
 		segments = []Segment{{Packet: raw}}
 	}
