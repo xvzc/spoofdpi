@@ -60,11 +60,12 @@ func NewStaticGate(v4, v6 error) *StaticGate {
 // CanFake returns the error of the family of dst. An IPv4-mapped IPv6 address
 // is an IPv4 destination. A nil or invalid dst is an error.
 func (g *StaticGate) CanFake(dst net.IP) error {
-	if dst.To4() != nil {
+	switch netutil.FamilyOfIP(dst) {
+	case netutil.FamilyV4:
 		return g.v4
-	}
-	if len(dst) == net.IPv6len {
+	case netutil.FamilyV6:
 		return g.v6
+	default:
+		return errors.New("fake packets need a valid destination address")
 	}
-	return errors.New("fake packets need a valid destination address")
 }

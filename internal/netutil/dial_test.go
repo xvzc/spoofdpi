@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -112,7 +113,7 @@ func (f *fakeDialer) requireLosersClosed(
 func testDestination(ips ...string) *Destination {
 	d := &Destination{Host: "example.com", Port: 443}
 	for _, ip := range ips {
-		d.Addrs = append(d.Addrs, net.ParseIP(ip))
+		d.Addrs = append(d.Addrs, netip.MustParseAddr(ip))
 	}
 	return d
 }
@@ -240,6 +241,35 @@ func TestDialFastest_BindFailure(t *testing.T) {
 	assert.Empty(t, f.conns)
 }
 
+func TestDialFastest_BindTargetIP(t *testing.T) {
+	// Bind gets a 4-byte IPv4 address and the IPv6 address without its
+	// zone, which net.IP cannot carry.
+	var mu sync.Mutex
+	var bound []net.IP
+	newFakeDialer(t, func(context.Context, string) error {
+		return errors.New("connection refused")
+	})
+
+	_, err := DialFastest(
+		context.Background(),
+		testDestination("192.0.2.1", "fe80::1%en0"),
+		"tcp",
+		DialOptions{
+			Bind: func(_ *net.Dialer, _ string, ip net.IP) error {
+				mu.Lock()
+				defer mu.Unlock()
+				bound = append(bound, ip)
+				return nil
+			},
+		},
+	)
+	require.Error(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []net.IP{{192, 0, 2, 1}, net.ParseIP("fe80::1")}, bound)
+}
+
 func TestDialFastest_OneAddress(t *testing.T) {
 	before := runtime.NumGoroutine()
 
@@ -303,7 +333,7 @@ func TestInterleaveFamilies(t *testing.T) {
 		{
 			name:  "IPv4-mapped counts as IPv4",
 			addrs: []string{"2001:db8::1", "::ffff:192.0.2.1", "2001:db8::2"},
-			want:  []string{"2001:db8::1", "192.0.2.1", "2001:db8::2"},
+			want:  []string{"2001:db8::1", "::ffff:192.0.2.1", "2001:db8::2"},
 		},
 	}
 
@@ -453,15 +483,14 @@ func TestDialFastest_AttemptDelay(t *testing.T) {
 func TestDialFastest_LinkLocalZone(t *testing.T) {
 	before := runtime.NumGoroutine()
 
-	// The zone is added to the link-local address only.
+	// Only the zone of the link-local address is dialed.
 	var order dialOrder
 	f := newFakeDialer(t, func(_ context.Context, addr string) error {
 		order.add(addr)
 		return errors.New("connection refused")
 	})
 
-	dst := testDestination("fe80::1", "2001:db8::1")
-	dst.Zone = "en0"
+	dst := testDestination("fe80::1%en0", "2001:db8::1%en0")
 	_, err := DialFastest(
 		context.Background(),
 		dst,
@@ -485,7 +514,7 @@ func TestDialFastest_LinkLocalLoopback(t *testing.T) {
 	addr := ln.Addr().(*net.TCPAddr)
 	conn, err := DialFastest(
 		context.Background(),
-		&Destination{Addrs: []net.IP{addr.IP}, Zone: addr.Zone, Port: addr.Port},
+		&Destination{Addrs: []netip.Addr{addr.AddrPort().Addr()}, Port: addr.Port},
 		"tcp",
 		DialOptions{Timeout: 5 * time.Second},
 	)

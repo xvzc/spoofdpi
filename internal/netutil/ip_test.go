@@ -8,35 +8,51 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestIPsFromAddrs(t *testing.T) {
-	got := IPsFromAddrs([]netip.Addr{
-		netip.MustParseAddr("192.0.2.1"),
-		netip.MustParseAddr("2001:db8::1"),
-	})
-
-	assert.Equal(t, []net.IP{
-		net.ParseIP("192.0.2.1").To4(),
-		net.ParseIP("2001:db8::1"),
-	}, got)
-	assert.Empty(t, IPsFromAddrs(nil))
-}
-
-func TestNeedsZone(t *testing.T) {
+func TestNormalizeAddr(t *testing.T) {
 	tcs := []struct {
-		ip   string
-		want bool
+		name string
+		in   netip.Addr
+		want netip.Addr
 	}{
-		{"fe80::1", true},
-		{"febf::1", true},
-		{"2001:db8::1", false},
-		{"::1", false},
-		{"ff02::1", false},
-		{"169.254.1.1", false},
-		{"::ffff:169.254.1.1", false},
+		{
+			"4in6 unmapped",
+			netip.MustParseAddr("::ffff:192.0.2.1"),
+			netip.MustParseAddr("192.0.2.1"),
+		},
+		{
+			"link-local keeps zone",
+			netip.MustParseAddr("fe80::1%en0"),
+			netip.MustParseAddr("fe80::1%en0"),
+		},
+		{
+			"global drops zone",
+			netip.MustParseAddr("2001:db8::1%en0"),
+			netip.MustParseAddr("2001:db8::1"),
+		},
+		{
+			"multicast drops zone",
+			netip.MustParseAddr("ff02::1%en0"),
+			netip.MustParseAddr("ff02::1"),
+		},
+		{"zero stays zero", netip.Addr{}, netip.Addr{}},
 	}
+
 	for _, tc := range tcs {
-		t.Run(tc.ip, func(t *testing.T) {
-			assert.Equal(t, tc.want, NeedsZone(net.ParseIP(tc.ip)))
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, NormalizeAddr(tc.in))
 		})
 	}
+}
+
+func TestIPKeyFromAddr(t *testing.T) {
+	for _, s := range []string{
+		"192.0.2.1", "::ffff:192.0.2.1", "2001:db8::1", "fe80::1%en0", "::",
+	} {
+		t.Run(s, func(t *testing.T) {
+			a := netip.MustParseAddr(s)
+			assert.Equal(t, NewIPKey(net.IP(a.AsSlice())), IPKeyFromAddr(a))
+		})
+	}
+
+	assert.Equal(t, IPKey{}, IPKeyFromAddr(netip.Addr{}))
 }

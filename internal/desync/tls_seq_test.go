@@ -3,6 +3,7 @@ package desync
 import (
 	"context"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -48,7 +49,7 @@ type stubHops struct {
 	hops       uint8
 }
 
-func (stubHops) Register(Proto, []net.IP)      {}
+func (stubHops) Register(Proto, []netip.Addr)  {}
 func (stubHops) MarkWarned(Proto, net.IP) bool { return true }
 func (s stubHops) Lookup(Proto, net.IP) HopEstimate {
 	if !s.hopLearned {

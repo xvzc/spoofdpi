@@ -1,7 +1,7 @@
 package desync
 
 import (
-	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -192,16 +192,19 @@ func TestApplySegmentPlans(t *testing.T) {
 type registeringHops struct {
 	HopReader
 	protos []Proto
-	addrs  [][]net.IP
+	addrs  [][]netip.Addr
 }
 
-func (h *registeringHops) Register(p Proto, addrs []net.IP) {
+func (h *registeringHops) Register(p Proto, addrs []netip.Addr) {
 	h.protos = append(h.protos, p)
 	h.addrs = append(h.addrs, addrs)
 }
 
 func TestTLSDesyncer_RegisterHopTrack(t *testing.T) {
-	addrs := []net.IP{net.ParseIP("203.0.113.7"), net.ParseIP("2001:db8::1")}
+	addrs := []netip.Addr{
+		netip.MustParseAddr("203.0.113.7"),
+		netip.MustParseAddr("2001:db8::1"),
+	}
 
 	t.Run("registers whatever the config", func(t *testing.T) {
 		hops := &registeringHops{}
@@ -210,7 +213,7 @@ func TestTLSDesyncer_RegisterHopTrack(t *testing.T) {
 		d.RegisterHopTrack(addrs)
 
 		assert.Equal(t, []Proto{ProtoTCP}, hops.protos)
-		assert.Equal(t, [][]net.IP{addrs}, hops.addrs)
+		assert.Equal(t, [][]netip.Addr{addrs}, hops.addrs)
 	})
 
 	t.Run("no hop store", func(t *testing.T) {

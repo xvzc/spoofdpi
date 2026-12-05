@@ -2,6 +2,7 @@ package desync
 
 import (
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,7 +19,7 @@ func TestHopStore_LookupPerProtocol(t *testing.T) {
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoTCP, server),
 		"a server not in the store gets the default, like an unlearned one")
 
-	s.Register(ProtoTCP, []net.IP{server})
+	s.Register(ProtoTCP, addrsOf(server))
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoTCP, server),
 		"registered server has no hop count until learned")
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoUDP, server),
@@ -30,7 +31,7 @@ func TestHopStore_LookupPerProtocol(t *testing.T) {
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
 		s.Lookup(ProtoTCP, server))
 
-	s.Register(ProtoTCP, []net.IP{server})
+	s.Register(ProtoTCP, addrsOf(server))
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
 		s.Lookup(ProtoTCP, server), "registering again keeps the learned value")
 
@@ -43,8 +44,8 @@ func TestHopStore_ProtocolsDoNotOverwriteEachOther(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
 	s := newTestHopStore()
-	s.Register(ProtoTCP, []net.IP{server})
-	s.Register(ProtoUDP, []net.IP{server})
+	s.Register(ProtoTCP, addrsOf(server))
+	s.Register(ProtoUDP, addrsOf(server))
 	_, registered := s.Learn(ProtoTCP, server, 12)
 	assert.True(t, registered)
 	_, registered = s.Learn(ProtoUDP, server, 5)
@@ -62,8 +63,8 @@ func TestHopStore_FallsBackToOtherProtocol(t *testing.T) {
 	for _, p := range []Proto{ProtoTCP, ProtoUDP} {
 		t.Run(p.String(), func(t *testing.T) {
 			s := newTestHopStore()
-			s.Register(p, []net.IP{server})
-			s.Register(p.other(), []net.IP{server})
+			s.Register(p, addrsOf(server))
+			s.Register(p.other(), addrsOf(server))
 			s.Learn(p.other(), server, 9)
 
 			assert.Equal(t, HopEstimate{Hops: 9, Source: HopSourceLearnedOther},
@@ -77,7 +78,7 @@ func TestHopStore_FallsBackToOtherProtocol(t *testing.T) {
 
 	t.Run("not registered over the protocol", func(t *testing.T) {
 		s := newTestHopStore()
-		s.Register(ProtoTCP, []net.IP{server})
+		s.Register(ProtoTCP, addrsOf(server))
 		s.Learn(ProtoTCP, server, 9)
 
 		assert.Equal(t, HopEstimate{Hops: 9, Source: HopSourceLearnedOther},
@@ -93,7 +94,7 @@ func TestHopStore_LearnIgnoresUnregistered(t *testing.T) {
 	assert.False(t, registered)
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoTCP, server))
 
-	s.Register(ProtoUDP, []net.IP{server})
+	s.Register(ProtoUDP, addrsOf(server))
 	_, registered = s.Learn(ProtoTCP, server, 12)
 	assert.False(t, registered, "registered over the other protocol only")
 	assert.False(t, s.entries.Has(HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(server)}))
@@ -106,7 +107,7 @@ func TestHopStore_LearnDoesNotReinsertEvicted(t *testing.T) {
 
 	entries := evictOnGetCache{cache.NewLRUCache[HopKey, HopEntry](1, 16, nil)}
 	s := newHopStore(entries)
-	s.Register(ProtoTCP, []net.IP{server})
+	s.Register(ProtoTCP, addrsOf(server))
 
 	_, registered := s.Learn(ProtoTCP, server, 12)
 	assert.False(t, registered)
@@ -130,15 +131,15 @@ func TestHopStore_MarkWarned(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
 	s := newTestHopStore()
-	s.Register(ProtoTCP, []net.IP{server})
-	s.Register(ProtoUDP, []net.IP{server})
+	s.Register(ProtoTCP, addrsOf(server))
+	s.Register(ProtoUDP, addrsOf(server))
 	s.Learn(ProtoTCP, server, 0)
 
 	assert.True(t, s.MarkWarned(ProtoTCP, server), "first warning")
 	assert.False(t, s.MarkWarned(ProtoTCP, server), "already warned")
 
 	s.Learn(ProtoTCP, server, 0)
-	s.Register(ProtoTCP, []net.IP{server})
+	s.Register(ProtoTCP, addrsOf(server))
 	assert.False(t, s.MarkWarned(ProtoTCP, server),
 		"learning and registering again keep the mark")
 	assert.Equal(t, HopEstimate{Hops: 0, Source: HopSourceLearned},
@@ -157,7 +158,7 @@ func TestHopStore_MarkWarnedOnceConcurrently(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
 	s := newTestHopStore()
-	s.Register(ProtoTCP, []net.IP{server})
+	s.Register(ProtoTCP, addrsOf(server))
 
 	var firsts atomic.Int32
 	var wg sync.WaitGroup
@@ -178,4 +179,32 @@ func TestHopStore_MarkWarnedOnceConcurrently(t *testing.T) {
 
 	assert.Equal(t, int32(1), firsts.Load())
 	assert.False(t, s.MarkWarned(ProtoTCP, server), "no Learn dropped the mark")
+}
+
+func TestHopStore_RegisterAddrKeyMatchesLearnedIP(t *testing.T) {
+	for name, ip := range map[string]net.IP{
+		"4-byte":  net.IPv4(203, 0, 113, 1).To4(),
+		"16-byte": net.IPv4(203, 0, 113, 1).To16(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestHopStore()
+			s.Register(ProtoTCP, []netip.Addr{netip.MustParseAddr("203.0.113.1")})
+
+			_, registered := s.Learn(ProtoTCP, ip, 9)
+
+			assert.True(t, registered)
+			assert.Equal(t, HopEstimate{Hops: 9, Source: HopSourceLearned},
+				s.Lookup(ProtoTCP, ip))
+		})
+	}
+}
+
+// addrsOf returns ips as unmapped netip.Addr values, in the same order.
+func addrsOf(ips ...net.IP) []netip.Addr {
+	addrs := make([]netip.Addr, len(ips))
+	for i, ip := range ips {
+		a, _ := netip.AddrFromSlice(ip)
+		addrs[i] = a.Unmap()
+	}
+	return addrs
 }

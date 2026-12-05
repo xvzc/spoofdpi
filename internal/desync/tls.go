@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -53,9 +54,10 @@ func NewTLSDesyncer(
 }
 
 // PrepareHopTrack registers addrs for TCP hop-count learning, guarded by
-// the config so the LRU isn't touched when fakes won't be sent.
-func (d *TLSDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.HTTPSOptions) {
-	if d.hops == nil || cfg.Skip || !cfg.UsesFakes() {
+// the config so the LRU isn't touched when fakes won't be sent. It does
+// nothing when d or its hop store is nil.
+func (d *TLSDesyncer) PrepareHopTrack(addrs []netip.Addr, cfg *config.HTTPSOptions) {
+	if d == nil || d.hops == nil || cfg.Skip || !cfg.UsesFakes() {
 		return
 	}
 	d.hops.Register(ProtoTCP, addrs)
@@ -64,13 +66,15 @@ func (d *TLSDesyncer) PrepareHopTrack(addrs []net.IP, cfg *config.HTTPSOptions) 
 // RegisterHopTrack registers addrs for TCP hop-count and sequence-number
 // learning whatever the config, for a caller that dials before it knows
 // the config that applies. It does nothing when d or its hop store is nil.
-func (d *TLSDesyncer) RegisterHopTrack(addrs []net.IP) {
+func (d *TLSDesyncer) RegisterHopTrack(addrs []netip.Addr) {
 	if d == nil || d.hops == nil {
 		return
 	}
 	d.hops.Register(ProtoTCP, addrs)
 }
 
+// Desync sends msg on conn, desynchronized as httpsOpts says. A nil d sends
+// msg as is.
 func (d *TLSDesyncer) Desync(
 	ctx context.Context,
 	conn net.Conn,
@@ -78,6 +82,10 @@ func (d *TLSDesyncer) Desync(
 	httpsOpts *config.HTTPSOptions,
 	connOpts *config.ConnOptions,
 ) (int, error) {
+	if d == nil {
+		return conn.Write(msg.Raw())
+	}
+
 	logger := logging.WithLocalScope(ctx, d.logger, "tls_desync")
 
 	if httpsOpts.Skip {
@@ -297,7 +305,7 @@ func (d *TLSDesyncer) sendSegments(
 ) (int, error) {
 	var isIPv4 bool
 	if tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
-		isIPv4 = tcpAddr.IP.To4() != nil
+		isIPv4 = netutil.FamilyOfIP(tcpAddr.IP) == netutil.FamilyV4
 	}
 
 	var ttlErrored bool

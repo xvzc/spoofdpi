@@ -9,8 +9,8 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 )
 
 type udpResolver struct {
@@ -56,9 +56,8 @@ func (ur *udpResolver) dialServer(server string) string {
 	if err != nil {
 		return server
 	}
-	ip := ap.Addr().AsSlice()
-	dialed := ur.translator.DialAddr(ip)
-	if dialed.Equal(ip) {
+	dialed := ur.translator.DialAddr(ap.Addr())
+	if dialed == ap.Addr() {
 		return server
 	}
 	return net.JoinHostPort(dialed.String(), strconv.Itoa(int(ap.Port())))

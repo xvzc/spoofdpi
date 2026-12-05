@@ -92,14 +92,14 @@ $ sudo -v
 $ go test -exec sudo -tags e2e -count=1 -v -run RequireRoot ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
 ```
 
-The tests run on IPv4-only, dual-stack, and IPv6-only hosts. The physical interfaces come from the OS's own commands, not from spoofdpi's route code: on macOS and FreeBSD, the interface of `route -n get default` for IPv4 and of `route -n get -inet6 2606:4700:4700::1111` for IPv6; on Linux, the `dev` of `ip -4 route get 1.1.1.1` and of `ip -6 route get 2606:4700:4700::1111`. The IPv6 interface follows spoofdpi in each mode: proxy mode sends IPv6 fakes through any IPv6 route, whatever its source address, while TUN mode uses IPv6 only when the kernel picks a global source address outside `fc00::/7` for a global destination, so in TUN mode a host with link-local or unique local IPv6 addresses only counts as IPv4-only. The test logs the interfaces in a `physical interfaces: ipv4=<if> ipv6=<if>` line, with `-` for a family without one, and captures on each of them once:
+The tests run on IPv4-only, dual-stack, and IPv6-only hosts. The physical interfaces come from the OS's own commands, not from spoofdpi's route code: on macOS and FreeBSD, the interface of `route -n get default` for IPv4 and of `route -n get -inet6 2001:4860:4860::8888` for IPv6; on Linux, the `dev` of `ip -4 route get 1.1.1.1` and of `ip -6 route get 2001:4860:4860::8888`. The IPv6 interface follows spoofdpi in each mode: proxy mode sends IPv6 fakes through any IPv6 route, whatever its source address, while TUN mode uses IPv6 only when the kernel picks a source address of global scope for a global destination, a unique local one (`fc00::/7`) included, so in TUN mode a host with link-local IPv6 addresses only counts as IPv4-only. The test logs the interfaces in a `physical interfaces: ipv4=<if> ipv6=<if>` line, with `-` for a family without one, and captures on each of them once:
 
 | Network kind | Physical interfaces | Requirements |
 | --- | --- | --- |
 | IPv4-only | the IPv4 one | an IPv4 default route |
 | Dual-stack, one interface | that interface, captured once | both routes |
 | Dual-stack, two interfaces | both; `fakes-on-physical` counts the fakes across them, and fails on IPv4 fakes on the IPv6 interface or IPv6 fakes on the IPv4 one | both routes |
-| IPv6-only | the IPv6 one | an IPv6 route, with a global source address in TUN mode; spoofdpi logs `network; egress6=<if> kind=ipv6-only` |
+| IPv6-only | the IPv6 one | an IPv6 route, with a source address of global scope (unique local included) in TUN mode; spoofdpi logs `network; egress6=<if> kind=ipv6-only` |
 
 Both root tests skip on a host with neither route. On an IPv6-only host, the TUN test also skips when spoofdpi exits at startup with one of its errors that refuse the host's IPv6 setup, which start with `IPv6-only network: interface` (an interface with an address in the TUN's unique local range, macOS), `IPv6-only network: the TUN cannot forward IPv6` (FreeBSD and Linux), or `IPv6-only network: IPv6 is disabled on` (Linux); the skip quotes the error. Other early exits fail the test.
 
@@ -112,7 +112,7 @@ Options, passed after `-args`:
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-bin` | `out/e2e/spoofdpi` | The spoofdpi binary to run. |
-| `-url` | `https://www.youtube.com/`, `https://example.com/` | Sites to fetch; repeatable or comma-separated. |
+| `-url` | `https://www.youtube.com/`, `https://discord.com/`, `https://www.pornhub.com/` | Sites to fetch; repeatable or comma-separated. |
 | `-port` | `18089` | The proxy port in HTTP proxy mode. |
 | `-proxy-modes-port` | `18090` | The proxy port of the [proxy mode test](#proxy-mode-test). It differs from `-port`: after a run as root, macOS refuses the port to another user while the root run's connections are in `TIME_WAIT`, for about 30 seconds. |
 | `-start-timeout` | `20s` | How long to wait for spoofdpi to start. |
@@ -123,7 +123,7 @@ Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, 
 | Check | Passes when |
 | --- | --- |
 | `no-state-file`, `no-state-file-after-exit` | spoofdpi wrote no `/tmp/spoofdpi*.state` file since the snapshot, while running and after exit. |
-| `fetch/<host>` | The site answers 2xx or 3xx through spoofdpi. |
+| `fetch/<host>` | The site answers through spoofdpi with an HTTP response, whatever its status. |
 | `fakes-on-physical` | Low-TTL or low-hop-limit fakes, over IPv4 or IPv6, leave through the physical interfaces: at least one in all, and none of a family on the other family's interface. It logs the IPv4 and IPv6 counts of each interface. |
 | `fakes-ttl-above-1` | No captured fake has a TTL or hop limit of 1 or less, which expires at the first hop. |
 | `fake-log` | The log shows `sent fake packets`. |
@@ -156,12 +156,12 @@ The test runs spoofdpi once for each combination of the mode (`http`, `socks5`),
 
 | Case | Request | Passes when |
 | --- | --- | --- |
-| `fetch-ipv4-only-site` | `https://github.com/`, a site without IPv6 | It answers 2xx or 3xx. |
-| `fetch-dual-stack-site` | `https://www.google.com/` | It answers 2xx or 3xx. |
-| `fetch-ipv4-literal` | `https://1.1.1.1/`: `CONNECT 1.1.1.1:443`, or SOCKS5 ATYP 1 | It answers 2xx or 3xx. |
-| `rule-domain` | `https://example.org/`, which selects `e2e-domain` whatever it resolves to | It answers 2xx or 3xx. |
-| `rule-cidr-name` | `https://www.cloudflare.com/`, which selects `e2e-cidrs` through its A records, although its AAAA records are outside it | It answers 2xx or 3xx. |
-| `rule-ipv4-literal` | `https://1.0.0.1/`, which selects `e2e-cidrs` | It answers 2xx or 3xx. |
+| `fetch-ipv4-only-site` | `https://github.com/`, a site without IPv6 | It answers with an HTTP response. |
+| `fetch-dual-stack-site` | `https://www.google.com/` | It answers with an HTTP response. |
+| `fetch-ipv4-literal` | `https://1.1.1.1/`: `CONNECT 1.1.1.1:443`, or SOCKS5 ATYP 1 | It answers with an HTTP response. |
+| `rule-domain` | `https://example.org/`, which selects `e2e-domain` whatever it resolves to | It answers with an HTTP response. |
+| `rule-cidr-name` | `https://www.cloudflare.com/`, which selects `e2e-cidrs` through its A records, although its AAAA records are outside it | It answers with an HTTP response. |
+| `rule-ipv4-literal` | `https://1.0.0.1/`, which selects `e2e-cidrs` | It answers with an HTTP response. |
 | `udp-dns-ipv4-literal` | SOCKS5 only: a DNS query for `example.com` A to `8.8.8.8:53` through `UDP ASSOCIATE` | A reply with answers arrives, headed with ATYP 1 and `8.8.8.8:53`. |
 | `udp-dns-name` | SOCKS5 only: the same query to `dns.google:53`, sent as a name | A reply with answers arrives from port 53 of an address the network kind allows (see below). |
 

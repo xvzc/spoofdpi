@@ -1,5 +1,10 @@
 package netutil
 
+import (
+	"net"
+	"net/netip"
+)
+
 // Family is an IP address family.
 type Family uint8
 
@@ -16,6 +21,28 @@ func (f Family) String() string {
 		return "ipv6"
 	default:
 		return "unknown"
+	}
+}
+
+// FamilyOf returns the family of addr, which is valid and unmapped.
+func FamilyOf(addr netip.Addr) Family {
+	if addr.Is4() {
+		return FamilyV4
+	}
+	return FamilyV6
+}
+
+// FamilyOfIP returns the family of ip: FamilyV4 for an IPv4 or IPv4-mapped
+// address, FamilyV6 for any other 16-byte address, and the zero Family for a
+// nil or malformed ip.
+func FamilyOfIP(ip net.IP) Family {
+	switch {
+	case ip.To4() != nil:
+		return FamilyV4
+	case ip.To16() != nil:
+		return FamilyV6
+	default:
+		return 0
 	}
 }
 

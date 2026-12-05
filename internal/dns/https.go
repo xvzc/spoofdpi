@@ -16,8 +16,8 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -103,22 +103,19 @@ func nat64DialContext(
 		if len(dst.Addrs) == 0 {
 			return nil, fmt.Errorf("no address for %s", host)
 		}
-		if len(resolved) > 0 {
-			dst.Zone = resolved[0].Zone()
-		}
 		return netutil.DialFastest(ctx, dst, network, netutil.DialOptions{})
 	}
 }
 
-// nat64DialAddrs returns the addresses to dial for addrs: each IPv4 one at
-// the address translator gives it, in order and without duplicates, as a
-// DNS64 resolver can return a NAT64 address and the IPv4 address it
-// embeds.
-func nat64DialAddrs(translator *nat64.Translator, addrs []netip.Addr) []net.IP {
-	var out []net.IP
+// nat64DialAddrs returns the addresses to dial for addrs, normalized with
+// netutil.NormalizeAddr: each IPv4 one at the address translator gives it,
+// in order and without duplicates, as a DNS64 resolver can return a NAT64
+// address and the IPv4 address it embeds.
+func nat64DialAddrs(translator *nat64.Translator, addrs []netip.Addr) []netip.Addr {
+	var out []netip.Addr
 	for _, a := range addrs {
-		ip := translator.DialAddr(a.Unmap().AsSlice())
-		if !slices.ContainsFunc(out, ip.Equal) {
+		ip := translator.DialAddr(netutil.NormalizeAddr(a))
+		if !slices.Contains(out, ip) {
 			out = append(out, ip)
 		}
 	}

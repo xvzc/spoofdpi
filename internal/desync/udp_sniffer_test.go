@@ -122,7 +122,7 @@ func TestUDPSniffer_LearnsHops(t *testing.T) {
 			us := &UDPSniffer{logger: zerolog.Nop(), hops: newTestHopStore()}
 			server := net.ParseIP(tc.server)
 			if tc.register {
-				us.hops.Register(ProtoUDP, []net.IP{server})
+				us.hops.Register(ProtoUDP, addrsOf(server))
 			}
 
 			us.processPacket(
@@ -143,7 +143,7 @@ func TestUDPSniffer_DoesNotReinsertEvictedServer(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 	entries := evictOnGetCache{cache.NewLRUCache[HopKey, HopEntry](1, 16, nil)}
 	us := &UDPSniffer{logger: zerolog.Nop(), hops: newHopStore(entries)}
-	us.hops.Register(ProtoUDP, []net.IP{server})
+	us.hops.Register(ProtoUDP, addrsOf(server))
 
 	us.processPacket(
 		context.Background(),
@@ -160,7 +160,7 @@ func TestUDPSniffer_LogsConnectionAddresses(t *testing.T) {
 		logger: zerolog.New(&log).Level(zerolog.TraceLevel),
 		hops:   newTestHopStore(),
 	}
-	us.hops.Register(ProtoUDP, []net.IP{server})
+	us.hops.Register(ProtoUDP, addrsOf(server))
 
 	us.processPacket(
 		context.Background(),

@@ -62,7 +62,7 @@ func (d *blockingDevice) Close() error {
 }
 
 type deviceSysNet struct {
-	TUNSystemNetwork
+	NetworkConfigurator
 	device tun.Device
 }
 
@@ -71,16 +71,16 @@ func (s *deviceSysNet) TunDevice() tun.Device { return s.device }
 // IPv6Forwarding is that of the embedded system network, and false without
 // one.
 func (s *deviceSysNet) IPv6Forwarding() bool {
-	return s.TUNSystemNetwork != nil && s.TUNSystemNetwork.IPv6Forwarding()
+	return s.NetworkConfigurator != nil && s.NetworkConfigurator.IPv6Forwarding()
 }
 
 // NAT64Prefixes are those of the embedded system network, and none without
 // one.
 func (s *deviceSysNet) NAT64Prefixes() []netip.Prefix {
-	if s.TUNSystemNetwork == nil {
+	if s.NetworkConfigurator == nil {
 		return nil
 	}
-	return s.TUNSystemNetwork.NAT64Prefixes()
+	return s.NetworkConfigurator.NAT64Prefixes()
 }
 
 func TestTunServer_ServeStopsAndReleasesStack(t *testing.T) {
@@ -147,13 +147,13 @@ func listenTunServer(
 	t *testing.T,
 	tcpHandler *TCPHandler,
 	udpHandler *UDPHandler,
-	sysNet TUNSystemNetwork,
+	netConfig NetworkConfigurator,
 ) *TunServer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	s := NewTUNServer(zerolog.Nop(), tcpHandler, udpHandler, &deviceSysNet{
-		TUNSystemNetwork: sysNet,
-		device:           newBlockingDevice(),
+		NetworkConfigurator: netConfig,
+		device:              newBlockingDevice(),
 	}).(*TunServer)
 	require.NoError(t, s.Listen(ctx))
 	s.serveCtx = ctx
@@ -337,14 +337,14 @@ func TestTunServer_IPv6EchoIsAnsweredByStack(t *testing.T) {
 }
 
 func TestTunServer_IPv4UDPIsHandled(t *testing.T) {
-	sysNet := &dialCountingSysNet{}
+	netConfig := &dialCountingSysNet{}
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
 	)
-	s := listenTunServer(t, nil, udpHandler, sysNet)
+	s := listenTunServer(t, nil, udpHandler, netConfig)
 
 	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 	injectPackets(
@@ -353,7 +353,7 @@ func TestTunServer_IPv4UDPIsHandled(t *testing.T) {
 		serializeIP(t, ipv4Header(layers.IPProtocolUDP), udpLayer, []byte("quic")),
 	)
 
-	assert.Eventually(t, func() bool { return sysNet.dials.Load() == 1 },
+	assert.Eventually(t, func() bool { return netConfig.dials.Load() == 1 },
 		2*time.Second, 10*time.Millisecond, "the udp handler must dial the destination")
 	assert.Nil(
 		t,
@@ -387,7 +387,7 @@ func TestNetworkProtocol(t *testing.T) {
 // of each dial, which it then fails, so a flow that gets as far as dialing
 // ends without touching the network.
 type ipv6ForwardingSysNet struct {
-	TUNSystemNetwork
+	NetworkConfigurator
 	nat64  []netip.Prefix
 	mu     sync.Mutex
 	dialed []string
@@ -430,17 +430,17 @@ func TestTunServer_IPv6ForwardingUDPReachesHandler(t *testing.T) {
 		rule.NewRuleSet(),
 		&config.RuntimeConfig{},
 	)
-	sysNet := &ipv6ForwardingSysNet{}
-	s := listenTunServer(t, nil, udpHandler, sysNet)
+	netConfig := &ipv6ForwardingSysNet{}
+	s := listenTunServer(t, nil, udpHandler, netConfig)
 
 	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 	injectPackets(t, s, serializeIP(
 		t, ipv6HeaderTo(layers.IPProtocolUDP, testDst6), udpLayer, []byte("quic"),
 	))
 
-	assert.Eventually(t, func() bool { return len(sysNet.dials()) > 0 },
+	assert.Eventually(t, func() bool { return len(netConfig.dials()) > 0 },
 		2*time.Second, 10*time.Millisecond, "the udp handler must dial the destination")
-	assert.Equal(t, []string{"udp6 [2001:db8::1]:443"}, sysNet.dials())
+	assert.Equal(t, []string{"udp6 [2001:db8::1]:443"}, netConfig.dials())
 	assert.Nil(
 		t,
 		readPacket(t, s, 100*time.Millisecond),
@@ -472,8 +472,8 @@ func TestTunServer_NAT64UDPReachesHandler(t *testing.T) {
 				rule.NewRuleSet(),
 				&config.RuntimeConfig{},
 			)
-			sysNet := &ipv6ForwardingSysNet{nat64: tc.nat64}
-			s := listenTunServer(t, nil, udpHandler, sysNet)
+			netConfig := &ipv6ForwardingSysNet{nat64: tc.nat64}
+			s := listenTunServer(t, nil, udpHandler, netConfig)
 
 			udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
 			injectPackets(t, s, serializeIP(
@@ -483,12 +483,12 @@ func TestTunServer_NAT64UDPReachesHandler(t *testing.T) {
 			// The read path drops a packet before it returns, while a
 			// forwarded one reaches the handler later.
 			if tc.want != nil {
-				assert.Eventually(t, func() bool { return len(sysNet.dials()) > 0 },
+				assert.Eventually(t, func() bool { return len(netConfig.dials()) > 0 },
 					2*time.Second, 10*time.Millisecond,
 					"the udp handler must dial the destination")
 			}
 			assert.Nil(t, readPacket(t, s, 100*time.Millisecond), "the stack must not answer")
-			assert.Equal(t, tc.want, sysNet.dials())
+			assert.Equal(t, tc.want, netConfig.dials())
 		})
 	}
 }
@@ -599,7 +599,7 @@ func TestTunServer_DropsNonGlobalIPv6(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			sysNet := &ipv6ForwardingSysNet{}
+			netConfig := &ipv6ForwardingSysNet{}
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
@@ -615,13 +615,13 @@ func TestTunServer_DropsNonGlobalIPv6(t *testing.T) {
 			)
 			tcpDialer := newFakeDialer(t)
 			tcpHandler.dial = tcpDialer.dial
-			s := listenTunServer(t, tcpHandler, udpHandler, sysNet)
+			s := listenTunServer(t, tcpHandler, udpHandler, netConfig)
 
 			injectPackets(t, s, tc.packet)
 
 			assert.Nil(t, readPacket(t, s, 200*time.Millisecond), "the stack must not answer")
 			assert.Empty(t, tcpDialer.dials(), "the tcp handler must not get the packet")
-			assert.Empty(t, sysNet.dials(), "no handler may get the packet")
+			assert.Empty(t, netConfig.dials(), "no handler may get the packet")
 		})
 	}
 }

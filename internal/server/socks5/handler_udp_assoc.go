@@ -16,12 +16,10 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
-	"github.com/xvzc/spoofdpi/internal/dns"
+	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
@@ -32,14 +30,8 @@ const maxUDPFlows = 256
 type UdpAssociateHandler struct {
 	logger   zerolog.Logger
 	desyncer *desync.UDPDesyncer
-	ruleSet  *rule.RuleSet
-	cfg      *config.RuntimeConfig
+	dests    *server.Destinations
 
-	// translator is the NAT64 translator of an IPv6-only network, else
-	// nil.
-	translator *nat64.Translator
-	// resolver resolves the destinations that clients send as domain names.
-	resolver dns.Resolver
 	// maxFlows is how many remote flows one association keeps open.
 	maxFlows int
 }
@@ -47,20 +39,13 @@ type UdpAssociateHandler struct {
 func NewUdpAssociateHandler(
 	logger zerolog.Logger,
 	desyncer *desync.UDPDesyncer,
-	resolver dns.Resolver,
-	ruleSet *rule.RuleSet,
-	translator *nat64.Translator,
-	cfg *config.RuntimeConfig,
+	dests *server.Destinations,
 ) *UdpAssociateHandler {
 	return &UdpAssociateHandler{
 		logger:   logger,
 		desyncer: desyncer,
-		ruleSet:  ruleSet,
-		cfg:      cfg,
-
-		translator: translator,
-		resolver:   resolver,
-		maxFlows:   maxUDPFlows,
+		dests:    dests,
+		maxFlows: maxUDPFlows,
 	}
 }
 
@@ -308,7 +293,7 @@ func (c *udpAssociateConn) selectRule(
 	// a name, and a link-local address, which is reachable only with a zone,
 	// are dropped instead of being looked up or dialed.
 	if addr, err := netip.ParseAddr(dstHost); err == nil &&
-		(addr.Zone() != "" || netutil.NeedsZone(addr.AsSlice())) {
+		(addr.Zone() != "" || ipv6.NeedsZone(addr)) {
 		c.logger.Debug().
 			Str("addr", dstAddrStr).
 			Msg("dropped udp packet to a link-local or zoned address")
@@ -320,7 +305,7 @@ func (c *udpAssociateConn) selectRule(
 	// matches. A datagram goes to one address: the first one that the rule
 	// lets it be sent to, from the answer in the order of RFC 6724, or
 	// from its NAT64 form on an IPv6-only network.
-	answer, dstRule, err := c.h.resolveUDPTarget(ctx, c.logger, dstHost)
+	res, err := c.h.dests.Resolve(ctx, c.logger, dstHost)
 	if err != nil {
 		c.logger.Warn().
 			Err(err).
@@ -328,27 +313,7 @@ func (c *udpAssociateConn) selectRule(
 			Msg("failed to resolve udp target")
 		return nil, nil, nil, false
 	}
-	literal := net.ParseIP(dstHost)
-
-	matched, cfg := server.SelectRule(c.h.ruleSet, c.h.cfg, "", answer, dstRule)
-	if matched != nil {
-		c.logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
-	}
-
-	dstIPs := answer
-	if literal == nil {
-		dstIPs, err = server.NAT64Answer(
-			c.logger, matched, dstHost, answer, c.h.translator,
-		)
-		if err != nil {
-			c.logger.Warn().
-				Err(err).
-				Str("addr", dstAddrStr).
-				Msg("failed to resolve udp target")
-			return nil, nil, nil, false
-		}
-	}
-	allowed, err := server.AllowedAddrs(matched, dstIPs, c.h.translator)
+	allowed, err := c.h.dests.Allowed(res.Matched, res.Addrs)
 	if err != nil {
 		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
 		return nil, nil, nil, false
@@ -359,13 +324,15 @@ func (c *udpAssociateConn) selectRule(
 			Msg("dropped udp packet to an unspecified address")
 		return nil, nil, nil, false
 	}
-	dstAddr = &net.UDPAddr{IP: allowed[0], Port: dstPort}
+	// TODO: set Zone: allowed[0].Zone() once DNS answers keep link-local
+	// zones; see the TODO in dns/system.go.
+	dstAddr = &net.UDPAddr{IP: allowed[0].AsSlice(), Port: dstPort}
 
 	peerAddr = dstAddr
-	if literal != nil {
-		peerAddr = &net.UDPAddr{IP: literal, Port: dstPort}
+	if !res.IsName {
+		peerAddr = &net.UDPAddr{IP: net.ParseIP(dstHost), Port: dstPort}
 	}
-	return dstAddr, peerAddr, cfg, true
+	return dstAddr, peerAddr, res.Config, true
 }
 
 // fetchFlow returns the open flow for key and marks it the most recently
@@ -394,7 +361,7 @@ func (c *udpAssociateConn) openFlow(
 	cfg *config.RuntimeConfig,
 ) (*udpFlow, error) {
 	pktDst := &netutil.Destination{
-		Addrs: []net.IP{dstAddr.IP},
+		Addrs: []netip.Addr{dstAddr.AddrPort().Addr().Unmap()},
 		Port:  dstAddr.Port,
 	}
 
@@ -424,9 +391,7 @@ func (c *udpAssociateConn) openFlow(
 	c.addFlow(f)
 
 	// Send fake packets before real payload (UDP desync)
-	if c.h.desyncer != nil && !cfg.UDP.Skip {
-		_, _ = c.h.desyncer.Desync(ctx, f.conn.Conn, &cfg.UDP, &cfg.Conn)
-	}
+	_, _ = c.h.desyncer.Desync(ctx, f.conn.Conn, &cfg.UDP, &cfg.Conn)
 
 	// f.conn is a connected UDP socket, so all responses come from the
 	// single remote, dstAddr.
@@ -506,30 +471,6 @@ func (c *udpAssociateConn) relayInbound(
 				Msg("dropped a datagram to the client")
 		}
 	}
-}
-
-// resolveUDPTarget returns the addresses of a datagram's destination host:
-// the host itself when it is an IP literal, at the address h.translator
-// gives it (server.DialLiteral), else the addresses h.resolver resolves it
-// to, with the DNS options of the domain rule the host matches, else the
-// base ones. It also returns that domain rule, nil for an IP literal or
-// when none matches.
-func (h *UdpAssociateHandler) resolveUDPTarget(
-	ctx context.Context,
-	logger zerolog.Logger,
-	host string,
-) ([]net.IP, *config.Rule, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		return []net.IP{server.DialLiteral(logger, h.translator, ip)}, nil, nil
-	}
-
-	nameRule, nameCfg := server.SelectRule(h.ruleSet, h.cfg, host, nil)
-	resolved, err := h.resolver.Resolve(ctx, &nameCfg.DNS, host)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return netutil.IPsFromAddrs(resolved), nameRule, nil
 }
 
 func parseUDPHeader(b []byte) (string, []byte, error) {

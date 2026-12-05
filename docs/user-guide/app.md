@@ -39,7 +39,7 @@ With `ipv6` on:
 - Only global IPv6 addresses and those of the NAT64 prefix are forwarded. Link-local, unique local (`fc00::/7`) and multicast addresses keep their normal routes, and spoofdpi drops any that reach the TUN interface.
 - Pings to global IPv6 addresses get replies, but spoofdpi sends them itself; a reply does not mean IPv6 works.
 - A VPN or overlay network that uses its own IPv6 range, such as a Tailscale tailnet (`fd7a:115c:a1e0::/48`), keeps using its interface (checked on macOS; an exit node is not).
-- When the system has no IPv6 route to the internet, spoofdpi adds no IPv6 route. On Linux it also adds none when IPv6 is disabled on the TUN interface.
+- When the system has no IPv6 route to the internet, spoofdpi adds no IPv6 route. On Linux it also adds none when IPv6 is disabled on the TUN interface. The system has one when it picks a source address for a global IPv6 destination that is not link-local; a unique local address (`fc00::/7`) counts, as on a network that gives hosts only unique local addresses behind NAT66.
 - If another interface already uses `fd53:7064::/48`, or a prefix of the egress interface overlaps it, or an IPv6 forwarding prerequisite fails (see below), spoofdpi refuses IPv6 and logs a warning at startup: IPv6 traffic then keeps the system's routes and bypasses spoofdpi.
 - If the system refuses the IPv6 route or, on Linux, one of the IPv6 policy rules, or spoofdpi cannot list the IPv6 policy rules or find room for its own, spoofdpi logs a warning and keeps running with IPv4 only; IPv6 traffic then keeps the system's routes and bypasses spoofdpi.
 - IPv4 never depends on IPv6. On an IPv6-only network, the IPv6 jobs are required instead (see [IPv6-only Networks](#ipv6-only-networks)).
@@ -61,7 +61,7 @@ On Linux, TUN mode leaves the main routing table untouched. It adds its routes t
 
 - Traffic that another program marks, such as the tunnel packets of a VPN like `wg-quick`, is not captured and follows the system's rules, so spoofdpi does not circumvent it; this includes any traffic that a firewall or container runtime, such as Docker, marks.
 - spoofdpi binds its own sockets to the interface of the route it found at startup and marks them for the same reason, so its traffic follows the main table's routes.
-- Traffic from that interface's address also follows the main table's routes, so strict reverse-path filtering, such as NixOS's firewall, keeps accepting the replies to spoofdpi's own connections. With `ipv6` on, this holds for each global IPv6 prefix of that interface, which spoofdpi reads once at startup; restart spoofdpi after the uplink gets a new prefix.
+- Traffic from that interface's address also follows the main table's routes, so strict reverse-path filtering, such as NixOS's firewall, keeps accepting the replies to spoofdpi's own connections. With `ipv6` on, this holds for each IPv6 prefix of that interface, link-local excluded, which spoofdpi reads once at startup; restart spoofdpi after the uplink gets a new prefix.
 - This relies on the main table keeping its route through that interface: if a VPN or a network manager replaces it while spoofdpi runs, traffic through the TUN stops.
 - Routes in the main table more specific than the default route, such as those of the local network, keep working.
 

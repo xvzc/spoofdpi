@@ -26,7 +26,7 @@ import (
 // dialCountingSysNet counts dial attempts and fails each one, so a flow
 // that gets as far as dialing ends without touching the network.
 type dialCountingSysNet struct {
-	TUNSystemNetwork
+	NetworkConfigurator
 	dials atomic.Int32
 }
 
@@ -69,15 +69,15 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 			lConn, peer := net.Pipe()
 			defer func() { _ = peer.Close() }()
 
-			sysNet := &dialCountingSysNet{}
+			netConfig := &dialCountingSysNet{}
 			dst := &netutil.Destination{
-				Addrs: []net.IP{net.ParseIP(tc.dstIP)},
+				Addrs: []netip.Addr{netip.MustParseAddr(tc.dstIP)},
 				Port:  443,
 			}
 
 			done := make(chan struct{})
 			go func() {
-				h.Handle(context.Background(), lConn, dst, sysNet)
+				h.Handle(context.Background(), lConn, dst, netConfig)
 				close(done)
 			}()
 
@@ -87,7 +87,7 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 				t.Fatal("Handle did not return")
 			}
 
-			assert.Equal(t, int32(1), sysNet.dials.Load())
+			assert.Equal(t, int32(1), netConfig.dials.Load())
 			assert.Equal(t, tc.wantRules, matchedRules(t, logs.String()))
 
 			// The flow is closed: the client side sees the end of the pipe.
@@ -129,7 +129,10 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 			)
 			lConn, peer := net.Pipe()
 			t.Cleanup(func() { _ = peer.Close() })
-			dst := &netutil.Destination{Addrs: []net.IP{srvAddr.IP}, Port: srvAddr.Port}
+			dst := &netutil.Destination{
+				Addrs: []netip.Addr{srvAddr.AddrPort().Addr().Unmap()},
+				Port:  srvAddr.Port,
+			}
 
 			done := make(chan struct{})
 			go func() {

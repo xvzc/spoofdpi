@@ -3,6 +3,7 @@ package netutil
 import (
 	"fmt"
 	"net"
+	"net/netip"
 )
 
 /*
@@ -100,4 +101,15 @@ func NewNATKey(srcIP net.IP, srcPort int, dstIP net.IP, dstPort int) NATKey {
 	k.DstPort = uint16(dstPort)
 
 	return k
+}
+
+// IPKeyFromAddr zero-alloc constructs an IPKey from a netip.Addr. It equals
+// NewIPKey of the same address; the zone is ignored and an invalid Addr yields
+// the zero IPKey.
+func IPKeyFromAddr(a netip.Addr) IPKey {
+	if !a.IsValid() {
+		return IPKey{}
+	}
+
+	return IPKey(a.As16())
 }

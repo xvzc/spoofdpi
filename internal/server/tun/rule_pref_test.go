@@ -7,22 +7,22 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
 // lookupRule returns the IPv4 rule `pref: from all lookup table`.
-func lookupRule(pref, table uint32) route.Rule {
-	return route.Rule{
+func lookupRule(pref, table uint32) tables.Rule {
+	return tables.Rule{
 		Family:   netutil.FamilyV4,
 		Priority: pref,
 		Table:    table,
-		Action:   route.RuleActionToTable,
+		Action:   tables.RuleActionToTable,
 	}
 }
 
 // markRule returns the IPv4 rule `pref: from all fwmark mark/mask lookup
 // table`.
-func markRule(pref, mark, mask, table uint32) route.Rule {
+func markRule(pref, mark, mask, table uint32) tables.Rule {
 	r := lookupRule(pref, table)
 	r.Fwmark, r.HasFwmark = mark, mark != 0
 	r.Fwmask, r.HasFwmask = mask, true
@@ -31,7 +31,7 @@ func markRule(pref, mark, mask, table uint32) route.Rule {
 
 // defaultRules are the rules of a host without policy routing: local,
 // main and default.
-var defaultRules = []route.Rule{
+var defaultRules = []tables.Rule{
 	lookupRule(0, 255),
 	lookupRule(32766, mainTable),
 	lookupRule(32767, 253),
@@ -58,10 +58,10 @@ func TestFreeRulePrefs(t *testing.T) {
 
 	tcs := []struct {
 		name      string
-		rules     []route.Rule
+		rules     []tables.Rule
 		n         int
 		wantPrefs []uint32
-		wantAhead []route.Rule
+		wantAhead []tables.Rule
 	}{
 		{
 			name:      "default rules",
@@ -71,7 +71,7 @@ func TestFreeRulePrefs(t *testing.T) {
 		},
 		{
 			name: "tailscale rules stay ahead",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				markRule(5210, 0x80000, 0xff0000, mainTable),
 				markRule(5230, 0x80000, 0xff0000, 253),
@@ -85,7 +85,7 @@ func TestFreeRulePrefs(t *testing.T) {
 		},
 		{
 			name: "wg-quick rules right above main",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				wgMain,
 				wgCapture,
@@ -94,11 +94,11 @@ func TestFreeRulePrefs(t *testing.T) {
 			},
 			n:         3,
 			wantPrefs: []uint32{32761, 32762, 32763},
-			wantAhead: []route.Rule{wgMain, wgCapture},
+			wantAhead: []tables.Rule{wgMain, wgCapture},
 		},
 		{
 			name: "stale spoofdpi-like rules",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				staleMain,
 				staleFrom,
@@ -108,11 +108,11 @@ func TestFreeRulePrefs(t *testing.T) {
 			},
 			n:         3,
 			wantPrefs: []uint32{32760, 32761, 32762},
-			wantAhead: []route.Rule{staleMain, staleFrom, staleCapture},
+			wantAhead: []tables.Rule{staleMain, staleFrom, staleCapture},
 		},
 		{
 			name: "fallback takes a consecutive block",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				lookupRule(32762, 100),
 				lookupRule(32765, 101),
@@ -121,11 +121,11 @@ func TestFreeRulePrefs(t *testing.T) {
 			},
 			n:         3,
 			wantPrefs: []uint32{32759, 32760, 32761},
-			wantAhead: []route.Rule{lookupRule(32762, 100), lookupRule(32765, 101)},
+			wantAhead: []tables.Rule{lookupRule(32762, 100), lookupRule(32765, 101)},
 		},
 		{
 			name: "fallback uses a gap that is just large enough",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				lookupRule(32761, 100),
 				lookupRule(32765, 101),
@@ -133,11 +133,11 @@ func TestFreeRulePrefs(t *testing.T) {
 			},
 			n:         3,
 			wantPrefs: []uint32{32762, 32763, 32764},
-			wantAhead: []route.Rule{lookupRule(32765, 101)},
+			wantAhead: []tables.Rule{lookupRule(32765, 101)},
 		},
 		{
 			name: "main at a custom pref",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				lookupRule(100, 50),
 				lookupRule(1000, mainTable),
@@ -148,7 +148,7 @@ func TestFreeRulePrefs(t *testing.T) {
 		},
 		{
 			name: "the lowest of several main rules wins",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				lookupRule(100, mainTable),
 				lookupRule(200, 50),
@@ -160,7 +160,7 @@ func TestFreeRulePrefs(t *testing.T) {
 		},
 		{
 			name: "a rule for marked packets is not the main rule",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				markedMain,
 				lookupRule(32766, mainTable),
@@ -170,7 +170,7 @@ func TestFreeRulePrefs(t *testing.T) {
 		},
 		{
 			name: "main with a protocol",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				kernelMain,
 				lookupRule(32767, 253),
@@ -201,12 +201,12 @@ func TestFreeRulePrefs_Errors(t *testing.T) {
 
 	tcs := []struct {
 		name  string
-		rules []route.Rule
+		rules []tables.Rule
 		n     int
 	}{
 		{
 			name:  "main rule missing",
-			rules: []route.Rule{lookupRule(0, 255), suppressedMain, lookupRule(32767, 253)},
+			rules: []tables.Rule{lookupRule(0, 255), suppressedMain, lookupRule(32767, 253)},
 			n:     3,
 		},
 		{
@@ -216,7 +216,7 @@ func TestFreeRulePrefs_Errors(t *testing.T) {
 		},
 		{
 			name: "not enough free prefs",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				lookupRule(1, 10),
 				lookupRule(3, mainTable),
@@ -225,7 +225,7 @@ func TestFreeRulePrefs_Errors(t *testing.T) {
 		},
 		{
 			name: "free prefs are not consecutive",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				lookupRule(0, 255),
 				lookupRule(2, 10),
 				lookupRule(4, 11),

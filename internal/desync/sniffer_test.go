@@ -414,7 +414,7 @@ func TestSniffer_CaptureLogsCarryRunID(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			hops.Register(tc.proto, []net.IP{server})
+			hops.Register(tc.proto, addrsOf(server))
 			var logs lockedBuffer
 			// Two packets: neither gets an ID of its own.
 			h := &replayHandle{packets: [][]byte{tc.pkt.Data(), tc.pkt.Data()}}

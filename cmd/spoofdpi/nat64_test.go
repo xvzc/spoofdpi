@@ -11,11 +11,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/ipv6/dns64"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 )
 
 // answerLookup returns a lookup that answers with addrs.
-func answerLookup(addrs ...string) nat64.LookupFunc {
+func answerLookup(addrs ...string) dns64.LookupFunc {
 	return func(context.Context, string) ([]netip.Addr, error) {
 		var out []netip.Addr
 		for _, a := range addrs {
@@ -43,7 +44,7 @@ func TestDiscoverNAT64(t *testing.T) {
 
 	tcs := []struct {
 		name    string
-		lookup  nat64.LookupFunc
+		lookup  dns64.LookupFunc
 		want    []string
 		wantLog string
 	}{
@@ -128,7 +129,11 @@ func TestNewNAT64Translator(t *testing.T) {
 		)
 		require.True(t, got.Active())
 		assert.Equal(t, 1, calls)
-		assert.Equal(t, "64:ff9b::808:808", got.DialAddr(net.IPv4(8, 8, 8, 8)).String())
+		assert.Equal(
+			t,
+			"64:ff9b::808:808",
+			got.DialAddr(netip.MustParseAddr("8.8.8.8")).String(),
+		)
 		assert.Equal(t, nat64Line("64:ff9b::/96")+"\n", buf.String())
 	})
 

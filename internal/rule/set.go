@@ -2,11 +2,11 @@ package rule
 
 import (
 	"fmt"
-	"net"
+	"net/netip"
 	"sync"
 
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/trie"
 )
 
@@ -106,10 +106,10 @@ func (rs *RuleSet) Add(r *config.Rule) error {
 	return nil
 }
 
-// Search returns the best matching rule for the given queries.
+// search returns the best matching rule for the given queries.
 // When both a domain and a CIDR rule match, the higher-priority rule wins.
 // The returned rule is a clone; nil is returned when nothing matches.
-func (rs *RuleSet) Search(queries []Query) *config.Rule {
+func (rs *RuleSet) search(queries []query) *config.Rule {
 	rs.mu.RLock()
 	defer rs.mu.RUnlock()
 
@@ -117,11 +117,11 @@ func (rs *RuleSet) Search(queries []Query) *config.Rule {
 	for _, q := range queries {
 		var r *config.Rule
 		switch q.Type {
-		case MatchTypeDomain:
+		case matchTypeDomain:
 			if v, ok := rs.domain.Search(q.Value); ok {
 				r = v
 			}
-		case MatchTypeAddr:
+		case matchTypeAddr:
 			if v, ok := rs.cidr.Search(q.Value); ok {
 				r = v
 			}
@@ -135,32 +135,33 @@ func (rs *RuleSet) Search(queries []Query) *config.Rule {
 	return best.Clone()
 }
 
-// MatchName returns the rule that matches the domain name, as Search does.
+// MatchName returns the rule that matches the domain name, as search does.
 // It returns nil for an empty name and on a nil RuleSet.
 func (rs *RuleSet) MatchName(name string) *config.Rule {
 	if rs == nil || name == "" {
 		return nil
 	}
 
-	return rs.Search([]Query{{Type: MatchTypeDomain, Value: name}})
+	return rs.search([]query{{Type: matchTypeDomain, Value: name}})
 }
 
 // MatchAddrs returns the higher-priority rule that matches any of addrs, as
-// Search does, and, with a translator set (SetTranslator), any of the IPv4
+// search does, and, with a translator set (SetTranslator), any of the IPv4
 // addresses that the NAT64 addresses among them embed. It returns nil for
 // no addresses and on a nil RuleSet.
-func (rs *RuleSet) MatchAddrs(addrs []net.IP) *config.Rule {
+func (rs *RuleSet) MatchAddrs(addrs []netip.Addr) *config.Rule {
 	if rs == nil || len(addrs) == 0 {
 		return nil
 	}
 	addrs = rs.translator.PolicyAddrs(addrs)
 
-	queries := make([]Query, len(addrs))
+	queries := make([]query, len(addrs))
 	for i, addr := range addrs {
-		queries[i] = Query{Type: MatchTypeAddr, Value: addr.String()}
+		// The trie parses its keys with net.ParseIP, which rejects a zone.
+		queries[i] = query{Type: matchTypeAddr, Value: addr.WithZone("").String()}
 	}
 
-	return rs.Search(queries)
+	return rs.search(queries)
 }
 
 // HigherPriority returns whichever rule has the higher Priority field.

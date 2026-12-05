@@ -7,41 +7,26 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
-	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 type HTTPHandler struct {
-	logger   zerolog.Logger
-	resolver dns.Resolver
-	ruleSet  *rule.RuleSet
-	// translator is the NAT64 translator of an IPv6-only network, else
-	// nil.
-	translator *nat64.Translator
-	listenAddr net.TCPAddr
-	cfg        *config.RuntimeConfig
+	proxyDeps
 }
 
 func NewHTTPHandler(
 	logger zerolog.Logger,
-	resolver dns.Resolver,
-	ruleSet *rule.RuleSet,
-	translator *nat64.Translator,
+	dests *server.Destinations,
 	listenAddr net.TCPAddr,
-	cfg *config.RuntimeConfig,
 ) *HTTPHandler {
-	return &HTTPHandler{
+	return &HTTPHandler{proxyDeps{
 		logger:     logger,
-		resolver:   resolver,
-		ruleSet:    ruleSet,
-		translator: translator,
+		dests:      dests,
 		listenAddr: listenAddr,
-		cfg:        cfg,
-	}
+	}}
 }
 
 // Handle serves one plain HTTP request read from lConn.
@@ -73,7 +58,9 @@ type httpConn struct {
 func (c *httpConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "http")
 
-	if !c.selectDestination(ctx) || !c.checkDestination() {
+	var ok bool
+	c.dst, c.matched, c.cfg, ok = c.h.selectDestination(ctx, c.logger, c.conn, c.req)
+	if !ok || !c.h.checkDestination(c.logger, c.conn, c.dst, c.matched) {
 		return nil
 	}
 
@@ -92,52 +79,6 @@ func (c *httpConn) serve(ctx context.Context) error {
 	}
 
 	return c.tunnel(ctx)
-}
-
-// selectDestination resolves the request's destination and selects its
-// rule. It writes the failure reply and reports false when the request
-// names no usable destination.
-func (c *httpConn) selectDestination(ctx context.Context) bool {
-	host := c.req.ExtractHost()
-	port, err := c.req.ExtractPort()
-	if err != nil {
-		c.logger.Warn().Str("host", c.req.Host).Msg("failed to extract port")
-		_ = proto.HTTPBadRequestResponse().Write(c.conn)
-		return false
-	}
-
-	c.dst, c.matched, c.cfg, err = resolveDestination(
-		ctx, c.logger, c.h.resolver, c.h.ruleSet, c.h.translator, c.h.cfg, host, port,
-	)
-	if err != nil {
-		_ = proto.HTTPBadGatewayResponse().Write(c.conn)
-		c.logger.Error().Err(err).Msgf("dns lookup failed for %s", host)
-		return false
-	}
-
-	return true
-}
-
-// checkDestination writes a 403 for a destination that is the proxy itself,
-// and a 502 for one that the rule's ipv6 = false leaves no address of. It
-// reports false when the request must not go on.
-func (c *httpConn) checkDestination() bool {
-	switch verifyDestination(
-		c.logger,
-		c.dst,
-		c.matched,
-		&c.h.listenAddr,
-		c.h.translator,
-	) {
-	case destinationSelf:
-		_ = proto.HTTPForbiddenResponse().Write(c.conn)
-		return false
-	case destinationIPv4Only:
-		_ = proto.HTTPBadGatewayResponse().Write(c.conn)
-		return false
-	default:
-		return true
-	}
 }
 
 // dial connects to the destination, and writes a 502 when it can't.

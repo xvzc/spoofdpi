@@ -11,7 +11,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // errFakeCapture marks the failure to open the capture handle of the fake
@@ -101,11 +101,7 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 		_ = sender.Close()
 		return nil, fmt.Errorf("%w: %w", errFakeCapture, err)
 	}
-	ips := make([]net.IP, len(servers))
-	for i, s := range servers {
-		ips[i] = s.AsSlice()
-	}
-	hops.Register(desync.ProtoTCP, ips)
+	hops.Register(desync.ProtoTCP, servers)
 	return desyncFakes{stack: stack, hops: hops}, nil
 }
 

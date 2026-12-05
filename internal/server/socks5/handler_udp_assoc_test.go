@@ -21,6 +21,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/server"
 )
 
 // udpAssociation is a running UDP ASSOCIATE seen from the client side.
@@ -195,10 +196,7 @@ func newRelayingUdpAssociateHandler(
 	return NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		&stubResolver{},
-		rs,
-		nil,
-		base,
+		&server.Destinations{Resolver: &stubResolver{}, Rules: rs, Base: base},
 	)
 }
 
@@ -343,7 +341,7 @@ func TestUdpAssociateHandler_Handle_NameLookup(t *testing.T) {
 		names: map[string]net.IP{"rule.test": dst.IP, "base.test": dst.IP},
 		errs:  map[string]error{"fail.test": errors.New("lookup failed")},
 	}
-	h.resolver = resolver
+	h.dests.Resolver = resolver
 	a := startUdpAssociation(t, h)
 
 	// A failed lookup drops only that datagram.
@@ -393,7 +391,11 @@ func TestUdpAssociateHandler_SelectRule_FirstResolvedAddress(t *testing.T) {
 		netip.MustParseAddr("2001:db8::1"),
 		netip.MustParseAddr("192.0.2.1"),
 	}}
-	h := NewUdpAssociateHandler(zerolog.Nop(), nil, resolver, rs, nil, base)
+	h := NewUdpAssociateHandler(
+		zerolog.Nop(),
+		nil,
+		&server.Destinations{Resolver: resolver, Rules: rs, Base: base},
+	)
 	c := newUdpAssociateConn(h, nil, nil)
 	c.logger = zerolog.Nop()
 
@@ -415,10 +417,11 @@ func TestUdpAssociateHandler_Handle_NameResolvedOnce(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
-		rule.NewRuleSet(),
-		nil,
-		base,
+		&server.Destinations{
+			Resolver: dns.NewClient(zerolog.Nop(), &base.DNS, nil),
+			Rules:    rule.NewRuleSet(),
+			Base:     base,
+		},
 	)
 	a := startUdpAssociation(t, h)
 
@@ -434,10 +437,11 @@ func TestUdpAssociateHandler_SelectRule_LinkLocalDropped(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		nil,
-		resolver,
-		rule.NewRuleSet(),
-		nil,
-		&config.RuntimeConfig{},
+		&server.Destinations{
+			Resolver: resolver,
+			Rules:    rule.NewRuleSet(),
+			Base:     &config.RuntimeConfig{},
+		},
 	)
 	c := newUdpAssociateConn(h, nil, nil)
 	c.logger = zerolog.Nop()
@@ -522,7 +526,7 @@ func TestUdpAssociateHandler_Handle_NameRule(t *testing.T) {
 			logs := traceLogs(h)
 			dst := startUDPEcho(t)
 			resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
-			h.resolver = resolver
+			h.dests.Resolver = resolver
 			a := startUdpAssociation(t, h)
 
 			a.sendToName(t, name, dst.Port, "by name")
@@ -548,7 +552,7 @@ func TestUdpAssociateHandler_Handle_NameRuleOnFlowOpenedByAddr(t *testing.T) {
 	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
-	h.resolver = resolver
+	h.dests.Resolver = resolver
 	a := startUdpAssociation(t, h)
 
 	// The address opens a flow to the address the name resolves to.
@@ -585,7 +589,7 @@ func TestUdpAssociateHandler_Handle_AddrRuleOnFlowOpenedByName(t *testing.T) {
 	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
-	h.resolver = resolver
+	h.dests.Resolver = resolver
 	a := startUdpAssociation(t, h)
 
 	// The name's higher-priority rule opens the flow.
@@ -607,7 +611,7 @@ func TestUdpAssociateHandler_Handle_InvalidDestination(t *testing.T) {
 	dst := startUDPEcho(t)
 	// "unset.test" resolves to no address.
 	resolver := &stubResolver{names: map[string]net.IP{}}
-	h.resolver = resolver
+	h.dests.Resolver = resolver
 	a := startUdpAssociation(t, h)
 
 	unspecified := &net.UDPAddr{IP: net.IPv4zero.To4(), Port: dst.Port}
@@ -678,7 +682,7 @@ func (w *countingFakeWriter) WriteCraftedPacket(
 // unlearnedHops knows no hop counts, so fakes use the default TTL.
 type unlearnedHops struct{}
 
-func (unlearnedHops) Register(desync.Proto, []net.IP) {}
+func (unlearnedHops) Register(desync.Proto, []netip.Addr) {}
 
 func (unlearnedHops) Lookup(desync.Proto, net.IP) desync.HopEstimate {
 	return desync.HopEstimate{Source: desync.HopSourceDefault}
@@ -712,7 +716,7 @@ func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 		h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules...)
 		dst := startUDPEcho(t)
 		resolver := &stubResolver{names: map[string]net.IP{nameA: dst.IP, nameB: dst.IP}}
-		h.resolver = resolver
+		h.dests.Resolver = resolver
 		return h, dst
 	}
 
@@ -807,7 +811,7 @@ func TestUdpAssociateHandler_Handle_ReplySourceIsDestination(t *testing.T) {
 	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, nameRule)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
-	h.resolver = resolver
+	h.dests.Resolver = resolver
 	a := startUdpAssociation(t, h)
 
 	// Replies on the flow to dst carry dst as the source in the SOCKS5

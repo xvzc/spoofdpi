@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -26,10 +27,10 @@ func (trackerSeqs) LearnsSeq(net.IP) bool { return true }
 // stubHops is a hop reader that has learned a hop count of 0 for every
 // server, which makes spoofdpi's desyncer skip the fakes.
 type stubHops struct {
-	registered []net.IP
+	registered []netip.Addr
 }
 
-func (s *stubHops) Register(_ desync.Proto, addrs []net.IP) {
+func (s *stubHops) Register(_ desync.Proto, addrs []netip.Addr) {
 	s.registered = append(s.registered, addrs...)
 }
 
@@ -86,7 +87,7 @@ func TestUnlearnedHops(t *testing.T) {
 		est,
 		"the desyncer must not skip the fakes",
 	)
-	h.Register(desync.ProtoTCP, []net.IP{net.IPv4(203, 0, 113, 1)})
+	h.Register(desync.ProtoTCP, []netip.Addr{netip.MustParseAddr("203.0.113.1")})
 	assert.Len(t, inner.registered, 1, "registration reaches the store")
 }
 

@@ -18,11 +18,11 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 func TestFakeSenderOptions(t *testing.T) {
-	rt := &route.Route{Iface: net.Interface{Index: 1, Name: "lo0"}}
+	rt := &route.Egress{Iface: net.Interface{Index: 1, Name: "lo0"}}
 
 	for _, mode := range []config.AppModeType{config.AppModeHTTP, config.AppModeSOCKS5} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -39,7 +39,7 @@ func TestFakeSenderOptions(t *testing.T) {
 		cfg.App.FreebsdFIB = 2
 		assert.NotNil(t, fakeSenderOptions(zerolog.Nop(), cfg, rt).Control,
 			"TUN mode pins the raw sockets like the dialed connections")
-		rt6 := &route.Route{
+		rt6 := &route.Egress{
 			Family: netutil.FamilyV6,
 			Iface:  net.Interface{Index: 1, Name: "lo0"},
 		}
@@ -68,7 +68,7 @@ func TestFakeSenderError(t *testing.T) {
 }
 
 func TestFakesPinning(t *testing.T) {
-	rt := &route.Route{Iface: net.Interface{Index: 4, Name: "en0"}}
+	rt := &route.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
 	withMode := func(mode config.AppModeType) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = mode
@@ -96,12 +96,12 @@ func TestFakesPinning(t *testing.T) {
 }
 
 func TestFakesPinningV6(t *testing.T) {
-	en0 := &route.Route{Iface: net.Interface{Index: 4, Name: "en0"}}
-	gif0 := &route.Route{
+	en0 := &route.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
+	gif0 := &route.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 7, Name: "gif0"},
 	}
-	en0v6 := &route.Route{Family: netutil.FamilyV6, Iface: en0.Iface}
+	en0v6 := &route.Egress{Family: netutil.FamilyV6, Iface: en0.Iface}
 	withMode := func(mode config.AppModeType) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = mode
@@ -117,7 +117,7 @@ func TestFakesPinningV6(t *testing.T) {
 		name       string
 		goos       string
 		cfg        *config.Config
-		rt6        *route.Route
+		rt6        *route.Egress
 		fakesOffV6 error
 		want       string
 		wantOK     bool
@@ -195,10 +195,10 @@ func TestFakesState(t *testing.T) {
 }
 
 func TestFakesOffV6(t *testing.T) {
-	egress6 := &route.Egress{Route: route.Route{
+	egress6 := &route.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 1, Name: "en0"},
-	}}
+	}
 	senderErr := errors.New("listen ip6:tcp: protocol not available")
 
 	// The mode is not an input: TUN mode sends IPv6 fakes like the proxy
@@ -256,7 +256,7 @@ func TestEgressIfaces(t *testing.T) {
 	en0 := net.Interface{Index: 4, Name: "en0"}
 	gif0 := net.Interface{Index: 7, Name: "gif0"}
 	egressOn := func(iface net.Interface) *route.Egress {
-		return &route.Egress{Route: route.Route{Iface: iface}}
+		return &route.Egress{Iface: iface}
 	}
 	v4 := netutil.NewFamilySet(netutil.FamilyV4)
 	v6 := netutil.NewFamilySet(netutil.FamilyV6)
@@ -330,7 +330,7 @@ type senderOpener struct {
 func (o *senderOpener) options(
 	logger zerolog.Logger,
 	cfg *config.Config,
-	rt *route.Route,
+	rt *route.Egress,
 ) inject.Options {
 	o.optionsIface = rt.Iface.Name
 	return fakeSenderOptions(logger, cfg, rt)
@@ -355,14 +355,14 @@ func (o *senderOpener) open(
 
 func TestOpenFakeSenders(t *testing.T) {
 	egress := &route.Egress{
-		Route: route.Route{Iface: net.Interface{Index: 1, Name: "en0"}},
+		Iface: net.Interface{Index: 1, Name: "en0"},
 	}
 	// The IPv6 egress is another interface, so that the options of each
 	// sender can be told apart.
-	egress6 := &route.Egress{Route: route.Route{
+	egress6 := &route.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 7, Name: "gif0"},
-	}}
+	}
 	withMode := func(mode config.AppModeType) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = mode
@@ -535,7 +535,7 @@ func TestOpenFakeSenders(t *testing.T) {
 
 func TestFakesOffV4(t *testing.T) {
 	egress := &route.Egress{
-		Route: route.Route{Iface: net.Interface{Index: 1, Name: "en0"}},
+		Iface: net.Interface{Index: 1, Name: "en0"},
 	}
 	assert.NoError(t, fakesOffV4(startupNet{V4: egress}), "dual-stack")
 	assert.NoError(t, fakesOffV4(startupNet{}), "no egress needed")
@@ -553,8 +553,8 @@ func TestFakesOffV4(t *testing.T) {
 }
 
 func TestLogFakePackets(t *testing.T) {
-	en0 := &route.Route{Iface: net.Interface{Index: 4, Name: "en0"}}
-	gif0 := &route.Route{
+	en0 := &route.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
+	gif0 := &route.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 7, Name: "gif0"},
 	}
@@ -565,7 +565,7 @@ func TestLogFakePackets(t *testing.T) {
 	tcs := []struct {
 		name    string
 		cfg     *config.Config
-		rt, rt6 *route.Route
+		rt, rt6 *route.Egress
 		fakesV4 error
 		want    map[string]string
 	}{
@@ -681,8 +681,8 @@ func fakeStackOpeners(
 func TestSetupNetworkStack(t *testing.T) {
 	en0 := net.Interface{Index: 4, Name: "en0"}
 	startup := startupNet{
-		V4: &route.Egress{Route: route.Route{Iface: en0}},
-		V6: &route.Egress{Route: route.Route{Family: netutil.FamilyV6, Iface: en0}},
+		V4: &route.Egress{Iface: en0},
+		V6: &route.Egress{Family: netutil.FamilyV6, Iface: en0},
 	}
 	withStacks := func() *config.Config {
 		cfg := config.DefaultConfig()

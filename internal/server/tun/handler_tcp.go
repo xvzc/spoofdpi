@@ -68,7 +68,7 @@ func NewTCPHandler(
 func (h *TCPHandler) Dial(
 	ctx context.Context,
 	dst *netutil.Destination,
-	sysNet TUNSystemNetwork,
+	netConfig NetworkConfigurator,
 ) (net.Conn, error) {
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
 
@@ -82,7 +82,7 @@ func (h *TCPHandler) Dial(
 
 	rConn, err := h.dial(ctx, dst, "tcp", netutil.DialOptions{
 		Timeout: cfg.Conn.TCPTimeout,
-		Bind:    sysNet.BindDialer,
+		Bind:    netConfig.BindDialer,
 		Control: netutil.NoAutoFlowLabelControl(logger),
 	})
 	if err != nil {
@@ -114,7 +114,8 @@ func dialFailureLevel(ctx context.Context, err error) zerolog.Level {
 
 // Handle relays lConn, the client's connection, to rConn, the connection
 // Dial made to dst, and closes both when it returns. A TLS ClientHello is
-// desynced with the rule selected by its SNI.
+// desynced with the rule selected by its SNI, or by the address of dst if
+// it has none. Other data is relayed as it is.
 func (h *TCPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
@@ -185,18 +186,28 @@ func (h *TCPHandler) handleTLS(
 	}
 
 	if !tlsMsg.IsClientHello() {
-		return fmt.Errorf("not a client hello")
+		logger.Debug().
+			Int("len", tlsMsg.Len()).
+			Msg("not a client hello. fallback to pure tcp")
+		if _, err := rConn.Write(tlsMsg.Raw()); err != nil {
+			return fmt.Errorf("failed to write initial bytes to remote: %w", err)
+		}
+		return netutil.RelayBidirectional(ctx, logger, lConn, rConn, netutil.RelayOptions{})
 	}
 
-	// Extract SNI
-	start, end, err := tlsMsg.ExtractSNIOffset()
-	if err != nil {
-		return fmt.Errorf("failed to extract sni: %w", err)
+	// The SNI is optional, and never an IP literal (RFC 6066 section 3),
+	// so a client that connects to an address sends none.
+	sni := server.SNI(tlsMsg)
+	var cfg *config.RuntimeConfig
+	if sni != "" {
+		// The SNI is matched as the domain name.
+		cfg = h.selectRule(logger, sni, dst)
+	} else {
+		// The rule matched by the address was selected and logged at Dial,
+		// and still applies; selecting it again would log it twice.
+		logger.Debug().Msg("no sni in client hello")
+		_, cfg = server.SelectRule(h.ruleSet, h.cfg, "", dst.Addrs)
 	}
-	dst.Host = string(tlsMsg.Raw()[start:end])
-
-	// The SNI is matched as the domain name.
-	cfg := h.selectRule(logger, dst.Host, dst)
 
 	// Send ClientHello with Desync
 	if _, err := h.desyncer.Desync(
@@ -210,8 +221,9 @@ func (h *TCPHandler) handleTLS(
 	}
 
 	// Tunnel rest
-	// dst.Host is the SNI here.
-	inspectReply := h.alerts.Inspector(logger, rConn, dst.Host, "")
+	// dst.Host is the destination address here, not a name, so the report
+	// drops it as an IP literal when there is no SNI.
+	inspectReply := h.alerts.Inspector(logger, rConn, sni, dst.Host)
 
 	return netutil.RelayBidirectional(ctx, logger, lConn, rConn, netutil.RelayOptions{
 		OnFirstReply: inspectReply,
@@ -225,7 +237,12 @@ func (h *TCPHandler) selectRule(
 	name string,
 	dst *netutil.Destination,
 ) *config.RuntimeConfig {
-	matched, cfg := server.SelectRule(h.ruleSet, h.cfg, name, dst.Addrs)
+	matched, cfg := server.SelectRule(
+		h.ruleSet,
+		h.cfg,
+		name,
+		dst.Addrs,
+	)
 	if matched != nil {
 		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
 	}

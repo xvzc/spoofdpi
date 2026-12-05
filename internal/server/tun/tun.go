@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	spoofipv6 "github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/server"
@@ -35,8 +36,8 @@ import (
 // Ensure tcpip is used to avoid "imported and not used" error
 var _ tcpip.NetworkProtocolNumber = ipv4.ProtocolNumber
 
-// TUNSystemNetwork handles OS-specific network configuration for TUN mode.
-type TUNSystemNetwork interface {
+// NetworkConfigurator handles OS-specific network configuration for TUN mode.
+type NetworkConfigurator interface {
 	TunDevice() tun.Device
 	FIBID() int
 	BindDialer(dialer *net.Dialer, network string, targetIP net.IP) error
@@ -48,11 +49,6 @@ type TUNSystemNetwork interface {
 	// capture routes into the TUN besides global unicast, or none.
 	NAT64Prefixes() []netip.Prefix
 }
-
-// ipv6CaptureCIDR is the IPv6 range routed into the TUN when IPv6 is enabled
-// and the host has an IPv6 route to the internet. It covers global unicast addresses only, so
-// link-local, unique local and multicast traffic keeps its on-link routes.
-const ipv6CaptureCIDR = "2000::/3"
 
 // ipv6RejectWarning is logged once the IPv6 capture route or rule has been
 // added.
@@ -66,7 +62,7 @@ type TunServer struct {
 	tcpHandler *TCPHandler
 	udpHandler *UDPHandler
 
-	sysNet TUNSystemNetwork
+	netConfig NetworkConfigurator
 
 	device   tun.Device
 	netStack *stack.Stack
@@ -83,20 +79,20 @@ func NewTUNServer(
 	logger zerolog.Logger,
 	tcpHandler *TCPHandler,
 	udpHandler *UDPHandler,
-	sysNet TUNSystemNetwork,
+	netConfig NetworkConfigurator,
 ) server.Server {
 	return &TunServer{
 		logger:     logger,
 		tcpHandler: tcpHandler,
 		udpHandler: udpHandler,
-		sysNet:     sysNet,
+		netConfig:  netConfig,
 	}
 }
 
 func (s *TunServer) Listen(ctx context.Context) error {
 	logger := logging.WithLocalScope(ctx, s.logger, "tun")
 
-	tunDevice := s.sysNet.TunDevice()
+	tunDevice := s.netConfig.TunDevice()
 	if tunDevice == nil {
 		return fmt.Errorf("tun device not available")
 	}
@@ -191,7 +187,7 @@ func (s *TunServer) Listen(ctx context.Context) error {
 			return true
 		}
 		s.conns.Go(s.serveCtx, conn, func(ctx context.Context) {
-			s.udpHandler.Handle(ctx, conn, dst, s.sysNet)
+			s.udpHandler.Handle(ctx, conn, dst, s.netConfig)
 		})
 		return true
 	})
@@ -263,7 +259,7 @@ func (s *TunServer) forwardTCP(logger zerolog.Logger, r *tcp.ForwarderRequest) {
 	traceID := logging.NewTraceID()
 	dst := endpointDst(id)
 	rConn, err := s.tcpHandler.Dial(
-		logging.ContextWithTraceID(s.serveCtx, traceID), dst, s.sysNet,
+		logging.ContextWithTraceID(s.serveCtx, traceID), dst, s.netConfig,
 	)
 	if err != nil {
 		r.Complete(true)
@@ -332,11 +328,13 @@ func (p connPair) Close() error {
 // endpointDst builds a Destination from the local address of id, the
 // original packet destination.
 func endpointDst(id stack.TransportEndpointID) *netutil.Destination {
-	ip := net.IP(id.LocalAddress.AsSlice())
+	// The stack gives the address as 4 or 16 bytes, always valid.
+	a, _ := netip.AddrFromSlice(id.LocalAddress.AsSlice())
+	a = a.Unmap()
 	return &netutil.Destination{
-		Host:  ip.String(),
+		Host:  a.String(),
 		Port:  int(id.LocalPort),
-		Addrs: []net.IP{ip},
+		Addrs: []netip.Addr{a},
 	}
 }
 
@@ -347,11 +345,8 @@ func endpointDst(id stack.TransportEndpointID) *netutil.Destination {
 // the desync path.
 func (s *TunServer) refuses(id stack.TransportEndpointID) bool {
 	return id.LocalAddress.Len() == header.IPv6AddressSize &&
-		!s.sysNet.IPv6Forwarding()
+		!s.netConfig.IPv6Forwarding()
 }
-
-// ipv6GlobalUnicast is 2000::/3, the global unicast range the TUN captures.
-var ipv6GlobalUnicast = netip.MustParsePrefix(ipv6CaptureCIDR)
 
 // dropsIPv6 reports whether the IPv6 packet read from the TUN is dropped
 // before it reaches the stack: one too short for an IPv6 header, or one
@@ -364,7 +359,7 @@ func dropsIPv6(packet []byte, nat64 []netip.Prefix) bool {
 		return true
 	}
 	dst := netip.AddrFrom16(header.IPv6(packet).DestinationAddress().As16())
-	if ipv6GlobalUnicast.Contains(dst) {
+	if spoofipv6.GlobalUnicast.Contains(dst) {
 		return false
 	}
 	for _, p := range nat64 {
@@ -395,8 +390,8 @@ func connToDst(conn net.Conn) (*netutil.Destination, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid local addr %q: %w", conn.LocalAddr(), err)
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
 		return nil, fmt.Errorf("non-ip destination %q", host)
 	}
 	port, err := strconv.Atoi(portStr)
@@ -410,12 +405,12 @@ func connToDst(conn net.Conn) (*netutil.Destination, error) {
 	return &netutil.Destination{
 		Host:  host,
 		Port:  port,
-		Addrs: []net.IP{ip},
+		Addrs: []netip.Addr{ip.Unmap()},
 	}, nil
 }
 
 func (s *TunServer) Addr() string {
-	if dev := s.sysNet.TunDevice(); dev != nil {
+	if dev := s.netConfig.TunDevice(); dev != nil {
 		if name, err := dev.Name(); err == nil {
 			return name
 		}
@@ -459,7 +454,7 @@ func (s *TunServer) tunToStack(
 	for i := range bufs {
 		bufs[i] = backing[i*bufSize : (i+1)*bufSize]
 	}
-	nat64 := s.sysNet.NAT64Prefixes()
+	nat64 := s.netConfig.NAT64Prefixes()
 
 	for {
 		// Reset sizes before each Read; wireguard-go overwrites them with actual
@@ -587,5 +582,5 @@ func (s *TunServer) stackToTun(
 }
 
 func (s *TunServer) SetupNetworkJobs(_ context.Context) ([]server.NetworkJob, error) {
-	return s.sysNet.BuildJobs()
+	return s.netConfig.BuildJobs()
 }

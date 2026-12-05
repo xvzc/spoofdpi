@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
 // fakeNetlink is a captureNetlink over rules and routes in memory. A delete
@@ -26,8 +26,8 @@ type fakeNetlink struct {
 	tunIndex      int
 	tunPersistent bool
 	addrs         map[int][]netip.Addr
-	rules         map[netutil.Family][]route.Rule
-	routes        map[netutil.Family][]route.RouteEntry
+	rules         map[netutil.Family][]tables.Rule
+	routes        map[netutil.Family][]tables.RouteEntry
 	// deleteErr, when set, fails every delete.
 	deleteErr error
 	// beforeDelete, when set, runs before each delete is decided: on the
@@ -36,16 +36,16 @@ type fakeNetlink struct {
 	dumps        int
 }
 
-func newFakeNetlink(rules []route.Rule, routes []route.RouteEntry) *fakeNetlink {
+func newFakeNetlink(rules []tables.Rule, routes []tables.RouteEntry) *fakeNetlink {
 	f := &fakeNetlink{
-		rules:  make(map[netutil.Family][]route.Rule),
-		routes: make(map[netutil.Family][]route.RouteEntry),
+		rules:  make(map[netutil.Family][]tables.Rule),
+		routes: make(map[netutil.Family][]tables.RouteEntry),
 	}
 	for _, r := range rules {
 		f.rules[r.Family] = append(f.rules[r.Family], r)
 	}
 	for _, fam := range captureFamilies {
-		slices.SortStableFunc(f.rules[fam], func(a, b route.Rule) int {
+		slices.SortStableFunc(f.rules[fam], func(a, b tables.Rule) int {
 			return int(int64(a.Priority) - int64(b.Priority))
 		})
 	}
@@ -74,19 +74,19 @@ func (f *fakeNetlink) InterfaceAddrs() (map[int][]netip.Addr, error) {
 	return f.addrs, nil
 }
 
-func (f *fakeNetlink) Rules(fam netutil.Family) ([]route.Rule, error) {
+func (f *fakeNetlink) Rules(fam netutil.Family) ([]tables.Rule, error) {
 	return slices.Clone(f.rules[fam]), nil
 }
 
-func (f *fakeNetlink) Routes(fam netutil.Family) ([]route.RouteEntry, error) {
+func (f *fakeNetlink) Routes(fam netutil.Family) ([]tables.RouteEntry, error) {
 	return slices.Clone(f.routes[fam]), nil
 }
 
-func (f *fakeNetlink) DeleteRule(r route.Rule) error {
+func (f *fakeNetlink) DeleteRule(r tables.Rule) error {
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}
-	i := slices.IndexFunc(f.rules[r.Family], func(x route.Rule) bool {
+	i := slices.IndexFunc(f.rules[r.Family], func(x tables.Rule) bool {
 		return reflect.DeepEqual(x, r)
 	})
 	if i < 0 {
@@ -96,12 +96,12 @@ func (f *fakeNetlink) DeleteRule(r route.Rule) error {
 	return nil
 }
 
-func (f *fakeNetlink) DeleteRoute(e route.RouteEntry) error {
+func (f *fakeNetlink) DeleteRoute(e tables.RouteEntry) error {
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}
 	for fam, routes := range f.routes {
-		i := slices.IndexFunc(routes, func(x route.RouteEntry) bool {
+		i := slices.IndexFunc(routes, func(x tables.RouteEntry) bool {
 			return reflect.DeepEqual(x, e)
 		})
 		if i >= 0 {
@@ -113,12 +113,12 @@ func (f *fakeNetlink) DeleteRoute(e route.RouteEntry) error {
 }
 
 // allRules returns the rules of every family, IPv4 first.
-func (f *fakeNetlink) allRules() []route.Rule {
+func (f *fakeNetlink) allRules() []tables.Rule {
 	return append(slices.Clone(f.rules[netutil.FamilyV4]), f.rules[netutil.FamilyV6]...)
 }
 
 // allRoutes returns the routes of every family, IPv4 first.
-func (f *fakeNetlink) allRoutes() []route.RouteEntry {
+func (f *fakeNetlink) allRoutes() []tables.RouteEntry {
 	return append(
 		slices.Clone(f.routes[netutil.FamilyV4]),
 		f.routes[netutil.FamilyV6]...,
@@ -127,7 +127,7 @@ func (f *fakeNetlink) allRoutes() []route.RouteEntry {
 
 // dumpedRule returns r as a dump shows it: the kernel does not dump a mark
 // of 0, and dumps the protocol of every rule.
-func dumpedRule(r route.Rule) route.Rule {
+func dumpedRule(r tables.Rule) tables.Rule {
 	if r.HasFwmark && r.Fwmark == 0 {
 		r.HasFwmark = false
 	}
@@ -136,9 +136,9 @@ func dumpedRule(r route.Rule) route.Rule {
 }
 
 // systemRules returns the rules of fam that the kernel creates.
-func systemRules(fam netutil.Family) []route.Rule {
-	var rules []route.Rule
-	for _, r := range []route.Rule{
+func systemRules(fam netutil.Family) []tables.Rule {
+	var rules []tables.Rule
+	for _, r := range []tables.Rule{
 		lookupRule(0, 255),
 		lookupRule(32766, mainTable),
 		lookupRule(32767, 253),
@@ -154,27 +154,27 @@ func systemRules(fam netutil.Family) []route.Rule {
 }
 
 // defaultHostRules returns the system rules of both families.
-func defaultHostRules() []route.Rule {
+func defaultHostRules() []tables.Rule {
 	return append(systemRules(netutil.FamilyV4), systemRules(netutil.FamilyV6)...)
 }
 
 // mainRoute returns a route in the main table of the host.
-func mainRoute() route.RouteEntry {
-	return route.RouteEntry{
+func mainRoute() tables.RouteEntry {
+	return tables.RouteEntry{
 		Table:    mainTable,
 		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 		Oif:      2,
 		Gateway:  netip.MustParseAddr("192.168.1.1"),
 		Protocol: 16,
-		Type:     route.RouteTypeUnicast,
+		Type:     tables.RouteTypeUnicast,
 	}
 }
 
 // crashedIPv4 returns the IPv4 rules of a run that used table and the
 // block of prefs starting at pref, as a dump shows them after a crash:
 // the TUN and its routes are gone, the rules stay.
-func crashedIPv4(table, pref uint32) []route.Rule {
-	return []route.Rule{
+func crashedIPv4(table, pref uint32) []tables.Rule {
+	return []tables.Rule{
 		dumpedRule(mainLookupRule(netutil.FamilyV4, pref)),
 		dumpedRule(fromRule(pref+1, netip.MustParseAddr("192.168.1.10"))),
 		dumpedRule(captureRule(netutil.FamilyV4, pref+2, table)),
@@ -182,8 +182,8 @@ func crashedIPv4(table, pref uint32) []route.Rule {
 }
 
 // crashedIPv6 is crashedIPv4 for the IPv6 rules.
-func crashedIPv6(table, pref uint32) []route.Rule {
-	return []route.Rule{
+func crashedIPv6(table, pref uint32) []tables.Rule {
+	return []tables.Rule{
 		dumpedRule(mainLookupRule(netutil.FamilyV6, pref)),
 		dumpedRule(captureRule(netutil.FamilyV6, pref+1, table)),
 	}
@@ -193,8 +193,8 @@ func crashedIPv6(table, pref uint32) []route.Rule {
 // used table and the block of prefs starting at pref, as a dump shows them
 // after a crash: the from rules, the main lookup rule and the capture rule,
 // in pref order. With k = 0 it is crashedIPv6.
-func crashedIPv6Block(table, pref uint32, k int) []route.Rule {
-	var rules []route.Rule
+func crashedIPv6Block(table, pref uint32, k int) []tables.Rule {
+	var rules []tables.Rule
 	for i := range k {
 		src := netip.PrefixFrom(netip.AddrFrom16([16]byte{
 			0x20, 0x01, 0x0d, 0xb8, 0, byte(i + 1),
@@ -211,11 +211,11 @@ func crashedIPv6Block(table, pref uint32, k int) []route.Rule {
 // capturedRoutes returns the routes of a run in table as a dump shows
 // them, with the TUN gone: such routes only stay when they were restored
 // without it, such as by `ip route restore`.
-func capturedRoutes(table uint32) []route.RouteEntry {
+func capturedRoutes(table uint32) []tables.RouteEntry {
 	v4 := captureRoute(netutil.FamilyV4, table, 0)
 	v6 := captureRoute(netutil.FamilyV6, table, 0)
 	v6.Metric = 1024
-	return []route.RouteEntry{v4, v6}
+	return []tables.RouteEntry{v4, v6}
 }
 
 // logLine is the part of a zerolog JSON line that the tests look at.
@@ -277,7 +277,7 @@ const (
 )
 
 func TestCleanCaptureLeftovers_NothingLeft(t *testing.T) {
-	f := newFakeNetlink(defaultHostRules(), []route.RouteEntry{mainRoute()})
+	f := newFakeNetlink(defaultHostRules(), []tables.RouteEntry{mainRoute()})
 	lines := runCleanup(t, f)
 	assert.Empty(t, lines)
 	assert.Equal(t, defaultHostRules(), f.allRules())
@@ -287,12 +287,12 @@ func TestCleanCaptureLeftovers_CrashedRun(t *testing.T) {
 	rules := defaultHostRules()
 	rules = append(rules, crashedIPv4(tableA, 32763)...)
 	rules = append(rules, crashedIPv6(tableA, 32764)...)
-	f := newFakeNetlink(rules, []route.RouteEntry{mainRoute()})
+	f := newFakeNetlink(rules, []tables.RouteEntry{mainRoute()})
 
 	lines := runCleanup(t, f)
 
 	assert.Equal(t, defaultHostRules(), f.allRules(), "every rule of the run is gone")
-	assert.Equal(t, []route.RouteEntry{mainRoute()}, f.allRoutes())
+	assert.Equal(t, []tables.RouteEntry{mainRoute()}, f.allRoutes())
 	assert.Equal(t, 5, removed(lines))
 	assert.Empty(t, warnings(lines))
 }
@@ -441,7 +441,7 @@ func TestCleanCaptureLeftovers_NAT64Route(t *testing.T) {
 	lines := runCleanup(t, f)
 
 	assert.Equal(t, defaultHostRules(), f.allRules())
-	assert.Equal(t, []route.RouteEntry{stray}, f.allRoutes())
+	assert.Equal(t, []tables.RouteEntry{stray}, f.allRoutes())
 	assert.Equal(t, 5, removed(lines))
 	assert.Equal(t, []string{
 		"ip -6 route del 64:ff9b::/96 table 1397769217 proto 213",
@@ -491,7 +491,7 @@ func TestCleanCaptureLeftovers_IPv6PartialBlock(t *testing.T) {
 	// one job.
 	const k = 3
 	block := crashedIPv6Block(tableA, 32761, k)
-	added := []route.Rule{block[4], block[3], block[2], block[1], block[0]}
+	added := []tables.Rule{block[4], block[3], block[2], block[1], block[0]}
 	for n := 1; n <= len(added); n++ {
 		t.Run(fmt.Sprintf("after %d jobs", n), func(t *testing.T) {
 			f := newFakeNetlink(append(defaultHostRules(), added[:n]...), nil)
@@ -640,31 +640,31 @@ func TestCleanCaptureLeftovers_ForeignLeftAlone(t *testing.T) {
 
 	tcs := []struct {
 		name   string
-		rules  []route.Rule
-		routes []route.RouteEntry
+		rules  []tables.Rule
+		routes []tables.RouteEntry
 		// warn are the manual commands of the warnings.
 		warn []string
 	}{
 		{
 			name:  "wg-quick rules without the tag",
-			rules: []route.Rule{wgMain, wgCapture},
+			rules: []tables.Rule{wgMain, wgCapture},
 		},
 		{
 			name: "untagged capture rule in the capture range",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				untaggedMarkZero,
 			},
 		},
 		{
 			name:  "the anchor's table holds a foreign route",
 			rules: crashedIPv4(tableA, 32763),
-			routes: []route.RouteEntry{{
+			routes: []tables.RouteEntry{{
 				Table:    tableA,
 				Dst:      netip.MustParsePrefix("10.0.0.0/8"),
 				Oif:      3,
 				Protocol: 3,
-				Scope:    route.RouteScopeLink,
-				Type:     route.RouteTypeUnicast,
+				Scope:    tables.RouteScopeLink,
+				Type:     tables.RouteTypeUnicast,
 			}},
 			warn: []string{
 				"ip rule del pref 32763 lookup main suppress_prefixlength 0 protocol 213",
@@ -674,7 +674,7 @@ func TestCleanCaptureLeftovers_ForeignLeftAlone(t *testing.T) {
 		},
 		{
 			name: "an untagged rule looks up the anchor's table",
-			rules: append(crashedIPv4(tableA, 32763), func() route.Rule {
+			rules: append(crashedIPv4(tableA, 32763), func() tables.Rule {
 				r := lookupRule(100, tableA)
 				r.HasProtocol = true
 				return r
@@ -696,7 +696,7 @@ func TestCleanCaptureLeftovers_ForeignLeftAlone(t *testing.T) {
 		},
 		{
 			name: "the capture rule comes after main",
-			rules: []route.Rule{
+			rules: []tables.Rule{
 				dumpedRule(captureRule(netutil.FamilyV4, 32767, tableA)),
 			},
 			warn: []string{
@@ -705,7 +705,7 @@ func TestCleanCaptureLeftovers_ForeignLeftAlone(t *testing.T) {
 		},
 		{
 			name: "a tagged capture rule without the mask",
-			rules: []route.Rule{func() route.Rule {
+			rules: []tables.Rule{func() tables.Rule {
 				r := dumpedRule(captureRule(netutil.FamilyV4, 32765, tableA))
 				r.Fwmask, r.HasFwmask = 0, false
 				return r
@@ -714,7 +714,7 @@ func TestCleanCaptureLeftovers_ForeignLeftAlone(t *testing.T) {
 		},
 		{
 			name: "a tagged route outside the anchors' tables",
-			routes: []route.RouteEntry{
+			routes: []tables.RouteEntry{
 				captureRoute(netutil.FamilyV4, tableB, 0),
 			},
 			warn: []string{"ip route del default table 1397769217 proto 213"},
@@ -723,7 +723,7 @@ func TestCleanCaptureLeftovers_ForeignLeftAlone(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			rules := append(defaultHostRules(), tc.rules...)
-			routes := append([]route.RouteEntry{mainRoute()}, tc.routes...)
+			routes := append([]tables.RouteEntry{mainRoute()}, tc.routes...)
 			f := newFakeNetlink(rules, routes)
 			want := slices.Clone(f.allRules())
 
@@ -754,7 +754,7 @@ func TestCleanCaptureLeftovers_TaggedRuleFarFromAnchor(t *testing.T) {
 }
 
 func TestCleanCaptureLeftovers_LegacyLookalikes(t *testing.T) {
-	untagged := func(r route.Rule) route.Rule {
+	untagged := func(r tables.Rule) tables.Rule {
 		r = dumpedRule(r)
 		r.Protocol = 0
 		return r
@@ -795,25 +795,25 @@ func TestCleanCaptureLeftovers_LegacyLookalikes(t *testing.T) {
 func TestCleanCaptureLeftovers_V160Lookalikes(t *testing.T) {
 	gw := netip.MustParseAddr("192.168.1.1")
 	physIP := netip.MustParseAddr("192.168.1.10")
-	from := func(pref, table uint32, src netip.Addr) route.Rule {
+	from := func(pref, table uint32, src netip.Addr) tables.Rule {
 		r := lookupRule(pref, table)
 		r.Src = netip.PrefixFrom(src, 32)
 		r.HasProtocol = true
 		return r
 	}
-	tableDefault := func(table uint32, proto uint8) route.RouteEntry {
+	tableDefault := func(table uint32, proto uint8) tables.RouteEntry {
 		e := mainRoute()
 		e.Table, e.Protocol = table, proto
 		return e
 	}
-	gwHost := func(proto uint8) route.RouteEntry {
-		return route.RouteEntry{
+	gwHost := func(proto uint8) tables.RouteEntry {
+		return tables.RouteEntry{
 			Table:    mainTable,
 			Dst:      netip.PrefixFrom(gw, 32),
 			Oif:      2,
 			Protocol: proto,
-			Scope:    route.RouteScopeLink,
-			Type:     route.RouteTypeUnicast,
+			Scope:    tables.RouteScopeLink,
+			Type:     tables.RouteTypeUnicast,
 		}
 	}
 	onLink := tableDefault(202, 3)
@@ -821,14 +821,14 @@ func TestCleanCaptureLeftovers_V160Lookalikes(t *testing.T) {
 
 	tcs := []struct {
 		name   string
-		rules  []route.Rule
-		routes []route.RouteEntry
+		rules  []tables.Rule
+		routes []tables.RouteEntry
 		warn   []string
 	}{
 		{
 			name:   "v1.6.0 rule, table default and gateway host route",
-			rules:  []route.Rule{from(32765, 201, physIP)},
-			routes: []route.RouteEntry{gwHost(3), tableDefault(201, 3)},
+			rules:  []tables.Rule{from(32765, 201, physIP)},
+			routes: []tables.RouteEntry{gwHost(3), tableDefault(201, 3)},
 			warn: []string{
 				"ip rule del pref 32765 from 192.168.1.10 lookup 201",
 				"ip route del default via 192.168.1.1 table 201 proto 3",
@@ -837,8 +837,8 @@ func TestCleanCaptureLeftovers_V160Lookalikes(t *testing.T) {
 		},
 		{
 			name:   "a gateway host route of DHCP is not reported",
-			rules:  []route.Rule{from(32765, 201, physIP)},
-			routes: []route.RouteEntry{gwHost(16), tableDefault(201, 3)},
+			rules:  []tables.Rule{from(32765, 201, physIP)},
+			routes: []tables.RouteEntry{gwHost(16), tableDefault(201, 3)},
 			warn: []string{
 				"ip rule del pref 32765 from 192.168.1.10 lookup 201",
 				"ip route del default via 192.168.1.1 table 201 proto 3",
@@ -846,28 +846,28 @@ func TestCleanCaptureLeftovers_V160Lookalikes(t *testing.T) {
 		},
 		{
 			name:   "a static table default is not spoofdpi's",
-			rules:  []route.Rule{from(32765, 201, physIP)},
-			routes: []route.RouteEntry{gwHost(3), tableDefault(201, 4)},
+			rules:  []tables.Rule{from(32765, 201, physIP)},
+			routes: []tables.RouteEntry{gwHost(3), tableDefault(201, 4)},
 		},
 		{
 			name:   "a source that is not on the route's interface",
-			rules:  []route.Rule{from(32765, 201, netip.MustParseAddr("10.9.9.9"))},
-			routes: []route.RouteEntry{gwHost(3), tableDefault(201, 3)},
+			rules:  []tables.Rule{from(32765, 201, netip.MustParseAddr("10.9.9.9"))},
+			routes: []tables.RouteEntry{gwHost(3), tableDefault(201, 3)},
 		},
 		{
 			name:   "a table without a gateway default route",
-			rules:  []route.Rule{from(32764, 202, physIP)},
-			routes: []route.RouteEntry{onLink},
+			rules:  []tables.Rule{from(32764, 202, physIP)},
+			routes: []tables.RouteEntry{onLink},
 		},
 		{
 			name:   "a table outside 200-250",
-			rules:  []route.Rule{from(32763, 251, physIP)},
-			routes: []route.RouteEntry{tableDefault(251, 3)},
+			rules:  []tables.Rule{from(32763, 251, physIP)},
+			routes: []tables.RouteEntry{tableDefault(251, 3)},
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			routes := append([]route.RouteEntry{mainRoute()}, tc.routes...)
+			routes := append([]tables.RouteEntry{mainRoute()}, tc.routes...)
 			f := newFakeNetlink(append(defaultHostRules(), tc.rules...), routes)
 			f.addrs = map[int][]netip.Addr{2: {physIP}}
 			want := f.allRules()
@@ -904,7 +904,7 @@ func TestLeftoversAfterReset(t *testing.T) {
 
 	f := newFakeNetlink(
 		append(defaultHostRules(), crashed[2], foreignAtPref, otherRun[0]),
-		[]route.RouteEntry{mainRoute(), captureRoute(netutil.FamilyV4, tableA, 7)},
+		[]tables.RouteEntry{mainRoute(), captureRoute(netutil.FamilyV4, tableA, 7)},
 	)
 	f.tunIndex = 7
 	snap, err := takeCaptureSnapshot(f)
@@ -920,7 +920,7 @@ func TestLeftoversAfterReset(t *testing.T) {
 		"ip route del default table 1397769216 proto 213",
 	}, cmds)
 
-	withNAT64 := newFakeNetlink(defaultHostRules(), []route.RouteEntry{
+	withNAT64 := newFakeNetlink(defaultHostRules(), []tables.RouteEntry{
 		mainRoute(),
 		nat64CaptureRoute(tableA, 7, netip.MustParsePrefix("64:ff9b::/96")),
 	})
@@ -934,7 +934,7 @@ func TestLeftoversAfterReset(t *testing.T) {
 		"ip -6 route del 64:ff9b::/96 table 1397769216 proto 213",
 	}, cmds, "the NAT64 route of the run is reported")
 
-	clean := newFakeNetlink(defaultHostRules(), []route.RouteEntry{mainRoute()})
+	clean := newFakeNetlink(defaultHostRules(), []tables.RouteEntry{mainRoute()})
 	snap, err = takeCaptureSnapshot(clean)
 	require.NoError(t, err)
 	assert.Empty(t, leftoversAfterReset(snap, run))
@@ -946,7 +946,7 @@ func TestRouteText(t *testing.T) {
 	if len(ifaces) == 0 {
 		t.Skip("no network interface")
 	}
-	e := route.RouteEntry{
+	e := tables.RouteEntry{
 		Dst: netip.MustParsePrefix("192.0.2.0/24"),
 		Oif: ifaces[0].Index,
 	}
@@ -972,7 +972,7 @@ func TestCleanCaptureLeftovers_IPv6OnlyRun(t *testing.T) {
 	block := crashedIPv6Block(tableA, 32762, 2)
 	f := newFakeNetlink(
 		append(defaultHostRules(), block...),
-		[]route.RouteEntry{capture6, nat64},
+		[]tables.RouteEntry{capture6, nat64},
 	)
 
 	var order []string

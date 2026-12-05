@@ -2,83 +2,78 @@ package http
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/dns"
-	"github.com/xvzc/spoofdpi/internal/nat64"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/server"
 )
 
-// resolveDestination resolves host and selects the rule for it with
-// server.SelectRule. An IP literal is not looked up, and its zone, if any,
-// is the zone of the destination; an IPv4 literal is dialed at the address
-// translator gives it (server.DialLiteral). A domain name is
-// resolved with the DNS options of the domain rule it matches, else with
-// base's; the rule is selected with the whole answer, which is then
-// dialed as server.NAT64Answer gives it. It returns the destination at port, the selected rule (nil when
-// none matches) and the config to apply. An empty host is an error.
-func resolveDestination(
+// proxyDeps is what the HTTP and HTTPS handlers share to serve a request.
+type proxyDeps struct {
+	logger     zerolog.Logger
+	dests      *server.Destinations
+	listenAddr net.TCPAddr
+}
+
+// selectDestination resolves the request's destination and selects its
+// rule. It writes the failure reply to conn and reports false when the
+// request names no usable destination.
+func (d *proxyDeps) selectDestination(
 	ctx context.Context,
 	logger zerolog.Logger,
-	resolver dns.Resolver,
-	rules *rule.RuleSet,
-	translator *nat64.Translator,
-	base *config.RuntimeConfig,
-	host string,
-	port int,
-) (*netutil.Destination, *config.Rule, *config.RuntimeConfig, error) {
-	var addrs []net.IP
-	var zone string
-	var hostRule *config.Rule
-	isName := false
+	conn net.Conn,
+	req *proto.HTTPRequest,
+) (*netutil.Destination, *config.Rule, *config.RuntimeConfig, bool) {
+	host := req.ExtractHost()
+	port, err := req.ExtractPort()
+	if err != nil {
+		logger.Warn().Str("host", req.Host).Msg("failed to extract port")
+		_ = proto.HTTPBadRequestResponse().Write(conn)
+		return nil, nil, nil, false
+	}
 
-	if ip, err := netip.ParseAddr(host); err == nil {
+	if _, err := netip.ParseAddr(host); err == nil {
 		logger.Trace().Msgf("skipping dns lookup for non-domain host %q", host)
-		addrs = []net.IP{server.DialLiteral(logger, translator, ip.AsSlice())}
-		zone = ip.Zone()
-	} else {
-		if host == "" {
-			return nil, nil, nil, errors.New("no host to look up")
-		}
-
-		// Matching the host alone gives the DNS options to resolve it with.
-		var hostCfg *config.RuntimeConfig
-		hostRule, hostCfg = server.SelectRule(rules, base, host, nil)
-		resolved, err := resolver.Resolve(ctx, &hostCfg.DNS, host)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		addrs = netutil.IPsFromAddrs(resolved)
-		isName = true
 	}
-
-	matched, cfg := server.SelectRule(rules, base, "", addrs, hostRule)
-	if isName {
-		dialed, err := server.NAT64Answer(logger, matched, host, addrs, translator)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		addrs = dialed
-	}
-
-	if matched != nil && logger.GetLevel() == zerolog.TraceLevel {
-		logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
+	res, err := d.dests.Resolve(ctx, logger, host)
+	if err != nil {
+		_ = proto.HTTPBadGatewayResponse().Write(conn)
+		logger.Error().Err(err).Msgf("dns lookup failed for %s", host)
+		return nil, nil, nil, false
 	}
 
 	dst := &netutil.Destination{
 		Host:  host,
-		Addrs: addrs,
-		Zone:  zone,
+		Addrs: res.Addrs,
 		Port:  port,
 	}
+	return dst, res.Matched, res.Config, true
+}
 
-	return dst, matched, cfg, nil
+// checkDestination writes a 403 to conn for a destination that is the proxy
+// itself, and a 502 for one that the rule's ipv6 = false leaves no address
+// of. It reports false when the request must not go on.
+func (d *proxyDeps) checkDestination(
+	logger zerolog.Logger,
+	conn net.Conn,
+	dst *netutil.Destination,
+	matched *config.Rule,
+) bool {
+	switch verifyDestination(logger, dst, matched, &d.listenAddr, d.dests.Translator) {
+	case destinationSelf:
+		_ = proto.HTTPForbiddenResponse().Write(conn)
+		return false
+	case destinationIPv4Only:
+		_ = proto.HTTPBadGatewayResponse().Write(conn)
+		return false
+	default:
+		return true
+	}
 }
 
 // destinationVerdict is what verifyDestination decides about a destination.
