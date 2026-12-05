@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
+	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
@@ -113,7 +114,7 @@ func parseSynAck(p gopacket.Packet) (observation, bool) {
 	if !ok {
 		return observation{}, false
 	}
-	return newObservation(sa.Src, sa.SrcPort, sa.DstPort, sa.TTLLeft, sa.Hops)
+	return newObservation(sa.Src, sa.SrcPort, sa.DstPort, sa.TTLLeft)
 }
 
 // parseUDP parses a UDP packet as spoofdpi's UDP sniffer does.
@@ -122,13 +123,13 @@ func parseUDP(p gopacket.Packet) (observation, bool) {
 	if !ok {
 		return observation{}, false
 	}
-	return newObservation(u.Src, u.SrcPort, u.DstPort, u.TTLLeft, u.Hops)
+	return newObservation(u.Src, u.SrcPort, u.DstPort, u.TTLLeft)
 }
 
 func newObservation(
 	src net.IP,
 	srcPort, dstPort uint16,
-	ttlLeft, hops uint8,
+	ttlLeft uint8,
 ) (observation, bool) {
 	addr, ok := netip.AddrFromSlice(src.To4())
 	if !ok {
@@ -138,7 +139,7 @@ func newObservation(
 		src:     netip.AddrPortFrom(addr, srcPort),
 		dstPort: dstPort,
 		ttlLeft: ttlLeft,
-		hops:    hops,
+		hops:    desync.EstimateHops(ttlLeft),
 	}, true
 }
 

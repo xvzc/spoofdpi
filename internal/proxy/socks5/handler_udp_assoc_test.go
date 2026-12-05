@@ -18,7 +18,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/dns"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
@@ -676,14 +678,9 @@ type countingFakeWriter struct {
 	writes atomic.Int32
 }
 
-func (w *countingFakeWriter) WriteCraftedPacket(
-	_ context.Context,
-	_, _ net.Addr,
-	_ uint8,
-	payload []byte,
-) (int, error) {
+func (w *countingFakeWriter) WriteUDP(inject.UDPDatagram) error {
 	w.writes.Add(1)
-	return len(payload), nil
+	return nil
 }
 
 // unlearnedHops knows no hop counts, so fakes use the default TTL.
@@ -694,8 +691,6 @@ func (unlearnedHops) Register(desync.Proto, []netip.Addr) {}
 func (unlearnedHops) Lookup(desync.Proto, net.IP) desync.HopEstimate {
 	return desync.HopEstimate{Source: desync.HopSourceDefault}
 }
-
-func (unlearnedHops) MarkWarned(desync.Proto, net.IP) bool { return true }
 
 func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 	const nameA, nameB = "a.test", "b.test"
@@ -792,7 +787,12 @@ func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				h, dst := start(t, domainRule(nameA, long, 2), domainRule(nameB, long, 3))
 				writer := &countingFakeWriter{}
-				h.desyncer = desync.NewUDPDesyncer(zerolog.Nop(), writer, unlearnedHops{}, nil)
+				h.desyncer = desync.NewUDPDesyncer(
+					zerolog.Nop(),
+					writer,
+					unlearnedHops{},
+					nil,
+				)
 				a := startUdpAssociation(t, h)
 
 				for _, name := range []string{tc.first, tc.second, tc.first} {
@@ -953,4 +953,390 @@ func TestUdpAssociateHandler_Handle_DropsReplyTooLargeForClient(t *testing.T) {
 
 	assert.Equal(t, "after", a.receive(t))
 	assert.True(t, a.hasFlow(dst))
+}
+
+// Under a rule that sets ipv6 = false itself, a datagram to an IPv6
+// destination is dropped, and a datagram to a name goes to its first IPv4
+// address. A rule that inherits ipv6, and an IPv4-mapped literal, are not
+// affected.
+func TestUdpAssociateHandler_SelectRule_RuleIPv6Off(t *testing.T) {
+	off := false
+	doc6 := config.MatchAttrs{CIDRs: []string{"2001:db8::/32"}}
+	doc4 := config.MatchAttrs{CIDRs: []string{"192.0.2.0/24"}}
+	dual := []netip.Addr{
+		netip.MustParseAddr("2001:db8::1"),
+		netip.MustParseAddr("192.0.2.1"),
+	}
+
+	tcs := []struct {
+		name   string
+		rule   *config.Rule
+		dst    string
+		answer []netip.Addr
+		want   string // "" when the datagram is dropped
+	}{
+		{
+			"set off drops an IPv6 literal",
+			ipv6Rule(doc6, &off),
+			"[2001:db8::1]:443",
+			nil,
+			"",
+		},
+		{
+			"set off sends a name to its first IPv4 address",
+			ipv6Rule(dualNameMatch, &off),
+			"dual.test:443",
+			dual,
+			"192.0.2.1:443",
+		},
+		{
+			"set off drops a name with IPv6 addresses only",
+			ipv6Rule(dualNameMatch, &off),
+			"dual.test:443",
+			dual[:1],
+			"",
+		},
+		{
+			"inherited off sends to an IPv6 literal",
+			ipv6Rule(doc6, nil),
+			"[2001:db8::1]:443",
+			nil,
+			"[2001:db8::1]:443",
+		},
+		{
+			"set off sends to an IPv4-mapped literal",
+			ipv6Rule(doc4, &off),
+			"[::ffff:192.0.2.1]:443",
+			nil,
+			"192.0.2.1:443",
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			rs := rule.NewRuleSet()
+			require.NoError(t, rs.Add(tc.rule))
+			h := NewUdpAssociateHandler(
+				zerolog.Nop(),
+				nil,
+				&proxy.HostResolver{
+					Selector: &proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+					Names:    &multiAddrResolver{addrs: tc.answer},
+				},
+			)
+			c := newUdpAssociateConn(h, nil, nil)
+			c.logger = zerolog.Nop()
+
+			dstAddr, _, _, ok := c.selectRule(context.Background(), tc.dst)
+			if tc.want == "" {
+				assert.False(t, ok)
+				return
+			}
+			require.True(t, ok)
+			assert.Equal(t, tc.want, dstAddr.String())
+		})
+	}
+}
+
+// A datagram to a name selects its rule with all the name's addresses, so
+// that a higher-priority rule for its IPv4 address applies whichever
+// address it goes to. A rule with ipv6 = false sends it to the IPv4
+// address.
+func TestUdpAssociateHandler_SelectRule_WholeAnswer(t *testing.T) {
+	off := false
+	v4Only := ipv6Rule(config.MatchAttrs{CIDRs: []string{"2001:db8::/32"}}, &off)
+	v4Only.Config.Conn.UDPIdleTimeout = 3 * time.Second
+	v4Range := &config.Rule{
+		Name:     "ipv4 range",
+		Priority: 20,
+		Match:    &config.MatchAttrs{CIDRs: []string{"192.0.2.0/24"}},
+	}
+	v4Range.Config.Conn.UDPIdleTimeout = 7 * time.Second
+	dual := []netip.Addr{
+		netip.MustParseAddr("2001:db8::1"),
+		netip.MustParseAddr("192.0.2.1"),
+	}
+
+	selectRule := func(t *testing.T, rules ...*config.Rule) (*net.UDPAddr, *config.RuntimeConfig, bool) {
+		t.Helper()
+		rs := rule.NewRuleSet()
+		for _, r := range rules {
+			require.NoError(t, rs.Add(r))
+		}
+		h := NewUdpAssociateHandler(
+			zerolog.Nop(),
+			nil,
+			&proxy.HostResolver{
+				Selector: &proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+				Names:    &multiAddrResolver{addrs: dual},
+			},
+		)
+		c := newUdpAssociateConn(h, nil, nil)
+		c.logger = zerolog.Nop()
+		dstAddr, _, cfg, ok := c.selectRule(context.Background(), "dual.test:443")
+		return dstAddr, cfg, ok
+	}
+
+	t.Run("the higher-priority rule for the IPv4 address applies", func(t *testing.T) {
+		dstAddr, cfg, ok := selectRule(t, v4Only, v4Range)
+		require.True(t, ok)
+		assert.Equal(t, "[2001:db8::1]:443", dstAddr.String(),
+			"the selected rule keeps IPv6, so the first address is used")
+		assert.Equal(t, 7*time.Second, cfg.Conn.UDPIdleTimeout)
+	})
+
+	t.Run(
+		"without a rule for the IPv4 address the ipv6 = false rule applies",
+		func(t *testing.T) {
+			dstAddr, cfg, ok := selectRule(t, v4Only)
+			require.True(t, ok)
+			assert.Equal(t, "192.0.2.1:443", dstAddr.String())
+			assert.Equal(t, 3*time.Second, cfg.Conn.UDPIdleTimeout)
+		},
+	)
+}
+
+func newNAT64UdpConn(
+	t *testing.T,
+	translator *nat64.Translator,
+	rules ...*config.Rule,
+) *udpAssociateConn {
+	t.Helper()
+	h := NewUdpAssociateHandler(
+		zerolog.Nop(),
+		nil,
+		&proxy.HostResolver{
+			Selector: &proxy.RuleSelector{
+				Rules: nat64RuleSet(t, translator, rules...),
+				Base:  &config.RuntimeConfig{},
+			},
+			Names:      &stubResolver{},
+			Translator: translator,
+		},
+	)
+	c := newUdpAssociateConn(h, nil, nil)
+	c.logger = zerolog.Nop()
+	return c
+}
+
+// A datagram to an IPv4 literal goes to its NAT64 address, while the flow
+// is keyed and the replies are headed with the address the client sent.
+func TestUdpAssociateHandler_SelectRule_NAT64Literal(t *testing.T) {
+	t.Run("translated", func(t *testing.T) {
+		c := newNAT64UdpConn(t, wellKnownTranslator(t))
+
+		dstAddr, peerAddr, _, ok := c.selectRule(context.Background(), "8.8.8.8:53")
+
+		require.True(t, ok)
+		assert.Equal(t, "[64:ff9b::808:808]:53", dstAddr.String())
+		assert.Equal(t, "8.8.8.8:53", peerAddr.String())
+		header := createUDPHeaderFromAddr(peerAddr)
+		assert.Equal(t, byte(proto.SOCKS5AddrTypeIPv4), header[3])
+		assert.Equal(t, []byte{8, 8, 8, 8}, header[4:8])
+	})
+
+	t.Run("IPv4 rule matches", func(t *testing.T) {
+		c := newNAT64UdpConn(
+			t,
+			wellKnownTranslator(t),
+			cidrRule("v4", "8.8.8.0/24"),
+		)
+		var logs bytes.Buffer
+		c.logger = zerolog.New(&logs).Level(zerolog.TraceLevel)
+
+		dstAddr, _, _, ok := c.selectRule(context.Background(), "8.8.8.8:53")
+
+		require.True(t, ok)
+		assert.Equal(t, "[64:ff9b::808:808]:53", dstAddr.String())
+		assert.Equal(t, []string{"v4"}, matchedRules(t, logs.String()))
+	})
+
+	t.Run("ipv6 = false keeps the NAT64 address", func(t *testing.T) {
+		off := false
+		v4Only := cidrRule("v4 only", "8.8.8.0/24")
+		v4Only.IPv6 = &off
+		c := newNAT64UdpConn(t, wellKnownTranslator(t), v4Only)
+
+		dstAddr, _, _, ok := c.selectRule(context.Background(), "8.8.8.8:53")
+
+		require.True(t, ok)
+		assert.Equal(t, "[64:ff9b::808:808]:53", dstAddr.String())
+	})
+
+	t.Run("nil translator: unchanged", func(t *testing.T) {
+		c := newNAT64UdpConn(t, nil)
+
+		dstAddr, peerAddr, _, ok := c.selectRule(context.Background(), "8.8.8.8:53")
+
+		require.True(t, ok)
+		assert.Equal(t, "8.8.8.8:53", dstAddr.String())
+		assert.Equal(t, "8.8.8.8:53", peerAddr.String())
+	})
+}
+
+// A datagram to an IPv4 literal, relayed over loopback with a translator
+// for ::/96, which turns 0.0.0.1 into ::1: the flow is keyed by the
+// requested address, the NAT64 address is registered for hop-count
+// learning and dialed, and the replies are headed with the requested
+// IPv4 address.
+func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
+	echo, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	t.Cleanup(func() { _ = echo.Close() })
+	from := make(chan *net.UDPAddr, 1)
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, addr, err := echo.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			select {
+			case from <- addr:
+			default:
+			}
+			_, _ = echo.WriteToUDP(buf[:n], addr)
+		}
+	}()
+	port := echo.LocalAddr().(*net.UDPAddr).Port
+
+	p, err := nat64.ParsePrefix("::/96")
+	require.NoError(t, err)
+	translator := nat64.NewTranslator([]nat64.Prefix{p})
+	hops := desync.NewHopEstimator()
+	base := &config.RuntimeConfig{}
+	base.UDP.FakePreflight = 1
+	h := NewUdpAssociateHandler(
+		zerolog.Nop(),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, nil),
+		&proxy.HostResolver{
+			Selector:   &proxy.RuleSelector{Rules: nat64RuleSet(t, translator), Base: base},
+			Names:      &stubResolver{},
+			Translator: translator,
+		},
+	)
+	a := startUdpAssociation(t, h)
+	t.Cleanup(a.end)
+	requested := &net.UDPAddr{IP: net.IPv4(0, 0, 0, 1), Port: port}
+
+	a.send(t, requested, "ping")
+
+	require.NoError(t, a.client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	buf := make([]byte, 1500)
+	n, _, err := a.client.ReadFromUDP(buf)
+	require.NoError(t, err)
+	assert.Equal(t, byte(proto.SOCKS5AddrTypeIPv4), buf[3], "reply header ATYP")
+	assert.Equal(t, []byte{0, 0, 0, 1}, buf[4:8], "reply header address")
+	_, payload, err := parseUDPHeader(buf[:n])
+	require.NoError(t, err)
+	assert.Equal(t, "ping", string(payload))
+
+	assert.True(t, (<-from).IP.Equal(net.IPv6loopback), "dialed at the NAT64 address")
+	assert.True(t, a.hasFlow(requested), "flow keyed by the requested address")
+	_, _, registered := hops.Learn(desync.ProtoUDP, net.IPv6loopback, 64-5)
+	assert.True(t, registered, "the NAT64 address is registered for hop counts")
+	_, _, registered = hops.Learn(desync.ProtoUDP, requested.IP, 64-5)
+	assert.False(t, registered, "the requested address is not")
+}
+
+// A datagram to a name selects its rule with the whole answer, on every
+// network, before the address to send it to is picked.
+func TestUdpAssociateHandler_SelectRule_NameWholeAnswer(t *testing.T) {
+	off := false
+	dual := []netip.Addr{
+		netip.MustParseAddr("2001:db8::5"),
+		netip.MustParseAddr("1.2.3.5"),
+	}
+	nameV4Only := &config.Rule{
+		Name:     "name v4 only",
+		Priority: 10,
+		IPv6:     &off,
+		Match:    &config.MatchAttrs{Domains: []string{"dual.test"}},
+	}
+	v6Range := cidrRule("v6 range", "2001:db8::/32")
+	v6Range.Priority = 20
+
+	tcs := []struct {
+		name       string
+		answer     []netip.Addr
+		translator bool
+		rules      []*config.Rule
+		want       string
+		wantRule   string // the name of the selected rule, "" for none
+	}{
+		{
+			name:     "dual-stack: IPv4 rule matches by the A record",
+			answer:   dual,
+			rules:    []*config.Rule{cidrRule("v4", "1.2.3.0/24")},
+			want:     "[2001:db8::5]:53",
+			wantRule: "v4",
+		},
+		{
+			name:       "IPv6-only: IPv4 rule matches by the A record",
+			answer:     dual,
+			translator: true,
+			rules:      []*config.Rule{cidrRule("v4", "1.2.3.0/24")},
+			want:       "[2001:db8::5]:53",
+			wantRule:   "v4",
+		},
+		{
+			name:   "dual-stack: no rule, first address",
+			answer: dual,
+			want:   "[2001:db8::5]:53",
+		},
+		{
+			name:     "ipv6 = false name rule loses to a higher-priority address rule",
+			answer:   dual,
+			rules:    []*config.Rule{nameV4Only, v6Range},
+			want:     "[2001:db8::5]:53",
+			wantRule: "v6 range",
+		},
+		{
+			name: "IPv6-only: the address rule is consulted before NAT64 synthesis",
+			answer: []netip.Addr{
+				netip.MustParseAddr("2001:db8::5"),
+				netip.MustParseAddr("10.0.0.1"),
+			},
+			translator: true,
+			rules:      []*config.Rule{nameV4Only, v6Range},
+			want:       "[2001:db8::5]:53",
+			wantRule:   "v6 range",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var translator *nat64.Translator
+			if tc.translator {
+				translator = wellKnownTranslator(t)
+			}
+			var logs bytes.Buffer
+			h := NewUdpAssociateHandler(
+				zerolog.Nop(),
+				nil,
+				&proxy.HostResolver{
+					Selector: &proxy.RuleSelector{
+						Rules: nat64RuleSet(t, translator, tc.rules...),
+						Base:  &config.RuntimeConfig{},
+					},
+					Names:      &multiAddrResolver{addrs: tc.answer},
+					Translator: translator,
+				},
+			)
+			c := newUdpAssociateConn(h, nil, nil)
+			c.logger = zerolog.New(&logs).Level(zerolog.TraceLevel)
+
+			dstAddr, peerAddr, _, ok := c.selectRule(context.Background(), "dual.test:53")
+
+			require.True(t, ok)
+			assert.Equal(t, tc.want, dstAddr.String())
+			assert.Equal(t, dstAddr, peerAddr)
+			var wantRules []string
+			if tc.wantRule != "" {
+				wantRules = []string{tc.wantRule}
+			}
+			assert.Equal(t, wantRules, matchedRules(t, logs.String()))
+		})
+	}
 }

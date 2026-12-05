@@ -13,9 +13,8 @@ type SynAck struct {
 	Src, Dst         net.IP
 	SrcPort, DstPort uint16
 	Seq, Ack         uint32
-	// TTLLeft is the IPv4 TTL or IPv6 hop limit the packet arrived with,
-	// and Hops the hop count estimated from it (see EstimateHops).
-	TTLLeft, Hops uint8
+	// TTLLeft is the IPv4 TTL or IPv6 hop limit the packet arrived with.
+	TTLLeft uint8
 }
 
 // ParseSynAck returns the SYN/ACK carried by p. ok is false if p is not an
@@ -62,28 +61,7 @@ func ParseSynAck(p gopacket.Packet) (sa SynAck, ok bool) {
 		Seq:     tcp.Seq,
 		Ack:     tcp.Ack,
 		TTLLeft: ttlLeft,
-		Hops:    EstimateHops(ttlLeft),
 	}, true
-}
-
-// EstimateHops estimates the number of hops based on TTL, assuming the
-// sender started from the nearest common initial TTL (64, 128 or 255).
-// This logic is based on the hop counting mechanism from GoodbyeDPI.
-// It returns 0 when the TTL is unchanged, i.e. the sender is on the local
-// link.
-func EstimateHops(ttlLeft uint8) uint8 {
-	// Unrecognizable initial TTL
-	estimatedInitialHops := uint8(255)
-	switch {
-	case ttlLeft <= 64:
-		estimatedInitialHops = 64
-	case ttlLeft <= 128:
-		estimatedInitialHops = 128
-	default:
-		estimatedInitialHops = 255
-	}
-
-	return estimatedInitialHops - ttlLeft
 }
 
 // SynAckFilter returns a BPF program that accepts the TCP SYN/ACKs of the

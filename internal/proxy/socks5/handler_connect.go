@@ -102,7 +102,12 @@ func (c *connectConn) serve(ctx context.Context) error {
 // dial connects to the destination, and writes the failure reply when it
 // can't.
 func (c *connectConn) dial(ctx context.Context) error {
-	c.h.desyncer.PrepareHopTrack(c.addrs, &c.cfg.HTTPS)
+	// The hop count and sequence numbers are learned only for a destination
+	// that fakes may be sent to, so that the others do not evict it from the
+	// hop estimator.
+	if https := &c.cfg.HTTPS; !https.Skip && https.UsesFakes() {
+		c.h.desyncer.PreparePassiveLearning(c.addrs)
+	}
 
 	rConn, err := netutil.DialFastest(
 		ctx, "tcp", c.addrs, c.req.Port, netutil.DialOptions{

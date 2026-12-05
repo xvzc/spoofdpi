@@ -8,12 +8,24 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
+
+// UDPFakeWriter sends the fake UDP datagrams desyncers build.
+// inject.Senders implements it in production. The interface exists so that
+// tests can record the datagrams instead of sending them, as TCPFakeWriter
+// lets them do for TCP.
+type UDPFakeWriter interface {
+	WriteUDP(d inject.UDPDatagram) error
+}
+
+var _ UDPFakeWriter = inject.Senders{}
 
 type UDPDesyncer struct {
 	logger zerolog.Logger
-	writer Writer
-	hops   HopReader
+	writer UDPFakeWriter
+	hops   HopRegistry
 	caps   FakeCapability
 }
 
@@ -21,18 +33,20 @@ type UDPDesyncer struct {
 // to the destinations caps allows; a nil caps allows every destination.
 func NewUDPDesyncer(
 	logger zerolog.Logger,
-	writer Writer,
-	hops HopReader,
+	writer UDPFakeWriter,
+	hops HopRegistry,
 	caps FakeCapability,
 ) *UDPDesyncer {
 	return &UDPDesyncer{logger: logger, writer: writer, hops: hops, caps: caps}
 }
 
-// PrepareHopTrack registers addrs for UDP hop-count learning, guarded by
-// the config so the LRU isn't touched when fakes won't be sent. It does
-// nothing when d or its hop store is nil.
-func (d *UDPDesyncer) PrepareHopTrack(addrs []netip.Addr, cfg *config.UDPOptions) {
-	if d == nil || d.hops == nil || cfg.FakePreflight == 0 {
+// PreparePassiveLearning registers addrs, the addresses a flow is about to
+// send to, so that the sniffers learn their hop count from the replies;
+// they learn nothing for an address that is not registered. The caller
+// decides whether the flow may send fakes. It does nothing when d or its
+// hop registry is nil.
+func (d *UDPDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
+	if d == nil || d.hops == nil {
 		return
 	}
 	d.hops.Register(ProtoUDP, addrs)
@@ -58,41 +72,50 @@ func (d *UDPDesyncer) Desync(
 	}
 
 	dstIP := rConn.RemoteAddr().(*net.UDPAddr).IP
-	if linkScoped(dstIP) {
-		logLinkScoped(logger, dstIP)
+	// A link-scoped destination is reached without a router, so no DPI can
+	// sit before it and fakes are pointless.
+	if netutil.IsLinkScoped(dstIP) {
+		logger.Debug().
+			Str("dst", dstIP.String()).
+			Msg("link-local or multicast destination, skipping fake packets")
 		return 0, nil
 	}
-	if err := checkFake(d.caps, dstIP); err != nil {
-		logCannotFake(logger, dstIP, err)
-		return 0, nil
+	if d.caps != nil {
+		if err := d.caps.Check(dstIP); err != nil {
+			logger.Debug().
+				Str("dst", dstIP.String()).
+				Err(err).
+				Msg("skipping fake packets")
+			return 0, nil
+		}
 	}
 	est := d.hops.Lookup(ProtoUDP, dstIP)
-	if onLocalLink(est) {
-		if d.hops.MarkWarned(ProtoUDP, dstIP) {
-			warnLocalLink(logger, dstIP)
-		} else {
-			logger.Trace().Msg("server is on the local link, skipping fake packets")
-		}
+	// No TTL can stop a fake packet before a server on the local link, and
+	// no DPI can sit in between, so fakes are pointless and only risk the
+	// connection. It also reveals a wrong hop count when the server is not
+	// meant to be local.
+	if est.OnLocalLink() {
+		logger.Debug().
+			Str("dst", dstIP.String()).
+			Msg("server is on the local link, skipping fake packets")
 		return 0, nil
 	}
-	policy := hopPolicy(connOpts)
+	policy := HopPolicy{ //exhaustruct:enforce
+		Default: connOpts.HopCountDefault,
+		Min:     connOpts.HopCountMin,
+		Max:     connOpts.HopCountMax,
+		Offset:  connOpts.HopCountOffset,
+	}
 	oTTL := policy.TTL(est)
 
 	var totalSent int
 	for range opts.FakePreflight {
-		n, err := d.writer.WriteCraftedPacket(
-			ctx,
-			// Same 5-tuple as the real flow, so DPI tracks the fakes with it.
-			rConn.LocalAddr(),
-			rConn.RemoteAddr(),
-			oTTL,
-			opts.FakePacket,
-		)
+		err := d.writeFake(rConn, oTTL, opts.FakePacket)
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to send fake packet")
 			continue
 		}
-		totalSent += n
+		totalSent += len(opts.FakePacket)
 	}
 
 	if totalSent > 0 {
@@ -106,4 +129,20 @@ func (d *UDPDesyncer) Desync(
 	}
 
 	return totalSent, nil
+}
+
+// writeFake sends payload as a fake datagram with hop limit ttl on the
+// flow of rConn.
+func (d *UDPDesyncer) writeFake(rConn net.Conn, ttl uint8, payload []byte) error {
+	// Same 5-tuple as the real flow, so DPI tracks the fakes with it.
+	src, dst, err := udpEndpoints(rConn.LocalAddr(), rConn.RemoteAddr())
+	if err != nil {
+		return err
+	}
+	return d.writer.WriteUDP(inject.UDPDatagram{
+		Src:      src,
+		Dst:      dst,
+		HopLimit: ttl,
+		Payload:  payload,
+	})
 }

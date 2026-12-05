@@ -10,7 +10,6 @@ import (
 	"github.com/google/gopacket/layers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/net/bpf"
 )
 
 // segmentFrame builds an IPv4 TCP frame of the given link type.
@@ -111,22 +110,6 @@ func TestParseTCPSegment(t *testing.T) {
 		gopacket.NewPacket(buf.Bytes(), layers.LayerTypeIPv4, gopacket.Default),
 	)
 	assert.False(t, ok, "UDP")
-}
-
-// runFilter runs prog on data and reports whether it accepts it.
-func runFilter(t *testing.T, prog []BPFInstruction, data []byte) bool {
-	t.Helper()
-	raw := make([]bpf.RawInstruction, len(prog))
-	for i, in := range prog {
-		raw[i] = bpf.RawInstruction{Op: in.Op, Jt: in.Jt, Jf: in.Jf, K: in.K}
-	}
-	insns, ok := bpf.Disassemble(raw)
-	require.True(t, ok)
-	vm, err := bpf.NewVM(insns)
-	require.NoError(t, err)
-	n, err := vm.Run(data)
-	require.NoError(t, err)
-	return n > 0
 }
 
 // hostFilterFrame builds an IPv4 TCP frame on link, from src to dst.

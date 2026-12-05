@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -66,4 +67,31 @@ func TestKind_String(t *testing.T) {
 	assert.Equal(t, "unreachable", KindUnreachable.String())
 	assert.Equal(t, "too-big", KindTooBig.String())
 	assert.Equal(t, "no-buffer", KindNoBuffer.String())
+}
+
+// l4ChecksumValid reports whether the transport checksum of p is valid
+// over its IPv4 or IPv6 pseudo-header.
+func l4ChecksumValid(p Packet) bool {
+	var sum uint32
+	add := func(b []byte) {
+		for i := 0; i+1 < len(b); i += 2 {
+			sum += uint32(binary.BigEndian.Uint16(b[i:]))
+		}
+		if len(b)%2 == 1 {
+			sum += uint32(b[len(b)-1]) << 8
+		}
+	}
+	add(p.Src.AsSlice())
+	add(p.Dst.AsSlice())
+	sum += uint32(p.Proto) + uint32(len(p.L4))
+	add(p.L4)
+	for sum>>16 != 0 {
+		sum = sum&0xffff + sum>>16
+	}
+	return sum == 0xffff
+}
+
+var familyAddrPorts = map[string][2]string{
+	"ipv4": {"192.0.2.1:50000", "203.0.113.1:443"},
+	"ipv6": {"[2001:db8::1]:50000", "[2001:db8::2]:443"},
 }

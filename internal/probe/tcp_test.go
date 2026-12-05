@@ -16,8 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var testServer = netip.MustParseAddrPort("203.0.113.10:443")
-
 // fakeConn is a connection that only has a local address.
 type fakeConn struct {
 	net.Conn
@@ -33,34 +31,6 @@ var localPorts atomic.Int32
 func newFakeConn() *fakeConn {
 	port := 40000 + int(localPorts.Add(1))
 	return &fakeConn{local: &net.TCPAddr{IP: net.IPv4(192, 0, 2, 1), Port: port}}
-}
-
-// fakeTCP returns a dialFunc whose connections complete at the default TTL
-// unless baselineErr is set, and at TTL minTTL and above. Lower TTLs fail
-// with EHOSTUNREACH, as on Linux.
-func fakeTCP(minTTL int, baselineErr error) dialFunc {
-	return func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
-		if ttl == 0 && baselineErr != nil {
-			return nil, baselineErr
-		}
-		if ttl != 0 && ttl < minTTL {
-			return nil, &net.OpError{
-				Op:  "dial",
-				Net: "tcp4",
-				Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH),
-			}
-		}
-		return newFakeConn(), nil
-	}
-}
-
-func testProber(dialTCP, dialUDP dialFunc) *Prober {
-	return &Prober{
-		cfg:       Config{MaxTTL: 16, Timeout: time.Second},
-		dialTCP:   dialTCP,
-		dialUDP:   dialUDP,
-		learnWait: 200 * time.Millisecond,
-	}
 }
 
 func TestMeasureTCP(t *testing.T) {
@@ -256,4 +226,37 @@ func TestCloseReset(t *testing.T) {
 	require.NoError(t, server.SetReadDeadline(time.Now().Add(5*time.Second)))
 	_, err = server.Read(make([]byte, 1))
 	assert.ErrorIs(t, err, syscall.ECONNRESET, "the server gets an RST, not a FIN")
+}
+
+func TestMeasureTCP_Learned(t *testing.T) {
+	for _, tc := range learnedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := newFakeSource(t)
+			p := testProber(nil, nil)
+			p.tcpLearner = synAckLearner(src, testServer.Addr())
+			defer p.tcpLearner.Close()
+			if tc.stopped {
+				stopCapture(t, p.tcpLearner, src)
+			}
+
+			var baselines atomic.Int32
+			dial := fakeTCP(9, nil)
+			p.dialTCP = func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
+				conn, err := dial(ctx, ttl, addr)
+				if err != nil {
+					return conn, err
+				}
+				port := uint16(conn.LocalAddr().(*net.TCPAddr).Port)
+				baseline := ttl == 0 && baselines.Add(1) == 1
+				tc.reply(p.tcpLearner, src, ttl, baseline, func(ttlLeft uint8) []byte {
+					return synAck(t, addr, port, ttlLeft)
+				})
+				return conn, nil
+			}
+
+			gotTCP, got := p.measureTCP(context.Background(), testServer)
+			assert.Equal(t, TCPResult{Status: TCPMeasured, Hops: 8}, gotTCP)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

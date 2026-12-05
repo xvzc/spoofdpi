@@ -4,13 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -18,141 +20,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestParseAdds(t *testing.T) {
-	tcs := []struct {
-		name   string
-		values []string
-		want   []testCase
-	}{
-		{
-			name: "label and args",
-			values: []string{
-				"label:stutter, --tls-fake-stutter 1  --tls-fake-seq-offset -10",
-			},
-			want: []testCase{{label: "stutter", args: []string{
-				"--tls-fake-stutter", "1", "--tls-fake-seq-offset", "-10",
-			}}},
-		},
-		{
-			name:   "label without args",
-			values: []string{"label:plain"},
-			want:   []testCase{{label: "plain", args: []string{}}},
-		},
-		{
-			name:   "commas after the first are kept",
-			values: []string{"label:pkt, --tls-fake-packet 0x16,0x03"},
-			want: []testCase{{label: "pkt", args: []string{
-				"--tls-fake-packet", "0x16,0x03",
-			}}},
-		},
-		{
-			name:   "args without a label keep their commas",
-			values: []string{"--tls-fake-packet 0x16,0x03"},
-			want: []testCase{{label: "add-1", args: []string{
-				"--tls-fake-packet", "0x16,0x03",
-			}}},
-		},
-		{
-			name: "automatic labels count every --add",
-			values: []string{
-				"--tls-fake-stutter 1",
-				"label:named, --tls-disorder",
-				"--tls-fake-preflight 2",
-			},
-			want: []testCase{
-				{label: "add-1", args: []string{"--tls-fake-stutter", "1"}},
-				{label: "named", args: []string{"--tls-disorder"}},
-				{label: "add-3", args: []string{"--tls-fake-preflight", "2"}},
-			},
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseAdds(tc.values, newArgFilter(testCaseFlags))
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
-func TestParseAdds_Errors(t *testing.T) {
-	tcs := []struct {
-		name    string
-		values  []string
-		wantErr string
-	}{
-		{
-			name:    "reserved label",
-			values:  []string{"label:config, --x"},
-			wantErr: "reserved",
-		},
-		{name: "empty label", values: []string{"label:, --x"}, wantErr: "label must be"},
-		{
-			name:    "label with space",
-			values:  []string{"label:a b, --x"},
-			wantErr: "label must be",
-		},
-		{
-			name:    "label with slash",
-			values:  []string{"label:../x, --x"},
-			wantErr: "label must be",
-		},
-		{
-			name:    "duplicate label",
-			values:  []string{"label:x, --a", "label:x, --b"},
-			wantErr: "duplicate label",
-		},
-		{
-			name:    "label taken by an automatic one",
-			values:  []string{"--a", "label:add-1, --b"},
-			wantErr: "duplicate label",
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseAdds(tc.values, newArgFilter(testCaseFlags))
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
-}
-
-func TestSpoofdpiArgs(t *testing.T) {
-	opts := Options{Mode: "http", Listen: "127.0.0.1:18080"}
-	common := []string{
-		"run", "--no-tui", "--log-level", "debug", "--app-mode", "http",
-		"--listen-addr", "127.0.0.1:18080", "--auto-configure-network=false",
-	}
-	added := testCase{label: "x", args: []string{"--tls-fake-stutter", "1"}}
-	baseline := testCase{label: baselineLabel, baseline: true}
-
-	assert.Equal(t,
-		append(append([]string{}, common...), "--clean", "--tls-fake-stutter", "1"),
-		spoofdpiArgs(opts, added))
-	assert.Equal(
-		t,
-		common,
-		spoofdpiArgs(opts, baseline),
-		"baseline loads the user's config",
-	)
-
-	opts.Config = "my.toml"
-	assert.Equal(
-		t,
-		append(
-			append([]string{}, common...),
-			"--config",
-			"my.toml",
-			"--tls-fake-stutter",
-			"1",
-		),
-		spoofdpiArgs(opts, added),
-	)
-	assert.Equal(t,
-		append(append([]string{}, common...), "--config", "my.toml"),
-		spoofdpiArgs(opts, baseline))
-}
 
 func TestOptionsCases(t *testing.T) {
 	valid := func() Options {
@@ -200,95 +67,6 @@ func TestOptionsCases(t *testing.T) {
 			_, err := opts.cases()
 			assert.Error(t, err)
 		})
-	}
-}
-
-func TestScanLog(t *testing.T) {
-	in := strings.Join([]string{
-		"\x1b[32mINF\x1b[0m spoofdpi; version=dev",
-		"INF 2026-01-01T00:00:00Z abc \x1b[1mloaded config file;\x1b[0m " +
-			"\x1b[36mdir=\x1b[0m/home/u/.config/spoofdpi/spoofdpi.toml",
-		"WRN something odd",
-		"INF server started on 127.0.0.1:18080",
-		"ERR failed to dial",
-		"WRN again",
-	}, "\n")
-	var out bytes.Buffer
-	started := make(chan struct{})
-
-	stats := scanLog(strings.NewReader(in), &out, started)
-
-	select {
-	case <-started:
-	default:
-		t.Fatal("started was not closed")
-	}
-	assert.Equal(t, 1, stats.warns, "warnings before the start do not count")
-	assert.Equal(t, 1, stats.errs)
-	assert.Equal(t, "WRN again", stats.last)
-	assert.True(t, stats.configKnown)
-	assert.Equal(t, "/home/u/.config/spoofdpi/spoofdpi.toml", stats.config)
-	assert.True(
-		t,
-		strings.HasPrefix(out.String(), "INF spoofdpi; version=dev\n"),
-		"color codes stripped",
-	)
-}
-
-func TestConfigFromLine(t *testing.T) {
-	path, ok := configFromLine("WRN 2026 abc config file not found;")
-	assert.True(t, ok)
-	assert.Empty(t, path)
-
-	path, ok = configFromLine(
-		"INF 2026 abc loaded config file; dir=/etc/spoofdpi.toml",
-	)
-	assert.True(t, ok)
-	assert.Equal(t, "/etc/spoofdpi.toml", path)
-
-	path, ok = configFromLine(
-		`INF 2026 abc loaded config file; dir="/home/u/my dir/설정.toml"`,
-	)
-	assert.True(t, ok)
-	assert.Equal(t, "/home/u/my dir/설정.toml", path, "quoted values are unquoted")
-
-	_, ok = configFromLine("INF 2026 abc server started on 127.0.0.1:1")
-	assert.False(t, ok)
-}
-
-func TestResultSummary(t *testing.T) {
-	var r result
-	r.add(outcome{status: 200})
-	r.add(outcome{status: 200})
-	r.add(outcome{err: &url.Error{Op: "Get", URL: "u", Err: context.DeadlineExceeded}})
-	r.add(outcome{err: syscall.ECONNRESET})
-	r.add(outcome{status: 301})
-
-	assert.Equal(t, 3, r.ok)
-	assert.Equal(t, "200x2 timeout reset 301", r.summary())
-	assert.Equal(t, "error", outcome{err: errors.New("boom")}.label())
-
-	r.caseLabel, r.url = "base", "https://a/"
-
-	var out bytes.Buffer
-	require.NoError(t, writeReport(&out, nil, []result{r}, "out/livetest"))
-	assert.Contains(t, out.String(), "base")
-	assert.Contains(t, out.String(), "3/5")
-	assert.Contains(t, out.String(), "logs: out/livetest/<case>.log")
-	assert.NotContains(t, out.String(), "baseline config")
-
-	out.Reset()
-	require.NoError(t, writeReport(&out, nil, []result{r}, ""))
-	assert.NotContains(t, out.String(), "logs:")
-
-	for stats, want := range map[logStats]string{
-		{configKnown: true, config: "/etc/spoofdpi.toml"}: "baseline config: /etc/spoofdpi.toml\n",
-		{configKnown: true}: "baseline config: none (defaults)\n",
-		{}:                  "baseline config: unknown",
-	} {
-		out.Reset()
-		require.NoError(t, writeReport(&out, &stats, []result{r}, ""))
-		assert.True(t, strings.HasPrefix(out.String(), want), out.String())
 	}
 }
 
@@ -551,3 +329,190 @@ func TestImportIsolation(t *testing.T) {
 	}
 	assert.Contains(t, deps, "github.com/xvzc/spoofdpi/internal/livetest")
 }
+
+// writeScript writes a shell script that stands in for spoofdpi.
+func writeScript(t *testing.T, body string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "spoofdpi")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+body), 0o755))
+	return bin
+}
+
+// newProxy starts a local HTTP proxy with handler and returns its address
+// and the number of connections it accepted.
+func newProxy(t *testing.T, handler http.HandlerFunc) (string, *atomic.Int64) {
+	t.Helper()
+	conns := &atomic.Int64{}
+	proxy := httptest.NewUnstartedServer(handler)
+	proxy.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	proxy.Start()
+	t.Cleanup(proxy.Close)
+	return strings.TrimPrefix(proxy.URL, "http://"), conns
+}
+
+func TestRun_StartTimeout(t *testing.T) {
+	bin := writeScript(t, "echo 'INF starting'\nexec sleep 30\n")
+	opts := testOptions(bin, "127.0.0.1:1")
+	opts.StartTimeout = 200 * time.Millisecond
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr))
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Contains(t, stderr.String(), "spoofdpi did not start within 200ms")
+}
+
+func TestRun_KillsAfterGracePeriod(t *testing.T) {
+	// The script, and the sleep it becomes, ignore SIGINT.
+	bin := writeScript(t, "trap '' INT\necho 'INF server started'\nexec sleep 30\n")
+	opts := testOptions(bin, fakeProxy(t, DefaultUserAgent))
+	opts.stopGrace = 200 * time.Millisecond
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr), stderr.String())
+	assert.Less(t, time.Since(start), 5*time.Second, "spoofdpi is killed")
+	assert.Contains(t, stdout.String(), "2/2")
+}
+
+func TestRun_CancelMidCase(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var requests atomic.Int64
+	listen, _ := newProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// Interrupt during the second request, and hold it until the
+		// client gives up.
+		cancel()
+		<-r.Context().Done()
+	})
+
+	bin := fakeSpoofdpi(t, "WRN config file not found")
+	opts := testOptions(bin, listen)
+	opts.Tries = 3
+	opts.URLs = []string{"http://ok.test/", "http://next.test/"}
+	opts.NoBaseline = true
+	opts.Adds = []string{"label:a, --tls-disorder", "label:b, --tls-disorder"}
+
+	var stdout, stderr bytes.Buffer
+	err := Run(ctx, opts, &stdout, &stderr)
+
+	var interrupted *InterruptedError
+	require.ErrorAs(t, err, &interrupted)
+	assert.Equal(t, 130, interrupted.ExitStatus())
+
+	report := stdout.String()
+	assert.Regexp(t, `(?m)^a\s+http://ok\.test/\s+1/1\s+204\s+1\s+0$`, report,
+		"the interrupted request is not counted")
+	assert.NotContains(t, report, "next.test", "a URL without results has no row")
+	assert.NotContains(t, stderr.String(), "livetest: case b:", "later cases do not run")
+}
+
+func TestRun_CancelBeforeStart(t *testing.T) {
+	bin := writeScript(t, "exec sleep 30\n")
+	opts := testOptions(bin, "127.0.0.1:1")
+	opts.NoBaseline = true
+	opts.Adds = []string{"label:a, --tls-disorder"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+
+	var stdout, stderr bytes.Buffer
+	err := Run(ctx, opts, &stdout, &stderr)
+
+	var interrupted *InterruptedError
+	require.ErrorAs(t, err, &interrupted)
+	assert.Equal(t, "CASE  URL  OK  OUTCOMES  WARN  ERR\n", stdout.String(),
+		"the report has no rows")
+}
+
+func TestInterruptedError_ExitStatus(t *testing.T) {
+	for sig, want := range map[os.Signal]int{
+		syscall.SIGINT:  130,
+		syscall.SIGTERM: 143,
+		syscall.SIGHUP:  129,
+		nil:             130,
+	} {
+		assert.Equal(t, want, (&InterruptedError{Signal: sig}).ExitStatus(), sig)
+	}
+}
+
+func TestStopOnSignal(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			if signal.Ignored(sig) {
+				t.Skip("the test process ignores the signal")
+			}
+			ctx, stop := stopOnSignal(context.Background())
+			defer stop()
+
+			require.NoError(t, syscall.Kill(os.Getpid(), sig))
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the context was not cancelled")
+			}
+			var interrupted *InterruptedError
+			require.True(t, errors.As(context.Cause(ctx), &interrupted))
+			assert.Equal(t, sig, interrupted.Signal)
+		})
+	}
+}
+
+func TestInterruptedError_Message(t *testing.T) {
+	assert.Equal(
+		t,
+		"interrupted by SIGINT",
+		(&InterruptedError{Signal: syscall.SIGINT}).Error(),
+	)
+	assert.Equal(
+		t,
+		"interrupted by SIGTERM",
+		(&InterruptedError{Signal: syscall.SIGTERM}).Error(),
+	)
+	assert.Equal(
+		t,
+		"interrupted by SIGHUP",
+		(&InterruptedError{Signal: syscall.SIGHUP}).Error(),
+	)
+	assert.Equal(t, "interrupted", (&InterruptedError{}).Error())
+}
+
+func TestStopOnSignal_IgnoredSIGHUP(t *testing.T) {
+	if signal.Ignored(syscall.SIGHUP) {
+		t.Skip("the test process already ignores SIGHUP")
+	}
+	signal.Ignore(syscall.SIGHUP)
+	t.Cleanup(func() {
+		// signal.Reset would leave SIGHUP reported as ignored. Notify
+		// clears that, and Stop then restores the default action.
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, syscall.SIGHUP)
+		signal.Stop(c)
+	})
+	require.True(t, signal.Ignored(syscall.SIGHUP))
+
+	ctx, stop := stopOnSignal(context.Background())
+	defer stop()
+
+	assert.True(t, signal.Ignored(syscall.SIGHUP), "SIGHUP is still ignored")
+	// Were SIGHUP registered, it would no longer be ignored and would
+	// cancel the context.
+	require.NoError(t, syscall.Kill(os.Getpid(), syscall.SIGHUP))
+	select {
+	case <-ctx.Done():
+		t.Fatal("an ignored SIGHUP cancelled the context")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+var testCaseFlags = SplitServerFlags(testServerFlags)

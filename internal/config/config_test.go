@@ -1,8 +1,16 @@
 package config
 
 import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/rs/zerolog"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -302,193 +310,1233 @@ func TestConfig_NeedsRoute(t *testing.T) {
 	}
 }
 
-func TestConfig_Validate_rejectsRuleWithoutMatch(t *testing.T) {
-	c := DefaultConfig()
-	c.Rules = []Rule{
-		{
-			Name:  "no-match",
-			Match: nil, // missing match attribute
-		},
+func TestConfig_DisableIPv6(t *testing.T) {
+	const rules = `
+[[rules]]
+name = "unset"
+match = { domains = ["a.example"] }
+
+[[rules]]
+name = "on"
+match = { domains = ["b.example"] }
+ipv6 = true
+
+[[rules]]
+name = "off"
+match = { domains = ["c.example"] }
+ipv6 = false
+`
+	for _, mode := range []string{"http", "tun"} {
+		t.Run(mode, func(t *testing.T) {
+			// tun mode needs a FIB on FreeBSD.
+			cfg, _ := runWithTOML(
+				t,
+				rules,
+				"--ipv6",
+				"--app-mode",
+				mode,
+				"--freebsd-fib",
+				"2",
+			)
+			require.True(t, cfg.IPv6Enabled())
+			require.Equal(t, DNSQueryAll, cfg.DNS.QType)
+
+			cfg.DisableIPv6()
+
+			assert.False(t, cfg.IPv6Enabled())
+			assert.False(t, cfg.App.IPv6)
+			assert.False(t, cfg.IPv6)
+			assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
+			require.Len(t, cfg.Rules, 3)
+			for _, r := range cfg.Rules {
+				assert.False(t, r.Config.IPv6, r.Name)
+				assert.Equal(t, DNSQueryIPv4, r.Config.DNS.QType, r.Name)
+			}
+
+			// The rules' own ipv6 is kept: "off" still keeps to IPv4.
+			assert.Nil(t, cfg.Rules[0].IPv6)
+			assert.Equal(t, lo.ToPtr(true), cfg.Rules[1].IPv6)
+			assert.Equal(t, lo.ToPtr(false), cfg.Rules[2].IPv6)
+			assert.False(t, cfg.Rules[1].IPv4Only())
+			assert.True(t, cfg.Rules[2].IPv4Only())
+		})
 	}
-	err := c.Validate()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "rules[0]")
-	assert.Contains(t, err.Error(), "match attribute")
 }
 
-func TestConfig_Validate_acceptsValidRule(t *testing.T) {
-	c := DefaultConfig()
-	c.Rules = []Rule{
+func TestConfig_IPv6Enabled(t *testing.T) {
+	ruleWith := func(ipv6 bool) Rule {
+		return Rule{Config: RuntimeConfig{IPv6: ipv6}}
+	}
+
+	tcs := []struct {
+		name   string
+		config Config
+		expect bool
+	}{
 		{
-			Name: "ok",
-			Match: &MatchAttrs{
-				Domains: []string{"example.com"},
+			name:   "off",
+			config: Config{App: AppOptions{Mode: AppModeHTTP}},
+			expect: false,
+		},
+		{
+			name:   "global on",
+			config: Config{App: AppOptions{Mode: AppModeHTTP, IPv6: true}},
+			expect: true,
+		},
+		{
+			name: "a rule on",
+			config: Config{
+				App:   AppOptions{Mode: AppModeSOCKS5},
+				Rules: []Rule{ruleWith(false), ruleWith(true)},
 			},
+			expect: true,
+		},
+		{
+			name: "rules off",
+			config: Config{
+				App:   AppOptions{Mode: AppModeSOCKS5},
+				Rules: []Rule{ruleWith(false)},
+			},
+			expect: false,
+		},
+		{
+			name:   "tun with global on",
+			config: Config{App: AppOptions{Mode: AppModeTUN, IPv6: true}},
+			expect: true,
+		},
+		{
+			name: "tun ignores the rules",
+			config: Config{
+				App:   AppOptions{Mode: AppModeTUN},
+				Rules: []Rule{ruleWith(true)},
+			},
+			expect: false,
 		},
 	}
-	assert.NoError(t, c.Validate())
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expect, tc.config.IPv6Enabled())
+		})
+	}
 }
 
-func TestResolveRules_inheritsFromBase(t *testing.T) {
-	base := DefaultConfig().RuntimeConfig
-	base.HTTPS.FakePreflight = 5
-	base.HTTPS.SplitMode = HTTPSSplitModeChunk
-	base.HTTPS.ChunkSize = 99
+func TestIPv6Option(t *testing.T) {
+	const warnExperimental = "'ipv6' is an experimental feature"
 
-	raw := []map[string]any{
-		{
-			"name": "rule1",
-			"match": map[string]any{
-				"domains": []any{"example.com"},
-			},
-			"tls": map[string]any{
-				// Only override fake-preflight; other TLS fields should
-				// inherit from the base RuntimeConfig (eager-resolve at load).
-				"fake-preflight": int64(2),
-			},
-		},
+	t.Run("default config has ipv6 on", func(t *testing.T) {
+		cfg := DefaultConfig()
+		assert.True(t, cfg.App.IPv6)
+		assert.True(t, cfg.IPv6)
+	})
+
+	t.Run("on by default", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "")
+		assert.True(t, cfg.App.IPv6)
+		assert.True(t, cfg.IPv6)
+		assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("on by default in every mode", func(t *testing.T) {
+		for _, mode := range []string{"http", "socks5", "tun"} {
+			// tun mode needs a FIB on FreeBSD.
+			cfg, _ := runWithTOML(t, "", "--app-mode", mode, "--freebsd-fib", "2")
+			assert.True(t, cfg.App.IPv6, mode)
+			assert.True(t, cfg.IPv6Enabled(), mode)
+		}
+	})
+
+	t.Run("app section off", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[app]\nipv6 = false\n")
+		assert.False(t, cfg.App.IPv6)
+		assert.False(t, cfg.IPv6)
+		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
+		assert.False(t, cfg.IPv6Enabled())
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("flag off", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--ipv6=false")
+		assert.False(t, cfg.App.IPv6)
+		assert.False(t, cfg.IPv6)
+		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
+		assert.False(t, cfg.IPv6Enabled())
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("flag on wins over the app section off", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[app]\nipv6 = false\n", "--ipv6")
+		assert.True(t, cfg.App.IPv6)
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("flag", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--ipv6")
+		assert.True(t, cfg.App.IPv6)
+		assert.True(t, cfg.IPv6)
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("app section", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[app]\nipv6 = true\n")
+		assert.True(t, cfg.App.IPv6)
+		assert.True(t, cfg.IPv6)
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("flag wins over the app section", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[app]\nipv6 = true\n", "--ipv6=false")
+		assert.False(t, cfg.App.IPv6)
+		assert.False(t, cfg.IPv6)
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("non-bool value", func(t *testing.T) {
+		_, _, err := runCmd(t, "[app]\nipv6 = \"yes\"\n")
+		assert.ErrorContains(t, err, `field "ipv6"`)
+	})
+}
+
+func TestIPv6Option_Rules(t *testing.T) {
+	const rules = `
+[[rules]]
+name = "unset"
+match = { domains = ["a.example"] }
+
+[[rules]]
+name = "on"
+match = { domains = ["b.example"] }
+ipv6 = true
+
+[[rules]]
+name = "off"
+match = { domains = ["c.example"] }
+ipv6 = false
+`
+
+	tcs := []struct {
+		name   string
+		global string
+		want   []bool // per rule: unset, on, off
+	}{
+		{"global off", "[app]\nipv6 = false\n", []bool{false, true, false}},
+		{"global on", "", []bool{true, true, false}},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := runWithTOML(t, tc.global+rules)
+			require.Len(t, cfg.Rules, len(tc.want))
+			for i, want := range tc.want {
+				assert.Equal(t, want, cfg.Rules[i].Config.IPv6, cfg.Rules[i].Name)
+			}
+		})
 	}
 
-	rules, err := resolveRules(raw, base)
+	t.Run("only a rule's own ipv6 is kept", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, rules, "--ipv6")
+		require.Len(t, cfg.Rules, 3)
+		assert.Nil(t, cfg.Rules[0].IPv6)
+		assert.Equal(t, lo.ToPtr(true), cfg.Rules[1].IPv6)
+		assert.Equal(t, lo.ToPtr(false), cfg.Rules[2].IPv6)
+	})
+
+	t.Run("rule inherits the flag", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, rules, "--ipv6")
+		require.Len(t, cfg.Rules, 3)
+		assert.True(t, cfg.Rules[0].Config.IPv6)
+		assert.False(t, cfg.Rules[2].Config.IPv6)
+	})
+
+	t.Run("non-bool value", func(t *testing.T) {
+		_, _, err := runCmd(t, `
+[[rules]]
+match = { domains = ["a.example"] }
+ipv6 = 1
+`)
+		assert.ErrorContains(t, err, "rule 0: ipv6")
+	})
+}
+
+// The removed 'cache' option is still accepted, with a warning, and has no
+// effect: DNS answers are always cached.
+func TestDNSCacheDeprecated(t *testing.T) {
+	const warnTOML = "'dns.cache' is deprecated and ignored; DNS answers are always cached"
+
+	t.Run("dns section", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[dns]\ncache = true\nmode = \"system\"\n")
+		assert.Equal(t, DNSModeSystem, cfg.DNS.Mode)
+		assert.Contains(t, warns, warnTOML)
+	})
+
+	t.Run("rule dns section", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+dns = { cache = false, mode = "https" }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, DNSModeHTTPS, cfg.Rules[0].Config.DNS.Mode)
+		assert.Contains(t, warns, "rule 0: "+warnTOML)
+	})
+
+	t.Run("flag", func(t *testing.T) {
+		_, warns := runWithTOML(t, "", "--dns-cache")
+		assert.Contains(
+			t,
+			warns,
+			"'--dns-cache' is deprecated and ignored; DNS answers are always cached",
+		)
+	})
+
+	t.Run("no warning without the option", func(t *testing.T) {
+		_, warns := runWithTOML(t, "[dns]\nmode = \"system\"\n")
+		assert.Empty(t, warns)
+	})
+}
+
+// The removed 'qtype' option is still accepted, with a warning, and has no
+// effect: the record types follow the ipv6 option.
+func TestDNSQTypeDeprecated(t *testing.T) {
+	const warnTOML = "'dns.qtype' is deprecated and ignored; " +
+		"set 'ipv6 = false' in [app], or in the rule, to resolve IPv4 addresses only"
+
+	t.Run("dns section", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[dns]\nqtype = \"ipv6\"\n")
+		assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
+		assert.Contains(t, warns, warnTOML)
+	})
+
+	t.Run("rule dns section", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+dns = { qtype = "all" }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, DNSQueryAll, cfg.Rules[0].Config.DNS.QType)
+		assert.Contains(t, warns, "rule 0: "+warnTOML)
+	})
+
+	t.Run("flag", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--dns-qtype", "all")
+		assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
+		assert.Contains(
+			t,
+			warns,
+			"'--dns-qtype' is deprecated and ignored; use '--ipv6=false' to resolve IPv4 addresses only",
+		)
+	})
+
+	t.Run("flag is hidden", func(t *testing.T) {
+		cmd := CreateCommand(nil, "v0.0.0", "commit", "build")
+		for _, f := range cmd.VisibleFlags() {
+			assert.NotContains(t, f.Names(), "dns-qtype")
+		}
+	})
+}
+
+// The removed 'gateway' option is still accepted in any form, with a
+// warning, and has no effect: spoofdpi uses the system's route.
+func TestGatewayDeprecated(t *testing.T) {
+	const warnTOML = "'gateway' is deprecated and ignored; spoofdpi uses the system's route"
+	const warnFlag = "'--gateway' is deprecated and ignored; spoofdpi uses the system's route"
+
+	for _, value := range []string{
+		`"192.168.1.1"`,
+		`["192.168.1.1", "fe80::1%en0"]`,
+		`[]`,
+		`""`,
+		`"not an address"`,
+	} {
+		t.Run("toml "+value, func(t *testing.T) {
+			cfg, warns := runWithTOML(
+				t,
+				"[app]\ngateway = "+value+"\nlog-level = \"debug\"\n",
+			)
+			assert.Equal(t, zerolog.DebugLevel, cfg.App.LogLevel)
+			assert.Equal(t, []string{warnTOML}, warns)
+		})
+	}
+
+	for _, args := range [][]string{
+		{"--gateway", "192.168.1.1"},
+		{"--gateway", "192.168.1.1", "--gateway", "10.0.0.1"},
+		{"--gateway", "192.168.1.1,fe80::1%en0"},
+		{"--gateway", ""},
+		{"--gateway", "not an address"},
+	} {
+		t.Run(fmt.Sprintf("flag %q", args), func(t *testing.T) {
+			_, warns := runWithTOML(t, "", args...)
+			assert.Equal(t, []string{warnFlag}, warns)
+		})
+	}
+
+	t.Run("flag is hidden", func(t *testing.T) {
+		cmd := CreateCommand(nil, "v0.0.0", "commit", "build")
+		for _, f := range cmd.VisibleFlags() {
+			assert.NotContains(t, f.Names(), "gateway")
+		}
+	})
+}
+
+// The removed 'block' option is still accepted in a rule, true or false,
+// with one warning that names the rules setting it, and has no effect.
+func TestRuleBlockDeprecated(t *testing.T) {
+	const warnSuffix = ": 'block' is removed and ignored; " +
+		"the traffic it matched is no longer blocked"
+
+	t.Run("one rule", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "ads"
+block = true
+match = { domains = ["ads.example.com"] }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, "ads", cfg.Rules[0].Name)
+		assert.Equal(t, []string{`rule 0 ("ads")` + warnSuffix}, warns)
+	})
+
+	t.Run("several rules warn once", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "ads"
+block = true
+match = { domains = ["ads.example.com"] }
+
+[[rules]]
+name = "kept"
+match = { domains = ["example.com"] }
+
+[[rules]]
+block = false
+match = { cidrs = ["192.0.2.0/24"] }
+`)
+		require.Len(t, cfg.Rules, 3)
+		assert.Equal(t, []string{`rules 0 ("ads"), 2` + warnSuffix}, warns)
+	})
+
+	t.Run("no warning without the option", func(t *testing.T) {
+		_, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+`)
+		assert.Empty(t, warns)
+	})
+}
+
+func TestFakePreflightRename(t *testing.T) {
+	t.Run("new flags", func(t *testing.T) {
+		cfg, warns := runWithTOML(
+			t,
+			"",
+			"--tls-fake-preflight",
+			"3",
+			"--udp-fake-preflight",
+			"4",
+		)
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.UDP.FakePreflight)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("deprecated flags still work and warn", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--tls-fake-count", "3", "--udp-fake-count", "4")
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.UDP.FakePreflight)
+		assert.Contains(
+			t,
+			warns,
+			"'--tls-fake-count' is deprecated; use '--tls-fake-preflight'",
+		)
+		assert.Contains(
+			t,
+			warns,
+			"'--udp-fake-count' is deprecated; use '--udp-fake-preflight'",
+		)
+
+		// Separate run: two deprecated names for one option apply in no
+		// defined order.
+		cfg, warns = runWithTOML(t, "", "--https-fake-count", "5")
+		assert.Equal(t, uint8(5), cfg.HTTPS.FakePreflight)
+		assert.Contains(
+			t,
+			warns,
+			"'--https-fake-count' is deprecated; use '--tls-fake-preflight'",
+		)
+	})
+
+	for _, args := range [][]string{
+		{"--tls-fake-preflight", "3", "--tls-fake-count", "9"},
+		{"--tls-fake-count", "9", "--tls-fake-preflight", "3"},
+	} {
+		t.Run("new flag wins", func(t *testing.T) {
+			cfg, _ := runWithTOML(t, "", args...)
+			assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		})
+	}
+
+	t.Run("toml", func(t *testing.T) {
+		cfg, warns := runWithTOML(
+			t,
+			"[tls]\nfake-preflight = 3\n[udp]\nfake-preflight = 4\n",
+		)
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.UDP.FakePreflight)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("deprecated toml keys still work and warn", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[tls]\nfake-count = 3\n[udp]\nfake-count = 4\n")
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.UDP.FakePreflight)
+		assert.Contains(t, warns, "'fake-count' is deprecated; rename to 'fake-preflight'")
+	})
+
+	t.Run("deprecated toml key is ignored when the new one is set", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[tls]\nfake-preflight = 3\nfake-count = 9\n")
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Contains(t, warns, "'fake-count' is ignored because 'fake-preflight' is set")
+	})
+
+	t.Run("rule", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+tls = { fake-count = 3 }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, uint8(3), cfg.Rules[0].Config.HTTPS.FakePreflight)
+		assert.Contains(
+			t,
+			warns,
+			"rule 0: 'fake-count' is deprecated; rename to 'fake-preflight'",
+		)
+	})
+}
+
+func TestSplitModeChunkSize(t *testing.T) {
+	t.Run("chunk:N sets the size", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--tls-split-mode", "chunk:12")
+		assert.Equal(t, HTTPSSplitModeChunk, cfg.HTTPS.SplitMode)
+		assert.Equal(t, uint8(12), cfg.HTTPS.ChunkSize)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("toml chunk:N", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "[tls]\nsplit-mode = \"chunk:12\"\n")
+		assert.Equal(t, uint8(12), cfg.HTTPS.ChunkSize)
+	})
+
+	t.Run("chunk alone always uses the default size", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "[tls]\nsplit-mode = \"chunk\"\n")
+		assert.Equal(t, HTTPSSplitModeChunk, cfg.HTTPS.SplitMode)
+		assert.Equal(t, DefaultChunkSize, cfg.HTTPS.ChunkSize)
+
+		cfg, _ = runWithTOML(
+			t,
+			"[tls]\nsplit-mode = \"chunk:12\"\n",
+			"--tls-split-mode",
+			"chunk",
+		)
+		assert.Equal(t, DefaultChunkSize, cfg.HTTPS.ChunkSize, "not the TOML size")
+
+		cfg, _ = runWithTOML(t, `
+[tls]
+split-mode = "chunk:1"
+
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+tls = { split-mode = "chunk" }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(
+			t,
+			DefaultChunkSize,
+			cfg.Rules[0].Config.HTTPS.ChunkSize,
+			"not the base size",
+		)
+	})
+
+	t.Run("invalid values are rejected", func(t *testing.T) {
+		for _, v := range []string{"chunk:0", "chunk:256", "chunk:abc", "chunk:", "chunk=12", "sni:3"} {
+			_, _, err := runCmd(t, "", "--tls-split-mode", v)
+			assert.Error(t, err, v)
+			_, _, err = runCmd(t, "[tls]\nsplit-mode = \""+v+"\"\n")
+			assert.Error(t, err, v)
+		}
+	})
+
+	t.Run("chunk-size is ignored with a warning", func(t *testing.T) {
+		const msg = "'chunk-size' is no longer supported and is ignored; " +
+			"use 'split-mode = \"chunk:N\"'"
+		for _, toml := range []string{
+			"[tls]\nsplit-mode = \"chunk\"\nchunk-size = 12\n",
+			"[https]\nsplit-mode = \"chunk\"\nchunk-size = 12\n",
+			"[tls]\nsplit-mode = \"chunk:20\"\nchunk-size = 12\n",
+		} {
+			cfg, warns := runWithTOML(t, toml)
+			assert.NotEqual(t, uint8(12), cfg.HTTPS.ChunkSize, toml)
+			assert.Contains(t, warns, msg, toml)
+		}
+
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+tls = { split-mode = "chunk", chunk-size = 12 }
+`)
+		assert.Equal(t, DefaultChunkSize, cfg.Rules[0].Config.HTTPS.ChunkSize)
+		assert.Contains(t, warns, "rule 0: "+msg)
+	})
+
+	t.Run("--https-chunk-size is ignored with a warning", func(t *testing.T) {
+		cfg, warns := runWithTOML(
+			t,
+			"",
+			"--tls-split-mode",
+			"chunk",
+			"--https-chunk-size",
+			"12",
+		)
+		assert.Equal(t, DefaultChunkSize, cfg.HTTPS.ChunkSize)
+		assert.Contains(t, warns,
+			"'--https-chunk-size' is no longer supported and is ignored; "+
+				"use '--tls-split-mode chunk:N'")
+	})
+
+	t.Run("--tls-chunk-size does not exist", func(t *testing.T) {
+		_, _, err := runCmd(t, "", "--tls-chunk-size", "12")
+		assert.Error(t, err)
+	})
+}
+
+func TestCustomSplitRename(t *testing.T) {
+	const plans = `{ from = "head", at = 1 }, { from = "sni", at = 2, lazy = true }`
+
+	t.Run("custom-split", func(t *testing.T) {
+		cfg, warns := runWithTOML(
+			t,
+			"[tls]\nsplit-mode = \"custom\"\ncustom-split = ["+plans+"]\n",
+		)
+		assert.Len(t, cfg.HTTPS.CustomSplit, 2)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("deprecated custom-segments still works and warns", func(t *testing.T) {
+		cfg, warns := runWithTOML(
+			t,
+			"[tls]\nsplit-mode = \"custom\"\ncustom-segments = ["+plans+"]\n",
+		)
+		assert.Len(t, cfg.HTTPS.CustomSplit, 2)
+		assert.Contains(
+			t,
+			warns,
+			"'custom-segments' is deprecated; rename to 'custom-split'",
+		)
+	})
+
+	t.Run("custom-segments is ignored when custom-split is set", func(t *testing.T) {
+		cfg, warns := runWithTOML(
+			t,
+			"[tls]\nsplit-mode = \"custom\"\ncustom-split = [{ from = \"head\", at = 1 }]\ncustom-segments = ["+plans+"]\n",
+		)
+		assert.Len(t, cfg.HTTPS.CustomSplit, 1)
+		assert.Contains(
+			t,
+			warns,
+			"'custom-segments' is ignored because 'custom-split' is set",
+		)
+	})
+
+	t.Run("custom without custom-split is an error", func(t *testing.T) {
+		_, _, err := runCmd(t, "[tls]\nsplit-mode = \"custom\"\n")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "custom-split must be provided")
+	})
+}
+
+func TestRenamedFlagsHiddenFromHelp(t *testing.T) {
+	var out bytes.Buffer
+	cmd := CreateCommand(
+		func(context.Context, string, *Config) error { return nil },
+		"v0.0.0", "commit", "build",
+	)
+	cmd.Writer = &out
+	require.NoError(t, cmd.Run(context.Background(), []string{"spoofdpi", "--help"}))
+
+	for _, name := range []string{"--tls-fake-preflight", "--udp-fake-preflight", "--tls-split-mode"} {
+		assert.Contains(t, out.String(), name)
+	}
+	for _, name := range []string{"--tls-fake-count", "--udp-fake-count", "--https-chunk-size"} {
+		assert.NotContains(t, out.String(), name+" ")
+	}
+	assert.Contains(t, out.String(), "chunk:N")
+}
+
+func TestHopCountDefaultRename(t *testing.T) {
+	t.Run("new flag", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--hop-count-default", "12")
+		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("deprecated flag still works and warns", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--default-fake-ttl", "12")
+		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		assert.Contains(
+			t,
+			warns,
+			"'--default-fake-ttl' is deprecated; use '--hop-count-default'",
+		)
+	})
+
+	// urfave/cli runs flag actions in map order, so check both orders.
+	for _, args := range [][]string{
+		{"--hop-count-default", "12", "--default-fake-ttl", "20"},
+		{"--default-fake-ttl", "20", "--hop-count-default", "12"},
+	} {
+		t.Run("new flag wins over deprecated flag", func(t *testing.T) {
+			cfg, _ := runWithTOML(t, "", args...)
+			assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		})
+	}
+
+	t.Run("deprecated flag overrides TOML", func(t *testing.T) {
+		cfg, _ := runWithTOML(
+			t,
+			"[connection]\nhop-count-default = 12\n",
+			"--default-fake-ttl",
+			"20",
+		)
+		assert.Equal(t, uint8(20), cfg.Conn.HopCountDefault)
+	})
+
+	t.Run("new TOML key", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[connection]\nhop-count-default = 12\n")
+		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("deprecated TOML key still works and warns", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[connection]\ndefault-fake-ttl = 12\n")
+		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		assert.Contains(
+			t,
+			warns,
+			"'default-fake-ttl' is deprecated; rename to 'hop-count-default'",
+		)
+	})
+
+	t.Run("deprecated TOML key is ignored when the new one is set", func(t *testing.T) {
+		cfg, warns := runWithTOML(
+			t,
+			"[connection]\nhop-count-default = 12\ndefault-fake-ttl = 20\n",
+		)
+		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		assert.Contains(
+			t,
+			warns,
+			"'default-fake-ttl' is ignored because 'hop-count-default' is set",
+		)
+	})
+
+	t.Run("rule connection section", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+connection = { default-fake-ttl = 20 }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, uint8(20), cfg.Rules[0].Config.Conn.HopCountDefault)
+		assert.Contains(
+			t,
+			warns,
+			"rule 0: 'default-fake-ttl' is deprecated; rename to 'hop-count-default'",
+		)
+	})
+
+	t.Run("help lists the new flag only", func(t *testing.T) {
+		var out bytes.Buffer
+		cmd := CreateCommand(
+			func(context.Context, string, *Config) error { return nil },
+			"v0.0.0", "commit", "build",
+		)
+		cmd.Writer = &out
+		require.NoError(t, cmd.Run(context.Background(), []string{"spoofdpi", "--help"}))
+		assert.Contains(t, out.String(), "--hop-count-default")
+		assert.NotContains(t, out.String(), "--default-fake-ttl")
+	})
+}
+
+// runCmd runs the command with the given TOML file contents (none if empty)
+// and extra args. It returns the loaded config, the warnings emitted while
+// loading, and the run error.
+func runCmd(t *testing.T, toml string, args ...string) (*Config, []string, error) {
+	t.Helper()
+
+	warnMu.Lock()
+	WarnMsgs = nil
+	warnMu.Unlock()
+	t.Cleanup(func() {
+		warnMu.Lock()
+		WarnMsgs = nil
+		warnMu.Unlock()
+	})
+
+	argv := []string{"spoofdpi"}
+	if toml == "" {
+		argv = append(argv, "--clean")
+	} else {
+		path := filepath.Join(t.TempDir(), "spoofdpi.toml")
+		require.NoError(t, os.WriteFile(path, []byte(toml), 0o644))
+		argv = append(argv, "--config", path)
+	}
+	argv = append(argv, args...)
+
+	var captured *Config
+	cmd := CreateCommand(
+		func(_ context.Context, _ string, cfg *Config) error {
+			captured = cfg
+			return nil
+		},
+		"v0.0.0", "commit", "build",
+	)
+	err := cmd.Run(context.Background(), argv)
+
+	warnMu.Lock()
+	warns := append([]string(nil), WarnMsgs...)
+	warnMu.Unlock()
+
+	return captured, warns, err
+}
+
+// runWithTOML is runCmd for runs that must succeed.
+func runWithTOML(t *testing.T, toml string, args ...string) (*Config, []string) {
+	t.Helper()
+
+	cfg, warns, err := runCmd(t, toml, args...)
 	require.NoError(t, err)
-	require.Len(t, rules, 1)
-	rule := rules[0]
-	assert.Equal(t, "rule1", rule.Name)
-	assert.Equal(
-		t,
-		uint8(2),
-		rule.Config.HTTPS.FakePreflight,
-		"rule overrides fake-preflight",
-	)
-	assert.Equal(
-		t, HTTPSSplitModeChunk, rule.Config.HTTPS.SplitMode,
-		"rule inherits split-mode from base",
-	)
-	assert.Equal(
-		t,
-		uint8(99),
-		rule.Config.HTTPS.ChunkSize,
-		"rule inherits chunk-size from base",
-	)
+	require.NotNil(t, cfg)
+
+	return cfg, warns
 }
 
-// TestResolveRules_skipNotInheritedFromBase pins the rule that
-// tls.skip is NEVER inherited from base into a rule:
-// the override starts at skip=false regardless of what the static
-// config or CLI set, and only the rule's own TOML can flip it back
-// on. This keeps a global tls.skip=true from silently turning
-// otherwise-tuned override rules into no-ops.
-func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
-	tcs := []struct {
-		name      string
-		baseSkip  bool
-		ruleHTTPS map[string]any
-		wantSkip  bool
-	}{
-		{
-			name:      "base true, rule omits skip → false",
-			baseSkip:  true,
-			ruleHTTPS: map[string]any{"disorder": true},
-			wantSkip:  false,
-		},
-		{
-			name:      "base true, rule has no https section → false",
-			baseSkip:  true,
-			ruleHTTPS: nil,
-			wantSkip:  false,
-		},
-		{
-			name:      "base true, rule explicitly skip=true → true",
-			baseSkip:  true,
-			ruleHTTPS: map[string]any{"skip": true},
-			wantSkip:  true,
-		},
-		{
-			name:      "base true, rule explicitly skip=false → false",
-			baseSkip:  true,
-			ruleHTTPS: map[string]any{"skip": false},
-			wantSkip:  false,
-		},
-		{
-			name:      "base false, rule omits skip → false",
-			baseSkip:  false,
-			ruleHTTPS: map[string]any{"disorder": true},
-			wantSkip:  false,
-		},
-		{
-			name:      "base false, rule explicitly skip=true → true",
-			baseSkip:  false,
-			ruleHTTPS: map[string]any{"skip": true},
-			wantSkip:  true,
-		},
-	}
+func TestTLSCompat_CLI(t *testing.T) {
+	t.Run("tls flag", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--tls-fake-preflight", "3")
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Empty(t, warns)
+	})
 
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			base := DefaultConfig().RuntimeConfig
-			base.HTTPS.Skip = tc.baseSkip
+	t.Run("deprecated https flags still work and warn", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "",
+			"--https-fake-count", "3",
+			"--https-split-mode", "chunk",
+		)
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Equal(t, HTTPSSplitModeChunk, cfg.HTTPS.SplitMode)
+		assert.Contains(t, warns,
+			"'--https-fake-count' is deprecated; use '--tls-fake-preflight'")
+		assert.Contains(t, warns,
+			"'--https-split-mode' is deprecated; use '--tls-split-mode'")
+	})
 
-			item := map[string]any{
-				"name":  "r",
-				"match": map[string]any{"domains": []any{"example.com"}},
-			}
-			if tc.ruleHTTPS != nil {
-				item["https"] = tc.ruleHTTPS
-			}
-
-			rules, err := resolveRules([]map[string]any{item}, base)
-			require.NoError(t, err)
-			require.Len(t, rules, 1)
-			assert.Equal(t, tc.wantSkip, rules[0].Config.HTTPS.Skip)
+	// urfave/cli runs flag actions in map order, not argument order, so
+	// check both orders.
+	for _, args := range [][]string{
+		{"--tls-fake-preflight", "5", "--https-fake-count", "3", "--https-disorder"},
+		{"--https-disorder", "--https-fake-count", "3", "--tls-fake-preflight", "5"},
+	} {
+		t.Run("tls flag wins over the same https flag", func(t *testing.T) {
+			cfg, _ := runWithTOML(t, "", args...)
+			assert.Equal(t, uint8(5), cfg.HTTPS.FakePreflight, "--tls-* wins")
+			assert.True(t, cfg.HTTPS.Disorder,
+				"an https flag without a tls value still applies")
 		})
 	}
+
+	t.Run("deprecated https flags override TOML", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[tls]
+fake-preflight = 5
+disorder = true
+skip = true
+`,
+			"--https-fake-count", "3",
+			"--https-disorder=false",
+			"--https-skip=false",
+			"--https-fake-packet", "0xff,0xee",
+		)
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.False(t, cfg.HTTPS.Disorder)
+		assert.False(t, cfg.HTTPS.Skip)
+		assert.Equal(t, []byte{0xff, 0xee}, cfg.HTTPS.FakePacket)
+	})
+
+	t.Run("help lists tls flags only", func(t *testing.T) {
+		var out bytes.Buffer
+		cmd := CreateCommand(
+			func(context.Context, string, *Config) error { return nil },
+			"v0.0.0", "commit", "build",
+		)
+		cmd.Writer = &out
+		require.NoError(t, cmd.Run(context.Background(), []string{"spoofdpi", "--help"}))
+
+		assert.Contains(t, out.String(), "--tls-fake-preflight")
+		assert.NotContains(t, out.String(), "--https-")
+	})
 }
 
-// TestRulesFromMap pins that only [[rules]] is read: the removed [policy]
-// table (including [[policy.overrides]]) is ignored without a warning.
-func TestRulesFromMap(t *testing.T) {
-	rule := map[string]any{
-		"name":  "r",
-		"match": map[string]any{"domains": []any{"a.com"}},
-	}
-	override := map[string]any{
-		"name":  "old",
-		"match": map[string]any{"domains": []any{"b.com"}},
-	}
+func TestTLSCompat_TOML(t *testing.T) {
+	t.Run("tls section", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[tls]\nfake-preflight = 3\n")
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Empty(t, warns)
+	})
 
-	tcs := []struct {
-		name  string
-		input map[string]any
-		want  []map[string]any
-	}{
-		{"no rules", map[string]any{}, nil},
-		{"rules", map[string]any{"rules": []map[string]any{rule}}, []map[string]any{rule}},
-		{
-			"policy overrides are ignored",
-			map[string]any{"policy": map[string]any{"overrides": []map[string]any{override}}},
-			nil,
-		},
-		{
-			"only rules are kept alongside policy",
-			map[string]any{
-				"rules":  []map[string]any{rule},
-				"policy": map[string]any{"overrides": []map[string]any{override}},
-			},
-			[]map[string]any{rule},
-		},
-	}
+	t.Run("deprecated https section still works and warns", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[https]\nfake-preflight = 3\n")
+		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		assert.Contains(t, warns, "'[https]' is deprecated; rename to '[tls]'")
+	})
 
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			warnMu.Lock()
-			WarnMsgs = nil
-			warnMu.Unlock()
+	t.Run("https section is ignored when tls is set", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[tls]
+fake-preflight = 5
 
-			assert.Equal(t, tc.want, rulesFromMap(tc.input))
+[https]
+fake-preflight = 3
+chunk-size = 9
+split-mode = "custom"
+`)
+		assert.Equal(t, uint8(5), cfg.HTTPS.FakePreflight)
+		assert.Equal(
+			t,
+			uint8(35),
+			cfg.HTTPS.ChunkSize,
+			"keys only in [https] are ignored too",
+		)
+		assert.Equal(t, HTTPSSplitModeSNI, cfg.HTTPS.SplitMode,
+			"an invalid [https] is not even parsed")
+		assert.Contains(t, warns, "'[https]' is ignored because '[tls]' is set")
+	})
 
-			warnMu.Lock()
-			assert.Empty(t, WarnMsgs)
-			warnMu.Unlock()
-		})
-	}
+	t.Run("type error names tls", func(t *testing.T) {
+		_, _, err := runCmd(t, "tls = 1\n")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "'tls' must be table type")
+	})
+}
+
+func TestTLSCompat_Rules(t *testing.T) {
+	t.Run("tls in a rule", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+tls = { fake-preflight = 3 }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, uint8(3), cfg.Rules[0].Config.HTTPS.FakePreflight)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("deprecated https in a rule still works and warns", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+https = { fake-preflight = 3 }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, uint8(3), cfg.Rules[0].Config.HTTPS.FakePreflight)
+		assert.Contains(t, warns, "rule 0: 'https' is deprecated; rename to 'tls'")
+	})
+
+	t.Run("https in a rule is ignored when tls is set", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+https = { fake-count = 3, chunk-size = 9, split-mode = "custom" }
+tls = { fake-preflight = 5 }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, uint8(5), cfg.Rules[0].Config.HTTPS.FakePreflight)
+		assert.Equal(t, uint8(35), cfg.Rules[0].Config.HTTPS.ChunkSize,
+			"keys only in https are ignored too")
+		assert.Contains(t, warns, "rule 0: 'https' is ignored because 'tls' is set")
+	})
+}
+
+func TestFakeBadMD5SigOption(t *testing.T) {
+	t.Run("default off", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "")
+		assert.False(t, cfg.HTTPS.FakeBadMD5Sig)
+	})
+
+	t.Run("cli", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--tls-fake-bad-md5sig")
+		assert.True(t, cfg.HTTPS.FakeBadMD5Sig)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("toml and rule", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[tls]
+fake-bad-md5sig = true
+
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+tls = { fake-bad-md5sig = false }
+`)
+		assert.True(t, cfg.HTTPS.FakeBadMD5Sig)
+		require.Len(t, cfg.Rules, 1)
+		assert.False(t, cfg.Rules[0].Config.HTTPS.FakeBadMD5Sig)
+	})
+
+	t.Run("cli overrides toml", func(t *testing.T) {
+		cfg, _ := runWithTOML(
+			t,
+			"[tls]\nfake-bad-md5sig = true\n",
+			"--tls-fake-bad-md5sig=false",
+		)
+		assert.False(t, cfg.HTTPS.FakeBadMD5Sig)
+	})
+
+	t.Run("invalid values and https alias", func(t *testing.T) {
+		_, _, err := runCmd(t, "[tls]\nfake-bad-md5sig = 1\n")
+		assert.Error(t, err)
+		_, _, err = runCmd(t, "", "--https-fake-bad-md5sig")
+		assert.Error(t, err, "new option has no --https-* alias")
+	})
+}
+
+func TestFakeStutterOption(t *testing.T) {
+	t.Run("default off", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "")
+		assert.Equal(t, uint8(0), cfg.HTTPS.FakeStutter)
+		assert.False(t, cfg.HTTPS.UsesFakes())
+		assert.False(t, cfg.NeedsTCPStack())
+	})
+
+	t.Run("cli", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--tls-fake-stutter", "2")
+		assert.Equal(t, uint8(2), cfg.HTTPS.FakeStutter)
+		assert.True(t, cfg.HTTPS.UsesFakes())
+		assert.True(t, cfg.NeedsTCPStack(), "stutter alone needs packet capture")
+		assert.Empty(t, warns)
+	})
+
+	t.Run("toml and rule", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[tls]
+fake-stutter = 2
+
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+tls = { fake-stutter = 3 }
+`)
+		assert.Equal(t, uint8(2), cfg.HTTPS.FakeStutter)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, uint8(3), cfg.Rules[0].Config.HTTPS.FakeStutter)
+	})
+
+	t.Run("rule-only stutter needs packet capture", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+tls = { fake-stutter = 1 }
+`)
+		assert.True(t, cfg.NeedsTCPStack())
+	})
+
+	t.Run("invalid and deprecated names", func(t *testing.T) {
+		_, _, err := runCmd(t, "", "--tls-fake-stutter", "256")
+		assert.Error(t, err)
+		_, _, err = runCmd(t, "", "--https-fake-stutter", "1")
+		assert.Error(t, err, "new option has no --https-* alias")
+	})
+}
+
+func TestFakeSeqOffsetOptions(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "")
+		assert.Equal(t, int64(0), cfg.HTTPS.FakeSeqOffset)
+		assert.Equal(t, int64(0), cfg.HTTPS.FakeAckOffset)
+		assert.Equal(t, 100*time.Millisecond, cfg.HTTPS.SynAckTimeout)
+	})
+
+	t.Run("cli", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "",
+			"--tls-fake-seq-offset", "-10000",
+			"--tls-fake-ack-offset=-1073741824",
+			"--tls-syn-ack-timeout", "0",
+		)
+		assert.Equal(
+			t,
+			int64(-10000),
+			cfg.HTTPS.FakeSeqOffset,
+			"negative value after a space",
+		)
+		assert.Equal(t, int64(-1073741824), cfg.HTTPS.FakeAckOffset)
+		assert.Equal(t, time.Duration(0), cfg.HTTPS.SynAckTimeout)
+	})
+
+	t.Run("toml and rule", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[tls]
+fake-seq-offset = 10
+fake-ack-offset = 66000
+syn-ack-timeout = 50
+
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+tls = { fake-seq-offset = -10000 }
+`)
+		assert.Equal(t, int64(10), cfg.HTTPS.FakeSeqOffset)
+		assert.Equal(t, int64(66000), cfg.HTTPS.FakeAckOffset)
+		assert.Equal(t, 50*time.Millisecond, cfg.HTTPS.SynAckTimeout)
+
+		require.Len(t, cfg.Rules, 1)
+		r := cfg.Rules[0].Config.HTTPS
+		assert.Equal(t, int64(-10000), r.FakeSeqOffset)
+		assert.Equal(t, int64(66000), r.FakeAckOffset, "rule inherits fake-ack-offset")
+		assert.Equal(
+			t,
+			50*time.Millisecond,
+			r.SynAckTimeout,
+			"rule inherits syn-ack-timeout",
+		)
+	})
+
+	t.Run("range is |N| < 2^32", func(t *testing.T) {
+		for _, v := range []string{"4294967295", "-4294967295"} {
+			_, _, err := runCmd(t, "", "--tls-fake-seq-offset="+v)
+			assert.NoError(t, err, v)
+		}
+		for _, v := range []string{"4294967296", "-4294967296", "abc", "1.5"} {
+			_, _, err := runCmd(t, "", "--tls-fake-seq-offset="+v)
+			assert.Error(t, err, v)
+		}
+		_, _, err := runCmd(t, "[tls]\nfake-ack-offset = 4294967296\n")
+		assert.Error(t, err)
+		_, _, err = runCmd(t, "[tls]\nfake-ack-offset = \"offset:0\"\n")
+		assert.Error(t, err, "string values are rejected")
+		_, _, err = runCmd(t, "", "--tls-syn-ack-timeout", "70000")
+		assert.Error(t, err)
+	})
+
+	t.Run("old names and https aliases do not exist", func(t *testing.T) {
+		for _, flag := range []string{
+			"--tls-fake-seq", "--tls-fake-ack",
+			"--https-fake-seq-offset", "--https-fake-ack-offset", "--https-syn-ack-timeout",
+		} {
+			_, _, err := runCmd(t, "", flag, "1")
+			assert.Error(t, err, flag)
+		}
+	})
+}
+
+func TestHopCountOptions(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "")
+		assert.Equal(t, uint8(8), cfg.Conn.HopCountDefault)
+		assert.Equal(t, uint8(0), cfg.Conn.HopCountMin)
+		assert.Equal(t, uint8(255), cfg.Conn.HopCountMax)
+		assert.Equal(t, int8(-1), cfg.Conn.HopCountOffset)
+	})
+
+	t.Run("rule inherits the default offset", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+connection = { hop-count-max = 12 }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, int8(-1), cfg.Rules[0].Config.Conn.HopCountOffset)
+	})
+
+	t.Run("zero offset overrides the default", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[connection]
+hop-count-offset = 0
+
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+connection = { hop-count-offset = -3 }
+`)
+		assert.Equal(t, int8(0), cfg.Conn.HopCountOffset)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, int8(-3), cfg.Rules[0].Config.Conn.HopCountOffset)
+
+		cfg, _ = runWithTOML(t, "", "--hop-count-offset", "0")
+		assert.Equal(t, int8(0), cfg.Conn.HopCountOffset)
+	})
+
+	t.Run("cli", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "",
+			"--hop-count-min", "3",
+			"--hop-count-max", "20",
+			"--hop-count-offset=-5",
+		)
+		assert.Equal(t, uint8(3), cfg.Conn.HopCountMin)
+		assert.Equal(t, uint8(20), cfg.Conn.HopCountMax)
+		assert.Equal(t, int8(-5), cfg.Conn.HopCountOffset)
+	})
+
+	t.Run("cli negative offset as a separate argument", func(t *testing.T) {
+		cfg, _, err := runCmd(t, "", "--hop-count-offset", "-5")
+		require.NoError(t, err)
+		assert.Equal(t, int8(-5), cfg.Conn.HopCountOffset)
+	})
+
+	t.Run("toml and rule", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[connection]
+hop-count-min = 3
+hop-count-max = 20
+hop-count-offset = -5
+
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+connection = { hop-count-max = 12 }
+`)
+		assert.Equal(t, uint8(3), cfg.Conn.HopCountMin)
+		assert.Equal(t, uint8(20), cfg.Conn.HopCountMax)
+		assert.Equal(t, int8(-5), cfg.Conn.HopCountOffset)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, uint8(12), cfg.Rules[0].Config.Conn.HopCountMax)
+		assert.Equal(t, int8(-5), cfg.Rules[0].Config.Conn.HopCountOffset, "rule inherits")
+	})
+
+	t.Run("invalid values are rejected", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--hop-count-max", "0"},
+			{"--hop-count-max", "256"},
+			{"--hop-count-min", "-1"},
+			{"--hop-count-offset", "200"},
+			{"--hop-count-min", "20", "--hop-count-max", "10"},
+		} {
+			_, _, err := runCmd(t, "", args...)
+			assert.Error(t, err, args)
+		}
+		_, _, err := runCmd(t, "[connection]\nhop-count-min = 20\nhop-count-max = 10\n")
+		assert.Error(t, err)
+	})
 }

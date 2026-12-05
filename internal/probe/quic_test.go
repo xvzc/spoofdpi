@@ -9,20 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// versionNegotiation builds a Version Negotiation packet with the given
-// connection IDs and versions.
-func versionNegotiation(dcid, scid []byte, versions ...uint32) []byte {
-	b := []byte{0x80 | 0x40, 0, 0, 0, 0}
-	b = append(b, byte(len(dcid)))
-	b = append(b, dcid...)
-	b = append(b, byte(len(scid)))
-	b = append(b, scid...)
-	for _, v := range versions {
-		b = binary.BigEndian.AppendUint32(b, v)
-	}
-	return b
-}
-
 func TestNewQUICRequest(t *testing.T) {
 	req, dcid, scid := newQUICRequest()
 	require.Len(t, req, 1200)

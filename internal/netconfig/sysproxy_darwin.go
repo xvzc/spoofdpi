@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/executil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
@@ -91,7 +90,7 @@ const (
 // runNetworksetup runs networksetup with args, without a shell, and returns
 // its combined output. Tests replace it.
 var runNetworksetup = func(args ...string) (string, error) {
-	return executil.Run("networksetup", args...)
+	return runCommand("networksetup", args...)
 }
 
 // thisRunProxy is the network service and PAC URL that this run set up, for

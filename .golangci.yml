@@ -4,7 +4,7 @@ linters:
   default: none
   enable:
     - depguard
-    - exhaustruct
+    - exhaustruct_v5
     - errcheck
     - govet
     - staticcheck
@@ -74,7 +74,6 @@ linters:
           files:
             - "**/internal/sysnet/**"
             - "**/internal/packetio/**"
-            - "**/internal/executil/**"
             - "**/internal/ipv6/dns64/**"
           deny:
             - pkg: github.com/xvzc/spoofdpi/internal/config
@@ -104,10 +103,10 @@ linters:
           deny:
             - pkg: github.com/xvzc/spoofdpi/internal/netconfig
               desc: only cmd/spoofdpi changes the OS network configuration
-    exhaustruct:
+    exhaustruct_v5:
       allow-empty: true
-      exclude: 
-       - '.*'
+      ignore-patterns:
+        - '.*'
 
 formatters:
   enable:

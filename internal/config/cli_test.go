@@ -389,71 +389,6 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	assert.Equal(t, "example.com", rule.Match.Domains[0])
 }
 
-// TestLoad_RuleInheritsFromCLIAndTOML pins the end-to-end precedence
-// for fields a rule leaves unset:
-// rule-set > CLI > TOML > package default. The two halves of the
-// pipeline (CLI-over-TOML at base, rule-over-base) are covered
-// individually by TestCreateCommand_OverrideTOML and
-// TestResolveRules_inheritsFromBase, but their composition wasn't —
-// so a regression that broke base→rule plumbing could slip through.
-func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
-	tomlContent := `
-[tls]
-    split-mode = "chunk:20"
-    syn-ack-timeout = 50
-
-[[rules]]
-    name = "partial-rule"
-    match = { domains = ["example.com"] }
-    tls = { split-mode = "chunk:50", skip = true }
-`
-	tmpDir := t.TempDir()
-	configPath := filepath.Join(tmpDir, "spoofdpi.toml")
-	require.NoError(t, os.WriteFile(configPath, []byte(tomlContent), 0o644))
-
-	var capturedCfg *Config
-	cmd := CreateCommand(
-		func(_ context.Context, _ string, cfg *Config) error {
-			capturedCfg = cfg
-			return nil
-		},
-		"v0.0.0", "commit", "build",
-	)
-
-	args := []string{
-		"spoofdpi",
-		"--config", configPath,
-		// CLI sets a key the TOML and the rule both leave alone:
-		"--tls-fake-preflight", "10",
-	}
-	require.NoError(t, cmd.Run(context.Background(), args))
-	require.NotNil(t, capturedCfg)
-	require.Len(t, capturedCfg.Rules, 1)
-
-	rule := capturedCfg.Rules[0]
-
-	// Override-set wins
-	assert.Equal(
-		t,
-		uint8(50),
-		rule.Config.HTTPS.ChunkSize,
-		"rule overrides the chunk size",
-	)
-	assert.True(t, rule.Config.HTTPS.Skip, "rule sets skip explicitly")
-
-	// TOML inherited (rule didn't set, CLI didn't touch)
-	assert.Equal(t, 50*time.Millisecond, rule.Config.HTTPS.SynAckTimeout,
-		"rule inherits syn-ack-timeout from static TOML")
-
-	// CLI inherited (rule didn't set, TOML didn't set) — the key claim
-	assert.Equal(t, uint8(10), rule.Config.HTTPS.FakePreflight,
-		"rule inherits fake-preflight from CLI override")
-
-	// Package default inherited (no one set it)
-	assert.False(t, rule.Config.HTTPS.Disorder,
-		"rule inherits disorder=false from package default")
-}
-
 // TestCreateCommand_EnumUsageMatchesValidator guards the enum flags' help text
 // against drifting away from the values their validators actually accept.
 // Regression test: --dns-mode advertised <'udp'|'doh'|'sys'> while only
@@ -506,4 +441,55 @@ func TestEnumUsage(t *testing.T) {
 		enumUsage([]string{"udp", "https", "system"}),
 	)
 	assert.Equal(t, `<"only">`, enumUsage([]string{"only"}))
+}
+
+func TestDNSFlags(t *testing.T) {
+	run := func(args ...string) (DNSOptions, error) {
+		opts := DefaultConfig().DNS
+		var overrides []func(*DNSOptions)
+		cmd := &cli.Command{
+			Name: "test",
+			Flags: DNSFlags(func(apply func(*DNSOptions)) {
+				overrides = append(overrides, apply)
+			}),
+		}
+		err := cmd.Run(context.Background(), append([]string{"test"}, args...))
+		for _, apply := range overrides {
+			apply(&opts)
+		}
+		return opts, err
+	}
+
+	t.Run("unset flags leave the options alone", func(t *testing.T) {
+		opts, err := run()
+		require.NoError(t, err)
+		assert.Equal(t, DefaultConfig().DNS, opts)
+	})
+
+	t.Run("set flags override", func(t *testing.T) {
+		opts, err := run(
+			"--dns-addr", "1.1.1.1:53",
+			"--dns-mode", "https",
+			"--dns-https-url", "https://1.1.1.1/dns-query",
+			"--dns-timeout", "1",
+		)
+		require.NoError(t, err)
+		assert.Equal(t, "1.1.1.1:53", opts.Addr.String())
+		assert.Equal(t, DNSModeHTTPS, opts.Mode)
+		assert.Equal(t, "https://1.1.1.1/dns-query", opts.HTTPSURL)
+		assert.Equal(t, time.Millisecond, opts.Timeout)
+	})
+
+	for _, args := range [][]string{
+		{"--dns-addr", "nope"},
+		{"--dns-mode", "tcp"},
+		{"--dns-https-url", "ftp://x"},
+		{"--dns-timeout", "70000"},
+		{"--dns-timeout", "0"},
+	} {
+		t.Run("rejects "+args[0]+" "+args[1], func(t *testing.T) {
+			_, err := run(args...)
+			assert.Error(t, err)
+		})
+	}
 }

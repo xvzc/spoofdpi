@@ -3,7 +3,6 @@ package probe
 import (
 	"context"
 	"io"
-	"net"
 	"testing"
 	"time"
 
@@ -11,29 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 )
-
-// loopbackPair returns the two ends of a TCP connection on 127.0.0.1.
-func loopbackPair(t *testing.T) (client *net.TCPConn, server net.Conn) {
-	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer func() { _ = ln.Close() }()
-
-	accepted := make(chan net.Conn, 1)
-	go func() {
-		c, _ := ln.Accept()
-		accepted <- c
-	}()
-	c, err := net.Dial("tcp4", ln.Addr().String())
-	require.NoError(t, err)
-	server = <-accepted
-	require.NotNil(t, server)
-	t.Cleanup(func() {
-		_ = c.Close()
-		_ = server.Close()
-	})
-	return c.(*net.TCPConn), server
-}
 
 func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 	tcs := []struct {

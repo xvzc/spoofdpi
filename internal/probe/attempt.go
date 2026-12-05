@@ -365,7 +365,7 @@ func (p *Prober) fakeTry(
 	if log.sent == 0 || log.err != nil {
 		return localOutcome("fake not sent"), false
 	}
-	var real desync.SeqAck
+	var real desync.TCPFlowCursor
 	sent := p.flows.await(ctx, flow, ttlConfirmWait, func(segs []flowSegment) verdict {
 		var v verdict
 		real, v = helloStart(segs, len(msg.Raw()), log.pieces)
@@ -374,7 +374,7 @@ func (p *Prober) fakeTry(
 	switch {
 	case sent != matched:
 		return localOutcome("seq not verified"), true
-	case log.first.SeqAck != fakeSeqAck(real, a.variant):
+	case log.first != real.Offset(a.variant.seqOffset, a.variant.ackOffset):
 		// The desyncer falls back to random sequence numbers when it does
 		// not learn them, and the sniffer may hand it those of an earlier
 		// connection from the same port.
@@ -386,16 +386,6 @@ func (p *Prober) fakeTry(
 		linger:   a.linger,
 		deadline: deadline,
 	}), false
-}
-
-// fakeSeqAck returns the sequence numbers of a fake crafted as v on a
-// connection whose next ones are real, as spoofdpi's desyncer computes
-// them.
-func fakeSeqAck(real desync.SeqAck, v fakeVariant) desync.SeqAck {
-	return desync.SeqAck{
-		Seq: real.Seq + uint32(v.seqOffset),
-		Ack: real.Ack + uint32(v.ackOffset),
-	}
 }
 
 // helloStart returns the sequence numbers of the first segment of the
@@ -410,7 +400,7 @@ func helloStart(
 	segs []flowSegment,
 	size int,
 	fakes []fakePiece,
-) (desync.SeqAck, verdict) {
+) (desync.TCPFlowCursor, verdict) {
 	isFake := func(s flowSegment) bool {
 		for _, f := range fakes {
 			if s.Seq == f.Seq && s.Ack == f.Ack && s.PayloadLen == f.length {
@@ -429,10 +419,10 @@ func helloStart(
 				if last.out && last.PayloadLen > 0 && last.Seq+uint32(last.PayloadLen) == end {
 					// The last segment is the real one even when the fake
 					// starts at the same sequence number.
-					return desync.SeqAck{Seq: start.Seq, Ack: last.Ack}, matched
+					return desync.TCPFlowCursor{Seq: start.Seq, Ack: last.Ack}, matched
 				}
 			}
 		}
 	}
-	return desync.SeqAck{}, undecided
+	return desync.TCPFlowCursor{}, undecided
 }

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -11,6 +13,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
@@ -19,35 +22,43 @@ import (
 // fake the host.
 type stackOpeners struct {
 	sender openSenderFunc
-	tcp    func(
-		runID string,
-		logger zerolog.Logger,
-		ifaces []desync.EgressIface,
-		required netutil.Family,
-		senders desync.Senders,
-		hops *desync.HopStore,
-	) (*desync.TCPStack, error)
-	udp func(
-		runID string,
-		logger zerolog.Logger,
-		ifaces []desync.EgressIface,
-		required netutil.Family,
-		senders desync.Senders,
-		hops *desync.HopStore,
-	) (*desync.UDPStack, error)
+	// capture opens a capture handle on an interface for a stack's sniffer.
+	capture openCaptureFunc
 }
 
 var osStackOpeners = stackOpeners{
-	sender: desync.OpenSender,
-	tcp:    desync.OpenTCPStack,
-	udp:    desync.OpenUDPStack,
+	sender:  inject.Open,
+	capture: openLiveCapture,
+}
+
+// liveCapture is a capture handle that either stack's sniffer can start
+// on, as capture.Live is.
+type liveCapture interface {
+	desync.SynAckCapture
+	desync.UDPCapture
+}
+
+// openCaptureFunc opens a capture handle on iface, as openLiveCapture
+// does.
+type openCaptureFunc func(iface *net.Interface) (liveCapture, error)
+
+// openLiveCapture opens a capture.Live on iface.
+func openLiveCapture(iface *net.Interface) (liveCapture, error) {
+	l, err := capture.OpenLive(iface)
+	if err != nil {
+		// A nil *capture.Live in the interface would not be nil.
+		return nil, err
+	}
+	return l, nil
 }
 
 // setupNetworkStack opens, with open, the senders and the stacks of the
-// fake packets that cfg sends, if it sends any. The stacks must capture
-// startup's required family. fakesV6 says why fake
-// packets are off for IPv6, or is nil when they are sent to IPv6 servers;
-// it is meaningful only when a stack is returned.
+// fake packets that cfg sends, if it sends any. The stacks share one hop
+// estimator, their Hops. fakesV4 and fakesV6 say why fake packets are off
+// for IPv4 and IPv6, or are nil when they are sent to servers of that
+// family; they are meaningful only when a stack is returned. A family is
+// off when it has no egress or sender, or when either stack does not
+// capture its packets: no capture failure is fatal.
 func setupNetworkStack(
 	ctx context.Context,
 	logger zerolog.Logger,
@@ -57,7 +68,7 @@ func setupNetworkStack(
 ) (
 	tcpStack *desync.TCPStack,
 	udpStack *desync.UDPStack,
-	hops *desync.HopStore,
+	fakesV4 error,
 	fakesV6 error,
 	err error,
 ) {
@@ -66,7 +77,7 @@ func setupNetworkStack(
 	}
 
 	runID, _ := logging.TraceIDFromContext(ctx)
-	hops = desync.NewHopStore()
+	hops := desync.NewHopEstimator()
 
 	senders, fakesV6, err := openFakeSenders(
 		logger,
@@ -78,14 +89,6 @@ func setupNetworkStack(
 	if err != nil {
 		return
 	}
-	closeSenders := func() {
-		if senders.V4 != nil {
-			_ = senders.V4.Close()
-		}
-		if senders.V6 != nil {
-			_ = senders.V6.Close()
-		}
-	}
 	ifaces := egressIfaces(startup, senders)
 
 	logger.Info().Msg("network info")
@@ -96,41 +99,85 @@ func setupNetworkStack(
 			Msg(" interface")
 	}
 
+	// A family that either stack does not capture is off for both, so
+	// that fake packets never go out with a hop count or sequence numbers
+	// that were not learned.
+	captureOff := map[netutil.Family]error{}
+	required := startup.requiredFamily()
 	if cfg.NeedsTCPStack() {
-		stack, hErr := open.tcp(
-			runID,
-			logger,
-			ifaces,
-			startup.requiredFamily(),
-			senders,
-			hops,
+		tcpStack = desync.NewTCPStack(runID, logger, senders, hops)
+		captureEgresses(logger, "tcp", ifaces, required, open.capture, captureOff,
+			func(
+				e desync.EgressIface,
+				required netutil.Family,
+				live liveCapture,
+			) (netutil.FamilySet, error) {
+				return tcpStack.Capture(e, required, live)
+			},
 		)
-		if hErr != nil {
-			closeSenders()
-			err = fmt.Errorf("tcp pcap handle %w", hErr)
-			return
-		}
-		tcpStack = stack
 	}
-
 	if cfg.NeedsUDPStack() {
-		stack, hErr := open.udp(
-			runID,
-			logger,
-			ifaces,
-			startup.requiredFamily(),
-			senders,
-			hops,
+		udpStack = desync.NewUDPStack(runID, logger, senders, hops)
+		captureEgresses(logger, "udp", ifaces, required, open.capture, captureOff,
+			func(
+				e desync.EgressIface,
+				required netutil.Family,
+				live liveCapture,
+			) (netutil.FamilySet, error) {
+				return udpStack.Capture(e, required, live)
+			},
 		)
-		if hErr != nil {
-			closeSenders()
-			err = fmt.Errorf("udp pcap handle %w", hErr)
-			return
-		}
-		udpStack = stack
 	}
 
+	// A family without an egress or a sender is not captured either, so
+	// the reason that says so comes first.
+	fakesV4 = cmp.Or(fakesOffV4(startup), captureOff[netutil.FamilyV4])
+	fakesV6 = cmp.Or(fakesV6, captureOff[netutil.FamilyV6])
 	return
+}
+
+// captureEgresses opens, with open, a capture handle on each of ifaces,
+// and starts on it, with start, the sniffer of a stack, as
+// desync.TCPStack.Capture does. No failure is fatal: the families of an
+// interface whose handle does not open or start, wholly or in part, are
+// logged as an error, under the name stack, and off records why fake
+// packets are off for each of them, unless it already holds a reason for
+// that family.
+func captureEgresses(
+	logger zerolog.Logger,
+	stack string,
+	ifaces []desync.EgressIface,
+	required netutil.Family,
+	open openCaptureFunc,
+	off map[netutil.Family]error,
+	start func(
+		e desync.EgressIface,
+		required netutil.Family,
+		live liveCapture,
+	) (netutil.FamilySet, error),
+) {
+	for _, e := range ifaces {
+		var captured netutil.FamilySet
+		live, err := open(&e.Iface)
+		if err == nil {
+			captured, err = start(e, required, live)
+		}
+		if err == nil {
+			continue
+		}
+		lost := e.Fams &^ captured
+		logger.Error().
+			Str("stack", stack).
+			Str("interface", e.Iface.Name).
+			Strs("families", familyNames(lost)).
+			Err(err).
+			Msg("failed to capture packets; fake packets are off for these families")
+		for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
+			if lost.Has(fam) && off[fam] == nil {
+				off[fam] = fmt.Errorf("capture failed on %s: %w", e.Iface.Name, err)
+			}
+		}
+	}
 }
 
 // egressIfaces returns the interfaces that the packets of the network
@@ -138,7 +185,7 @@ func setupNetworkStack(
 // packets senders can send, with the families that leave through it.
 // Both families share an entry when they leave through the same
 // interface, so that it gets one capture handle.
-func egressIfaces(startup startupNet, senders desync.Senders) []desync.EgressIface {
+func egressIfaces(startup startupNet, senders inject.Senders) []desync.EgressIface {
 	var ifaces []desync.EgressIface
 	add := func(egress *route.Egress, fam netutil.Family) {
 		if egress == nil {
@@ -174,7 +221,7 @@ func familyNames(fams netutil.FamilySet) []string {
 }
 
 // openSenderFunc opens the sender of the fake packets of fam, as
-// desync.OpenSender does.
+// inject.Open does.
 type openSenderFunc func(fam netutil.Family, opts inject.Options) (inject.Sender, error)
 
 // senderOptionsFunc returns the options of the sender of the fake packets
@@ -198,11 +245,11 @@ func openFakeSenders(
 	startup startupNet,
 	open openSenderFunc,
 	options senderOptionsFunc,
-) (senders desync.Senders, fakesV6 error, err error) {
+) (senders inject.Senders, fakesV6 error, err error) {
 	if startup.V4 != nil {
 		v4, openErr := open(netutil.FamilyV4, options(logger, cfg, startup.V4))
 		if openErr != nil {
-			return desync.Senders{}, nil, fakeSenderError(openErr)
+			return inject.Senders{}, nil, fakeSenderError(openErr)
 		}
 		senders.V4 = v4
 	}
@@ -213,7 +260,7 @@ func openFakeSenders(
 	v6, err := open(netutil.FamilyV6, options(logger, cfg, startup.V6))
 	if err != nil {
 		if startup.requiredFamily() == netutil.FamilyV6 {
-			return desync.Senders{}, nil, fakeSenderError(err)
+			return inject.Senders{}, nil, fakeSenderError(err)
 		}
 		logger.Warn().
 			Err(err).
@@ -232,11 +279,7 @@ func fakesOffV4(startup startupNet) error {
 	if startup.Kind != netIPv6Only {
 		return nil
 	}
-	return &desync.FakesOffError{
-		Family: netutil.FamilyV4,
-		Kind:   desync.FakesOffIPv4Unavailable,
-		Reason: "no IPv4 route (IPv6-only network)",
-	}
+	return errors.New("no IPv4 route (IPv6-only network)")
 }
 
 // fakesOffV6 returns why fake packets are off for IPv6, or nil when they
@@ -248,19 +291,13 @@ func fakesOffV4(startup startupNet) error {
 // forward it; no IPv6 connection then reaches the desyncers, so there is
 // nothing for the gate to turn off.
 func fakesOffV6(startup startupNet, senderErr error) error {
-	off := func(kind, reason string) error {
-		return &desync.FakesOffError{Family: netutil.FamilyV6, Kind: kind, Reason: reason}
-	}
 	switch {
 	case startup.V6 == nil && startup.IPv6Off == ipv6OffNoRoute:
-		return off(desync.FakesOffIPv6Disabled, "no usable IPv6 route was found")
+		return errors.New("no usable IPv6 route was found")
 	case startup.V6 == nil:
-		return off(desync.FakesOffIPv6Disabled, "IPv6 is not enabled")
+		return errors.New("IPv6 is not enabled")
 	case senderErr != nil:
-		return off(
-			desync.FakesOffIPv6NoSender,
-			"the IPv6 sender did not open: "+senderErr.Error(),
-		)
+		return fmt.Errorf("the IPv6 sender did not open: %w", senderErr)
 	default:
 		return nil
 	}
@@ -318,7 +355,7 @@ func fakesPinningV6(
 }
 
 // logFakePackets logs the startup line of fake packets on goos: whether
-// they are on for each family, as fakesOffV4 and fakesOffV6 say, and where
+// they are on for each family, as fakesV4 and fakesV6 say, and where
 // they are pinned. rt and rt6 are the IPv4 and IPv6 egresses, nil when the
 // family has none. Without an IPv4 egress, the pinning shown is the IPv6
 // one.
@@ -352,10 +389,6 @@ func logFakePackets(
 func fakesState(fakesOff error) string {
 	if fakesOff == nil {
 		return "on"
-	}
-	var off *desync.FakesOffError
-	if errors.As(fakesOff, &off) {
-		return "off: " + off.Reason
 	}
 	return "off: " + fakesOff.Error()
 }

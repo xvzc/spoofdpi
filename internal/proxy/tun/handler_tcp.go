@@ -82,7 +82,7 @@ func (h *TCPHandler) Dial(
 	// from its SYN/ACK only for a registered destination, and the SNI, whose
 	// rule may send fakes, comes after it: dst is registered whatever the
 	// rule.
-	h.desyncer.RegisterHopTrack(addrs)
+	h.desyncer.PreparePassiveLearning(addrs)
 
 	rConn, err := h.dial(ctx, "tcp", addrs, int(dst.Port()), netutil.DialOptions{
 		Timeout: addrSel.Config.Conn.TCPTimeout,

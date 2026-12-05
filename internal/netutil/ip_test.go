@@ -44,15 +44,23 @@ func TestNormalizeAddr(t *testing.T) {
 	}
 }
 
-func TestIPKeyFromAddr(t *testing.T) {
-	for _, s := range []string{
-		"192.0.2.1", "::ffff:192.0.2.1", "2001:db8::1", "fe80::1%en0", "::",
-	} {
-		t.Run(s, func(t *testing.T) {
-			a := netip.MustParseAddr(s)
-			assert.Equal(t, NewIPKey(net.IP(a.AsSlice())), IPKeyFromAddr(a))
-		})
+func TestIsLinkScoped(t *testing.T) {
+	tcs := []struct {
+		ip   net.IP
+		want bool
+	}{
+		{net.ParseIP("169.254.1.1"), true},
+		{net.ParseIP("fe80::1"), true},
+		{net.ParseIP("224.0.0.251"), true},
+		{net.ParseIP("ff02::fb"), true},
+		{net.ParseIP("203.0.113.1"), false},
+		{net.ParseIP("2001:db8::1"), false},
+		{nil, false},
 	}
 
-	assert.Equal(t, IPKey{}, IPKeyFromAddr(netip.Addr{}))
+	for _, tc := range tcs {
+		t.Run(tc.ip.String(), func(t *testing.T) {
+			assert.Equal(t, tc.want, IsLinkScoped(tc.ip))
+		})
+	}
 }

@@ -313,7 +313,7 @@ func TestSegmentChecks(t *testing.T) {
 // capture would, on a connection whose next sequence numbers are real.
 type scriptedFakes struct {
 	flows *flowWatch
-	real  desync.SeqAck
+	real  desync.TCPFlowCursor
 	// wrongSeq makes every fake carry other sequence numbers, and
 	// wrongFirst only the first one.
 	wrongSeq, wrongFirst bool
@@ -352,14 +352,14 @@ func (s scriptedSender) Desync(
 ) (int, error) {
 	local := conn.LocalAddr().(*net.TCPAddr)
 	remote := conn.RemoteAddr().(*net.TCPAddr)
-	seg := func(sa desync.SeqAck, payload int) capture.TCPSegment {
+	seg := func(sa desync.TCPFlowCursor, payload int) capture.TCPSegment {
 		return capture.TCPSegment{
 			Src: local.IP, Dst: remote.IP,
 			SrcPort: uint16(local.Port), DstPort: uint16(remote.Port),
 			Seq: sa.Seq, Ack: sa.Ack, ACK: true, PayloadLen: payload, TTL: 64,
 		}
 	}
-	fake := desync.SeqAck{
+	fake := desync.TCPFlowCursor{
 		Seq: s.f.real.Seq + uint32(opts.FakeSeqOffset),
 		Ack: s.f.real.Ack + uint32(opts.FakeAckOffset),
 	}
@@ -370,7 +370,7 @@ func (s scriptedSender) Desync(
 		s.log.err = s.f.sendErr
 	} else {
 		s.log.sent = 1
-		s.log.first = desync.TCPFake{SeqAck: fake, BadMD5Sig: opts.FakeBadMD5Sig}
+		s.log.first = fake
 		s.f.flows.keep(seg(fake, len(config.FakeClientHello)))
 	}
 	n, err := conn.Write(msg.Raw())
@@ -390,7 +390,7 @@ func fakeProber(t *testing.T, fakes *scriptedFakes) *Prober {
 	p.flows = newFlowWatch(newFakeSource(t))
 	t.Cleanup(p.flows.Close)
 	fakes.flows = p.flows
-	fakes.real = desync.SeqAck{Seq: 1000, Ack: 70000}
+	fakes.real = desync.TCPFlowCursor{Seq: 1000, Ack: 70000}
 	p.fakes = func() (fakeStack, string) { return fakes, "" }
 	return p
 }
@@ -544,43 +544,47 @@ func TestHelloStart(t *testing.T) {
 		name  string
 		segs  []flowSegment
 		fakes []fakePiece
-		want  desync.SeqAck
+		want  desync.TCPFlowCursor
 		v     verdict
 	}{
 		{
 			name: "one segment",
 			segs: []flowSegment{out(1000, 7, 1500)},
-			want: desync.SeqAck{Seq: 1000, Ack: 7},
+			want: desync.TCPFlowCursor{Seq: 1000, Ack: 7},
 			v:    matched,
 		},
 		{
 			name: "two segments after a fake at an offset",
 			segs: []flowSegment{out(990, 7, 517), out(1000, 7, 1400), out(2400, 7, 100)},
-			want: desync.SeqAck{Seq: 1000, Ack: 7},
+			want: desync.TCPFlowCursor{Seq: 1000, Ack: 7},
 			v:    matched,
 		},
 		{
 			name: "a fake at the same seq with another ack",
 			segs: []flowSegment{out(1000, 9, 517), out(1000, 7, 1400), out(2400, 7, 100)},
-			want: desync.SeqAck{Seq: 1000, Ack: 7},
+			want: desync.TCPFlowCursor{Seq: 1000, Ack: 7},
 			v:    matched,
 		},
 		{
 			// The fake at -100, minus the ClientHello's length past its
 			// first segment, ends 1500 bytes later where that segment
 			// does.
-			name:  "a fake whose offset ends it where the first segment does",
-			segs:  []flowSegment{out(900, 7, 517), out(1000, 7, 1400), out(2400, 7, 100)},
-			fakes: []fakePiece{{SeqAck: desync.SeqAck{Seq: 900, Ack: 7}, length: 517}},
-			want:  desync.SeqAck{Seq: 1000, Ack: 7},
-			v:     matched,
+			name: "a fake whose offset ends it where the first segment does",
+			segs: []flowSegment{out(900, 7, 517), out(1000, 7, 1400), out(2400, 7, 100)},
+			fakes: []fakePiece{
+				{TCPFlowCursor: desync.TCPFlowCursor{Seq: 900, Ack: 7}, length: 517},
+			},
+			want: desync.TCPFlowCursor{Seq: 1000, Ack: 7},
+			v:    matched,
 		},
 		{
-			name:  "a fake the same as the first segment",
-			segs:  []flowSegment{out(1000, 7, 1400), out(1000, 7, 1400), out(2400, 7, 100)},
-			fakes: []fakePiece{{SeqAck: desync.SeqAck{Seq: 1000, Ack: 7}, length: 1400}},
-			want:  desync.SeqAck{Seq: 1000, Ack: 7},
-			v:     matched,
+			name: "a fake the same as the first segment",
+			segs: []flowSegment{out(1000, 7, 1400), out(1000, 7, 1400), out(2400, 7, 100)},
+			fakes: []fakePiece{
+				{TCPFlowCursor: desync.TCPFlowCursor{Seq: 1000, Ack: 7}, length: 1400},
+			},
+			want: desync.TCPFlowCursor{Seq: 1000, Ack: 7},
+			v:    matched,
 		},
 		{
 			name: "the end not captured yet",
@@ -600,4 +604,15 @@ func TestHelloStart(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestFakeVariant_LargestOffset(t *testing.T) {
+	real := desync.TCPFlowCursor{Seq: 1000, Ack: 70000}
+	assert.Equal(t,
+		desync.TCPFlowCursor{Seq: 1000 + 1<<31, Ack: 70000},
+		real.Offset(seqVariant(maxOffset).seqOffset, 0),
+		"-2^31 wraps to +2^31 mod 2^32")
+	assert.Equal(t,
+		desync.TCPFlowCursor{Seq: 1000, Ack: 70000 + 1<<31},
+		real.Offset(0, ackVariant(maxOffset).ackOffset))
 }

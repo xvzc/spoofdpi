@@ -722,3 +722,69 @@ func TestHTTPSOptions_MarshalJSON_customSegmentsAsCount(t *testing.T) {
 	assert.NotContains(t, got, `"At":`)
 	assert.NotContains(t, got, `"From":`)
 }
+
+func TestRule_IPv4Only(t *testing.T) {
+	tcs := []struct {
+		name   string
+		rule   *Rule
+		expect bool
+	}{
+		{"nil receiver", nil, false},
+		{"inherits", &Rule{Config: RuntimeConfig{IPv6: false}}, false},
+		{"sets on", &Rule{IPv6: lo.ToPtr(true)}, false},
+		{"sets off", &Rule{IPv6: lo.ToPtr(false)}, true},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expect, tc.rule.IPv4Only())
+		})
+	}
+}
+
+func TestDNSQueryType_followsIPv6(t *testing.T) {
+	const rules = `
+[[rules]]
+name = "unset"
+match = { domains = ["a.example"] }
+
+[[rules]]
+name = "on"
+match = { domains = ["b.example"] }
+ipv6 = true
+
+[[rules]]
+name = "off"
+match = { domains = ["c.example"] }
+ipv6 = false
+`
+
+	tcs := []struct {
+		name      string
+		args      []string
+		wantBase  DNSQueryType
+		wantRules []DNSQueryType // unset, on, off
+	}{
+		{
+			name:      "ipv6 off",
+			args:      []string{"--ipv6=false"},
+			wantBase:  DNSQueryIPv4,
+			wantRules: []DNSQueryType{DNSQueryIPv4, DNSQueryAll, DNSQueryIPv4},
+		},
+		{
+			name:      "ipv6 on",
+			args:      []string{"--ipv6"},
+			wantBase:  DNSQueryAll,
+			wantRules: []DNSQueryType{DNSQueryAll, DNSQueryAll, DNSQueryIPv4},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := runWithTOML(t, rules, tc.args...)
+			assert.Equal(t, tc.wantBase, cfg.DNS.QType)
+			require.Len(t, cfg.Rules, len(tc.wantRules))
+			for i, want := range tc.wantRules {
+				assert.Equal(t, want, cfg.Rules[i].Config.DNS.QType, cfg.Rules[i].Name)
+			}
+		})
+	}
+}

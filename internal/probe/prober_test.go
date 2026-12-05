@@ -178,3 +178,9 @@ func TestProbe_Ports(t *testing.T) {
 		}
 	}
 }
+
+func TestDPIHops(t *testing.T) {
+	assert.Equal(t, 11, dpiHops(TCPResult{Status: TCPMeasured, Hops: 11}, 32))
+	assert.Equal(t, 32, dpiHops(TCPResult{Status: TCPAboveMax, Hops: 31}, 32))
+	assert.Equal(t, 32, dpiHops(TCPResult{Status: TCPNoHandshake}, 32))
+}

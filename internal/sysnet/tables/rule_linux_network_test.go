@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/netlink"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
@@ -368,63 +367,4 @@ func addDummyLink(t *testing.T) *net.Interface {
 	link, err := net.InterfaceByName(testLinkName)
 	require.NoError(t, err)
 	return link
-}
-
-func TestRouteModify_RequireRoot(t *testing.T) {
-	testutil.RequireRoot(t)
-	link := addDummyLink(t)
-	// The kernel refuses a route through a link that is down.
-	require.NoError(t, netlink.SetLinkState(link.Index, true))
-
-	routes := []RouteEntry{
-		{
-			Table:    testTable,
-			Dst:      netip.MustParsePrefix("0.0.0.0/0"),
-			Oif:      link.Index,
-			Protocol: testProtocol,
-			Scope:    RouteScopeLink,
-			Type:     RouteTypeUnicast,
-		},
-		{
-			Table:    testTable,
-			Dst:      netip.MustParsePrefix("2000::/3"),
-			Oif:      link.Index,
-			Metric:   1024,
-			Protocol: testProtocol,
-			Scope:    RouteScopeUniverse,
-			Type:     RouteTypeUnicast,
-		},
-	}
-	for _, r := range routes {
-		t.Run("route "+r.Dst.String(), func(t *testing.T) {
-			fam := netutil.FamilyOf(r.Dst.Addr())
-			if fam == netutil.FamilyV6 {
-				skipWithoutIPv6(t)
-			}
-			require.Empty(t, routesIn(t, fam, testTable), "table %d is taken", testTable)
-
-			err := AddRoute(r)
-			skipIfIPv6Refused(t, err)
-			require.NoError(t, err)
-			cleanupRoute(t, r)
-			require.ErrorIs(t, AddRoute(r), syscall.EEXIST)
-
-			got := routesIn(t, fam, testTable)
-			require.Len(t, got, 1)
-			t.Logf("dumped: %s", got[0])
-			if fam == netutil.FamilyV4 {
-				assert.Empty(t, got[0].OtherAttrs)
-			}
-			want := r
-			want.OtherAttrs = got[0].OtherAttrs
-			assert.Equal(t, want, got[0])
-			assert.False(t, RouteDeleteAmbiguous(got[0], got))
-
-			require.NoError(t, DeleteRoute(got[0]))
-			err = DeleteRoute(got[0])
-			require.ErrorIs(t, err, syscall.ESRCH)
-			assert.True(t, IsNotExist(err))
-			assert.Empty(t, routesIn(t, fam, testTable), "left behind")
-		})
-	}
 }

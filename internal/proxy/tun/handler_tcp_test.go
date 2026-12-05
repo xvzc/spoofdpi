@@ -26,10 +26,12 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
+	"golang.org/x/sys/unix"
 )
 
 // clientHelloSNI returns the server name in config.FakeClientHello.
@@ -324,7 +326,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 
 // hopRegistrar records the addresses registered for hop-count learning.
 type hopRegistrar struct {
-	desync.HopReader
+	desync.HopRegistry
 	mu         sync.Mutex
 	registered [][]netip.Addr
 }
@@ -465,7 +467,7 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 // before it dials, whatever the rule of the address, so the SYN/ACK of the
 // first connection is learned even when only the rule of the SNI, known
 // after it, sends fakes. The SNI does not register it again.
-func TestTCPHandler_DialRegistersHopTrack(t *testing.T) {
+func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	sni := clientHelloSNI(t)
 	domainRule := &config.Rule{
 		Name:     "domain",
@@ -514,25 +516,23 @@ type addrConn struct {
 func (c addrConn) LocalAddr() net.Addr  { return c.local }
 func (c addrConn) RemoteAddr() net.Addr { return c.remote }
 
-// seqStub learns the sequence numbers of the servers of every family: Wait
-// returns seq at once, and records the key it is asked for.
-type seqStub struct {
-	seq  desync.SeqAck
-	mu   sync.Mutex
-	keys []netutil.NATKey
+// cursorStub learns the cursors of the connections to the servers of every
+// family: Wait returns cursor at once, and records the key it is asked for.
+type cursorStub struct {
+	cursor desync.TCPFlowCursor
+	mu     sync.Mutex
+	keys   []netutil.NATKey
 }
 
-func (s *seqStub) LearnsSeq(net.IP) bool { return true }
-
-func (s *seqStub) Wait(
+func (s *cursorStub) Wait(
 	_ context.Context,
 	key netutil.NATKey,
 	_ time.Duration,
-) (desync.SeqAck, bool) {
+) (desync.TCPFlowCursor, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys = append(s.keys, key)
-	return s.seq, true
+	return s.cursor, true
 }
 
 // A TLS connection to a server of either family gets its fake packets
@@ -549,18 +549,18 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			local := &net.TCPAddr{IP: net.ParseIP(addrs[0]), Port: 50000}
 			remote := &net.TCPAddr{IP: net.ParseIP(addrs[1]), Port: 443}
 			v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
-			hops := desync.NewHopStore()
-			seqs := &seqStub{seq: desync.SeqAck{Seq: 1001, Ack: 7001}}
+			hops := desync.NewHopEstimator()
+			cursors := &cursorStub{cursor: desync.TCPFlowCursor{Seq: 1001, Ack: 7001}}
 			cfg := config.DefaultConfig().RuntimeConfig
 			cfg.HTTPS.FakePreflight = 1
 			h := NewTCPHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(
 					zerolog.Nop(),
-					desync.NewTCPWriter(zerolog.Nop(), desync.Senders{V4: v4, V6: v6}),
+					inject.Senders{V4: v4, V6: v6},
 					hops,
-					seqs,
-					desync.NewStaticGate(nil, nil),
+					cursors,
+					nil,
 				),
 				proxy.NewTLSAlertWatcher(),
 				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
@@ -584,7 +584,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 
 			rConn, addrSel, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
-			_, _, registered := hops.Learn(desync.ProtoTCP, remote.IP, 12)
+			_, _, registered := hops.Learn(desync.ProtoTCP, remote.IP, 64-12)
 			require.True(t, registered, "Dial registers the server for hop learning")
 
 			clientHello := []byte(config.FakeClientHello)
@@ -612,7 +612,11 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			require.True(t, ok)
 			assert.Equal(t, layers.TCPPort(local.Port), tcp.SrcPort)
 			assert.Equal(t, uint32(1001), tcp.Seq, "the learned sequence number")
-			assert.Equal(t, []netutil.NATKey{desync.SeqKey(local, remote)}, seqs.keys)
+			assert.Equal(
+				t,
+				[]netutil.NATKey{desync.TCPFlowCursorKey(local, remote)},
+				cursors.keys,
+			)
 		})
 	}
 }
@@ -1103,4 +1107,97 @@ func TestDialFailureLevel(t *testing.T) {
 			assert.Equal(t, tc.want, dialFailureLevel(tc.ctx, tc.err))
 		})
 	}
+}
+
+// flowLabelBinder binds each dial with a control that turns
+// IPV6_AUTOFLOWLABEL on, as a kernel default may, and keeps the socket of
+// the dial, so a test can read the option the socket ends up with.
+type flowLabelBinder struct {
+	mu   sync.Mutex
+	sock syscall.RawConn
+}
+
+func (s *flowLabelBinder) BindDialer(d *net.Dialer, _ string, _ net.IP) error {
+	d.Control = func(_, _ string, c syscall.RawConn) error {
+		var sockErr error
+		err := c.Control(func(fd uintptr) {
+			sockErr = unix.SetsockoptInt(
+				int(fd),
+				unix.IPPROTO_IPV6,
+				unix.IPV6_AUTOFLOWLABEL,
+				1,
+			)
+		})
+		s.mu.Lock()
+		s.sock = c
+		s.mu.Unlock()
+		return errors.Join(err, sockErr)
+	}
+	return nil
+}
+
+// autoFlowLabel returns IPV6_AUTOFLOWLABEL of the socket of the dial.
+func (s *flowLabelBinder) autoFlowLabel(t *testing.T) int {
+	t.Helper()
+	s.mu.Lock()
+	sock := s.sock
+	s.mu.Unlock()
+	require.NotNil(t, sock, "the dial must run the control of Bind")
+	var v int
+	var sockErr error
+	require.NoError(t, sock.Control(func(fd uintptr) {
+		v, sockErr = unix.GetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_AUTOFLOWLABEL)
+	}))
+	require.NoError(t, sockErr)
+	return v
+}
+
+// The TCP handler dials an IPv6 destination with the automatic flow label
+// off, set after the control of Bind.
+func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("listen tcp6 [::1]: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+
+	binder := &flowLabelBinder{}
+	h := NewTCPHandler(
+		zerolog.Nop(),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+		proxy.NewTLSAlertWatcher(),
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		binder.BindDialer,
+	)
+	lConn, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	addr := ln.Addr().(*net.TCPAddr)
+	dst := netip.AddrPortFrom(addr.AddrPort().Addr().Unmap(), uint16(addr.Port))
+
+	rConn, addrSel, err := h.Dial(context.Background(), dst)
+	require.NoError(t, err)
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), lConn, rConn, dst, addrSel)
+		close(done)
+	}()
+	go func() { _, _ = peer.Write([]byte("ping")) }()
+
+	select {
+	case conn := <-accepted:
+		t.Cleanup(func() { _ = conn.Close() })
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler did not dial the destination")
+	}
+	assert.Equal(t, 0, binder.autoFlowLabel(t))
+
+	_ = peer.Close()
+	<-done
 }

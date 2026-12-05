@@ -2,8 +2,10 @@ package dns
 
 import (
 	"context"
+	"math"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 )
 
 // startUDPServer runs a DNS server on loopback that answers every A query
@@ -108,4 +111,290 @@ func TestResolve_IPLiteral(t *testing.T) {
 	addrs, err := c.Resolve(context.Background(), opts, "2001:db8::1")
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr("2001:db8::1")}, addrs)
+}
+
+// fixedResolver is a backend that answers every lookup with addrs.
+type fixedResolver struct {
+	addrs   []netip.Addr
+	lookups int
+}
+
+func (r *fixedResolver) resolve(
+	_ context.Context,
+	_, _ string,
+	_ []uint16,
+) ([]netip.Addr, uint32, error) {
+	r.lookups++
+	return r.addrs, 60, nil
+}
+
+// newFixedClient returns a Client with translator whose udp backend
+// answers with addrs.
+func newFixedClient(
+	translator *nat64.Translator,
+	addrs ...string,
+) (*Client, *fixedResolver) {
+	c := NewClient(zerolog.Nop(), translator)
+	backend := &fixedResolver{addrs: parseAddrs(addrs...)}
+	c.udp = backend
+	return c, backend
+}
+
+func udpLookupOptions() *config.DNSOptions {
+	return &config.DNSOptions{
+		Mode:  config.DNSModeUDP,
+		Addr:  config.MustParseTCPAddr("192.0.2.53:53"),
+		QType: config.DNSQueryAll,
+	}
+}
+
+// With a translator, answers are returned, and cached, as the server gave
+// them: the callers synthesize the addresses to dial.
+func TestClient_Resolve_NAT64(t *testing.T) {
+	answer := []string{"2001:db8::1", "1.2.3.4", "10.0.0.1"}
+	for _, tc := range []struct {
+		name       string
+		translator *nat64.Translator
+	}{
+		{"translator", wellKnownTranslator(t)},
+		{"nil translator", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, backend := newFixedClient(tc.translator, answer...)
+			opts := udpLookupOptions()
+
+			for range 2 {
+				got, err := c.Resolve(context.Background(), opts, "example.test")
+				require.NoError(t, err)
+				assert.Equal(t, parseAddrs(answer...), got)
+			}
+			assert.Equal(t, 1, backend.lookups, "the second answer is cached")
+		})
+	}
+}
+
+// The cache is consulted with the configured server, not the NAT64 one.
+func TestClient_Resolve_NAT64CacheKey(t *testing.T) {
+	c, _ := newFixedClient(wellKnownTranslator(t), "1.2.3.4")
+	opts := udpLookupOptions()
+	opts.Addr = config.MustParseTCPAddr("8.8.8.8:53")
+
+	_, err := c.Resolve(context.Background(), opts, "example.test")
+	require.NoError(t, err)
+
+	_, ok := c.cache.Get(cacheKey{
+		domain: "example.test",
+		mode:   opts.Mode,
+		server: "8.8.8.8:53",
+		qtype:  opts.QType,
+	})
+	assert.True(t, ok)
+}
+
+// countingResolver is a backend that counts its lookups and answers each
+// with a new address, so that answers of different lookups differ.
+type countingResolver struct {
+	ttl     uint32
+	lookups atomic.Int32
+}
+
+func (r *countingResolver) resolve(
+	_ context.Context,
+	_, _ string,
+	_ []uint16,
+) ([]netip.Addr, uint32, error) {
+	n := r.lookups.Add(1)
+	addr := netip.AddrFrom4([4]byte{192, 0, 2, byte(n)})
+	return []netip.Addr{addr}, r.ttl, nil
+}
+
+// newCountingClient returns a Client whose three backends are fakes.
+// The udp and https fakes report ttl.
+func newCountingClient(
+	ttl uint32,
+) (c *Client, udp, https, system *countingResolver) {
+	c = NewClient(zerolog.Nop(), nil)
+	udp = &countingResolver{ttl: ttl}
+	https = &countingResolver{ttl: ttl}
+	system = &countingResolver{}
+	c.udp, c.https, c.system = udp, https, system
+	return c, udp, https, system
+}
+
+func TestClient_CacheKeyedByOptions(t *testing.T) {
+	c, udp, https, system := newCountingClient(60)
+
+	base := config.DNSOptions{
+		Mode:     config.DNSModeUDP,
+		Addr:     config.MustParseTCPAddr("192.0.2.53:53"),
+		HTTPSURL: "https://dns.test/dns-query",
+		QType:    config.DNSQueryIPv4,
+	}
+	otherServer := base
+	otherServer.Addr = config.MustParseTCPAddr("192.0.2.54:53")
+	otherQType := base
+	otherQType.QType = config.DNSQueryAll
+	doh := base
+	doh.Mode = config.DNSModeHTTPS
+	sys := base
+	sys.Mode = config.DNSModeSystem
+
+	// Each set of options is looked up: none is served another's answer.
+	all := []*config.DNSOptions{&base, &otherServer, &otherQType, &doh, &sys}
+	first := map[*config.DNSOptions]netip.Addr{}
+	for _, opts := range all {
+		addrs, err := c.Resolve(context.Background(), opts, "example.test")
+		require.NoError(t, err)
+		first[opts] = addrs[0]
+	}
+	assert.Equal(t, int32(3), udp.lookups.Load())
+	assert.Equal(t, int32(1), https.lookups.Load())
+	assert.Equal(t, int32(1), system.lookups.Load())
+
+	// Asked again, each is answered from the cache with its own answer.
+	for _, opts := range all {
+		addrs, err := c.Resolve(context.Background(), opts, "example.test")
+		require.NoError(t, err)
+		assert.Equal(t, first[opts], addrs[0])
+	}
+	assert.Equal(t, int32(3), udp.lookups.Load())
+	assert.Equal(t, int32(1), https.lookups.Load())
+	assert.Equal(t, int32(1), system.lookups.Load())
+}
+
+func TestClient_CacheHonoursTTL(t *testing.T) {
+	opts := &config.DNSOptions{
+		Mode: config.DNSModeUDP,
+		Addr: config.MustParseTCPAddr("192.0.2.53:53"),
+	}
+
+	t.Run("cached for the record TTL", func(t *testing.T) {
+		c, udp, _, _ := newCountingClient(1)
+		for range 2 {
+			_, err := c.Resolve(context.Background(), opts, "example.test")
+			require.NoError(t, err)
+		}
+		assert.Equal(t, int32(1), udp.lookups.Load())
+
+		time.Sleep(1100 * time.Millisecond)
+		_, err := c.Resolve(context.Background(), opts, "example.test")
+		require.NoError(t, err)
+		assert.Equal(t, int32(2), udp.lookups.Load())
+	})
+
+	t.Run("a TTL above 2^31-1 is not cached", func(t *testing.T) {
+		c, udp, _, _ := newCountingClient(math.MaxUint32)
+		for range 2 {
+			_, err := c.Resolve(context.Background(), opts, "example.test")
+			require.NoError(t, err)
+		}
+		assert.Equal(t, int32(2), udp.lookups.Load())
+	})
+
+	t.Run("a zero TTL is not cached", func(t *testing.T) {
+		c, udp, _, _ := newCountingClient(0)
+		for range 2 {
+			_, err := c.Resolve(context.Background(), opts, "example.test")
+			require.NoError(t, err)
+		}
+		assert.Equal(t, int32(2), udp.lookups.Load())
+	})
+}
+
+func TestClient_SystemCachedForFixedTTL(t *testing.T) {
+	assert.Equal(t, 30*time.Second, systemCacheTTL)
+
+	c, _, _, system := newCountingClient(60)
+	c.systemTTL = time.Second
+	opts := &config.DNSOptions{Mode: config.DNSModeSystem}
+
+	for range 2 {
+		_, err := c.Resolve(context.Background(), opts, "example.test")
+		require.NoError(t, err)
+	}
+	assert.Equal(t, int32(1), system.lookups.Load())
+
+	time.Sleep(c.systemTTL + 100*time.Millisecond)
+	_, err := c.Resolve(context.Background(), opts, "example.test")
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), system.lookups.Load())
+}
+
+func TestRecordCacheTTL(t *testing.T) {
+	tcs := []struct {
+		ttl  uint32
+		want time.Duration
+	}{
+		{0, 0},
+		{60, time.Minute},
+		{86400, 24 * time.Hour},
+		{2 * 86400, 24 * time.Hour}, // capped at a day
+		{math.MaxInt32, 24 * time.Hour},
+		{math.MaxInt32 + 1, 0}, // RFC 2181, section 8
+		{math.MaxUint32, 0},
+	}
+	for _, tc := range tcs {
+		assert.Equal(t, tc.want, recordCacheTTL(tc.ttl), tc.ttl)
+	}
+}
+
+// answerResolver is a backend that answers every lookup with the slice
+// answer itself, as a backend does with the answer it hands to the cache.
+type answerResolver struct{ answer []netip.Addr }
+
+func (r *answerResolver) resolve(
+	_ context.Context,
+	_, _ string,
+	_ []uint16,
+) ([]netip.Addr, uint32, error) {
+	return r.answer, 60, nil
+}
+
+func newAnswerClient(answer []netip.Addr) (*Client, *config.DNSOptions) {
+	c := NewClient(zerolog.Nop(), nil)
+	c.udp = &answerResolver{answer: answer}
+	return c, &config.DNSOptions{
+		Mode: config.DNSModeUDP,
+		Addr: config.MustParseTCPAddr("192.0.2.53:53"),
+	}
+}
+
+// The addresses of a name are unmapped and stripped of zones, on a cache
+// miss and on a cache hit.
+func TestResolve_AnswerForm(t *testing.T) {
+	c, opts := newAnswerClient([]netip.Addr{
+		netip.MustParseAddr("fe80::1%en0"),
+		netip.MustParseAddr("::ffff:192.0.2.1"),
+	})
+	want := []netip.Addr{
+		netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("192.0.2.1"),
+	}
+
+	for _, phase := range []string{"miss", "hit"} {
+		got, err := c.Resolve(context.Background(), opts, "a.test")
+
+		require.NoError(t, err, phase)
+		assert.Equal(t, want, got, phase)
+	}
+}
+
+// A caller that changes its answer changes neither the cached answer nor
+// the backend's slice.
+func TestResolve_DoesNotAliasAnswer(t *testing.T) {
+	answer := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	c, opts := newAnswerClient(answer)
+	other := netip.MustParseAddr("198.51.100.1")
+
+	for _, phase := range []string{"miss", "hit"} {
+		got, err := c.Resolve(context.Background(), opts, "a.test")
+		require.NoError(t, err, phase)
+		require.Len(t, got, 1, phase)
+		got[0] = other
+	}
+
+	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), answer[0])
+	got, err := c.Resolve(context.Background(), opts, "a.test")
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Addr{netip.MustParseAddr("192.0.2.1")}, got)
 }
