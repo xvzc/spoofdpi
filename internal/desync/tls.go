@@ -30,7 +30,7 @@ type TLSDesyncer struct {
 	logger zerolog.Logger
 	writer TCPSeqWriter
 	hops   HopReader
-	seqs   *SeqTracker
+	seqs   SeqSource
 	caps   FakeCapability
 }
 
@@ -40,7 +40,7 @@ func NewTLSDesyncer(
 	logger zerolog.Logger,
 	writer TCPSeqWriter,
 	hops HopReader,
-	seqs *SeqTracker,
+	seqs SeqSource,
 	caps FakeCapability,
 ) *TLSDesyncer {
 	return &TLSDesyncer{
@@ -87,6 +87,10 @@ func (d *TLSDesyncer) Desync(
 	var fakes *fakeSender
 	if httpsOpts.UsesFakes() && d.hops != nil && d.writer != nil {
 		dstIP := conn.RemoteAddr().(*net.TCPAddr).IP
+		if linkScoped(dstIP) {
+			logLinkScoped(logger, dstIP)
+			return d.sendSegments(ctx, conn, logger, split(logger, msg, httpsOpts), nil, nil)
+		}
 		if err := checkFake(d.caps, dstIP); err != nil {
 			logCannotFake(logger, dstIP, err)
 			return d.sendSegments(ctx, conn, logger, split(logger, msg, httpsOpts), nil, nil)
@@ -138,8 +142,9 @@ func (d *TLSDesyncer) Desync(
 // from its SYN/ACK. If they are not learned, it returns random ones chosen
 // once for the connection, so that the segments of each fake still line up.
 //
-// For IPv4 servers, it waits up to opts.SynAckTimeout for the sniffer to
-// process the SYN/ACK. IPv6 servers are not learned, so it does not wait.
+// For a server whose sequence numbers the seq source learns, it waits up
+// to opts.SynAckTimeout for the sniffer to process the SYN/ACK. For any
+// other, it does not wait.
 func (d *TLSDesyncer) learnSeqAck(
 	ctx context.Context,
 	logger zerolog.Logger,
@@ -150,7 +155,7 @@ func (d *TLSDesyncer) learnSeqAck(
 
 	local, lok := conn.LocalAddr().(*net.TCPAddr)
 	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
-	if d.seqs == nil || !lok || !rok || !CanLearnSeq(remote.IP) {
+	if d.seqs == nil || !lok || !rok || !d.seqs.LearnsSeq(remote.IP) {
 		return random
 	}
 
@@ -173,6 +178,23 @@ func (d *TLSDesyncer) learnSeqAck(
 // connection.
 func onLocalLink(est HopEstimate) bool {
 	return est.Learned() && est.Hops == 0
+}
+
+// linkScoped reports whether ip is a link-local unicast or a multicast
+// address, of either family. Such a destination is on the local link, or
+// reached without a router in between, so no DPI can sit before it and
+// fakes are pointless, whatever hop count is learned.
+func linkScoped(ip net.IP) bool {
+	return ip.IsLinkLocalUnicast() || ip.IsMulticast()
+}
+
+// logLinkScoped logs, at debug level only as such destinations are
+// expected, that the fake packets to ip are skipped because it is
+// link-scoped.
+func logLinkScoped(logger zerolog.Logger, ip net.IP) {
+	logger.Debug().
+		Str("dst", ip.String()).
+		Msg("link-local or multicast destination, skipping fake packets")
 }
 
 // warnLocalLink warns that the fake packets to the server at ip are
