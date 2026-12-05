@@ -49,8 +49,8 @@ Each TCP connection, and each UDP datagram, uses exactly one rule. Its address i
 | SOCKS5 `CONNECT`       | Requested or resolved address     | Requested name, if any and not an IP literal |
 | HTTP and HTTPS proxy   | Requested or resolved address     | Requested host, if not an IP literal         |
 | TUN TCP                | Destination of the packets        | TLS SNI, if present and not an IP literal    |
-| TUN UDP                | Destination of the packets        | None                                         |
-| SOCKS5 `UDP ASSOCIATE` | Requested or resolved addresses   | Name the datagram is sent to, if any         |
+| TUN UDP                | Destination of the packets        | None, or the server name of a QUIC flow      |
+| SOCKS5 `UDP ASSOCIATE` | Requested or resolved addresses   | Name the datagram is sent to, if any; for an IP address, the server name of a QUIC flow |
 
 In TUN mode, spoofdpi connects to the server before it completes the application's TCP handshake, so that an application whose server cannot be reached sees its connection refused and can try another address. Only the destination address is known then, so the rule matched by the address alone gives the [`tcp-timeout`](connection.md#tcp-timeout) of the connection to the server. The rule selected with the SNI then applies to the Client Hello: its `desync` settings desync the Client Hello. Its `tcp-timeout` does not apply. A Client Hello without an SNI, as a client that connects to an IP address sends, keeps the rule matched by the address. Data that is not a Client Hello is relayed as it is.
 
@@ -105,6 +105,10 @@ desync.tls = { fake-preflight = 5 }
 # add more below
 ```
 
+### QUIC flows
+
+A [QUIC flow](quic.md) is matched by its server name too. In TUN mode, spoofdpi reads the ClientHello of the flow and selects the rule with its server name, as for TLS over TCP, so the flow may start up to about a second late. In SOCKS5 mode, the server name is used only for a datagram sent to an IP address; a datagram sent to a domain name keeps the rule of that name. When the server name cannot be read, the rule matched by the address applies. As for TCP, the address match wins a tie.
+
 ### UDP traffic
 
 UDP traffic is matched per datagram, by its destination, so one flow of datagrams can use different settings for different destinations. A SOCKS5 client may send each datagram to a domain name instead of an address; the name is resolved like a `CONNECT` name, with the `dns` settings of the domain rule it matches, and the datagram goes to the first address it resolves to. The answer is [cached](dns.md#caching), so a name is not looked up for every datagram.
@@ -131,7 +135,7 @@ The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dn
 
 ## Desync Override (`desync`)
 
-Customize how fake packets and fragmentation are applied to matched traffic. The available fields mirror the global [Desync Configuration](desync.md), with the `tls` and `udp` subtables mirroring [TLS](tls.md) and [UDP](udp.md). Write them as dotted keys, such as `desync.tls = { … }`, because a rule that sets `desync = { … }` inline cannot add `desync.tls` or `desync.udp` later.
+Customize how fake packets and fragmentation are applied to matched traffic. The available fields mirror the global [Desync Configuration](desync.md), with the `tls`, `udp` and `quic` subtables mirroring [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md). Write them as dotted keys, such as `desync.tls = { … }`, because a rule that sets `desync = { … }` inline cannot add `desync.tls`, `desync.udp` or `desync.quic` later.
 
 | Field                    | Type | Description                                                   |
 | :----------------------- | :--- | :------------------------------------------------------------ |
@@ -139,6 +143,7 @@ Customize how fake packets and fragmentation are applied to matched traffic. The
 | `desync.fake-ttl-offset`  | Int  | Added to a learned hop count to give the TTL of fakes.        |
 | `desync.fake-ttl-min`     | Int  | Lower bound of the TTL of fake packets.                       |
 | `desync.fake-ttl-max`     | Int  | Upper bound of the TTL of fake packets.                       |
+| `desync.safe-sni`         | String | Server name, not blocked, that fakes such as fake QUIC Initials carry. |
 
 ### TLS (`desync.tls`)
 
@@ -163,6 +168,14 @@ Customize how fake packets and fragmentation are applied to matched traffic. The
 | `skip`                | Bool  | If `true`, bypasses DPI modifications (no fake packets).      |
 | `fake-preflight`      | Int   | Number of fake packets to send before the real datagrams.     |
 | `fake-preflight-data` | Array | List of bytes for the fake packet (e.g., `[0x00, 0x01]`).     |
+
+### QUIC (`desync.quic`)
+
+| Field            | Type   | Description                                                   |
+| :--------------- | :----- | :------------------------------------------------------------ |
+| `skip`           | Bool   | If `true`, bypasses DPI modifications; it takes precedence over `mode`. |
+| `mode`           | String | `"fake"` or `"drop"`.                                          |
+| `fake-preflight` | Int    | Number of fake QUIC Initials to send before the first Initial. |
 
 !!! note
     The previous names `https` and `udp`, and `connection.default-fake-ttl`, still work in a rule but are deprecated. They are ignored when the rule sets the new name, `desync.tls`, `desync.udp` or `desync.fake-ttl-default`.

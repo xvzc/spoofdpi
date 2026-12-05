@@ -1,6 +1,8 @@
 package desync
 
 import (
+	"net"
+
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
@@ -61,4 +63,69 @@ func (s *UDPStack) Capture(
 		s.Sniffers = append(s.Sniffers, sniffer)
 	}
 	return captured, err
+}
+
+// UDPFakeWriter sends the fake UDP datagrams desyncers build.
+// inject.Senders implements it in production. The interface exists so that
+// tests can record the datagrams instead of sending them, as TCPFakeWriter
+// lets them do for TCP.
+type UDPFakeWriter interface {
+	WriteUDP(d inject.UDPDatagram) error
+}
+
+var _ UDPFakeWriter = inject.Senders{}
+
+// udpFakeSender only sends: it writes fake datagrams on a flow through a
+// UDPFakeWriter, with the hop limit it is given. UDPDesyncer decides
+// whether to send fakes, what they carry and which hop limit they get.
+type udpFakeSender struct {
+	writer UDPFakeWriter
+}
+
+// sendCopies sends count copies of payload as fake datagrams with hop
+// limit ttl on the flow of rConn, and returns the number of bytes sent. A
+// datagram that fails to send is logged and skipped.
+func (s udpFakeSender) sendCopies(
+	logger zerolog.Logger,
+	rConn net.Conn,
+	ttl uint8,
+	est HopEstimate,
+	count uint8,
+	payload []byte,
+) int {
+	var totalSent int
+	for range count {
+		if err := s.write(rConn, ttl, payload); err != nil {
+			logger.Warn().Err(err).Msg("failed to send fake packet")
+			continue
+		}
+		totalSent += len(payload)
+	}
+
+	if totalSent > 0 {
+		logger.Debug().
+			Uint8("count", count).
+			Int("bytes", totalSent).
+			EmbedObject(est).
+			Uint8("ttl", ttl).
+			Msg("sent fake packets")
+	}
+
+	return totalSent
+}
+
+// write sends payload as a fake datagram with hop limit ttl on the
+// flow of rConn.
+func (s udpFakeSender) write(rConn net.Conn, ttl uint8, payload []byte) error {
+	// Same 5-tuple as the real flow, so DPI tracks the fakes with it.
+	src, dst, err := udpEndpoints(rConn.LocalAddr(), rConn.RemoteAddr())
+	if err != nil {
+		return err
+	}
+	return s.writer.WriteUDP(inject.UDPDatagram{
+		Src:      src,
+		Dst:      dst,
+		HopLimit: ttl,
+		Payload:  payload,
+	})
 }

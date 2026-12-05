@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"testing"
@@ -257,20 +258,20 @@ func TestParseQUICLongHeader(t *testing.T) {
 
 	vn := []byte{0x80, 0, 0, 0, 0, 2, 0xaa, 0xbb, 1, 0xcc}
 	vn = binary.BigEndian.AppendUint32(vn, QUICVersion1)
-	vn = binary.BigEndian.AppendUint32(vn, 0x6b3343cf)
+	vn = binary.BigEndian.AppendUint32(vn, QUICVersion2)
 	h, err = ParseQUICLongHeader(vn)
 	require.NoError(t, err)
 	assert.Equal(t, QUICLongHeader{
 		Type:              QUICVersionNegotiation,
 		DCID:              []byte{0xaa, 0xbb},
 		SCID:              []byte{0xcc},
-		SupportedVersions: []uint32{QUICVersion1, 0x6b3343cf},
+		SupportedVersions: []uint32{QUICVersion1, QUICVersion2},
 	}, h)
 
-	other := []byte{0xc0, 0x6b, 0x33, 0x43, 0xcf, 0, 0}
+	other := []byte{0xc0, 0xff, 0x00, 0x00, 0x1d, 0, 0}
 	h, err = ParseQUICLongHeader(other)
 	require.NoError(t, err)
-	assert.Equal(t, uint32(0x6b3343cf), h.Version, "other versions parse their CIDs")
+	assert.Equal(t, uint32(0xff00001d), h.Version, "other versions parse their CIDs")
 
 	long := append([]byte{0xc0, 0, 0, 0, 1, 21}, make([]byte, 21)...)
 	long = append(long, 0, 0, 0)
@@ -286,5 +287,411 @@ func TestParseQUICLongHeader(t *testing.T) {
 	} {
 		_, err := ParseQUICLongHeader(b)
 		assert.Error(t, err, name)
+	}
+}
+
+func TestQUICInitialKeysForVersion(t *testing.T) {
+	// RFC 9369, Appendix A.1.
+	dcid := unhex(t, rfc9001DCID)
+
+	client, err := QUICInitialKeysForVersion(QUICVersion2, dcid, false)
+	require.NoError(t, err)
+	assert.Equal(t, QUICInitialKeys{
+		Key: unhex(t, "8b1a0bc121284290a29e0971b5cd045d"),
+		IV:  unhex(t, "91f73e2351d8fa91660e909f"),
+		HP:  unhex(t, "45b95e15235d6f45a6b19cbcb0294ba9"),
+	}, client)
+
+	server, err := QUICInitialKeysForVersion(QUICVersion2, dcid, true)
+	require.NoError(t, err)
+	assert.Equal(t, QUICInitialKeys{
+		Key: unhex(t, "82db637861d55e1d011f19ea71d5d2a7"),
+		IV:  unhex(t, "dd13c276499c0249d3310652"),
+		HP:  unhex(t, "edf6d05c83121201b436e16877593c3a"),
+	}, server)
+
+	v1, err := QUICInitialKeysForVersion(QUICVersion1, dcid, false)
+	require.NoError(t, err)
+	v1Wrapper, err := QUICInitialKeysFor(dcid, false)
+	require.NoError(t, err)
+	assert.Equal(t, v1Wrapper, v1)
+
+	_, err = QUICInitialKeysForVersion(0xff00001d, dcid, false)
+	assert.Error(t, err, "draft-29 has no keys here")
+}
+
+func TestSealQUICInitial_V2(t *testing.T) {
+	dcid := unhex(t, rfc9001DCID)
+	keys, err := QUICInitialKeysForVersion(QUICVersion2, dcid, false)
+	require.NoError(t, err)
+
+	got, err := SealQUICInitial(QUICInitialPacket{
+		Version:      QUICVersion2,
+		DCID:         dcid,
+		PacketNumber: 2,
+		PNLen:        4,
+		Payload:      unhex(t, rfc9001A2Crypto),
+	}, keys, QUICMinInitialSize)
+	require.NoError(t, err)
+	assert.Len(t, got, QUICMinInitialSize)
+	// The protected header and the first 10 bytes of the payload (RFC 9369,
+	// Appendix A.2).
+	assert.Equal(t,
+		"d76b3343cf088394c8f03e5157080000449ea0c95e82ffe67b6abcdb4298b485",
+		hex.EncodeToString(got[:32]))
+
+	h, err := ParseQUICLongHeader(got)
+	require.NoError(t, err)
+	assert.Equal(t, QUICInitial, h.Type)
+	assert.Equal(t, QUICVersion2, h.Version)
+	assert.Equal(t, dcid, h.DCID)
+
+	_, err = SealQUICInitial(QUICInitialPacket{Version: 0xff00001d, PNLen: 1}, keys, 0)
+	assert.Error(t, err, "only v1 and v2 can be sealed")
+}
+
+func TestParseQUICLongHeader_V2Types(t *testing.T) {
+	tcs := []struct {
+		name     string
+		first    byte
+		expected QUICPacketType
+	}{
+		{name: "retry", first: 0xc0, expected: QUICRetry},
+		{name: "initial", first: 0xd0, expected: QUICInitial},
+		{name: "0-rtt", first: 0xe0, expected: QUIC0RTT},
+		{name: "handshake", first: 0xf0, expected: QUICHandshake},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			b := []byte{tc.first, 0x6b, 0x33, 0x43, 0xcf, 0, 0, 0}
+			h, err := ParseQUICLongHeader(b)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, h.Type)
+		})
+	}
+}
+
+func TestIsQUICClientInitial(t *testing.T) {
+	// datagram builds a long-header datagram of size bytes.
+	datagram := func(first byte, version uint32, dcidLen, size int) []byte {
+		b := []byte{first}
+		b = binary.BigEndian.AppendUint32(b, version)
+		b = append(b, byte(dcidLen))
+		b = append(b, make([]byte, dcidLen)...)
+		b = append(b, 0) // empty SCID
+		return append(b, make([]byte, size-len(b))...)
+	}
+
+	tcs := []struct {
+		name     string
+		b        []byte
+		expected bool
+	}{
+		{"v1", datagram(0xc0, QUICVersion1, 8, 1200), true},
+		{"v1 with a 20-byte DCID", datagram(0xc0, QUICVersion1, 20, 1252), true},
+		{"v2", datagram(0xd0, QUICVersion2, 8, 1200), true},
+		{"draft-29", datagram(0xc0, 0xff00001d, 8, 1200), false},
+		{"shorter than 1200 bytes", datagram(0xc0, QUICVersion1, 8, 1199), false},
+		{"DCID of 7 bytes", datagram(0xc0, QUICVersion1, 7, 1200), false},
+		{"DCID of 21 bytes", datagram(0xc0, QUICVersion1, 21, 1200), false},
+		{"short header", datagram(0x40, QUICVersion1, 8, 1200), false},
+		{"fixed bit clear", datagram(0x80, QUICVersion1, 8, 1200), false},
+		{"v1 handshake", datagram(0xe0, QUICVersion1, 8, 1200), false},
+		{"v1 retry", datagram(0xf0, QUICVersion1, 8, 1200), false},
+		{"v2 handshake", datagram(0xf0, QUICVersion2, 8, 1200), false},
+		{"v2 retry", datagram(0xc0, QUICVersion2, 8, 1200), false},
+		{"version negotiation", datagram(0xc0, 0, 8, 1200), false},
+		{"empty", nil, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			h, ok := IsQUICClientInitial(tc.b)
+			assert.Equal(t, tc.expected, ok)
+			if tc.expected {
+				assert.Equal(t, QUICInitial, h.Type)
+				assert.Equal(t, tc.b[1:5], binary.BigEndian.AppendUint32(nil, h.Version))
+			}
+		})
+	}
+}
+
+// sealTestInitial seals a client Initial of version with a fixed DCID.
+func sealTestInitial(
+	t *testing.T,
+	version uint32,
+	pn uint64,
+	pnLen int,
+	payload []byte,
+	padTo int,
+) []byte {
+	t.Helper()
+	dcid := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	keys, err := QUICInitialKeysForVersion(version, dcid, false)
+	require.NoError(t, err)
+	pkt, err := SealQUICInitial(QUICInitialPacket{
+		Version:      version,
+		DCID:         dcid,
+		SCID:         []byte{9, 10},
+		PacketNumber: pn,
+		PNLen:        pnLen,
+		Payload:      payload,
+	}, keys, padTo)
+	require.NoError(t, err)
+	return pkt
+}
+
+// fakeLongPacket is a v1 long-header packet of typeBits with a Length that
+// covers body, which is not valid ciphertext.
+func fakeLongPacket(typeBits byte, body []byte) []byte {
+	b := []byte{0xc0 | typeBits<<4, 0, 0, 0, 1, 2, 1, 2, 1, 3}
+	b = AppendQUICVarint(b, uint64(len(body)))
+	return append(b, body...)
+}
+
+func TestOpenQUICClientInitials_RFC9001(t *testing.T) {
+	got, err := OpenQUICClientInitials(unhex(t, rfc9001A2Packet))
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, QUICVersion1, got[0].Version)
+	assert.Equal(t, unhex(t, rfc9001DCID), got[0].DCID)
+	assert.Empty(t, got[0].SCID)
+	assert.Equal(t, uint64(2), got[0].PacketNumber)
+
+	frames, err := QUICInitialCryptoFrames(got[0].Payload)
+	require.NoError(t, err)
+	require.Len(t, frames, 1)
+	assert.Equal(t, uint64(0), frames[0].Offset)
+	assert.Equal(t, byte(0x01), frames[0].Data[0])
+	assert.Equal(t, unhex(t, rfc9001A2Crypto)[4:], frames[0].Data)
+}
+
+func TestOpenQUICClientInitials_RoundTrip(t *testing.T) {
+	for _, version := range []uint32{QUICVersion1, QUICVersion2} {
+		for pnLen := 1; pnLen <= 4; pnLen++ {
+			for _, size := range []int{0, 1, 100, 900} {
+				payload := AppendQUICCryptoFrame(nil, 7, bytes.Repeat([]byte{0x5a}, size))
+				pn := uint64(1)<<(8*pnLen-1) - 1
+				pkt := sealTestInitial(t, version, pn, pnLen, payload, 1200)
+
+				got, err := OpenQUICClientInitials(pkt)
+				require.NoError(t, err)
+				require.Len(t, got, 1)
+				assert.Equal(t, version, got[0].Version)
+				assert.Equal(t, []byte{1, 2, 3, 4, 5, 6, 7, 8}, got[0].DCID)
+				assert.Equal(t, []byte{9, 10}, got[0].SCID)
+				assert.Equal(t, pn, got[0].PacketNumber)
+				assert.True(t, bytes.HasPrefix(got[0].Payload, payload))
+				assert.Equal(t, len(got[0].Payload), cap(got[0].Payload))
+				assert.Equal(t, len(got[0].Payload), cap(got[0].Payload))
+				assert.Len(t, pkt, 1200)
+			}
+		}
+	}
+}
+
+func TestOpenQUICClientInitials_Datagrams(t *testing.T) {
+	first := sealTestInitial(t, QUICVersion1, 0, 2, []byte{0x01}, 0)
+	second := sealTestInitial(t, QUICVersion2, 1, 1, []byte{0x01}, 0)
+	zeroRTT := fakeLongPacket(1, bytes.Repeat([]byte{0xee}, 40))
+	handshake := fakeLongPacket(2, bytes.Repeat([]byte{0xee}, 40))
+
+	tampered := bytes.Clone(first)
+	tampered[len(tampered)-1] ^= 0x01
+	// Sealed for another DCID than the one in its header.
+	wrongKey := bytes.Clone(first)
+	wrongKey[6] ^= 0xff
+
+	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+	tcs := []struct {
+		name     string
+		datagram []byte
+		versions []uint32
+	}{
+		{"single", first, []uint32{QUICVersion1}},
+		{"0-RTT after", join(first, zeroRTT), []uint32{QUICVersion1}},
+		{"0-RTT before", join(zeroRTT, first), []uint32{QUICVersion1}},
+		{
+			"handshake between",
+			join(first, handshake, second),
+			[]uint32{QUICVersion1, QUICVersion2},
+		},
+		{"tampered Initial before", join(tampered, second), []uint32{QUICVersion2}},
+		{"wrong-key Initial before", join(wrongKey, first), []uint32{QUICVersion1}},
+		{"two Initials", join(first, second), []uint32{QUICVersion1, QUICVersion2}},
+		{"zero padding", join(first, make([]byte, 300)), []uint32{QUICVersion1}},
+		{
+			"short header tail",
+			join(first, []byte{0x40, 1, 2, 3, 4, 5, 6, 7, 8, 9}),
+			[]uint32{QUICVersion1},
+		},
+		{"short tail", join(first, []byte{0xc0, 0, 0}), []uint32{QUICVersion1}},
+		{
+			"garbage Initial after",
+			join(first, fakeLongPacket(0, bytes.Repeat([]byte{7}, 40))),
+			[]uint32{QUICVersion1},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := OpenQUICClientInitials(tc.datagram)
+			require.NoError(t, err)
+			var versions []uint32
+			for _, o := range got {
+				versions = append(versions, o.Version)
+			}
+			assert.Equal(t, tc.versions, versions)
+		})
+	}
+}
+
+func TestOpenQUICClientInitials_Errors(t *testing.T) {
+	good := sealTestInitial(t, QUICVersion1, 0, 2, []byte{0x01}, 0)
+	flip := func(i int) []byte {
+		b := bytes.Clone(good)
+		b[i] ^= 0x01
+		return b
+	}
+	tcs := []struct {
+		name     string
+		datagram []byte
+	}{
+		{"empty", nil},
+		{"short header", []byte{0x40, 1, 2, 3, 4, 5, 6, 7, 8}},
+		{"zero padding", make([]byte, 1200)},
+		{"tampered ciphertext", flip(len(good) - 20)},
+		{"tampered tag", flip(len(good) - 1)},
+		{"tampered header", flip(7)},
+		{"0-RTT only", fakeLongPacket(1, bytes.Repeat([]byte{0xee}, 40))},
+		{"Length past datagram", good[:len(good)-1]},
+		{"unknown version", append([]byte{0xc0, 0xff, 0, 0, 29}, good[5:]...)},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := OpenQUICClientInitials(tc.datagram)
+			assert.Error(t, err)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+func TestOpenQUICClientInitials_KeepsDatagram(t *testing.T) {
+	datagram := unhex(t, rfc9001A2Packet)
+	before := bytes.Clone(datagram)
+	got, err := OpenQUICClientInitials(datagram)
+	require.NoError(t, err)
+	assert.Equal(t, before, datagram)
+
+	// The opened bytes do not alias the datagram.
+	got[0].Payload[0] ^= 0xff
+	got[0].DCID[0] ^= 0xff
+	assert.Equal(t, before, datagram)
+}
+
+func TestOpenQUICClientInitials_TruncatedNoPanic(t *testing.T) {
+	pkt := sealTestInitial(t, QUICVersion1, 3, 4, []byte{0x01}, 0)
+	datagram := append(bytes.Clone(pkt), fakeLongPacket(1, []byte{1, 2, 3})...)
+	for n := range len(datagram) + 1 {
+		assert.NotPanics(t, func() {
+			_, _ = OpenQUICClientInitials(datagram[:n])
+		}, "prefix of %d bytes", n)
+	}
+	for n := range len(pkt) {
+		_, err := OpenQUICClientInitials(pkt[:n])
+		assert.Error(t, err, "prefix of %d bytes", n)
+	}
+}
+
+func TestQUICInitialCryptoFrames(t *testing.T) {
+	crypto := func(offset uint64, data string) []byte {
+		return AppendQUICCryptoFrame(nil, offset, []byte(data))
+	}
+	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+	ack := []byte{0x02, 0x0a, 0x00, 0x00, 0x03}
+	ackRanges := []byte{0x02, 0x0a, 0x00, 0x02, 0x03, 0x01, 0x02, 0x03, 0x04}
+	ackECN := []byte{0x03, 0x0a, 0x00, 0x00, 0x03, 0x01, 0x02, 0x03}
+
+	tcs := []struct {
+		name     string
+		payload  []byte
+		want     []QUICCryptoFrame
+		wantErr  string
+		sentinel bool
+	}{
+		{name: "empty"},
+		{name: "padding run", payload: make([]byte, 50)},
+		{name: "ping", payload: []byte{0x01, 0x01}},
+		{name: "ack", payload: ack},
+		{name: "ack with ranges", payload: ackRanges},
+		{name: "ack with ECN", payload: ackECN},
+		{
+			name:    "crypto",
+			payload: join(crypto(0, "hello"), make([]byte, 4)),
+			want:    []QUICCryptoFrame{{Offset: 0, Data: []byte("hello")}},
+		},
+		{
+			name:    "mixed",
+			payload: join([]byte{0, 0, 1}, ack, crypto(5, "ab"), ackECN, crypto(7, "cd")),
+			want: []QUICCryptoFrame{
+				{Offset: 5, Data: []byte("ab")},
+				{Offset: 7, Data: []byte("cd")},
+			},
+		},
+		{
+			name:    "empty crypto",
+			payload: crypto(9, ""),
+			want:    []QUICCryptoFrame{{Offset: 9, Data: []byte{}}},
+		},
+		{
+			name:     "connection close",
+			payload:  join(crypto(0, "x"), []byte{0x1c, 0, 0, 0}),
+			want:     []QUICCryptoFrame{{Offset: 0, Data: []byte("x")}},
+			sentinel: true,
+		},
+		{name: "stream", payload: []byte{0x08, 0, 0}, wantErr: "not allowed"},
+		{name: "application close", payload: []byte{0x1d, 0, 0}, wantErr: "not allowed"},
+		{
+			name:    "truncated crypto data",
+			payload: crypto(0, "hello")[:6],
+			wantErr: "truncated",
+		},
+		{name: "truncated crypto length", payload: []byte{0x06, 0x00}, wantErr: "CRYPTO"},
+		{
+			name:    "crypto huge length",
+			payload: []byte{0x06, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+			wantErr: "truncated",
+		},
+		{name: "truncated ack", payload: ackRanges[:7], wantErr: "ACK"},
+		{name: "truncated ECN", payload: ackECN[:7], wantErr: "ACK"},
+		{
+			name:    "ack huge range count",
+			payload: []byte{0x02, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0},
+			wantErr: "ACK",
+		},
+		{name: "truncated frame type", payload: []byte{0x40}, wantErr: "truncated"},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := QUICInitialCryptoFrames(tc.payload)
+			switch {
+			case tc.sentinel:
+				assert.ErrorIs(t, err, ErrQUICConnectionClose)
+			case tc.wantErr != "":
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			default:
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestQUICInitialCryptoFrames_TruncatedNoPanic(t *testing.T) {
+	payload := unhex(t, rfc9001A2Crypto)
+	for n := range len(payload) {
+		assert.NotPanics(t, func() {
+			_, _ = QUICInitialCryptoFrames(payload[:n])
+		}, "prefix of %d bytes", n)
 	}
 }

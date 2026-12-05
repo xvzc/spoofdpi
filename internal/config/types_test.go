@@ -570,6 +570,8 @@ func TestDesyncOptions_MarshalJSON_flattensFakeTTL(t *testing.T) {
 		FakeTTL: FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1},
 		TLS:     HTTPSOptions{Skip: true},
 		UDP:     UDPOptions{Skip: true},
+		QUIC:    QUICOptions{Mode: QUICModeDrop, FakePreflight: 2},
+		SafeSNI: "www.google.com",
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
@@ -586,7 +588,11 @@ func TestDesyncOptions_MarshalJSON_flattensFakeTTL(t *testing.T) {
 	udp, err := json.Marshal(o.UDP)
 	assert.NoError(t, err)
 	assert.JSONEq(t, string(udp), string(got["udp"]))
-	assert.Len(t, got, 6)
+	quic, err := json.Marshal(o.QUIC)
+	assert.NoError(t, err)
+	assert.JSONEq(t, string(quic), string(got["quic"]))
+	assert.JSONEq(t, `"www.google.com"`, string(got["safe-sni"]))
+	assert.Len(t, got, 8)
 }
 
 func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
@@ -664,6 +670,85 @@ func TestUDPOptions_UnmarshalTOML(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQUICOptions_UnmarshalTOML(t *testing.T) {
+	tcs := []struct {
+		name    string
+		input   any
+		wantErr bool
+		want    QUICOptions
+	}{
+		{
+			name:  "all keys",
+			input: map[string]any{"skip": true, "mode": "drop", "fake-preflight": int64(255)},
+			want:  QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 255},
+		},
+		{
+			name:  "absent keys keep the defaults",
+			input: map[string]any{},
+			want:  DefaultConfig().Desync.QUIC,
+		},
+		{name: "mode fake", input: map[string]any{"mode": "fake"}, want: QUICOptions{}},
+		{name: "invalid mode", input: map[string]any{"mode": "block"}, wantErr: true},
+		{
+			name:    "mode is not a string",
+			input:   map[string]any{"mode": int64(1)},
+			wantErr: true,
+		},
+		{
+			name:    "fake-preflight above 255",
+			input:   map[string]any{"fake-preflight": int64(256)},
+			wantErr: true,
+		},
+		{
+			name:    "negative fake-preflight",
+			input:   map[string]any{"fake-preflight": int64(-1)},
+			wantErr: true,
+		},
+		{name: "invalid type", input: "invalid", wantErr: true},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			o := DefaultConfig().Desync.QUIC
+			err := o.UnmarshalTOML(tc.input)
+			if tc.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, o)
+		})
+	}
+}
+
+func TestQUICOptions_UsesFakes(t *testing.T) {
+	tcs := []struct {
+		name string
+		o    QUICOptions
+		want bool
+	}{
+		{"fake mode with preflight", QUICOptions{FakePreflight: 1}, true},
+		{"fake mode without preflight", QUICOptions{}, false},
+		{
+			"drop mode needs no fakes",
+			QUICOptions{Mode: QUICModeDrop, FakePreflight: 3},
+			false,
+		},
+		{"skip wins over fake mode", QUICOptions{Skip: true, FakePreflight: 3}, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.o.UsesFakes())
+		})
+	}
+}
+
+func TestQUICOptions_MarshalJSON_modeAsString(t *testing.T) {
+	b, err := json.Marshal(QUICOptions{Mode: QUICModeDrop, FakePreflight: 2})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"skip":false,"mode":"drop","fake-preflight":2}`, string(b))
 }
 
 func TestUDPOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
@@ -843,6 +928,16 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 		assert.Equal(t, uint8(4), o.UDP.FakePreflight)
 	})
 
+	t.Run("reads the quic table and safe-sni", func(t *testing.T) {
+		o := DefaultConfig().Desync
+		require.NoError(t, o.UnmarshalTOML(map[string]any{
+			"quic":     map[string]any{"mode": "drop"},
+			"safe-sni": "example.org",
+		}))
+		assert.Equal(t, QUICModeDrop, o.QUIC.Mode)
+		assert.Equal(t, "example.org", o.SafeSNI)
+	})
+
 	t.Run("keeps the values of absent keys", func(t *testing.T) {
 		o := DefaultConfig().Desync
 		require.NoError(t, o.UnmarshalTOML(map[string]any{}))
@@ -851,10 +946,14 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 
 	t.Run("errors", func(t *testing.T) {
 		for name, in := range map[string]any{
-			"not a table":        "x",
-			"tls is not a table": map[string]any{"tls": int64(1)},
-			"udp is not a table": map[string]any{"udp": int64(1)},
-			"invalid fake ttl":   map[string]any{"fake-ttl-max": int64(0)},
+			"not a table":         "x",
+			"tls is not a table":  map[string]any{"tls": int64(1)},
+			"udp is not a table":  map[string]any{"udp": int64(1)},
+			"quic is not a table": map[string]any{"quic": int64(1)},
+			"invalid quic mode":   map[string]any{"quic": map[string]any{"mode": "x"}},
+			"safe-sni is an IP":   map[string]any{"safe-sni": "1.1.1.1"},
+			"safe-sni is empty":   map[string]any{"safe-sni": ""},
+			"invalid fake ttl":    map[string]any{"fake-ttl-max": int64(0)},
 		} {
 			o := DefaultConfig().Desync
 			assert.Error(t, o.UnmarshalTOML(in), name)

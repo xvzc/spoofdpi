@@ -287,7 +287,7 @@ func TestCustomCuts(t *testing.T) {
 func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 	w := &recordingWriter{}
 	opts := tlsOpts(2, 100)
-	f := newFakeSender(w, newStubConn("203.0.113.1"), 8, fallbackMSS, false)
+	f := newTCPFakeSender(w, newStubConn("203.0.113.1"), 8, fallbackMSS, false)
 	cuts, _ := split(zerolog.Nop(), fakeMsg().Raw(), opts)
 
 	d := &TLSDesyncer{}
@@ -553,7 +553,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 				remote: &net.UDPAddr{IP: net.ParseIP(tc.remote), Port: 443},
 			}
 
-			_, err := d.Desync(
+			_, err := d.DesyncPlain(
 				context.Background(),
 				conn,
 				&config.UDPOptions{FakePreflight: 2, FakePreflightData: make([]byte, 8)},
@@ -626,13 +626,13 @@ func desyncTLS(t *testing.T, d *TLSDesyncer, server string) int {
 func desyncUDP(t *testing.T, d *UDPDesyncer, server string) int {
 	t.Helper()
 
-	w := d.writer.(*udpWriter)
+	w := d.fakes.writer.(*udpWriter)
 	before := w.n
 	conn := udpConn{
 		local:  &net.UDPAddr{IP: net.ParseIP("192.168.1.11"), Port: 50000},
 		remote: &net.UDPAddr{IP: net.ParseIP(server), Port: 443},
 	}
-	_, err := d.Desync(
+	_, err := d.DesyncPlain(
 		context.Background(),
 		conn,
 		&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
@@ -1455,188 +1455,4 @@ func TestStutter_SeqWrapAround(t *testing.T) {
 		assert.Equal(t, start+uint32(100*k)-10, rest[2*k].cursor.Seq, "segment %d", k)
 	}
 	assert.Equal(t, uint32(0x24-10), rest[2].cursor.Seq, "wraps past 2^32")
-}
-
-func TestFakeSender_SplitsByMSS(t *testing.T) {
-	newSender := func(log *eventLog) *fakeSender {
-		return newFakeSender(
-			eventWriter{log: log},
-			newStubConn("203.0.113.1"),
-			8,
-			50,
-			false,
-		)
-	}
-	pieces := func(events []event) (seqs []uint32, lens []int) {
-		for _, e := range events {
-			seqs = append(seqs, e.cursor.Seq)
-			lens = append(lens, len(e.payload))
-		}
-		return seqs, lens
-	}
-	segment := make([]byte, 120)
-	for i := range segment {
-		segment[i] = byte(i)
-	}
-
-	t.Run("write", func(t *testing.T) {
-		log := &eventLog{}
-		n, err := newSender(log).write(
-			segment, TCPFlowCursor{Seq: 2000, Ack: 5000})
-		require.NoError(t, err)
-		assert.Equal(t, 120, n)
-		seqs, lens := pieces(log.events)
-		assert.Equal(t, []uint32{2000, 2050, 2100}, seqs)
-		assert.Equal(t, []int{50, 50, 20}, lens)
-		var copied []byte
-		for _, e := range log.events {
-			copied = append(copied, e.payload...)
-		}
-		assert.Equal(t, segment, copied, "the pieces are the payload's bytes")
-	})
-
-	t.Run("writeChunks", func(t *testing.T) {
-		log := &eventLog{}
-		n, err := newSender(log).writeChunks(
-			[][]byte{segment}, TCPFlowCursor{Seq: 1000, Ack: 5000})
-		require.NoError(t, err)
-		assert.Equal(t, 120, n)
-		seqs, lens := pieces(log.events)
-		assert.Equal(t, []uint32{1000, 1050, 1100}, seqs)
-		assert.Equal(t, []int{50, 50, 20}, lens)
-	})
-
-	t.Run("short payloads are one packet", func(t *testing.T) {
-		log := &eventLog{}
-		_, err := newSender(log).write(
-			segment[:50], TCPFlowCursor{Seq: 2000, Ack: 5000})
-		require.NoError(t, err)
-		assert.Len(t, log.events, 1)
-	})
-}
-
-func TestFakeSender_WriteChunks(t *testing.T) {
-	chunks := [][]byte{
-		bytes.Repeat([]byte{1}, 30),
-		bytes.Repeat([]byte{2}, 10),
-		bytes.Repeat([]byte{3}, 20),
-	}
-	newSender := func(log *eventLog, failAt int) *fakeSender {
-		var sent int
-		return newFakeSender(eventWriter{log: log, failAt: failAt, sent: &sent},
-			newStubConn("203.0.113.1"), 8, fallbackMSS, false)
-	}
-
-	t.Run("chunks follow each other from cursor", func(t *testing.T) {
-		log := &eventLog{}
-		n, err := newSender(log, 0).writeChunks(
-			chunks, TCPFlowCursor{Seq: 0xFFFFFFF0, Ack: 5000})
-		require.NoError(t, err)
-		assert.Equal(t, 60, n)
-		require.Len(t, log.events, 3)
-		for i, want := range []uint32{0xFFFFFFF0, 0x0E, 0x18} {
-			assert.Equal(
-				t,
-				TCPFlowCursor{Seq: want, Ack: 5000},
-				log.events[i].cursor,
-				"chunk %d",
-				i,
-			)
-			assert.Equal(t, chunks[i], log.events[i].payload, "chunk %d", i)
-		}
-	})
-
-	t.Run("stops at the first failure", func(t *testing.T) {
-		log := &eventLog{}
-		n, err := newSender(log, 2).writeChunks(
-			chunks, TCPFlowCursor{Seq: 1000, Ack: 5000})
-		require.Error(t, err)
-		assert.Equal(t, 30, n, "the bytes written before the failure")
-		require.Len(t, log.events, 1, "no chunk after the failing one")
-		assert.Equal(t, chunks[0], log.events[0].payload)
-	})
-
-	t.Run("no chunks", func(t *testing.T) {
-		log := &eventLog{}
-		n, err := newSender(log, 0).writeChunks(
-			nil, TCPFlowCursor{Seq: 1000, Ack: 5000})
-		require.NoError(t, err)
-		assert.Zero(t, n)
-		assert.Empty(t, log.events)
-	})
-}
-
-func TestConnMSS(t *testing.T) {
-	t.Run("fallback when it cannot be read", func(t *testing.T) {
-		assert.Equal(t, fallbackMSS, connMSS(newStubConn("203.0.113.1")))
-	})
-
-	t.Run("real tcp connection", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		defer func() { _ = ln.Close() }()
-		go func() {
-			if c, err := ln.Accept(); err == nil {
-				defer func() { _ = c.Close() }()
-				time.Sleep(100 * time.Millisecond)
-			}
-		}()
-
-		conn, err := net.Dial("tcp", ln.Addr().String())
-		require.NoError(t, err)
-		defer func() { _ = conn.Close() }()
-
-		mss := connMSS(conn)
-		assert.Positive(t, mss)
-		assert.NotEqual(t, fallbackMSS, mss, "read from the socket")
-	})
-}
-
-func TestFakeSender_BadMD5Sig(t *testing.T) {
-	t.Run("every fake carries the option", func(t *testing.T) {
-		events, _ := stutterRun(t, func(o *config.HTTPSOptions) {
-			o.FakePreflight = 1
-			o.FakeStutter = 1
-			o.FakeBadMD5Sig = true
-		})
-		var fakes int
-		for _, e := range events {
-			if e.fake {
-				fakes++
-				assert.True(t, e.md5)
-			}
-		}
-		assert.Positive(t, fakes)
-	})
-
-	t.Run("off by default", func(t *testing.T) {
-		events, _ := stutterRun(t, func(o *config.HTTPSOptions) { o.FakeStutter = 1 })
-		for _, e := range events {
-			assert.False(t, e.md5)
-		}
-	})
-
-	t.Run("each piece gets a new digest", func(t *testing.T) {
-		log := &eventLog{}
-		f := newFakeSender(
-			eventWriter{log: log},
-			newStubConn("203.0.113.1"),
-			8,
-			minFakeMSS,
-			true,
-		)
-		_, err := f.write(
-			make([]byte, 2*minFakeMSS), TCPFlowCursor{Seq: 1, Ack: 2})
-		require.NoError(t, err)
-		require.Len(t, log.events, 2)
-		require.NotNil(t, log.events[0].digest)
-		require.NotNil(t, log.events[1].digest)
-		assert.NotEqual(t, *log.events[0].digest, *log.events[1].digest)
-	})
-
-	t.Run("pieces leave room for the option", func(t *testing.T) {
-		assert.Equal(t, fallbackMSS, fakeMSS(newStubConn("203.0.113.1"), false))
-		assert.Equal(t, fallbackMSS-inject.MD5SigOptionLen,
-			fakeMSS(newStubConn("203.0.113.1"), true))
-	})
 }

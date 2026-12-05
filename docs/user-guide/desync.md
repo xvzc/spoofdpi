@@ -1,6 +1,6 @@
 # Desync Configuration
 
-Settings for the fake packets that desynchronize traffic from DPI. The `[desync]` section sets the TTL of fake packets. Its `[desync.tls]` and `[desync.udp]` subsections hold the options for [TLS](tls.md) and [UDP](udp.md).
+Settings for the fake packets that desynchronize traffic from DPI. The `[desync]` section sets the TTL of fake packets. It also sets the [`safe-sni`](#safe-sni) name. Its `[desync.tls]`, `[desync.udp]` and `[desync.quic]` subsections hold the options for [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md).
 
 !!! note
     A config that uses `[desync]` needs this release or later. Older versions ignore the section silently.
@@ -19,7 +19,7 @@ The defaults make fake packets expire at the last router before the server once 
 
 ### Description
 
-The TTL of fake packets until spoofdpi learns the hop count to the server. `(default: 7, min: 1, max: 255)`
+The TTL of fake packets until spoofdpi learns the hop count to the server. `(default: 8, min: 1, max: 255)`
 
 `fake-ttl-offset` is not added to this value, but [`fake-ttl-min` and `fake-ttl-max`](#fake-ttl-min-fake-ttl-max) still bound it.
 
@@ -96,9 +96,35 @@ fake-ttl-max = 14
 
 ---
 
-## TLS and UDP
+## `safe-sni`
 
-The `[desync.tls]` and `[desync.udp]` subsections, and their `--desync-tls-*` and `--desync-udp-*` flags, are described on their own pages:
+`type: string`
+
+### Description
+
+A server name that is not blocked. Fake packets that must not name the real destination carry it, such as the fake QUIC Initials of [`[desync.quic]`](quic.md). `(default: "www.google.com")`
+
+It must be a host name, not an IP address.
+
+### Usage
+
+**Command-Line Flag**
+```console
+$ spoofdpi --desync-safe-sni www.example.com
+```
+
+**TOML Config**
+```toml
+[desync]
+safe-sni = "www.example.com"
+```
+
+---
+
+## TLS, UDP and QUIC
+
+The `[desync.tls]`, `[desync.udp]` and `[desync.quic]` subsections, and their `--desync-tls-*`, `--desync-udp-*` and `--desync-quic-*` flags, are described on their own pages:
 
 - [TLS](tls.md): `[desync.tls]`
 - [UDP](udp.md): `[desync.udp]`
+- [QUIC](quic.md): `[desync.quic]`

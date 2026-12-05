@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,44 @@ func TestCheckDomainPattern(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			err := checkDomainPattern(tc.input)
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestCheckHostname(t *testing.T) {
+	tcs := []struct {
+		name    string
+		input   string
+		wantErr bool
+	}{
+		{"valid domain", "www.google.com", false},
+		{"valid single label", "localhost", false},
+		{"valid hyphen and digits", "a-1.b2-c.example", false},
+		{"valid 63 char label", strings.Repeat("a", 63) + ".com", false},
+		{"valid 253 chars", strings.Repeat(strings.Repeat("a", 61)+".", 4) + "com", false},
+		{"empty", "", true},
+		{"too long", strings.Repeat(strings.Repeat("a", 62)+".", 4) + "com", true},
+		{"label of 64 chars", strings.Repeat("a", 64) + ".com", true},
+		{"leading hyphen", "-a.com", true},
+		{"trailing hyphen", "a-.com", true},
+		{"empty label", "a..com", true},
+		{"trailing dot", "a.com.", true},
+		{"underscore", "a_b.com", true},
+		{"space", "a b.com", true},
+		{"non-ascii", "bücher.example", true},
+		{"wildcard", "*.example.com", true},
+		{"ipv4 literal", "192.0.2.1", true},
+		{"ipv6 literal", "2001:db8::1", true},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkHostname(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {

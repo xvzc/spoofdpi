@@ -35,7 +35,7 @@ If a specific path is not provided via a `--config` flag, spoofdpi will search f
 
 ## Options
 
-The configuration is organized into seven main categories. Click on each category to view detailed options.
+The configuration is organized into eight main categories. Click on each category to view detailed options.
 
 | Category | Description |
 | :--- | :--- |
@@ -45,6 +45,7 @@ The configuration is organized into seven main categories. Click on each categor
 | **[Desync](desync.md)** | TTL of fake packets. |
 | **[TLS](tls.md)** | TLS packet manipulation options (`[desync.tls]`). |
 | **[UDP](udp.md)** | UDP packet manipulation options (`[desync.udp]`). |
+| **[QUIC](quic.md)** | QUIC packet manipulation options (`[desync.quic]`). |
 | **[Rules](rules.md)** | Rule-based routing and automatic bypass policies. |
 
 ## Example

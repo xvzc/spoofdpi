@@ -14,6 +14,8 @@ func TestPhaseActivity(t *testing.T) {
 		{"resolving", activityResolving},
 		{"hops", activityHops},
 		{"quic", activityQUIC},
+		{"quic fake", activityFake},
+		{"quic server", activityServer},
 		{"queued for checks", activityQUIC},
 		{"dpi connect", activityDPI},
 		{"dpi baseline", activityDPI},

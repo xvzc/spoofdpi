@@ -8,6 +8,10 @@ import (
 	"io"
 )
 
+// ErrSNINotFound is returned by SNIOffset and ClientHelloSNIOffset for a
+// well-formed Client Hello without a server_name extension.
+var ErrSNINotFound = errors.New("sni not found")
+
 type TLSMessageType byte
 
 const (
@@ -97,21 +101,36 @@ func SNIOffset(raw []byte) (start int, end int, err error) {
 		return 0, 0, errors.New("packet too short")
 	}
 
-	// 2. Skip Record Header (5 bytes) + Handshake Header (4 bytes)
-	// ContentType(1) + Ver(2) + Len(2) + MsgType(1) + Len(3) = 9 bytes usually.
-	// But strictly speaking:
-	// Record Layer: 0-4
-	// Handshake: 5-8
-	// Client Hello Body starts at 9
-
-	// Fast-forward pointer
-	curr := 0
-
-	// Check Content Type (Must be Handshake 0x16)
-	if raw[curr] != 0x16 {
+	// 2. Check Content Type (Must be Handshake 0x16) and skip the Record Header
+	if raw[0] != 0x16 {
 		return 0, 0, errors.New("not a handshake packet")
 	}
-	curr += 5 // Skip Record Header
+
+	start, end, err = ClientHelloSNIOffset(raw[TLSHeaderLen:])
+	if err != nil {
+		return 0, 0, err
+	}
+	return start + TLSHeaderLen, end + TLSHeaderLen, nil
+}
+
+// ClientHelloLen returns the length of the handshake message hs starts with,
+// header included, when it is a Client Hello: 4 + the uint24 length. ok is
+// false when hs is not a Client Hello or is shorter than the 4-byte header.
+func ClientHelloLen(hs []byte) (n int, ok bool) {
+	if len(hs) < 4 || hs[0] != 0x01 {
+		return 0, false
+	}
+	return 4 + (int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])), true
+}
+
+// ClientHelloSNIOffset is SNIOffset for a handshake message without a TLS
+// record header, such as the CRYPTO data of a QUIC Initial.
+func ClientHelloSNIOffset(raw []byte) (start int, end int, err error) {
+	if len(raw) < 38 { // Minimal size without the record header
+		return 0, 0, errors.New("packet too short")
+	}
+
+	curr := 0
 
 	// Check Handshake Type (Must be Client Hello 0x01)
 	if raw[curr] != 0x01 {
@@ -211,7 +230,7 @@ func SNIOffset(raw []byte) (start int, end int, err error) {
 		curr += extLen
 	}
 
-	return 0, 0, errors.New("sni not found")
+	return 0, 0, ErrSNINotFound
 }
 
 func ReadTLSMessage(r io.Reader) (*TLSMessage, error) {

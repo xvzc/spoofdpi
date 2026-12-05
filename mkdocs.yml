@@ -63,6 +63,7 @@ nav:
       - 'Desync': user-guide/desync.md
       - 'TLS': user-guide/tls.md
       - 'UDP': user-guide/udp.md
+      - 'QUIC': user-guide/quic.md
       - 'Rules': user-guide/rules.md
     - 'Configuration Examples': user-guide/examples.md
     - 'Live Test': user-guide/livetest.md

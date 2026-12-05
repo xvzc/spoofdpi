@@ -136,6 +136,10 @@ func phaseActivity(phase string) (activity, bool) {
 		return activityHops, true
 	case phase == "quic":
 		return activityQUIC, true
+	case phase == "quic fake":
+		return activityFake, true
+	case phase == "quic server":
+		return activityServer, true
 	case phase == "waiting for residual block":
 		return activityResidualWait, true
 	case phase == "preparing fake packets":

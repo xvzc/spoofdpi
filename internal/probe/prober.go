@@ -45,7 +45,7 @@ type Prober struct {
 	// attempts returns the attempts of the DPI checks of a target; nil
 	// means dpiAttempts.
 	attempts func(server netip.AddrPort, host string) attemptFunc
-	// quicAttempts returns the attempt of the QUIC check of a target; nil
+	// quicAttempts returns the attempt of the QUIC checks of a target; nil
 	// means quicAttempt.
 	quicAttempts func(server netip.AddrPort) quicAttemptFunc
 	residual     residualWait
