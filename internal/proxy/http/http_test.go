@@ -932,7 +932,8 @@ func TestProxy_HandleNewConnection_RequestTimeoutSparesTunnel(t *testing.T) {
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
-	p.requestTimeout = 50 * time.Millisecond
+	// Long enough for the CONNECT request to arrive in time on a slow machine.
+	p.requestTimeout = time.Second
 
 	client, done := runConn(t, p)
 	br := bufio.NewReader(client)
@@ -940,7 +941,7 @@ func TestProxy_HandleNewConnection_RequestTimeoutSparesTunnel(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "200 Connection Established", readStatus(t, br))
 
-	time.Sleep(4 * p.requestTimeout)
+	time.Sleep(2 * p.requestTimeout)
 
 	// The ClientHello, sent after the timeout, reaches the upstream, which
 	// echoes it back.

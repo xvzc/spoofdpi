@@ -234,15 +234,26 @@ func TestProxy_StartAddressInUse(t *testing.T) {
 
 // A client that sends no greeting or request in time is closed.
 func TestProxy_HandleConnection_RequestTimeout(t *testing.T) {
-	for name, sent := range map[string][]byte{
-		"no greeting": nil,
-		"no request":  {proto.SOCKSVersion, 1, proto.SOCKS5AuthNone},
-	} {
-		t.Run(name, func(t *testing.T) {
+	tcs := []struct {
+		name string
+		sent []byte
+		// timeout is short when the timeout must fire, and long when the
+		// greeting must be read before it does, even on a slow machine.
+		timeout time.Duration
+	}{
+		{name: "no greeting", timeout: 50 * time.Millisecond},
+		{
+			name:    "no request",
+			sent:    []byte{proto.SOCKSVersion, 1, proto.SOCKS5AuthNone},
+			timeout: time.Second,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
 			p := &Proxy{
 				logger:         zerolog.Nop(),
 				listenAddr:     net.TCPAddr{},
-				requestTimeout: 50 * time.Millisecond,
+				requestTimeout: tc.timeout,
 			}
 			client, srv := net.Pipe()
 			t.Cleanup(func() { _ = client.Close() })
@@ -254,8 +265,8 @@ func TestProxy_HandleConnection_RequestTimeout(t *testing.T) {
 				close(done)
 			}()
 
-			if sent != nil {
-				_, err := client.Write(sent)
+			if tc.sent != nil {
+				_, err := client.Write(tc.sent)
 				require.NoError(t, err)
 				_, err = io.ReadFull(client, make([]byte, 2))
 				require.NoError(t, err)

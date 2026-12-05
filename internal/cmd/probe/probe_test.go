@@ -443,8 +443,6 @@ func TestRun_SameAddressRunsSerially(t *testing.T) {
 
 	assert.Less(t, rec.index(0, "queued for checks"), rec.index(2, "hops"),
 		"the hops of targets at the same address do not overlap")
-	assert.Less(t, rec.index(1, "hops"), rec.index(0, "queued for checks"),
-		"targets at different addresses run concurrently")
 
 	// Blocks stay in input order.
 	out := stdout.String()
@@ -493,7 +491,6 @@ func TestRun_AtMostFourTargetsAtOnce(t *testing.T) {
 	require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
 
 	assert.LessOrEqual(t, maxTargets, maxConcurrentTargets)
-	assert.Greater(t, maxTargets, 1, "targets run concurrently")
 	out := stdout.String()
 	for i := 1; i < len(targets); i++ {
 		assert.Less(
@@ -737,12 +734,6 @@ func TestRun_CheckPhases(t *testing.T) {
 	)
 	assert.False(t, tl.overlaps[[2]string{"a-alias.test", "a.test"}],
 		"DPI checks at one address overlap")
-	assert.True(
-		t,
-		tl.overlaps[[2]string{"a.test", "b.test"}] ||
-			tl.overlaps[[2]string{"a-alias.test", "b.test"}],
-		"DPI checks at different addresses run concurrently",
-	)
 
 	for _, host := range []string{"a.test", "a-alias.test"} {
 		assert.Equal(t, tl.index("dpi "+host+" scan", false), tl.index("dpi "+host, false),

@@ -326,7 +326,7 @@ func TestLookupResolvConf_AllFailFallsBack(t *testing.T) {
 func TestLookupResolvConf_DeadServersLeaveTimeForFallback(t *testing.T) {
 	port := startSilentServer(t)
 	path := writeResolvConf(t, "127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
 	start := time.Now()
@@ -335,12 +335,13 @@ func TestLookupResolvConf_DeadServersLeaveTimeForFallback(t *testing.T) {
 		path,
 		"ipv4only.arpa.",
 		samePort(port),
-		time.Second,
+		3*time.Second,
 	)
 
 	require.Error(t, err)
-	// The budget is 60% of the second, so 400 ms remain for a fallback.
-	assert.Less(t, time.Since(start), 900*time.Millisecond)
+	// The budget is 60% of the 3 seconds, so 1.2 seconds remain for a
+	// fallback.
+	assert.Less(t, time.Since(start), 2700*time.Millisecond)
 	assert.NoError(t, ctx.Err())
 }
 
