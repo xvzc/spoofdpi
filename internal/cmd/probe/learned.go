@@ -42,12 +42,9 @@ const (
 	captureTCPFlows
 )
 
-// packetSource is the part of a capture.Handle the learner reads from.
-type packetSource interface {
-	ReadPacketData() ([]byte, gopacket.CaptureInfo, error)
-	LinkType() layers.LinkType
-	Close()
-}
+// packetSource is a capture handle the learners and the flow watch read
+// from.
+type packetSource = capture.Handle
 
 // openCaptureFunc opens a packet source of the given kind, for the given
 // servers.

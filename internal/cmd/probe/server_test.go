@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/xvzc/spoofdpi/internal/measure"
 )
 
 // runWithServer runs the DPI checks, then the server check, as
@@ -40,8 +41,11 @@ const allDropTries = 2 + 2 + 1
 // breaksBelow returns a serverAnswer: the server answers with o after the
 // seq offset fakes of magnitudes below seq and the ack offset fakes below
 // ack, and drops the other fakes.
-func breaksBelow(seq, ack int64, o outcome) func(fakeVariant) (outcome, bool) {
-	return func(v fakeVariant) (outcome, bool) {
+func breaksBelow(
+	seq, ack int64,
+	o measure.TLSAnswer,
+) func(fakeVariant) (measure.TLSAnswer, bool) {
+	return func(v fakeVariant) (measure.TLSAnswer, bool) {
 		m := -(v.seqOffset + v.ackOffset)
 		switch {
 		case v.seqOffset != 0:
@@ -49,7 +53,7 @@ func breaksBelow(seq, ack int64, o outcome) func(fakeVariant) (outcome, bool) {
 		case v.ackOffset != 0:
 			return o, m < ack
 		}
-		return outcome{}, false
+		return measure.TLSAnswer{}, false
 	}
 }
 
@@ -68,28 +72,27 @@ func TestServer_Clear(t *testing.T) {
 	for i, a := range tries {
 		assert.Equal(t, want[i], a.variant, "once each")
 		assert.Equal(t, time.Second, a.wait)
-		assert.Equal(t, minPositionWait, a.linger, "four round trips, at least 500ms")
+		assert.Equal(t, testAnswerWait, a.linger, "the scan's answer wait")
 	}
-	assert.Len(t, f.steps(stepBenign), 2, "the baseline and the residual check")
+	assert.Len(t, f.steps(stepBenign), 1, "the residual check")
 }
 
 func TestServer_ClearRejectsUnknownSNI(t *testing.T) {
 	// The baseline is not used: the site's own ClientHello is answered.
-	f := &fakeDPI{serverAnswer: func(v fakeVariant) (outcome, bool) {
-		return outcome{
-			kind:          outOther,
-			detail:        "answered fake",
-			serverReplied: true,
-			answeredFake:  true,
-		}, v.badMD5
-	}}
-	r := fakeRunner(f)
-	r.attempt = func(ctx context.Context, a attempt) outcome {
-		if a.step == stepBenign {
-			return outcome{kind: outOther, detail: "TLS alert 112", serverReplied: true}
-		}
-		return f.attempt(ctx, a)
+	f := &fakeDPI{
+		baseline: measure.TLSAnswer{
+			Kind: measure.TLSOther, Detail: "TLS alert 112", ServerReplied: true,
+		},
+		serverAnswer: func(v fakeVariant) (measure.TLSAnswer, bool) {
+			return measure.TLSAnswer{
+				Kind:          measure.TLSOther,
+				Detail:        "answered other ClientHello",
+				ServerReplied: true,
+				AnsweredOther: true,
+			}, v.badMD5
+		},
 	}
+	r := fakeRunner(f)
 	_, got := runWithServer(context.Background(), r, "")
 	assert.Equal(t, "alert 112 (unrecognized_name)", got.BadSNI)
 	assert.Empty(t, got.Reason)
@@ -101,7 +104,7 @@ func TestServer_ClearRejectsUnknownSNI(t *testing.T) {
 }
 
 func TestServer_Censored(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, hop: 3, fakePass: allFakesPass()}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3, fakePass: allFakesPass()}
 	res, got := runWithServer(context.Background(), fakeRunner(f), "")
 	assert.Equal(t, allDrop("answers"), got)
 	assert.Empty(t, res.Notes)
@@ -110,36 +113,30 @@ func TestServer_Censored(t *testing.T) {
 }
 
 func TestServer_CensoredRejectsUnknownSNI(t *testing.T) {
-	for _, benign := range []outcome{
-		{kind: outOther, detail: "TLS alert 112", serverReplied: true},
-		{kind: outOther, detail: "closed"},
-		{kind: outRST},
+	for _, benign := range []measure.TLSAnswer{
+		{Kind: measure.TLSOther, Detail: "TLS alert 112", ServerReplied: true},
+		{Kind: measure.TLSOther, Detail: "closed"},
+		{Kind: measure.TLSReset},
 	} {
-		f := &fakeDPI{blocked: outRST, hop: 3, fakePass: allFakesPass()}
-		r := testRunner(nil)
-		r.attempt = func(ctx context.Context, a attempt) outcome {
-			if a.step == stepBenign {
-				return benign
-			}
-			return f.attempt(ctx, a)
+		f := &fakeDPI{
+			blocked: measure.TLSReset, hop: 3, fakePass: allFakesPass(), baseline: benign,
 		}
-		_, got := runWithServer(context.Background(), r, "")
+		_, got := runWithServer(context.Background(), testRunner(f), "")
 		assert.Equal(t, ServerResult{
 			Measured: true, State: StepDone,
 			BadSNI: badSNIValue(benign), Reason: "server rejects unknown SNI",
-		}, got, "%s, even without root", benign.detail)
+		}, got, "%s, even without root", benign.Detail)
 		assert.Empty(t, f.steps(stepServerFake))
 	}
 }
 
 func TestServer_OffsetSearch(t *testing.T) {
-	rst := outcome{kind: outRST}
-	closed := outcome{kind: outOther, detail: "closed"}
+	closed := measure.TLSAnswer{Kind: measure.TLSOther, Detail: "closed"}
 	tcs := []struct {
 		name         string
-		serverAnswer func(fakeVariant) (outcome, bool)
+		serverAnswer func(fakeVariant) (measure.TLSAnswer, bool)
 		// attempt, if set, answers the fakes it has an answer for.
-		attempt func(a attempt) (outcome, bool)
+		attempt func(a attempt) (measure.TLSAnswer, bool)
 		wantSeq ServerOffsetResult
 		wantAck ServerOffsetResult
 	}{
@@ -155,20 +152,20 @@ func TestServer_OffsetSearch(t *testing.T) {
 		},
 		{
 			name: "the break nearest the boundary",
-			serverAnswer: func(v fakeVariant) (outcome, bool) {
+			serverAnswer: func(v fakeVariant) (measure.TLSAnswer, bool) {
 				switch m := -v.seqOffset; {
 				case m == 0:
-					return outcome{}, false
+					return measure.TLSAnswer{}, false
 				case m < 100:
 					return rst, true
 				case m < 10000:
-					return outcome{
-						kind:          outOther,
-						detail:        "TLS alert 10",
-						serverReplied: true,
+					return measure.TLSAnswer{
+						Kind:          measure.TLSOther,
+						Detail:        "TLS alert 10",
+						ServerReplied: true,
 					}, true
 				}
-				return outcome{}, false
+				return measure.TLSAnswer{}, false
 			},
 			wantSeq: ServerOffsetResult{
 				State: StepDone, DropsFrom: 16384, LastBreak: 8192, Break: "alert 10",
@@ -177,8 +174,8 @@ func TestServer_OffsetSearch(t *testing.T) {
 		},
 		{
 			name: "breaks at every offset",
-			serverAnswer: breaksBelow(maxOffset+1, 0, outcome{
-				kind: outOther, serverReplied: true, answeredFake: true,
+			serverAnswer: breaksBelow(maxOffset+1, 0, measure.TLSAnswer{
+				Kind: measure.TLSOther, ServerReplied: true, AnsweredOther: true,
 			}),
 			wantSeq: ServerOffsetResult{
 				State: StepDone, LastBreak: maxOffset, Break: "bad sni",
@@ -187,7 +184,7 @@ func TestServer_OffsetSearch(t *testing.T) {
 		},
 		{
 			name: "breaks again past a dropped offset",
-			serverAnswer: func(v fakeVariant) (outcome, bool) {
+			serverAnswer: func(v fakeVariant) (measure.TLSAnswer, bool) {
 				m := -v.ackOffset
 				return rst, m != 0 && (m < 8 || m >= 16)
 			},
@@ -197,11 +194,11 @@ func TestServer_OffsetSearch(t *testing.T) {
 		{
 			name:         "fails on this host",
 			serverAnswer: breaksBelow(1000, 1000, rst),
-			attempt: func(a attempt) (outcome, bool) {
+			attempt: func(a attempt) (measure.TLSAnswer, bool) {
 				if a.variant == ackVariant(4) {
-					return localOutcome("seq not learned"), true
+					return localAnswer("seq not learned"), true
 				}
-				return outcome{}, false
+				return measure.TLSAnswer{}, false
 			},
 			wantSeq: ServerOffsetResult{
 				State: StepDone, DropsFrom: 1024, LastBreak: 512, Break: "reset",
@@ -213,7 +210,7 @@ func TestServer_OffsetSearch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeDPI{serverAnswer: tc.serverAnswer}
 			r := fakeRunner(f)
-			r.attempt = func(ctx context.Context, a attempt) outcome {
+			r.attempt = func(ctx context.Context, a attempt) measure.TLSAnswer {
 				if tc.attempt != nil && a.step == stepServerFakeHost {
 					if o, ok := tc.attempt(a); ok {
 						return o
@@ -230,8 +227,8 @@ func TestServer_OffsetSearch(t *testing.T) {
 }
 
 func TestServer_BadMD5Breaks(t *testing.T) {
-	f := &fakeDPI{serverAnswer: func(v fakeVariant) (outcome, bool) {
-		return outcome{kind: outOther, detail: "closed"}, v.badMD5
+	f := &fakeDPI{serverAnswer: func(v fakeVariant) (measure.TLSAnswer, bool) {
+		return measure.TLSAnswer{Kind: measure.TLSOther, Detail: "closed"}, v.badMD5
 	}}
 	_, got := runWithServer(context.Background(), fakeRunner(f), "")
 	assert.Equal(t, ServerVariantResult{State: StepDone, Break: "closed"}, got.BadMD5)
@@ -240,9 +237,13 @@ func TestServer_BadMD5Breaks(t *testing.T) {
 func TestServer_ExactAnswer(t *testing.T) {
 	// The benign ClientHello alone gets a ServerHello; after a fake, any
 	// other answer breaks, a TLS alert too.
-	f := &fakeDPI{blocked: outRST, hop: 3, serverAnswer: breaksBelow(10, 0, outcome{
-		kind: outOther, detail: "TLS alert 112", serverReplied: true,
-	})}
+	f := &fakeDPI{
+		blocked: measure.TLSReset,
+		hop:     3,
+		serverAnswer: breaksBelow(10, 0, measure.TLSAnswer{
+			Kind: measure.TLSOther, Detail: "TLS alert 112", ServerReplied: true,
+		}),
+	}
 	_, got := runWithServer(context.Background(), fakeRunner(f), "")
 	assert.Equal(t, "answers", got.BadSNI)
 	assert.Equal(
@@ -261,37 +262,46 @@ func TestServer_ExactAnswer(t *testing.T) {
 func TestServerVariantResult(t *testing.T) {
 	tcs := []struct {
 		name string
-		o    outcome
+		o    measure.TLSAnswer
 		want ServerVariantResult
 	}{
 		{
 			name: "drops",
-			o:    outcome{kind: outPass},
+			o:    pass,
 			want: ServerVariantResult{State: StepDone, Drops: true},
 		},
 		{
 			name: "breaks",
-			o:    outcome{kind: outRST},
+			o:    rst,
 			want: ServerVariantResult{State: StepDone, Break: "reset"},
 		},
 		{
+			name: "times out",
+			o:    drop,
+			want: ServerVariantResult{State: StepDone, Break: "timeout"},
+		},
+		{
 			name: "local",
-			o:    localOutcome("seq not learned"),
+			o:    localAnswer("seq not learned"),
 			want: ServerVariantResult{State: StepDone, Reason: "seq not learned"},
 		},
 		{
 			name: "an alert",
-			o:    outcome{kind: outOther, detail: "TLS alert 50", serverReplied: true},
+			o: measure.TLSAnswer{
+				Kind: measure.TLSOther, Detail: "TLS alert 50", ServerReplied: true,
+			},
 			want: ServerVariantResult{State: StepDone, Break: "alert 50"},
 		},
 		{
 			name: "the fake answered",
-			o:    outcome{kind: outOther, serverReplied: true, answeredFake: true},
+			o: measure.TLSAnswer{
+				Kind: measure.TLSOther, ServerReplied: true, AnsweredOther: true,
+			},
 			want: ServerVariantResult{State: StepDone, Break: "bad sni"},
 		},
 		{
 			name: "unexpected reply",
-			o:    outcome{kind: outOther, detail: "unexpected reply"},
+			o:    measure.TLSAnswer{Kind: measure.TLSOther, Detail: "unexpected reply"},
 			want: ServerVariantResult{State: StepDone, Break: "unexpected reply"},
 		},
 	}
@@ -303,65 +313,47 @@ func TestServerVariantResult(t *testing.T) {
 }
 
 func TestBadSNIValue(t *testing.T) {
-	assert.Equal(t, "answers", badSNIValue(outcome{kind: outPass}))
-	assert.Equal(t, "reset", badSNIValue(outcome{kind: outRST}))
-	assert.Equal(t, "silent", badSNIValue(outcome{kind: outDrop}))
-	assert.Equal(t, "closed", badSNIValue(outcome{kind: outOther, detail: "closed"}))
+	alert := func(detail string) measure.TLSAnswer {
+		return measure.TLSAnswer{
+			Kind:          measure.TLSOther,
+			Detail:        detail,
+			ServerReplied: true,
+		}
+	}
+	assert.Equal(t, "answers", badSNIValue(pass))
+	assert.Equal(t, "reset", badSNIValue(rst))
+	assert.Equal(t, "silent", badSNIValue(drop))
+	assert.Equal(t, "closed",
+		badSNIValue(measure.TLSAnswer{Kind: measure.TLSOther, Detail: "closed"}))
 	assert.Equal(t, "unknown (local error EMFILE)",
-		badSNIValue(localOutcome("local error EMFILE")))
-	assert.Equal(t, "alert 112 (unrecognized_name)", badSNIValue(
-		outcome{kind: outOther, detail: "TLS alert 112", serverReplied: true}))
-	assert.Equal(t, "alert 250", badSNIValue(
-		outcome{kind: outOther, detail: "TLS alert 250", serverReplied: true}))
-	assert.Equal(t, "alert", badSNIValue(
-		outcome{kind: outOther, detail: "TLS alert", serverReplied: true}))
+		badSNIValue(localAnswer("local error EMFILE")))
+	assert.Equal(t, "alert 112 (unrecognized_name)", badSNIValue(alert("TLS alert 112")))
+	assert.Equal(t, "alert 250", badSNIValue(alert("TLS alert 250")))
+	assert.Equal(t, "alert", badSNIValue(alert("TLS alert")))
 }
 
 func TestServer_BaselineAfterResidualWait(t *testing.T) {
-	f := &fakeDPI{}
-	r := fakeRunner(f)
-	r.attempt = func(ctx context.Context, a attempt) outcome {
-		if a.step == stepBenign {
-			return outcome{kind: outOther, detail: "TLS alert 112", serverReplied: true}
-		}
-		return f.attempt(ctx, a)
-	}
-	_, got := runWithServer(context.Background(), r, "a.test")
+	f := &fakeDPI{baseline: measure.TLSAnswer{
+		Kind: measure.TLSOther, Detail: "TLS alert 112", ServerReplied: true,
+	}}
+	_, got := runWithServer(context.Background(), fakeRunner(f), "a.test")
 	assert.Equal(t, "alert 112 (unrecognized_name)", got.BadSNI,
 		"the answer that cleared the wait")
 	assert.Equal(t, allDrop("alert 112 (unrecognized_name)"), got, "a clear site")
 }
 
 func TestServer_ResidualBlock(t *testing.T) {
-	f := &fakeDPI{}
-	benign := 0
-	r := fakeRunner(f)
-	r.attempt = func(ctx context.Context, a attempt) outcome {
-		if a.step == stepBenign {
-			if benign++; benign > 1 {
-				return outcome{kind: outDrop}
-			}
-		}
-		return f.attempt(ctx, a)
-	}
-	res, got := runWithServer(context.Background(), r, "")
+	// The residual check after the server check fails.
+	f := &fakeDPI{dropBenignFrom: 1}
+	res, got := runWithServer(context.Background(), fakeRunner(f), "")
 	assert.Equal(t, ServerResult{Measured: true, State: StepSkipped}, got)
 	assert.Equal(t, []string{"residual block after the server check"}, res.Notes)
 }
 
 func TestServer_AfterResidualBlock(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, passChunk: 8, hop: 3}
-	benign := 0
-	r := fakeRunner(f)
-	r.attempt = func(ctx context.Context, a attempt) outcome {
-		if a.step == stepBenign {
-			if benign++; benign == 3 {
-				return outcome{kind: outDrop}
-			}
-		}
-		return f.attempt(ctx, a)
-	}
-	res, got := runWithServer(context.Background(), r, "")
+	// The residual check after the chunks check fails.
+	f := &fakeDPI{blocked: measure.TLSReset, passChunk: 8, hop: 3, dropBenignFrom: 2}
+	res, got := runWithServer(context.Background(), fakeRunner(f), "")
 	assert.Equal(t, ServerResult{Measured: true, State: StepSkipped}, got)
 	assert.Equal(t, []string{"residual block after the chunks check"}, res.Notes)
 	assert.Empty(t, f.steps(stepServerFake))
@@ -385,19 +377,14 @@ func TestServer_NotMeasured(t *testing.T) {
 	}
 
 	r := fakeRunner(&fakeDPI{})
-	r.attempt = func(_ context.Context, a attempt) outcome {
-		if a.step == stepConnect || a.step == stepBenign {
-			return outcome{kind: outPass}
-		}
-		return localOutcome("build ClientHello: boom")
-	}
+	withBlock(r, localAnswer("build ClientHello: boom"))
 	_, got := runWithServer(context.Background(), r, "")
 	assert.Equal(t, ServerResult{}, got, "unknown")
 }
 
 func TestServer_NeedsRoot(t *testing.T) {
 	f := &fakeDPI{}
-	_, got := runWithServer(context.Background(), testRunner(f.attempt), "")
+	_, got := runWithServer(context.Background(), testRunner(f), "")
 	assert.Equal(
 		t,
 		ServerResult{
@@ -412,7 +399,7 @@ func TestServer_Interrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &fakeDPI{}
 	r := fakeRunner(f)
-	r.attempt = func(c context.Context, a attempt) outcome {
+	r.attempt = func(c context.Context, a attempt) measure.TLSAnswer {
 		if a.step == stepServerFakeHost {
 			cancel()
 		}
@@ -437,24 +424,12 @@ func TestServer_ProgressPhases(t *testing.T) {
 }
 
 func TestServer_LocalBaseline(t *testing.T) {
-	local := localOutcome("local error EMFILE")
 	withLocalBaseline := func(f *fakeDPI) *dpiRunner {
-		r := fakeRunner(f)
-		benign := 0
-		r.attempt = func(ctx context.Context, a attempt) outcome {
-			// Only the baseline fails on this host.
-			if a.step == stepBenign {
-				if benign++; benign == 1 {
-					return local
-				}
-				return outcome{kind: outOther, detail: "local error EMFILE"}
-			}
-			return f.attempt(ctx, a)
-		}
-		return r
+		f.baseline = localAnswer("local error EMFILE")
+		return fakeRunner(f)
 	}
 
-	f := &fakeDPI{blocked: outRST, hop: 3}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3}
 	_, got := runWithServer(context.Background(), withLocalBaseline(f), "")
 	assert.Equal(t, ServerResult{
 		Measured: true, State: StepDone,

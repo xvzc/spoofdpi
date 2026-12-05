@@ -1,6 +1,6 @@
 # Desync Configuration
 
-Settings for the fake packets that desynchronize traffic from DPI. The `[desync]` section sets the TTL of fake packets. It also sets the [`safe-sni`](#safe-sni) name. Its `[desync.tls]`, `[desync.udp]` and `[desync.quic]` subsections hold the options for [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md).
+Settings for the fake packets that desynchronize traffic from DPI. The `[desync]` section sets the TTL of fake packets. It also sets the [`safe-sni`](#safe-sni) name that fake packets carry. Its `[desync.tls]`, `[desync.udp]` and `[desync.quic]` subsections hold the options for [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md).
 
 !!! note
     A config that uses `[desync]` needs a spoofdpi release newer than v1.6.1. v1.6.1 and earlier ignore the section.
@@ -94,9 +94,11 @@ fake-ttl-max = 14
 
 ### Description
 
-A server name that is not blocked. Fake packets that must not name the real destination carry it, such as the fake QUIC Initials of [`[desync.quic]`](quic.md). `(default: "www.google.com")`
+A server name that is not blocked. Fake packets that must not name the real destination carry it: the fake QUIC Initials of [`[desync.quic]`](quic.md), and the fake Client Hellos of [TLS `fake-preflight`](tls.md#fake-preflight-data) when `fake-preflight-data` is empty. A [rule](rules.md) without its own `safe-sni` uses this one. `(default: picked at startup from a built-in list of well-known names, www.google.com if none verifies)`
 
 It must be a host name, not an IP address.
+
+When not set, spoofdpi picks the name at startup, before it changes any network setting. It connects to the names in its list over TLS and takes the first whose certificate verifies, so a blocked name is not picked. If none verifies within 5 seconds, it uses `www.google.com`. The search runs only when a fake would carry the name, and setting `safe-sni` skips it.
 
 ### Usage
 

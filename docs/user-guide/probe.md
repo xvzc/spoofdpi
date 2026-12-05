@@ -5,6 +5,7 @@
 ```console
 $ sudo spoofdpi probe --host www.example.com --host example.org --host blocked.example
 probe: dns: udp (8.8.8.8:53)
+probe: safe-sni: www.example.net
 www.example.com (203.0.113.10)
   https
     status      clear
@@ -93,7 +94,7 @@ A `note` line under `status` holds notes about the check, separated by `; `.
 
 ### QUIC Fake and Server Checks
 
-probe sends a fake Initial for `www.google.com` before the real one. `fake` (censored sites only) tells whether the DPI is fooled. `server` tells whether a fake that reaches the server is harmless.
+probe sends a fake Initial for the safe-sni name (see [`--safe-sni`](probe-options.md)) before the real one. `fake` (censored sites only) tells whether the DPI is fooled. `server` tells whether a fake that reaches the server is harmless.
 
 | Line | Value | Meaning |
 | :--- | :--- | :--- |
@@ -103,7 +104,7 @@ probe sends a fake Initial for `www.google.com` before the real one. `fake` (cen
 | - | `breaks (<what happened>)` | The real Initial got no answer after the fake: `no reply`, `unreachable` or `port unreachable`. |
 | `fake`, `server` | `unknown (<reason>)`, `?` | The check could not run, or a [residual block](#residual-block) kept it from running. The result is not known. |
 
-Where `www.google.com` is itself blocked, the DPI may block the flow because of the fake: `fake` can then show `x`, and `server` `breaks`, whatever the site and the server do.
+Where the safe-sni name is itself blocked, the DPI may block the flow because of the fake: `fake` can then show `x`, and `server` `breaks`, whatever the site and the server do.
 
 ## DPI Checks
 
@@ -187,7 +188,7 @@ An offset inside both ranges, that is, one from `-1` to `-M` in the `fake` check
 
 ### Fake Packets
 
-The fake is spoofdpi's default fake ClientHello for `www.google.com`.
+The fake is spoofdpi's default fake ClientHello: one for the safe-sni name, padded to the length of the real ClientHello.
 
 ### Caveats
 
@@ -220,7 +221,7 @@ A hop line is `ACTUAL / LEARNED`, followed by notes in parentheses:
 
 The `recommended` section lists, one per line, the options of the [`spoofdpi livetest`](livetest.md) cases built from the results of a site that is `censored` over TLS or QUIC: candidates to confirm with livetest, not settings known to work. The fake cases send `2` fakes, and add `fake-ttl-offset` to make up for a gap in the hop counts. The section is left out when no result suggests a setting. For how each result maps to a setting, see [Finding Settings That Work](finding-settings.md).
 
-With `--try-recommended`, probe runs the recommended cases with livetest itself: `default` runs against every `--host`, with its port, and each set of options runs once, only against the hosts it was recommended for. The `--dns-*` options given to probe go to livetest as [server options](livetest-options.md#server-options). probe passes the hosts whose QUIC `status` is `clear` or `censored` as [`--quic-host`](livetest-options.md), so livetest skips its own QUIC check. probe runs the cases after waiting up to 60 seconds for any [residual block](#residual-block) at the censored sites to clear; a host whose block does not clear is left out.
+With `--try-recommended`, probe runs the recommended cases with livetest itself: `default` runs against every `--host`, with its port, and each set of options runs once, only against the hosts it was recommended for. The `--dns-*` options given to probe go to livetest as [server options](livetest-options.md#server-options), and so does the safe-sni name. probe passes the hosts whose QUIC `status` is `clear` or `censored` as [`--quic-host`](livetest-options.md), so livetest skips its own QUIC check. probe runs the cases after waiting up to 60 seconds for any [residual block](#residual-block) at the censored sites to clear; a host whose block does not clear is left out.
 
 ## Root and Packet Capture
 

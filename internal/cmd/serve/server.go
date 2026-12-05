@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -102,6 +103,16 @@ func runApp(
 		netconfig.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB},
 	)
 	netconfig.CleanSystemProxyLeftovers(logger)
+
+	// The safe-sni search connects out directly, so it runs before this run
+	// sets up the proxy or the network that its traffic must not go through.
+	if err := pickSafeSNI(appctx, logger, cfg, findSafeSNI); err != nil {
+		// A signal during the search ends the run before anything started.
+		if errors.Is(err, context.Canceled) && appctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
 
 	srv, netConfig, err := createProxy(appctx, logger, cfg)
 	if err != nil {

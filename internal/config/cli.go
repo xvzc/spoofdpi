@@ -58,7 +58,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 					Disorder:          false,
 					FakePreflight:     0,
 					FakeStutter:       0,
-					FakePreflightData: []byte(FakeClientHello),
+					FakePreflightData: nil,
 					FakeSeqOffset:     0,
 					FakeAckOffset:     0,
 					FakeBadMD5Sig:     false,
@@ -78,7 +78,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 					Mode:          QUICModeFake,
 					FakePreflight: 0,
 				},
-				SafeSNI: "www.google.com",
+				SafeSNI: "",
 			},
 			IPv6: true,
 		},
@@ -808,14 +808,13 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 
 		&cli.StringFlag{
 			Name: "desync-safe-sni",
-			Usage: fmt.Sprintf(`<host_name>
+			Usage: `<host_name>
 				Server name carried by fake packets that must not name the real
-				destination, such as the fake QUIC packets. (default: %q)`,
-				defaultCfg.Desync.SafeSNI,
-			),
-			Value:     defaultCfg.Desync.SafeSNI,
+				destination, such as the fake QUIC packets. (default: picked at
+				startup from a built-in list of well-known names, www.google.com
+				if none verifies)`,
 			OnlyOnce:  true,
-			Validator: checkHostname,
+			Validator: CheckHostname,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				name := v
 				add(func(cfg *Config) { cfg.Desync.SafeSNI = name })
@@ -873,8 +872,9 @@ func tlsFlags(
 			Hidden: deprecated,
 			Usage: `<byte_array>
 				Comma-separated hexadecimal byte array sent as the fake packets
-				before the Client Hello. (default: built-in fake Client Hello)`,
-			Value:     MustParseHexCSV([]byte(FakeClientHello)),
+				before the Client Hello. (default: a Client Hello for the safe-sni
+				name, padded to the length of the real one)`,
+			Value:     "",
 			OnlyOnce:  true,
 			Validator: checkHexBytesStr,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {

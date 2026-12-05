@@ -407,6 +407,144 @@ ipv6 = false
 	}
 }
 
+func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
+	tlsFakes := DesyncOptions{TLS: HTTPSOptions{FakePreflight: 1}}
+	quicFakes := DesyncOptions{QUIC: QUICOptions{Mode: QUICModeFake, FakePreflight: 1}}
+	ownName := func(o DesyncOptions) DesyncOptions {
+		o.SafeSNI = "rule.example"
+		return o
+	}
+	socks5 := AppOptions{Mode: AppModeSOCKS5}
+	tcs := []struct {
+		name   string
+		config Config
+		expect bool
+	}{
+		{
+			name:   "global tls fakes without data",
+			config: Config{RuntimeConfig: RuntimeConfig{Desync: tlsFakes}},
+			expect: true,
+		},
+		{
+			name:   "rule tls fakes without data",
+			config: Config{Rules: []Rule{{Config: RuntimeConfig{Desync: tlsFakes}}}},
+			expect: true,
+		},
+		{
+			name: "global quic fakes outside http mode",
+			config: Config{
+				App:           socks5,
+				RuntimeConfig: RuntimeConfig{Desync: quicFakes},
+			},
+			expect: true,
+		},
+		{
+			name: "rule quic fakes outside http mode",
+			config: Config{
+				App:   socks5,
+				Rules: []Rule{{Config: RuntimeConfig{Desync: quicFakes}}},
+			},
+			expect: true,
+		},
+		{
+			name: "quic fakes only, in http mode",
+			config: Config{
+				App:           AppOptions{Mode: AppModeHTTP},
+				RuntimeConfig: RuntimeConfig{Desync: quicFakes},
+				Rules:         []Rule{{Config: RuntimeConfig{Desync: quicFakes}}},
+			},
+			expect: false,
+		},
+		{
+			name: "global fakes with a set safe-sni",
+			config: Config{
+				App:           socks5,
+				RuntimeConfig: RuntimeConfig{Desync: ownName(tlsFakes)},
+			},
+			expect: false,
+		},
+		{
+			name: "only a rule with its own safe-sni sends fakes",
+			config: Config{
+				App: socks5,
+				Rules: []Rule{
+					{Config: RuntimeConfig{Desync: ownName(tlsFakes)}},
+					{Config: RuntimeConfig{Desync: ownName(quicFakes)}},
+					{Config: RuntimeConfig{}},
+				},
+			},
+			expect: false,
+		},
+		{
+			name: "tls fakes with their own data",
+			config: Config{RuntimeConfig: RuntimeConfig{Desync: DesyncOptions{
+				TLS: HTTPSOptions{FakePreflight: 1, FakePreflightData: []byte{0x16}},
+			}}},
+			expect: false,
+		},
+		{
+			name: "skipped tls",
+			config: Config{RuntimeConfig: RuntimeConfig{Desync: DesyncOptions{
+				TLS: HTTPSOptions{FakePreflight: 1, Skip: true},
+			}}},
+			expect: false,
+		},
+		{
+			name: "tls stutter alone",
+			config: Config{RuntimeConfig: RuntimeConfig{Desync: DesyncOptions{
+				TLS: HTTPSOptions{FakeStutter: 1},
+			}}},
+			expect: false,
+		},
+		{
+			name: "quic drop",
+			config: Config{App: socks5, RuntimeConfig: RuntimeConfig{Desync: DesyncOptions{
+				QUIC: QUICOptions{Mode: QUICModeDrop, FakePreflight: 1},
+			}}},
+			expect: false,
+		},
+		{
+			name: "udp fakes",
+			config: Config{App: socks5, RuntimeConfig: RuntimeConfig{Desync: DesyncOptions{
+				UDP: UDPOptions{FakePreflight: 1},
+			}}},
+			expect: false,
+		},
+		{
+			name:   "none",
+			config: Config{},
+			expect: false,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expect, tc.config.NeedsPickedSafeSNI())
+		})
+	}
+}
+
+func TestConfig_SetSafeSNI(t *testing.T) {
+	cfg, _ := runWithTOML(t, `
+[[rules]]
+name = "inherits"
+match = { domains = ["a.example"] }
+
+[[rules]]
+name = "own"
+match = { domains = ["b.example"] }
+desync.safe-sni = "rule.example"
+`)
+	require.Empty(t, cfg.Desync.SafeSNI)
+	require.Len(t, cfg.Rules, 2)
+	require.Empty(t, cfg.Rules[0].Config.Desync.SafeSNI)
+
+	cfg.SetSafeSNI("picked.example")
+
+	assert.Equal(t, "picked.example", cfg.Desync.SafeSNI)
+	assert.Equal(t, "picked.example", cfg.Rules[0].Config.Desync.SafeSNI)
+	assert.Equal(t, "rule.example", cfg.Rules[1].Config.Desync.SafeSNI)
+}
+
 func TestConfig_IPv6Enabled(t *testing.T) {
 	ruleWith := func(ipv6 bool) Rule {
 		return Rule{Config: RuntimeConfig{IPv6: ipv6}}

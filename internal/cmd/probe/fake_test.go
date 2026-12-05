@@ -17,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
+	"github.com/xvzc/spoofdpi/internal/measure"
+	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
+	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 // fakesReady is the fakesReady of a runner that can send fake packets.
@@ -46,14 +49,14 @@ func allFakesPass() func(fakeVariant) bool {
 }
 
 func fakeRunner(f *fakeDPI) *dpiRunner {
-	r := testRunner(f.attempt)
+	r := testRunner(f)
 	r.fakesReady = fakesReady
 	return r
 }
 
 func TestDPI_Fake(t *testing.T) {
 	f := &fakeDPI{
-		blocked:        outRST,
+		blocked:        measure.TLSReset,
 		passChunk:      8,
 		disorderPasses: true,
 		hop:            7,
@@ -72,7 +75,7 @@ func TestDPI_Fake(t *testing.T) {
 	var tried []fakeVariant
 	for _, a := range f.steps(stepFake) {
 		assert.Equal(t, 7, a.ttl, "the fakes die at the DPI's hop")
-		assert.Equal(t, testRunner(nil).timeout, a.wait)
+		assert.Equal(t, time.Second, a.wait)
 		tried = append(tried, a.variant)
 	}
 	want := []fakeVariant{ttlVariant}
@@ -85,7 +88,7 @@ func TestDPI_Fake(t *testing.T) {
 	}
 	want = append(want, badMD5Variant)
 	assert.Equal(t, want, tried, "once each, in order")
-	assert.Len(t, f.steps(stepBenign), 6, "a residual check after the fake check too")
+	assert.Len(t, f.steps(stepBenign), 5, "a residual check after the fake check too")
 }
 
 func TestDPI_FakeOffsetSearch(t *testing.T) {
@@ -93,7 +96,7 @@ func TestDPI_FakeOffsetSearch(t *testing.T) {
 		name     string
 		fakePass func(fakeVariant) bool
 		// attempt, if set, answers the fakes it has an answer for.
-		attempt func(a attempt) (outcome, bool)
+		attempt func(a attempt) (measure.TLSAnswer, bool)
 		wantSeq FakeOffsetResult
 		wantAck FakeOffsetResult
 	}{
@@ -125,11 +128,11 @@ func TestDPI_FakeOffsetSearch(t *testing.T) {
 		{
 			name:     "fails on this host",
 			fakePass: allFakesPass(),
-			attempt: func(a attempt) (outcome, bool) {
+			attempt: func(a attempt) (measure.TLSAnswer, bool) {
 				if a.variant == ackVariant(8) {
-					return localOutcome("seq not learned"), true
+					return localAnswer("seq not learned"), true
 				}
-				return outcome{}, false
+				return measure.TLSAnswer{}, false
 			},
 			wantSeq: FakeOffsetResult{State: StepDone, MaxPass: maxOffset},
 			wantAck: FakeOffsetResult{State: StepDone, Reason: "seq not learned"},
@@ -137,9 +140,9 @@ func TestDPI_FakeOffsetSearch(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeDPI{blocked: outRST, hop: 3, fakePass: tc.fakePass}
+			f := &fakeDPI{blocked: measure.TLSReset, hop: 3, fakePass: tc.fakePass}
 			r := fakeRunner(f)
-			r.attempt = func(ctx context.Context, a attempt) outcome {
+			r.attempt = func(ctx context.Context, a attempt) measure.TLSAnswer {
 				if tc.attempt != nil && a.step == stepFake {
 					if o, ok := tc.attempt(a); ok {
 						return o
@@ -157,7 +160,7 @@ func TestDPI_FakeOffsetSearch(t *testing.T) {
 
 func TestDPI_FakeTTL(t *testing.T) {
 	// No RST at any TTL: the position is unknown.
-	f := &fakeDPI{blocked: outRST, fakePass: allFakesPass()}
+	f := &fakeDPI{blocked: measure.TLSReset, fakePass: allFakesPass()}
 	got := fakeRunner(f).run(context.Background(), "")
 	assert.Equal(t, PositionResult{State: StepDone}, got.Position)
 	assert.Equal(
@@ -197,7 +200,7 @@ func TestDPI_FakeTTL(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			r := testRunner(nil)
+			r := testRunner(&fakeDPI{})
 			r.hops, r.hopsMeasured = tc.hops, tc.hopsMeasured
 			ttl, reason := r.fakeTTL(tc.pos)
 			assert.Equal(t, tc.want, ttl)
@@ -207,17 +210,17 @@ func TestDPI_FakeTTL(t *testing.T) {
 }
 
 func TestDPI_FakeWithoutTTL(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, hop: 3, fakePass: allFakesPass()}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3, fakePass: allFakesPass()}
 	r := fakeRunner(f)
 	r.hopsMeasured = false
 	got := r.run(context.Background(), "")
 	assert.Equal(t, FakeResult{State: StepDone, Reason: "hop count unknown"}, got.Fake)
 	assert.Empty(t, f.steps(stepFake))
-	assert.Len(t, f.steps(stepBenign), 5, "no residual check without fakes")
+	assert.Len(t, f.steps(stepBenign), 4, "no residual check without fakes")
 }
 
 func TestDPI_FakeTTLFails(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, hop: 3}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3}
 	got := fakeRunner(f).run(context.Background(), "")
 	assert.Equal(t, FakeResult{
 		State: StepDone, TTL: FakeVariantResult{State: StepDone},
@@ -226,11 +229,13 @@ func TestDPI_FakeTTLFails(t *testing.T) {
 }
 
 func TestDPI_FakeReachesServer(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, hop: 3}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3}
 	r := fakeRunner(f)
-	r.attempt = func(ctx context.Context, a attempt) outcome {
+	r.attempt = func(ctx context.Context, a attempt) measure.TLSAnswer {
 		if a.step == stepFake {
-			return outcome{kind: outOther, serverReplied: true, answeredFake: true}
+			return measure.TLSAnswer{
+				Kind: measure.TLSOther, ServerReplied: true, AnsweredOther: true,
+			}
 		}
 		return f.attempt(ctx, a)
 	}
@@ -242,7 +247,7 @@ func TestDPI_FakeReachesServer(t *testing.T) {
 }
 
 func TestDPI_FakeNotReady(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, hop: 3, fakePass: allFakesPass()}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3, fakePass: allFakesPass()}
 	r := fakeRunner(f)
 	r.fakesReady = func() string { return "fake packets unavailable" }
 	got := r.run(context.Background(), "")
@@ -255,20 +260,12 @@ func TestDPI_FakeNotReady(t *testing.T) {
 }
 
 func TestDPI_FakeResidualBlock(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, hop: 3, fakePass: allFakesPass()}
-	benign := 0
-	r := fakeRunner(f)
-	r.attempt = func(ctx context.Context, a attempt) outcome {
-		// The baseline and the residual checks after the block, chunks,
-		// disorder and position checks are answered; the one after the
-		// fake check is not.
-		if a.step == stepBenign {
-			if benign++; benign > 5 {
-				return outcome{kind: outDrop}
-			}
-		}
-		return f.attempt(ctx, a)
+	// The residual checks after the block, chunks, disorder and position
+	// checks are answered; the one after the fake check is not.
+	f := &fakeDPI{
+		blocked: measure.TLSReset, hop: 3, fakePass: allFakesPass(), dropBenignFrom: 5,
 	}
+	r := fakeRunner(f)
 	got := r.run(context.Background(), "")
 	assert.Equal(t, FakeResult{State: StepSkipped}, got.Fake)
 	assert.Equal(t, PositionResult{State: StepDone, Hop: 3}, got.Position)
@@ -277,13 +274,13 @@ func TestDPI_FakeResidualBlock(t *testing.T) {
 }
 
 func TestDPI_FakeAfterPositionSkipped(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, hop: 3, fakePass: allFakesPass()}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3, fakePass: allFakesPass()}
 	r := fakeRunner(f)
-	r.attempt = func(ctx context.Context, a attempt) outcome {
-		if a.step == stepPositionRST && a.ttl == 3 {
-			return outcome{kind: outDrop, connectFailed: true}
-		}
-		return f.attempt(ctx, a)
+	r.locate = func(
+		context.Context, measure.Config, netip.AddrPort, string, measure.TLSCensorship,
+		int, *capture.FlowWatch,
+	) (measure.DPILocation, bool) {
+		return measure.DPILocation{Residual: true, Sent: true}, true
 	}
 	got := r.run(context.Background(), "")
 	assert.Equal(t, PositionResult{State: StepSkipped}, got.Position)
@@ -305,9 +302,9 @@ func TestDPI_FakeOnlyForCensored(t *testing.T) {
 
 func TestDPI_FakeInterrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &fakeDPI{blocked: outRST, hop: 3, fakePass: allFakesPass()}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3, fakePass: allFakesPass()}
 	r := fakeRunner(f)
-	r.attempt = func(c context.Context, a attempt) outcome {
+	r.attempt = func(c context.Context, a attempt) measure.TLSAnswer {
 		if a.step == stepFake {
 			cancel()
 		}
@@ -318,7 +315,7 @@ func TestDPI_FakeInterrupted(t *testing.T) {
 }
 
 func TestDPI_FakeProgressPhases(t *testing.T) {
-	f := &fakeDPI{blocked: outRST, hop: 3, fakePass: allFakesPass()}
+	f := &fakeDPI{blocked: measure.TLSReset, hop: 3, fakePass: allFakesPass()}
 	r := fakeRunner(f)
 	var phases []string
 	r.progress = targetProgress{
@@ -457,17 +454,20 @@ func TestFakeDesyncer(t *testing.T) {
 				cursors,
 				nil,
 			)
-			msg, err := buildClientHello("www.example.com")
+			msg := clientHello(t, "www.example.com")
+			fake, err := proto.NewTLSFakeClientHello("safe.test", msg.Len())
 			require.NoError(t, err)
+			opts := fakeOpts(v)
+			opts.FakePreflightData = fake
 			_, err = d.Desync(
-				context.Background(), client, msg, fakeOpts(v), &config.FakeTTLOptions{},
+				context.Background(), client, msg, opts, "safe.test", &config.FakeTTLOptions{},
 			)
 			require.NoError(t, err)
 
 			require.Len(t, w.sent, 1, "one fake, in one piece")
 			sent := w.sent[0]
 			assert.Equal(t, uint8(7), sent.HopLimit)
-			assert.Equal(t, []byte(config.FakeClientHello), sent.Payload)
+			assert.Equal(t, fake, sent.Payload)
 			cursor := desync.TCPFlowCursor{Seq: sent.Seq, Ack: sent.Ack}
 			assert.Equal(t, real.Offset(v.seqOffset, v.ackOffset), cursor)
 			assert.Equal(t, v.badMD5, sent.MD5Sig != nil)
@@ -530,77 +530,4 @@ func segmentFrame(t *testing.T, s segment) []byte {
 	require.NoError(t, gopacket.SerializeLayers(buf, opts,
 		eth, ip, tcp, gopacket.Payload(make([]byte, s.payload))))
 	return buf.Bytes()
-}
-
-var testLocal = netip.MustParseAddrPort("192.0.2.1:40001")
-
-func TestFlowWatch(t *testing.T) {
-	src := newFakeSource(t)
-	w := newFlowWatch(src)
-	defer w.Close()
-
-	flow := flowKey{server: testServer, localPort: testLocal.Port()}
-	untrack := w.track(flow)
-
-	other := netip.MustParseAddrPort("192.0.2.1:40002")
-	src.frames <- segmentFrame(t, segment{src: other, dst: testServer, ttl: 64, seq: 1})
-	src.frames <- segmentFrame(t, segment{src: testLocal, dst: testServer, ttl: 5, seq: 100, payload: 10})
-	src.frames <- segmentFrame(t, segment{
-		src: testServer, dst: testLocal, ttl: 50, ack: 100, sack: [][2]uint32{{110, 111}},
-	})
-
-	var got []flowSegment
-	v := w.await(
-		context.Background(),
-		flow,
-		5*time.Second,
-		func(segs []flowSegment) verdict {
-			if len(segs) < 2 {
-				return undecided
-			}
-			got = segs
-			return matched
-		},
-	)
-	require.Equal(t, matched, v)
-	require.Len(t, got, 2, "the other connection is not kept")
-	assert.True(t, got[0].out)
-	assert.Equal(t, uint8(5), got[0].TTL)
-	assert.Equal(t, 10, got[0].PayloadLen)
-	assert.False(t, got[1].out)
-	assert.Equal(t, [][2]uint32{{110, 111}}, got[1].SACK)
-
-	assert.Equal(t, failed, w.await(context.Background(), flow, time.Second,
-		func([]flowSegment) verdict { return failed }))
-
-	untrack()
-	src.frames <- segmentFrame(t, segment{src: testLocal, dst: testServer, ttl: 5, seq: 110})
-	assert.Equal(t, undecided, w.await(context.Background(), flow, 100*time.Millisecond,
-		func(segs []flowSegment) verdict {
-			if len(segs) > 0 {
-				return matched
-			}
-			return undecided
-		}), "an untracked connection is forgotten")
-}
-
-func TestFlowWatch_AwaitStopsOnContext(t *testing.T) {
-	src := newFakeSource(t)
-	w := newFlowWatch(src)
-	defer w.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(50*time.Millisecond, cancel)
-	start := time.Now()
-	v := w.await(ctx, flowKey{server: testServer, localPort: 1}, time.Minute,
-		func([]flowSegment) verdict { return undecided })
-	assert.Equal(t, undecided, v)
-	assert.Less(t, time.Since(start), 5*time.Second)
-}
-
-func TestFlowWatch_CloseClosesSource(t *testing.T) {
-	src := newFakeSource(t)
-	w := newFlowWatch(src)
-	w.Close()
-	assert.True(t, src.closed.Load())
 }

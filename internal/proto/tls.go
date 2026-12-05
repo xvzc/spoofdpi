@@ -2,10 +2,15 @@ package proto
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
+	"time"
 )
 
 // ErrSNINotFound is returned by SNIOffset and ClientHelloSNIOffset for a
@@ -268,4 +273,197 @@ func ReadTLSMessage(r io.Reader) (*TLSMessage, error) {
 		rawPayload: raw[TLSHeaderLen:],
 	}
 	return hello, nil
+}
+
+// tlsExtPadding and tlsExtPreSharedKey are the TLS extension types of
+// padding (RFC 7685) and pre_shared_key (RFC 8446, section 4.2.11).
+const (
+	tlsExtPadding      uint16 = 0x0015
+	tlsExtPreSharedKey uint16 = 0x0029
+)
+
+// tlsSessionIDOffset is the offset of the session ID length in a record
+// holding a ClientHello: record header 5, handshake header 4, version 2 and
+// random 32.
+const tlsSessionIDOffset = TLSHeaderLen + 4 + 2 + 32
+
+// NewTLSFakeClientHello returns one TLS handshake record holding a ClientHello
+// for sni that crypto/tls builds with X25519 as its only key share, padded
+// with the padding extension (RFC 7685) to size bytes. When size is not more
+// than the unpadded record, that record is returned as is. size is capped at
+// one record, TLSHeaderLen + TLSMaxPayloadLen bytes. A padding of 1 to 3
+// bytes is shorter than an empty padding extension, so the session ID gives
+// up the bytes the extension has too many. It fails for an empty or
+// IP-literal sni, which crypto/tls would leave out of the ClientHello.
+func NewTLSFakeClientHello(sni string, size int) ([]byte, error) {
+	if sni == "" {
+		return nil, errors.New("fake TLS ClientHello needs an SNI")
+	}
+	if _, err := netip.ParseAddr(sni); err == nil {
+		return nil, fmt.Errorf("fake TLS ClientHello SNI %q is an IP address", sni)
+	}
+
+	rec, err := buildTLSClientHello(sni)
+	if err != nil {
+		return nil, err
+	}
+	return padTLSClientHello(rec, min(size, TLSHeaderLen+int(TLSMaxPayloadLen))-len(rec))
+}
+
+// errHelloRecorded stops the TLS handshake once the ClientHello is written.
+var errHelloRecorded = errors.New("client hello recorded")
+
+// tlsHelloRecorder is a net.Conn that records what the TLS client writes and
+// fails every call, so that the handshake stops after the ClientHello.
+type tlsHelloRecorder struct {
+	buf bytes.Buffer
+}
+
+func (c *tlsHelloRecorder) Write(b []byte) (int, error) {
+	c.buf.Write(b)
+	return 0, errHelloRecorded
+}
+
+func (c *tlsHelloRecorder) Read(
+	[]byte,
+) (int, error) {
+	return 0, errHelloRecorded
+}
+func (c *tlsHelloRecorder) Close() error                     { return nil }
+func (c *tlsHelloRecorder) LocalAddr() net.Addr              { return &net.TCPAddr{} }
+func (c *tlsHelloRecorder) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+func (c *tlsHelloRecorder) SetDeadline(time.Time) error      { return nil }
+func (c *tlsHelloRecorder) SetReadDeadline(time.Time) error  { return nil }
+func (c *tlsHelloRecorder) SetWriteDeadline(time.Time) error { return nil }
+
+// buildTLSClientHello returns the record holding the ClientHello that
+// crypto/tls sends to sni, with X25519 as its only key share.
+func buildTLSClientHello(sni string) ([]byte, error) {
+	rec := &tlsHelloRecorder{}
+	conn := tls.Client(rec, &tls.Config{
+		ServerName:       sni,
+		NextProtos:       []string{"h2", "http/1.1"},
+		MinVersion:       tls.VersionTLS12,
+		MaxVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519},
+	})
+	if err := conn.HandshakeContext(
+		context.Background(),
+	); !errors.Is(
+		err,
+		errHelloRecorded,
+	) {
+		return nil, fmt.Errorf("build TLS ClientHello: %w", err)
+	}
+	msg, err := ReadTLSMessage(bytes.NewReader(rec.buf.Bytes()))
+	if err != nil {
+		return nil, fmt.Errorf("build TLS ClientHello: %w", err)
+	}
+	if !msg.IsClientHello() {
+		return nil, errors.New("build TLS ClientHello: not a ClientHello")
+	}
+	return msg.Raw(), nil
+}
+
+// padTLSClientHello returns the ClientHello record rec made pad bytes longer
+// with the padding extension, as NewTLSFakeClientHello describes, or rec as
+// is when pad is not positive. An existing padding extension grows;
+// otherwise one is appended last. Since pre_shared_key must be the last
+// extension (RFC 8446, section 4.2.11), rec must not have one, whatever pad
+// is.
+func padTLSClientHello(rec []byte, pad int) ([]byte, error) {
+	errMalformed := errors.New("pad TLS ClientHello: malformed ClientHello")
+	if len(rec) <= tlsSessionIDOffset {
+		return nil, errMalformed
+	}
+	p := tlsSessionIDOffset
+	if p+1+int(rec[p]) > len(rec) {
+		return nil, errMalformed
+	}
+	sessionID := rec[p+1 : p+1+int(rec[p])]
+	p += 1 + len(sessionID)
+
+	// The cipher suites and the compression methods are copied as is.
+	middleStart := p
+	if p+2 > len(rec) {
+		return nil, errMalformed
+	}
+	p += 2 + int(binary.BigEndian.Uint16(rec[p:]))
+	if p+1 > len(rec) {
+		return nil, errMalformed
+	}
+	p += 1 + int(rec[p])
+	if p+2 > len(rec) {
+		return nil, errMalformed
+	}
+	middle := rec[middleStart:p]
+	extsLen := int(binary.BigEndian.Uint16(rec[p:]))
+	p += 2
+	if p+extsLen != len(rec) {
+		return nil, errMalformed
+	}
+	exts := rec[p:]
+
+	paddingAt := -1
+	for q := 0; q < len(exts); {
+		if q+4 > len(exts) {
+			return nil, errMalformed
+		}
+		typ := binary.BigEndian.Uint16(exts[q:])
+		n := int(binary.BigEndian.Uint16(exts[q+2:]))
+		if q+4+n > len(exts) {
+			return nil, errMalformed
+		}
+		switch typ {
+		case tlsExtPreSharedKey:
+			return nil, errors.New("pad TLS ClientHello: has a pre_shared_key extension")
+		case tlsExtPadding:
+			paddingAt = q
+		}
+		q += 4 + n
+	}
+	if pad <= 0 {
+		return rec, nil
+	}
+
+	var newExts []byte
+	switch {
+	case paddingAt >= 0:
+		n := int(binary.BigEndian.Uint16(exts[paddingAt+2:]))
+		end := paddingAt + 4 + n
+		newExts = append(newExts, exts[:end]...)
+		newExts = append(newExts, make([]byte, pad)...)
+		newExts = append(newExts, exts[end:]...)
+		binary.BigEndian.PutUint16(newExts[paddingAt+2:], uint16(n+pad))
+	case pad >= 4:
+		newExts = append(newExts, exts...)
+		newExts = binary.BigEndian.AppendUint16(newExts, tlsExtPadding)
+		newExts = binary.BigEndian.AppendUint16(newExts, uint16(pad-4))
+		newExts = append(newExts, make([]byte, pad-4)...)
+	default:
+		shrink := 4 - pad
+		if len(sessionID) < shrink {
+			return nil, fmt.Errorf(
+				"pad TLS ClientHello: session ID of %d bytes cannot give up %d",
+				len(sessionID), shrink)
+		}
+		sessionID = sessionID[shrink:]
+		newExts = append(newExts, exts...)
+		newExts = append(newExts, 0x00, byte(tlsExtPadding), 0x00, 0x00)
+	}
+
+	out := make([]byte, 0, len(rec)+pad)
+	out = append(out, rec[:tlsSessionIDOffset]...)
+	out = append(out, byte(len(sessionID)))
+	out = append(out, sessionID...)
+	out = append(out, middle...)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(newExts)))
+	out = append(out, newExts...)
+
+	binary.BigEndian.PutUint16(out[3:], uint16(len(out)-TLSHeaderLen))
+	hsLen := len(out) - TLSHeaderLen - 4
+	out[TLSHeaderLen+1] = byte(hsLen >> 16)
+	out[TLSHeaderLen+2] = byte(hsLen >> 8)
+	out[TLSHeaderLen+3] = byte(hsLen)
+	return out, nil
 }

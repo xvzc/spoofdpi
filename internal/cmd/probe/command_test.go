@@ -39,7 +39,7 @@ func TestCommand_Help(t *testing.T) {
 	)
 	assert.Contains(t, out, "USAGE:\n  probe [options]\n")
 	for _, flag := range []string{
-		"--host", "--max-ttl", "--timeout", "--try-recommended",
+		"--host", "--max-ttl", "--timeout", "--try-recommended", "--safe-sni",
 		"--dns-addr", "--dns-mode", "--dns-https-url", "--dns-timeout",
 	} {
 		assert.Contains(t, out, "  "+flag+" ")
@@ -166,6 +166,33 @@ func TestCommand_UsageErrors(t *testing.T) {
 			name:    "config is not a probe flag",
 			args:    []string{"--host", "a.test", "--config", "/nonexistent/spoofdpi.toml"},
 			wantErr: "flag provided but not defined: -config",
+		},
+		{
+			name:    "safe-sni empty",
+			args:    []string{"--host", "a.test", "--safe-sni", ""},
+			wantErr: "host name must not be empty",
+		},
+		{
+			name:    "safe-sni an IP address",
+			args:    []string{"--host", "a.test", "--safe-sni", "192.0.2.1"},
+			wantErr: "'192.0.2.1' is an IP address, not a host name",
+		},
+		{
+			name:    "safe-sni a bad label",
+			args:    []string{"--host", "a.test", "--safe-sni", "a..test"},
+			wantErr: "'a..test' is not a valid host name",
+		},
+		{
+			name: "safe-sni twice",
+			args: []string{
+				"--host",
+				"a.test",
+				"--safe-sni",
+				"a.test",
+				"--safe-sni",
+				"b.test",
+			},
+			wantErr: "safe-sni",
 		},
 		{
 			name:    "clean is not a probe flag",
@@ -376,6 +403,12 @@ func TestCommand_Options(t *testing.T) {
 
 	opts = parsedOptions(t, "--host", "b.test:8443", "--quic-host", "b.test:8443")
 	assert.Equal(t, []string{"b.test:8443"}, opts.QUICHosts)
+}
+
+func TestCommand_SafeSNI(t *testing.T) {
+	assert.Empty(t, parsedOptions(t).SafeSNI, "without the flag, probe looks for one")
+	assert.Equal(t, "safe.test",
+		parsedOptions(t, "--safe-sni", "safe.test").SafeSNI)
 }
 
 func TestCommand_TryRecommended(t *testing.T) {

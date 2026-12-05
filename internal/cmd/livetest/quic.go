@@ -13,16 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xvzc/spoofdpi/internal/measure"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
-
-// quicSupportSNI is the server name of the Initials that check whether a
-// server speaks QUIC: a name that a DPI is not expected to block.
-const quicSupportSNI = "example.com"
-
-// quicSupportTries is the number of Initials that check whether a server
-// speaks QUIC, within the timeout.
-const quicSupportTries = 2
 
 // errSOCKS reports a SOCKS5 reply that refuses the request or breaks the
 // protocol.
@@ -94,8 +87,8 @@ func quicSupportBound(timeout time.Duration) time.Duration {
 // quicSupported reports whether the server of host answers a QUIC v1
 // Initial on port, sent directly rather than through spoofdpi. It looks
 // host up with resolver, within timeout, then checks every address it
-// has at the same time, each with up to quicSupportTries Initials for
-// quicSupportSNI within another timeout; one that answers is enough.
+// has at the same time, as measure.ScanQUICSupport does within another
+// timeout; one that answers is enough.
 func quicSupported(
 	ctx context.Context,
 	resolver *net.Resolver,
@@ -115,9 +108,9 @@ func quicSupported(
 	var answered atomic.Bool
 	var wg sync.WaitGroup
 	for _, addr := range addrs {
-		target := netip.AddrPortFrom(addr.Unmap(), uint16(port)).String()
+		target := netip.AddrPortFrom(addr.Unmap(), uint16(port))
 		wg.Go(func() {
-			if quicAddrSupported(ctx, target, timeout) {
+			if measure.ScanQUICSupport(ctx, target, timeout) {
 				answered.Store(true)
 				// The other addresses need not answer.
 				cancel()
@@ -126,54 +119,6 @@ func quicSupported(
 	}
 	wg.Wait()
 	return answered.Load()
-}
-
-// quicAddrSupported reports whether addr answers one of up to
-// quicSupportTries Initials, each with its share of timeout.
-func quicAddrSupported(ctx context.Context, addr string, timeout time.Duration) bool {
-	for range quicSupportTries {
-		if ctx.Err() != nil {
-			return false
-		}
-		if quicAnswers(ctx, addr, timeout/quicSupportTries) {
-			return true
-		}
-	}
-	return false
-}
-
-// quicAnswers sends one QUIC v1 Initial for quicSupportSNI to addr and
-// reports whether a QUIC v1 answer arrives within timeout.
-func quicAnswers(ctx context.Context, addr string, timeout time.Duration) bool {
-	initial, dcid, scid, err := proto.NewQUICClientInitial(quicSupportSNI)
-	if err != nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "udp", addr)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = conn.Close() }()
-	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
-	defer stop()
-
-	if _, err := conn.Write(initial); err != nil {
-		return false
-	}
-	buf := make([]byte, 65535)
-	for {
-		n, err := conn.Read(buf)
-		if err != nil {
-			return false
-		}
-		if proto.ClassifyQUICAnswer(buf[:n], dcid, scid) == proto.QUICAnswerReply {
-			return true
-		}
-	}
 }
 
 // checkQUIC sends opts.Repeat QUIC tries to s through spoofdpi, one after

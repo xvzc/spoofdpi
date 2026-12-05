@@ -128,6 +128,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 			newStubConn("203.0.113.1"),
 			fakeMsg(),
 			opts,
+			"",
 			baseFakeTTL(),
 		)
 		require.NoError(t, err)
@@ -180,6 +181,7 @@ func TestDesync_LocalLinkIgnoresRuleFakeTTL(t *testing.T) {
 			newStubConn("192.168.1.20"),
 			fakeMsg(),
 			opts,
+			"",
 			fakeTTL,
 		)
 		require.NoError(t, err)
@@ -592,17 +594,34 @@ func newStubConn(remoteIP string) *stubConn {
 func tlsOpts(fakeCount, chunkSize uint8) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
 		FakePreflight:     fakeCount,
-		FakePreflightData: []byte(config.FakeClientHello),
+		FakePreflightData: clientHelloRecord(longerFakeSize),
 		SplitMode:         config.HTTPSSplitModeChunk,
 		ChunkSize:         chunkSize,
 		SynAckTimeout:     100 * time.Millisecond,
 	}
 }
 
-// fakeMsg returns the record config.FakeClientHello starts with, read as a
-// real Client Hello. The bytes after that record are not part of it.
+// longerFakeSize is a fake's size that exceeds the generated real Client
+// Hello, so that cutting the fake like the real one leaves a longer tail.
+const longerFakeSize = 800
+
+// clientHelloRecord returns a Client Hello record for www.google.com padded
+// to size bytes, or unpadded when size is 0.
+func clientHelloRecord(size int) []byte {
+	raw, err := proto.NewTLSFakeClientHello("www.google.com", size)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// realClientHello is the Client Hello the tests read as a real one from a
+// client. It is generated once, as every generated record differs.
+var realClientHello = clientHelloRecord(0)
+
+// fakeMsg returns realClientHello as a parsed message.
 func fakeMsg() *proto.TLSMessage {
-	return mustReadTLS([]byte(config.FakeClientHello))
+	return mustReadTLS(realClientHello)
 }
 
 // mustReadTLS returns the TLS record raw, which must be one whole record.

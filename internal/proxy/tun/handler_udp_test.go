@@ -214,16 +214,21 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 // domain rule of newQUICTestHandler matches.
 const quicTestSNI = "quic.example.test"
 
+// testSafeSNI is the safe-sni of the tests that send fakes carrying it.
+const testSafeSNI = "safe.example.test"
+
 // newQUICTestHandler returns a UDP handler whose fakes go to the returned
 // sender, with base as the config of no rule and these rules: "addr", for
 // a range no loopback address is in, and "domain", for quicTestSNI, which
-// sends 2 fake QUIC Initials. It logs at trace level to logs.
+// sends 2 fake QUIC Initials. Every config carries testSafeSNI. It logs at
+// trace level to logs.
 func newQUICTestHandler(
 	t *testing.T,
 	logs io.Writer,
 	base config.RuntimeConfig,
 ) (*UDPHandler, *injecttest.Sender) {
 	t.Helper()
+	base.Desync.SafeSNI = testSafeSNI
 	domainCfg := base
 	domainCfg.Desync.QUIC = config.QUICOptions{
 		Mode:          config.QUICModeFake,

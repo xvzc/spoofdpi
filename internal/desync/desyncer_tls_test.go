@@ -101,9 +101,7 @@ func mustChunkCuts(t *testing.T, n, size int) []cut {
 }
 
 func TestCustomCuts(t *testing.T) {
-	// Using the FakeClientHello from config/types.go
-
-	fakeRaw := []byte(config.FakeClientHello)
+	fakeRaw := realClientHello
 
 	customSegments := func(raw []byte, plans []config.SegmentPlan) ([]Segment, error) {
 		cuts, err := customCuts(raw, plans)
@@ -113,7 +111,7 @@ func TestCustomCuts(t *testing.T) {
 		return applyCuts(raw, cuts), nil
 	}
 
-	// We know where SNI is in FakeClientHello.
+	// We know where SNI is in the generated Client Hello.
 	// Let's verify SNI offset first to write correct assertions.
 	sniStart, _, _ := proto.SNIOffset(fakeRaw)
 	t.Run("cut head", func(t *testing.T) {
@@ -292,12 +290,19 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 
 	d := &TLSDesyncer{}
 	_, err := d.sendPreflight(
-		context.Background(), f, cuts, TCPFlowCursor{Seq: 1000, Ack: 5000}, opts)
+		context.Background(), f, opts.FakePreflightData, cuts,
+		TCPFlowCursor{Seq: 1000, Ack: 5000}, opts)
 	require.NoError(t, err)
 
-	// The 658-byte fake is cut where the 517-byte real record is cut, and
-	// sent whole: 5 pieces of 100 bytes, then the remaining 158.
-	wantLens := []int{100, 100, 100, 100, 100, 158}
+	// The fake is cut where the shorter real record is cut, every 100
+	// bytes, and sent whole: the last piece holds the rest of the fake.
+	realLen, fakeLen := fakeMsg().Len(), len(opts.FakePreflightData)
+	require.Less(t, realLen, fakeLen)
+	var wantLens []int
+	for at := 100; at < realLen; at += 100 {
+		wantLens = append(wantLens, 100)
+	}
+	wantLens = append(wantLens, fakeLen-100*len(wantLens))
 	require.Len(t, w.packets, 2*len(wantLens))
 	for c := range 2 {
 		want := uint32(1000)
@@ -384,7 +389,7 @@ func TestDesync_FakeCapability(t *testing.T) {
 			opts.SynAckTimeout = 0
 			msg := fakeMsg()
 
-			n, err := d.Desync(context.Background(), conn, msg, opts, baseFakeTTL())
+			n, err := d.Desync(context.Background(), conn, msg, opts, "", baseFakeTTL())
 			require.NoError(t, err)
 
 			if tc.wantFakes {
@@ -478,6 +483,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 				&stubConn{local: local, remote: remote},
 				fakeMsg(),
 				opts,
+				"",
 				baseFakeTTL(),
 			)
 			require.NoError(t, err)
@@ -533,7 +539,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 				remote: &net.TCPAddr{IP: net.ParseIP(tc.remote), Port: 443},
 			}
 
-			n, err := d.Desync(context.Background(), conn, fakeMsg(), opts, baseFakeTTL())
+			n, err := d.Desync(context.Background(), conn, fakeMsg(), opts, "", baseFakeTTL())
 			require.NoError(t, err)
 			assert.Equal(t, fakeMsg().Len(), n, "the real Client Hello is sent")
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
@@ -578,6 +584,7 @@ func TestDesync_FakeTTLFromOptions(t *testing.T) {
 				newStubConn("203.0.113.1"),
 				fakeMsg(),
 				opts,
+				"",
 				tc.fakeTTL,
 			)
 			require.NoError(t, err)
@@ -615,6 +622,7 @@ func desyncTLS(t *testing.T, d *TLSDesyncer, server string) int {
 		newStubConn(server),
 		fakeMsg(),
 		opts,
+		"",
 		baseFakeTTL(),
 	)
 	require.NoError(t, err)
@@ -675,6 +683,7 @@ func TestTLSDesyncer_NilReceiver(t *testing.T) {
 		conn,
 		mustReadTLS(raw),
 		&config.HTTPSOptions{},
+		"",
 		baseFakeTTL(),
 	)
 	require.NoError(t, err)
@@ -689,7 +698,7 @@ func skipHTTPSOptions() *config.HTTPSOptions {
 		Skip:              true,
 		Disorder:          true,
 		FakePreflight:     2,
-		FakePreflightData: []byte(config.FakeClientHello),
+		FakePreflightData: clientHelloRecord(longerFakeSize),
 		SplitMode:         config.HTTPSSplitModeChunk,
 		ChunkSize:         3,
 	}
@@ -708,6 +717,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 			conn,
 			mustReadTLS(raw),
 			skipHTTPSOptions(),
+			"",
 			baseFakeTTL(),
 		)
 
@@ -727,6 +737,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 			conn,
 			mustReadTLS(raw),
 			skipHTTPSOptions(),
+			"",
 			baseFakeTTL(),
 		)
 
@@ -814,7 +825,7 @@ func TestDesync_UsesLearnedCursorWithOffsets(t *testing.T) {
 	opts.FakeSeqOffset = -10000
 	opts.FakeAckOffset = 66000
 
-	_, err := d.Desync(context.Background(), conn, fakeMsg(), opts, baseFakeTTL())
+	_, err := d.Desync(context.Background(), conn, fakeMsg(), opts, "", baseFakeTTL())
 	require.NoError(t, err)
 
 	require.NotEmpty(t, w.packets)
@@ -834,7 +845,12 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 	opts.SynAckTimeout = 0
 
 	_, err := d.Desync(
-		context.Background(), newStubConn("203.0.113.1"), fakeMsg(), opts, baseFakeTTL(),
+		context.Background(),
+		newStubConn("203.0.113.1"),
+		fakeMsg(),
+		opts,
+		"",
+		baseFakeTTL(),
 	)
 	require.NoError(t, err)
 
@@ -909,7 +925,12 @@ func TestDesync_WaitRules(t *testing.T) {
 
 			start := time.Now()
 			_, err := d.Desync(
-				context.Background(), newStubConn(tc.remote), fakeMsg(), opts, baseFakeTTL(),
+				context.Background(),
+				newStubConn(tc.remote),
+				fakeMsg(),
+				opts,
+				"",
+				baseFakeTTL(),
 			)
 			require.NoError(t, err)
 			elapsed := time.Since(start)
@@ -946,6 +967,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 				newStubConn("192.168.1.20"),
 				fakeMsg(),
 				opts,
+				"",
 				baseFakeTTL(),
 			)
 			require.NoError(t, err)
@@ -961,6 +983,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 }
 
 func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
+	fakeData := clientHelloRecord(longerFakeSize)
 	for _, mode := range []config.HTTPSSplitModeType{
 		config.HTTPSSplitModeSNI,
 		config.HTTPSSplitModeRandom,
@@ -971,7 +994,7 @@ func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
 					o.SplitMode = mode
 					o.Disorder = disorder
 					o.FakePreflight = 1
-					o.FakePreflightData = []byte(config.FakeClientHello)
+					o.FakePreflightData = fakeData
 				})
 
 				// The fake goes first, whole and in order, from the real
@@ -997,7 +1020,7 @@ func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
 					real = append(real, e.payload...)
 				}
 				require.Equal(t, raw, real)
-				require.Equal(t, []byte(config.FakeClientHello), fake)
+				require.Equal(t, fakeData, fake)
 				require.Less(t, len(raw), len(fake))
 				require.NotEmpty(t, realCuts)
 				assert.Equal(t, realCuts, fakeCuts)
@@ -1023,18 +1046,173 @@ func TestPreflight_ShortFakeKeepsInnerCuts(t *testing.T) {
 	assert.Equal(t, []int{100, 100, 50}, lens, "chunk:100 cuts at 100 and 200")
 }
 
-func TestPreflight_EmptyFakeSendsNothing(t *testing.T) {
-	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
+// safeSNIRun runs Desync as stutterRun does, with msg as the real Client
+// Hello, safeSNI as the safe SNI and no fake preflight data, and returns the
+// fakes and the real writes apart, with the logs.
+func safeSNIRun(
+	t *testing.T,
+	msg *proto.TLSMessage,
+	safeSNI string,
+	mutate func(*config.HTTPSOptions),
+) (fakes, reals []event, logs string) {
+	t.Helper()
+	var buf bytes.Buffer
+	events, _ := desyncRun(
+		t,
+		TCPFlowCursor{Seq: 1000, Ack: 5000},
+		0,
+		realLast,
+		&buf,
+		msg,
+		safeSNI,
+		func(o *config.HTTPSOptions) {
+			o.FakePreflightData = nil
+			mutate(o)
+		},
+	)
+	for _, e := range events {
+		if e.fake {
+			require.Empty(t, reals, "every fake precedes the real data")
+			fakes = append(fakes, e)
+		} else if len(e.payload) > 0 {
+			reals = append(reals, e)
+		}
+	}
+	return fakes, reals, buf.String()
+}
+
+// payloadLens returns the payload lengths of events.
+func payloadLens(events []event) []int {
+	lens := make([]int, 0, len(events))
+	for _, e := range events {
+		lens = append(lens, len(e.payload))
+	}
+	return lens
+}
+
+// joinPayloads returns the payloads of events, one after the other.
+func joinPayloads(events []event) []byte {
+	var b []byte
+	for _, e := range events {
+		b = append(b, e.payload...)
+	}
+	return b
+}
+
+// requireClientHelloFor asserts that raw is one TLS record holding a Client
+// Hello for sni.
+func requireClientHelloFor(t *testing.T, raw []byte, sni string) {
+	t.Helper()
+	msg, err := proto.ReadTLSMessage(bytes.NewReader(raw))
+	require.NoError(t, err)
+	require.Equal(t, len(raw), msg.Len())
+	require.True(t, msg.IsClientHello())
+	start, end, err := msg.ExtractSNIOffset()
+	require.NoError(t, err)
+	assert.Equal(t, sni, string(raw[start:end]))
+}
+
+func TestPreflight_SafeSNIFakeWithoutData(t *testing.T) {
+	const safeSNI = "www.google.com"
+	msg := fakeMsg()
+	fakes, reals, logs := safeSNIRun(t, msg, safeSNI, func(o *config.HTTPSOptions) {
 		o.FakePreflight = 2
-		o.FakePreflightData = []byte{}
 	})
 
-	var real []byte
-	for _, e := range events {
-		require.False(t, e.fake)
-		real = append(real, e.payload...)
+	raw := msg.Raw()
+	require.Equal(t, raw, joinPayloads(reals), "the real Client Hello is sent")
+	realLens := payloadLens(reals)
+	require.Len(t, fakes, 2*len(realLens))
+
+	first, second := fakes[:len(realLens)], fakes[len(realLens):]
+	for _, copyOf := range [][]event{first, second} {
+		assert.Equal(t, realLens, payloadLens(copyOf), "cut like the real segments")
+		offset := 0
+		for _, e := range copyOf {
+			assert.Equal(t, uint32(1000+offset), e.cursor.Seq, "from the real cursor")
+			offset += len(e.payload)
+		}
 	}
-	assert.Equal(t, raw, real)
+	fake := joinPayloads(first)
+	require.Len(t, fake, len(raw), "padded to the length of the real one")
+	assert.Equal(t, fake, joinPayloads(second), "every copy sends the same bytes")
+	requireClientHelloFor(t, fake, safeSNI)
+
+	assert.Contains(t, logs, `"fake_sni":"www.google.com"`)
+	assert.Contains(t, logs, fmt.Sprintf(`"fake_len":%d`, len(raw)))
+}
+
+// A real Client Hello shorter than the unpadded fake gets the unpadded fake,
+// cut at the real cuts, so that its last piece is longer.
+func TestPreflight_SafeSNIFakeLongerThanTheReal(t *testing.T) {
+	const safeSNI = "www.google.com"
+	short, err := proto.NewTLSFakeClientHello("a.io", 0)
+	require.NoError(t, err)
+	unpadded, err := proto.NewTLSFakeClientHello(safeSNI, 0)
+	require.NoError(t, err)
+	require.Less(t, len(short), len(unpadded))
+
+	fakes, reals, _ := safeSNIRun(
+		t,
+		mustReadTLS(short),
+		safeSNI,
+		func(o *config.HTTPSOptions) {
+			o.FakePreflight = 1
+		},
+	)
+
+	require.Equal(t, short, joinPayloads(reals))
+	realLens := payloadLens(reals)
+	fakeLens := payloadLens(fakes)
+	require.Len(t, fakeLens, len(realLens))
+	last := len(realLens) - 1
+	assert.Equal(t, realLens[:last], fakeLens[:last])
+	assert.Equal(t, realLens[last]+len(unpadded)-len(short), fakeLens[last])
+
+	fake := joinPayloads(fakes)
+	assert.Len(t, fake, len(unpadded), "not padded")
+	requireClientHelloFor(t, fake, safeSNI)
+}
+
+func TestPreflight_SafeSNIFakeIgnoresDisorder(t *testing.T) {
+	const safeSNI = "www.google.com"
+	fakes, reals, _ := safeSNIRun(t, fakeMsg(), safeSNI, func(o *config.HTTPSOptions) {
+		o.FakePreflight = 1
+		o.Disorder = true
+	})
+
+	require.Equal(t, fakeMsg().Raw(), joinPayloads(reals))
+	require.Len(t, fakes, len(reals))
+	offset := 0
+	for i, e := range fakes {
+		assert.Equal(t, uint32(1000+offset), e.cursor.Seq, "piece %d in order", i)
+		offset += len(e.payload)
+	}
+	requireClientHelloFor(t, joinPayloads(fakes), safeSNI)
+}
+
+func TestPreflight_InvalidSafeSNISendsNoFake(t *testing.T) {
+	for _, safeSNI := range []string{"", "192.0.2.1"} {
+		t.Run(fmt.Sprintf("safe-sni=%q", safeSNI), func(t *testing.T) {
+			fakes, reals, logs := safeSNIRun(
+				t,
+				fakeMsg(),
+				safeSNI,
+				func(o *config.HTTPSOptions) {
+					o.FakePreflight = 2
+				},
+			)
+
+			assert.Empty(t, fakes)
+			assert.Equal(
+				t,
+				fakeMsg().Raw(),
+				joinPayloads(reals),
+				"the real Client Hello is sent",
+			)
+			assert.Contains(t, logs, "failed to send fake packets")
+		})
+	}
 }
 
 // event is a packet put on the wire: a crafted fake, or a real write.
@@ -1117,6 +1295,22 @@ func stutterRunWith(
 	mutate func(*config.HTTPSOptions),
 ) ([]event, []byte) {
 	t.Helper()
+	return desyncRun(t, real, failAt, realPosition, logs, fakeMsg(), "", mutate)
+}
+
+// desyncRun is stutterRunWith with msg as the real Client Hello and safeSNI
+// as the safe SNI given.
+func desyncRun(
+	t *testing.T,
+	real TCPFlowCursor,
+	failAt int,
+	realPosition func(n int) int,
+	logs *bytes.Buffer,
+	msg *proto.TLSMessage,
+	safeSNI string,
+	mutate func(*config.HTTPSOptions),
+) ([]event, []byte) {
+	t.Helper()
 
 	logger := zerolog.Nop()
 	if logs != nil {
@@ -1140,12 +1334,12 @@ func stutterRunWith(
 	opts.FakePreflightData = bytes.Repeat([]byte{0xAB}, 300)
 	mutate(opts)
 
-	msg := fakeMsg()
 	_, err := d.Desync(
 		context.Background(),
 		eventConn{sc, log},
 		msg,
 		opts,
+		safeSNI,
 		baseFakeTTL(),
 	)
 	require.NoError(t, err)
@@ -1354,6 +1548,7 @@ func TestStutter_Disabled(t *testing.T) {
 				eventConn{newStubConn(tc.remote), log},
 				msg,
 				opts,
+				"",
 				baseFakeTTL(),
 			)
 			require.NoError(t, err)

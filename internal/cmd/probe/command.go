@@ -99,6 +99,13 @@ func newCommand(
 				Value:    2 * time.Second,
 				OnlyOnce: true,
 			},
+			&cli.StringFlag{
+				Name: "safe-sni",
+				Usage: "host name the fake packets carry as their server name; by " +
+					"default, the first of some well-known names that verifies over TLS",
+				OnlyOnce:  true,
+				Validator: config.CheckHostname,
+			},
 			&cli.BoolFlag{
 				Name: "try-recommended",
 				Usage: "after the report, run livetest with the recommended cases " +
@@ -123,6 +130,7 @@ func newCommand(
 				},
 				DNS:            dnsOptions(dnsOverrides),
 				DNSArgs:        dnsArgs(cmd, dnsFlags),
+				SafeSNI:        cmd.String("safe-sni"),
 				TryRecommended: cmd.Bool("try-recommended"),
 				Livetest:       runLivetest,
 			}

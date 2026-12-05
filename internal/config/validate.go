@@ -54,10 +54,10 @@ var hostnameLabelPattern = regexp.MustCompile(
 // maxHostnameLen is the longest DNS name, without a trailing dot.
 const maxHostnameLen = 253
 
-// checkHostname returns an error unless v is a DNS host name: at most 253
+// CheckHostname returns an error unless v is a DNS host name: at most 253
 // characters, in labels of 1 to 63 letters, digits and hyphens. An IP
 // literal is not a host name, as it would not do as a TLS server name.
-func checkHostname(v string) error {
+func CheckHostname(v string) error {
 	if v == "" {
 		return errors.New("host name must not be empty")
 	}

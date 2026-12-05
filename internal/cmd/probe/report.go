@@ -5,18 +5,9 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"syscall"
-)
 
-// localErrnoNames are the names of the errors in localErrnos.
-var localErrnoNames = map[syscall.Errno]string{
-	syscall.EMFILE:        "EMFILE",
-	syscall.ENFILE:        "ENFILE",
-	syscall.ENOBUFS:       "ENOBUFS",
-	syscall.ENOMEM:        "ENOMEM",
-	syscall.EADDRNOTAVAIL: "EADDRNOTAVAIL",
-	syscall.EADDRINUSE:    "EADDRINUSE",
-}
+	"github.com/xvzc/spoofdpi/internal/measure"
+)
 
 // WriteReport prints one block per result, separated by blank lines: a
 // header with the host and the probed address, then a section per protocol,
@@ -306,7 +297,7 @@ func hopCell(
 		reasons = append(reasons, "path varies")
 	}
 	if localErr != "" {
-		reasons = append(reasons, "local error "+localErrorName(localErr))
+		reasons = append(reasons, "local error "+measure.LocalErrorName(localErr))
 	}
 	switch learned.Status {
 	case LearnedNotCaptured, LearnedNoUDPReply:
@@ -563,21 +554,9 @@ func positionValue(p PositionResult) string {
 // the reason it was given, such as "timeout".
 func failureNote(reason string) string {
 	if msg, ok := strings.CutPrefix(reason, "local error: "); ok {
-		return "local error " + localErrorName(msg)
+		return "local error " + measure.LocalErrorName(msg)
 	}
 	return reason
-}
-
-// localErrorName returns the name of the local error whose message is msg,
-// such as "EMFILE" for "too many open files", or msg itself when it is not
-// a known one.
-func localErrorName(msg string) string {
-	for errno, name := range localErrnoNames {
-		if errno.Error() == msg {
-			return name
-		}
-	}
-	return msg
 }
 
 // addrNote returns the short note of an address problem.

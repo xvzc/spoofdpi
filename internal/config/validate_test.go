@@ -66,7 +66,7 @@ func TestCheckHostname(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkHostname(tc.input)
+			err := CheckHostname(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
+	"github.com/xvzc/spoofdpi/internal/measure"
 )
 
 // censoredAt returns the result of host at addr, censored with an RST,
@@ -102,28 +103,29 @@ func TestProber_ClearedHosts(t *testing.T) {
 	quicBenign := map[netip.AddrPort]int{}
 	p := &Prober{
 		cfg: Config{Timeout: time.Second},
-		attempts: func(server netip.AddrPort, _ string) attemptFunc {
-			return func(_ context.Context, a attempt) outcome {
+		scans: scans{
+			waitTLS: func(
+				_ context.Context, cfg measure.Config, server netip.AddrPort,
+			) (measure.TLSAnswer, time.Duration, bool) {
 				mu.Lock()
 				defer mu.Unlock()
-				if a.step == stepBenign {
-					benign[server]++
+				benign[server]++
+				// The block at addr1 clears after a wait.
+				if server.Addr() == addr1 {
+					cfg.Waiting(time.Now(), cfg.Limit)
 				}
-				// The first benign ClientHello to addr1 is dropped.
-				if server.Addr() == addr1 && benign[server] == 1 {
-					return outcome{kind: outDrop}
-				}
-				return outcome{kind: outPass}
-			}
-		},
-		quicAttempts: func(server netip.AddrPort) quicAttemptFunc {
-			return func(context.Context, quicSend) quicAttemptResult {
+				return pass, 0, true
+			},
+			waitQUIC: func(
+				_ context.Context, cfg measure.Config, server netip.AddrPort,
+			) (measure.QUICAnswer, time.Duration, bool) {
 				mu.Lock()
 				defer mu.Unlock()
 				quicBenign[server]++
 				// The QUIC block at addr2 does not clear.
-				return quicAttemptResult{outcome: quicNoReply}
-			}
+				cfg.Waiting(time.Now(), cfg.Limit)
+				return measure.QUICAnswer{}, 0, false
+			},
 		},
 		residual: residualWait{
 			recheck: 10 * time.Millisecond,
@@ -138,10 +140,10 @@ func TestProber_ClearedHosts(t *testing.T) {
 		livetestHosts(got), "b.test is dropped; the others are kept, with their ports")
 	server1 := netip.AddrPortFrom(addr1, 443)
 	assert.Equal(t,
-		map[netip.AddrPort]int{server1: 2, netip.AddrPortFrom(addr2, 443): 1}, benign,
-		"one wait per server of a target with recommended cases, until the block clears")
+		map[netip.AddrPort]int{server1: 1, netip.AddrPortFrom(addr2, 443): 1}, benign,
+		"one wait per server of a target with recommended cases")
 	assert.Zero(t, quicBenign[server1], "QUIC was not censored at addr1")
-	assert.Greater(t, quicBenign[netip.AddrPortFrom(addr2, 443)], 1,
+	assert.Equal(t, 1, quicBenign[netip.AddrPortFrom(addr2, 443)],
 		"QUIC was censored at addr2")
 	assert.Equal(t, ""+
 		"probe: waiting up to 0s for the residual block at 203.0.113.1:443 (a.test, a-alias.test) to clear\n"+
@@ -155,7 +157,7 @@ func TestProber_ClearedHosts(t *testing.T) {
 		got := p.clearedResults(context.Background(),
 			[]Result{censoredAt(t, "a.test:8443", addr1.String(), 8)}, &bytes.Buffer{})
 		assert.Equal(t, []string{"a.test:8443"}, livetestHosts(got))
-		assert.Equal(t, map[netip.AddrPort]int{netip.AddrPortFrom(addr1, 8443): 2}, benign,
+		assert.Equal(t, map[netip.AddrPort]int{netip.AddrPortFrom(addr1, 8443): 1}, benign,
 			"the wait goes to the target's port")
 	})
 

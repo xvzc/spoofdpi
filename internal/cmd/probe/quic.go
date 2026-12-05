@@ -1,155 +1,27 @@
 package probe
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"fmt"
+	"net"
 	"net/netip"
-	"syscall"
 	"time"
 
+	"github.com/xvzc/spoofdpi/internal/measure"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
-const (
-	// quicRequestSize is the size of the probe datagram: servers drop
-	// smaller packets of an unsupported version (RFC 9000, section 5.2.2).
-	quicRequestSize = 1200
-	quicCIDLen      = 8
-)
-
-// newQUICRequest returns a QUIC long-header packet of a reserved version,
-// which a server answers with a Version Negotiation packet (RFC 9000,
-// sections 6 and 15), and its random destination and source connection
-// IDs.
-func newQUICRequest() (req, dcid, scid []byte) {
-	req = make([]byte, quicRequestSize)
-	req[0] = 0xC0 // long header, fixed bit, type Initial
-	var v [4]byte
-	_, _ = rand.Read(v[:])
-	// Versions of the form 0x?a?a?a?a are reserved to force version
-	// negotiation.
-	version := binary.BigEndian.Uint32(v[:])&0xF0F0F0F0 | 0x0A0A0A0A
-	binary.BigEndian.PutUint32(req[1:5], version)
-
-	req[5] = quicCIDLen
-	dcid = req[6 : 6+quicCIDLen]
-	_, _ = rand.Read(dcid)
-	req[6+quicCIDLen] = quicCIDLen
-	scid = req[7+quicCIDLen : 7+2*quicCIDLen]
-	_, _ = rand.Read(scid)
-	// The rest is zero padding.
-	return req, bytes.Clone(dcid), bytes.Clone(scid)
-}
-
-// isVersionNegotiation reports whether b is a Version Negotiation packet
-// that answers a request with the connection IDs dcid and scid: it echoes
-// scid as its destination and dcid as its source (RFC 9000, section
-// 17.2.1).
-func isVersionNegotiation(b, dcid, scid []byte) bool {
-	if len(b) < 7 || b[0]&0x80 == 0 || binary.BigEndian.Uint32(b[1:5]) != 0 {
-		return false
-	}
-	rest := b[5:]
-	cid := func() ([]byte, bool) {
-		if len(rest) < 1 || len(rest) < 1+int(rest[0]) {
-			return nil, false
-		}
-		id := rest[1 : 1+int(rest[0])]
-		rest = rest[1+int(rest[0]):]
-		return id, true
-	}
-	gotDCID, ok := cid()
-	if !ok || !bytes.Equal(gotDCID, scid) {
-		return false
-	}
-	gotSCID, ok := cid()
-	if !ok || !bytes.Equal(gotSCID, dcid) {
-		return false
-	}
-	return len(rest) > 0 && len(rest)%4 == 0
-}
-
-// quicFakeSNI is the server name of the fake Initials, spoofdpi's default
-// safe-sni.
-const quicFakeSNI = "www.google.com"
-
-// newQUICFakeInitial returns a fake client Initial for quicFakeSNI, with
-// the version and connection ID lengths of proto.NewQUICClientInitial and
-// a size of size bytes, as spoofdpi crafts its fake Initials, and its
-// connection IDs dcid and scid.
-func newQUICFakeInitial(size int) (pkt, dcid, scid []byte, err error) {
-	pkt, err = proto.NewQUICFakeInitial(proto.QUICFakeSpec{
+// newQUICFakeInitial returns a fake client Initial for sni, with the
+// version and connection ID lengths of proto.NewQUICClientInitial and a
+// size of size bytes, as spoofdpi crafts its fake Initials.
+func newQUICFakeInitial(sni string, size int) ([]byte, error) {
+	return proto.NewQUICFakeInitial(proto.QUICFakeSpec{
 		Version: proto.QUICVersion1,
-		SNI:     quicFakeSNI,
+		SNI:     sni,
 		DCIDLen: proto.QUICClientCIDLen,
 		SCIDLen: proto.QUICClientCIDLen,
 		PadTo:   size,
 	})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	h, err := proto.ParseQUICLongHeader(pkt)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("parse fake QUIC Initial: %w", err)
-	}
-	return pkt, h.DCID, h.SCID, nil
-}
-
-// quicTries is the most Initials of the QUIC check sent per server name:
-// each unanswered one costs a whole timeout, and three make it unlikely
-// that lost packets alone report a site as censored.
-const quicTries = 3
-
-// quicOutcome is the outcome of one Initial of the QUIC check. The values
-// are in the order of how much they tell, least first.
-type quicOutcome int
-
-const (
-	// quicNoReply: nothing came back.
-	quicNoReply quicOutcome = iota
-	// quicUnreachable: an ICMP host or network unreachable came back.
-	quicUnreachable
-	// quicPortUnreachable: an ICMP port unreachable came back, from the
-	// server's host.
-	quicPortUnreachable
-	// quicLocalError: building or sending the Initial failed on this
-	// host.
-	quicLocalError
-	// quicVersionNegotiation: the server answered with a Version
-	// Negotiation packet: it does not speak QUIC v1.
-	quicVersionNegotiation
-	// quicReply: the server answered with a QUIC v1 Initial, Handshake or
-	// Retry packet.
-	quicReply
-)
-
-// answered reports whether the server answered the Initial.
-func (o quicOutcome) answered() bool {
-	return o == quicReply || o == quicVersionNegotiation
-}
-
-// quicAttemptResult is the outcome of one Initial of the QUIC check.
-type quicAttemptResult struct {
-	outcome quicOutcome
-	// localErr is the socket error of quicLocalError, or 0 when detail
-	// says what failed instead.
-	localErr syscall.Errno
-	detail   string
-	// answeredFake is set when the server answered the fake Initial sent
-	// before the real one.
-	answeredFake bool
-}
-
-// localErrorReason is the reason of a quicLocalError, such as
-// "local error: too many open files".
-func (r quicAttemptResult) localErrorReason() string {
-	if r.localErr != 0 {
-		return localErrorReason(r.localErr)
-	}
-	return "local error: " + r.detail
 }
 
 // quicSend is what one attempt of the QUIC checks sends.
@@ -161,18 +33,24 @@ type quicSend struct {
 	fakeTTL int
 }
 
-// quicAttemptFunc sends the Initials of s from a socket of its own and
-// waits for the answer to the client Initial.
-type quicAttemptFunc func(ctx context.Context, s quicSend) quicAttemptResult
+// quicAttemptFunc sends the Initials of s, up to three times as
+// measure.SendQUICInitial does, and returns the answer to the client
+// Initial.
+type quicAttemptFunc func(ctx context.Context, s quicSend) measure.QUICAnswer
+
+// quicAnswered reports whether the server answered the Initial a is the
+// answer to.
+func quicAnswered(a measure.QUICAnswer) bool {
+	return a.Kind == measure.QUICReply || a.Kind == measure.QUICVersionNegotiation
+}
 
 // measureQUIC runs the QUIC check of t at addr, an IPv4 address of t.Host,
-// on t.Port: it sends a QUIC v1 Initial for the benign name, then one for
-// t.Host, up to quicTries times each, and compares whether the server
-// answers them. The benign one goes first, so that a block the real one
-// sets off cannot spoil it. prev names the target at the same address whose
-// QUIC check may have left a residual block, if any: the benign Initial is then
-// retried until the server answers it, for up to the residual limit. It
-// then runs the fake and server checks; udp is the UDP hop count measured.
+// on t.Port: whether the server answers a QUIC v1 Initial for t.Host,
+// compared with one for the benign name. prev names the target at the same
+// address whose QUIC check may have left a residual block, if any: the
+// benign Initial is then retried until the server answers it, for up to
+// the residual limit. It then runs the fake and server checks; udp is the
+// UDP hop count measured.
 func (p *Prober) measureQUIC(
 	ctx context.Context,
 	t Target,
@@ -181,140 +59,52 @@ func (p *Prober) measureQUIC(
 	prev string,
 	progress targetProgress,
 ) QUICResult {
+	server := t.addrPort(addr)
 	attempts := p.quicAttempts
 	if attempts == nil {
 		attempts = p.quicAttempt
 	}
-	attempt := attempts(t.addrPort(addr))
+	attempt := attempts(server)
 
-	progress.phase("quic")
-	var notes []string
-	var benign quicAttemptResult
-	if prev == "" {
-		benign = quicTry(ctx, attempt, quicSend{sni: benignSNI})
-	} else {
-		var waited time.Duration
-		var cleared bool
-		benign, waited, cleared = p.awaitQUICResidual(ctx, attempt, progress)
-		if ctx.Err() != nil {
-			return QUICResult{}
-		}
-		if !cleared {
-			return QUICResult{
-				Status: QUICSkipped,
-				Notes: []string{fmt.Sprintf(
-					"residual block from %s (not cleared after %s)",
-					prev,
-					seconds(p.residual.limit),
-				)},
-			}
-		}
-		if waited > 0 {
-			notes = append(notes, fmt.Sprintf(
-				"waited %s for residual block from %s", seconds(waited), prev))
-			progress.phase("quic")
-		}
-	}
-	if ctx.Err() != nil {
+	cfg := p.measureConfig()
+	cfg.Step = func(string) { progress.phase("quic") }
+	cfg.Waiting = progress.residualWaiting
+	c, ok := p.scanQUIC(ctx, cfg, server, t.Host, prev != "")
+	if !ok {
 		return QUICResult{}
 	}
-	site := quicTry(ctx, attempt, quicSend{sni: t.Host})
-	if ctx.Err() != nil {
-		return QUICResult{}
+	if c.Residual {
+		return QUICResult{
+			Status: QUICSkipped,
+			Notes: []string{fmt.Sprintf(
+				"residual block from %s (not cleared after %s)",
+				prev,
+				seconds(p.residual.limit),
+			)},
+		}
 	}
-	res := judgeQUIC(benign, site)
-	res.Notes = notes
-	if !p.quicFakeChecks(ctx, attempt, t.Host, udp, &res, progress) {
+	res := QUICResult{Status: quicStatus(c.Verdict), Reason: c.Reason}
+	if c.Waited > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf(
+			"waited %s for residual block from %s", seconds(c.Waited), prev))
+	}
+	if !p.quicFakeChecks(ctx, attempt, server, t.Host, udp, &res, progress) {
 		return QUICResult{}
 	}
 	return res
 }
 
-// quicTry sends the Initials of s up to quicTries times, until the server
-// answers the client Initial or a local error stops it, and returns the
-// outcome that tells the most, with answeredFake set when any try had it.
-func quicTry(
-	ctx context.Context,
-	attempt quicAttemptFunc,
-	s quicSend,
-) quicAttemptResult {
-	var best quicAttemptResult
-	answeredFake := false
-	for i := range quicTries {
-		r := attempt(ctx, s)
-		answeredFake = answeredFake || r.answeredFake
-		if i == 0 || r.outcome > best.outcome {
-			best = r
-		}
-		if r.outcome >= quicLocalError || ctx.Err() != nil {
-			break
-		}
+// quicStatus is the status of the QUIC check with the verdict v.
+func quicStatus(v measure.QUICVerdict) QUICStatus {
+	switch v {
+	case measure.QUICClear:
+		return QUICClear
+	case measure.QUICCensored:
+		return QUICCensored
+	case measure.QUICUnreachable:
+		return QUICUnreachable
 	}
-	best.answeredFake = answeredFake
-	return best
-}
-
-// awaitQUICResidual sends the benign Initial until the server answers it,
-// every residual.recheck for up to residual.limit, and returns that
-// outcome. It returns how long it waited when the first Initial was not
-// answered, and whether one was. A local error ends the wait with that
-// outcome, as it says nothing about a block.
-func (p *Prober) awaitQUICResidual(
-	ctx context.Context,
-	attempt quicAttemptFunc,
-	progress targetProgress,
-) (r quicAttemptResult, waited time.Duration, cleared bool) {
-	start := time.Now()
-	for {
-		r = attempt(ctx, quicSend{sni: benignSNI})
-		if ctx.Err() != nil {
-			return r, 0, false
-		}
-		if r.outcome.answered() || r.outcome == quicLocalError {
-			if waited = time.Since(start); waited < p.residual.recheck {
-				waited = 0
-			}
-			return r, waited, true
-		}
-		if time.Since(start) >= p.residual.limit {
-			return r, 0, false
-		}
-		progress.wait("waiting for residual block", start, p.residual.limit)
-		timer := time.NewTimer(p.residual.recheck)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return r, 0, false
-		}
-	}
-}
-
-// judgeQUIC returns the verdict of the QUIC check from the outcomes of
-// the Initials for the benign name and for the target's host, site. A
-// site Initial that is not answered, silently or with any ICMP error, is
-// censored only when the benign one is answered.
-func judgeQUIC(benign, site quicAttemptResult) QUICResult {
-	unknown := func(reason string) QUICResult {
-		return QUICResult{Status: QUICUnknown, Reason: reason}
-	}
-	switch {
-	case site.outcome == quicReply:
-		return QUICResult{Status: QUICClear}
-	case site.outcome == quicVersionNegotiation:
-		return unknown("no QUIC v1")
-	case site.outcome == quicLocalError:
-		return unknown(site.localErrorReason())
-	case benign.outcome.answered():
-		return QUICResult{Status: QUICCensored}
-	case benign.outcome == quicLocalError:
-		return unknown(benign.localErrorReason())
-	case benign.outcome == quicPortUnreachable:
-		return unknown("no QUIC")
-	case benign.outcome == quicUnreachable && site.outcome == quicUnreachable:
-		return QUICResult{Status: QUICUnreachable}
-	}
-	return unknown("no reply")
+	return QUICUnknown
 }
 
 // quicFakeGrace bounds how long an attempt with a fake that should die
@@ -326,144 +116,57 @@ const quicFakeGrace = 200 * time.Millisecond
 // Initials to server. The client Initial leaves at the default TTL, or,
 // after a fake Initial, with restoredTTL.
 func (p *Prober) quicAttempt(server netip.AddrPort) quicAttemptFunc {
-	return func(ctx context.Context, s quicSend) quicAttemptResult {
-		pkt, dcid, scid, err := proto.NewQUICClientInitial(s.sni)
-		if err != nil {
-			return quicAttemptResult{outcome: quicLocalError, detail: err.Error()}
-		}
-		var fake, fakeDCID, fakeSCID []byte
+	return func(ctx context.Context, s quicSend) measure.QUICAnswer {
+		q := measure.QUICInitial{SNI: s.sni}
 		if s.fakeTTL > 0 {
-			fake, fakeDCID, fakeSCID, err = newQUICFakeInitial(len(pkt))
-			if err != nil {
-				return quicAttemptResult{outcome: quicLocalError, detail: err.Error()}
-			}
+			q.Before = quicFakeBefore(p.safeSNI, s.fakeTTL)
 		}
 		// A fake with a TTL below restoredTTL is meant to die before the
 		// server, at a router that may answer it with an ICMP time
 		// exceeded.
-		dyingFake := fake != nil && s.fakeTTL < restoredTTL
-
-		ctx, cancel := context.WithTimeout(ctx, p.cfg.Timeout)
-		defer cancel()
-		// With a fake, the socket starts at its TTL, so that the fake
-		// leaves on the flow of the real Initial, as spoofdpi's does.
-		conn, err := p.dialUDP(ctx, s.fakeTTL, server)
-		if err != nil {
-			return quicFailure(err)
+		if s.fakeTTL > 0 && s.fakeTTL < restoredTTL {
+			q.IgnoreUnreachable = true
+			q.Linger = quicFakeGrace
 		}
-		defer func() { _ = conn.Close() }()
-		// Unblock the read when ctx ends, by its deadline or a cancel.
-		stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
-		defer stop()
-
-		if fake != nil {
-			if _, err := conn.Write(fake); err != nil {
-				return quicFailure(err)
-			}
-			if err := setSocketTTL(conn, restoredTTL); err != nil {
-				return quicAttemptResult{
-					outcome: quicLocalError,
-					detail:  errCannotSetTTL.Error(),
-				}
-			}
-		}
-		_, err = conn.Write(pkt)
-		// macOS and FreeBSD report an ICMP error on a connected UDP socket
-		// in the next call on it, so the write of the real Initial may fail
-		// with the dying fake's time exceeded. The real Initial did not
-		// leave then, so it is written again.
-		if err != nil && dyingFake && quicFailure(err).outcome == quicUnreachable {
-			_, err = conn.Write(pkt)
-		}
-		if err != nil {
-			return quicFailure(err)
-		}
-
-		answeredFake := false
-		var answer quicOutcome
-		answered := false
-		buf := make([]byte, 2048)
-		for {
-			n, err := conn.Read(buf)
-			if err != nil {
-				if answered {
-					// The grace for an answer to the fake ended.
-					return quicAttemptResult{outcome: answer, answeredFake: answeredFake}
-				}
-				r := quicFailure(err)
-				// The dying fake's time exceeded, which macOS and FreeBSD
-				// report on the socket as unreachable, says nothing about
-				// the real Initial. Linux does not report it without
-				// IP_RECVERR.
-				if dyingFake && r.outcome == quicUnreachable && ctx.Err() == nil {
-					continue
-				}
-				r.answeredFake = answeredFake
-				return r
-			}
-			if !answered {
-				if o, ok := quicAnswer(buf[:n], dcid, scid); ok {
-					if !dyingFake || answeredFake {
-						return quicAttemptResult{outcome: o, answeredFake: answeredFake}
-					}
-					// A fake that reached the server may be answered after
-					// the real Initial.
-					answer, answered = o, true
-					grace := quicFakeGrace
-					if deadline, ok := ctx.Deadline(); ok {
-						grace = min(grace, time.Until(deadline))
-					}
-					_ = conn.SetReadDeadline(time.Now().Add(grace))
-					continue
-				}
-			}
-			if fake != nil {
-				if _, ok := quicAnswer(buf[:n], fakeDCID, fakeSCID); ok {
-					answeredFake = true
-					if answered {
-						return quicAttemptResult{outcome: answer, answeredFake: true}
-					}
-				}
-			}
-		}
+		return measure.SendQUICInitial(ctx, p.measureConfig(), server, q)
 	}
 }
 
-// quicAnswer returns the outcome a datagram b tells for an Initial with
-// the connection IDs dcid and scid, and false when it does not answer it.
-func quicAnswer(b, dcid, scid []byte) (quicOutcome, bool) {
-	switch proto.ClassifyQUICAnswer(b, dcid, scid) {
-	case proto.QUICAnswerVersionNegotiation:
-		return quicVersionNegotiation, true
-	case proto.QUICAnswerReply:
-		return quicReply, true
+// quicFakeBefore returns the QUICInitial.Before that sends a fake Initial
+// for sni with TTL ttl, of the size of the client Initial, from its socket, so
+// that the fake leaves on the flow of the real Initial, as spoofdpi's
+// does. The client Initial then leaves with restoredTTL.
+func quicFakeBefore(
+	sni string,
+	ttl int,
+) func(net.Conn, []byte) ([][]byte, string, error) {
+	return func(conn net.Conn, initial []byte) ([][]byte, string, error) {
+		fake, err := newQUICFakeInitial(sni, len(initial))
+		if err != nil {
+			return nil, err.Error(), nil
+		}
+		if err := setSocketTTL(conn, ttl); err != nil {
+			return nil, errCannotSetTTL.Error(), nil
+		}
+		if _, err := conn.Write(fake); err != nil {
+			return nil, "", err
+		}
+		if err := setSocketTTL(conn, restoredTTL); err != nil {
+			return nil, errCannotSetTTL.Error(), nil
+		}
+		return [][]byte{fake}, "", nil
 	}
-	return 0, false
-}
-
-// quicFailure classifies the error of an attempt of the QUIC check, as
-// udpFailure does for the UDP hop measurement.
-func quicFailure(err error) quicAttemptResult {
-	r := udpFailure(err)
-	switch r.outcome {
-	case udpLocalError:
-		return quicAttemptResult{outcome: quicLocalError, localErr: r.localErr}
-	case udpPortUnreachable:
-		return quicAttemptResult{outcome: quicPortUnreachable}
-	case udpUnreachable:
-		return quicAttemptResult{outcome: quicUnreachable}
-	}
-	return quicAttemptResult{outcome: quicNoReply}
 }
 
 // quicFakeChecks runs the checks that follow the QUIC check of a target
 // whose verdict is in res: for a censored site the fake check of the dpi
 // subsection, then the server check, which also runs for a clear site.
-// host is the target's host and udp its UDP hop count. It returns false
-// when ctx ended.
+// server and host are the target's, and udp its UDP hop count. It returns
+// false when ctx ended.
 func (p *Prober) quicFakeChecks(
 	ctx context.Context,
 	attempt quicAttemptFunc,
+	server netip.AddrPort,
 	host string,
 	udp UDPResult,
 	res *QUICResult,
@@ -471,24 +174,25 @@ func (p *Prober) quicFakeChecks(
 ) bool {
 	switch res.Status {
 	case QUICCensored:
-		res.DPI.Fake = p.quicFake(ctx, attempt, host, udp, res, progress)
+		res.DPI.Fake = p.quicFake(ctx, attempt, server, host, udp, res, progress)
 		if ctx.Err() != nil {
 			return false
 		}
 		// The DPI blocks the site's own Initial.
-		res.Server = p.quicServer(ctx, attempt, benignSNI, res, progress)
+		res.Server = p.quicServer(ctx, attempt, server, measure.BenignSNI, res, progress)
 	case QUICClear:
-		res.Server = p.quicServer(ctx, attempt, host, res, progress)
+		res.Server = p.quicServer(ctx, attempt, server, host, res, progress)
 	}
 	return ctx.Err() == nil
 }
 
 // quicFake runs the fake check of a censored site: it sends a fake Initial
-// for quicFakeSNI with a TTL that dies before the server, then the site's
+// for p.safeSNI with a TTL that dies before the server, then the site's
 // Initial, and checks whether the server answers it.
 func (p *Prober) quicFake(
 	ctx context.Context,
 	attempt quicAttemptFunc,
+	server netip.AddrPort,
 	host string,
 	udp UDPResult,
 	res *QUICResult,
@@ -498,54 +202,56 @@ func (p *Prober) quicFake(
 	if reason != "" {
 		return FakeVariantResult{State: StepDone, Reason: reason}
 	}
-	if _, ok := p.quicResidualCleared(ctx, attempt, "fake", res, progress); !ok {
+	if _, ok := p.quicResidualCleared(ctx, server, "fake", res, progress); !ok {
 		return FakeVariantResult{State: StepSkipped}
 	}
-	return quicFakeResult(quicTry(ctx, attempt, quicSend{sni: host, fakeTTL: ttl}))
+	return quicFakeResult(attempt(ctx, quicSend{sni: host, fakeTTL: ttl}))
 }
 
 // quicServer runs the server check: it sends a fake Initial for
-// quicFakeSNI with restoredTTL, so that it reaches the server, then the
+// p.safeSNI with restoredTTL, so that it reaches the server, then the
 // Initial for sni, which the DPI lets through, and checks whether the
 // server still answers it. sni is the site's host for a clear site and
-// benignSNI for a censored one.
+// the benign name for a censored one.
 func (p *Prober) quicServer(
 	ctx context.Context,
 	attempt quicAttemptFunc,
+	server netip.AddrPort,
 	sni string,
 	res *QUICResult,
 	progress targetProgress,
 ) QUICServerResult {
-	benign, ok := p.quicResidualCleared(ctx, attempt, "server", res, progress)
+	benign, ok := p.quicResidualCleared(ctx, server, "server", res, progress)
 	if !ok {
 		return QUICServerResult{State: StepSkipped}
 	}
-	if sni == benignSNI {
-		switch benign.outcome {
-		case quicVersionNegotiation:
+	if sni == measure.BenignSNI {
+		switch benign.Kind {
+		case measure.QUICVersionNegotiation:
 			return QUICServerResult{State: StepDone, Reason: "no QUIC v1"}
-		case quicLocalError:
-			return QUICServerResult{State: StepDone, Reason: benign.localErrorReason()}
+		case measure.QUICLocal:
+			return QUICServerResult{State: StepDone, Reason: benign.Reason}
 		}
 	}
-	return quicServerResult(
-		quicTry(ctx, attempt, quicSend{sni: sni, fakeTTL: restoredTTL}),
-	)
+	return quicServerResult(attempt(ctx, quicSend{sni: sni, fakeTTL: restoredTTL}))
 }
 
 // quicResidualCleared starts the check named check, the phase
 // "quic <check>": it waits for the server to answer the benign Initial,
-// as awaitQUICResidual does, and notes the wait in res. It returns that
-// answer, and false when the residual block did not clear or ctx ended.
+// as measure.WaitQUICResidual does, and notes the wait in res. It returns
+// that answer, and false when the residual block did not clear or ctx
+// ended.
 func (p *Prober) quicResidualCleared(
 	ctx context.Context,
-	attempt quicAttemptFunc,
+	server netip.AddrPort,
 	check string,
 	res *QUICResult,
 	progress targetProgress,
-) (quicAttemptResult, bool) {
+) (measure.QUICAnswer, bool) {
 	progress.phase("quic " + check)
-	benign, waited, cleared := p.awaitQUICResidual(ctx, attempt, progress)
+	cfg := p.measureConfig()
+	cfg.Waiting = progress.residualWaiting
+	benign, waited, cleared := p.waitQUIC(ctx, cfg, server)
 	if ctx.Err() != nil {
 		return benign, false
 	}
@@ -578,35 +284,35 @@ func quicFakeTTL(udp UDPResult) (ttl int, reason string) {
 	return max(udp.Hops-1, 1), ""
 }
 
-// quicFakeResult classifies the outcome of the fake check. A server that
+// quicFakeResult classifies the answer of the fake check. A server that
 // answered the fake got it although its TTL should have stopped it, which
 // says nothing about the DPI.
-func quicFakeResult(r quicAttemptResult) FakeVariantResult {
+func quicFakeResult(a measure.QUICAnswer) FakeVariantResult {
 	switch {
-	case r.answeredFake:
+	case a.AnsweredOther:
 		return FakeVariantResult{State: StepDone, Reason: "fake reached server"}
-	case r.outcome.answered():
+	case quicAnswered(a):
 		return FakeVariantResult{State: StepDone, Pass: true}
-	case r.outcome == quicLocalError:
-		return FakeVariantResult{State: StepDone, Reason: r.localErrorReason()}
+	case a.Kind == measure.QUICLocal:
+		return FakeVariantResult{State: StepDone, Reason: a.Reason}
 	}
 	return FakeVariantResult{State: StepDone}
 }
 
-// quicServerResult classifies the outcome of the server check. Whether the
+// quicServerResult classifies the answer of the server check. Whether the
 // server answered the fake does not matter: it has a connection ID of its
 // own, so the server may take it for another connection.
-func quicServerResult(r quicAttemptResult) QUICServerResult {
-	switch r.outcome {
-	case quicReply:
+func quicServerResult(a measure.QUICAnswer) QUICServerResult {
+	switch a.Kind {
+	case measure.QUICReply:
 		return QUICServerResult{State: StepDone, OK: true}
-	case quicVersionNegotiation:
+	case measure.QUICVersionNegotiation:
 		return QUICServerResult{State: StepDone, Reason: "no QUIC v1"}
-	case quicLocalError:
-		return QUICServerResult{State: StepDone, Reason: r.localErrorReason()}
-	case quicPortUnreachable:
+	case measure.QUICLocal:
+		return QUICServerResult{State: StepDone, Reason: a.Reason}
+	case measure.QUICPortUnreachable:
 		return QUICServerResult{State: StepDone, Break: "port unreachable"}
-	case quicUnreachable:
+	case measure.QUICHostUnreachable:
 		return QUICServerResult{State: StepDone, Break: "unreachable"}
 	}
 	return QUICServerResult{State: StepDone, Break: "no reply"}

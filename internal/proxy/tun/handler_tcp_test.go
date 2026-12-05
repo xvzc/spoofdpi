@@ -34,10 +34,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// clientHelloSNI returns the server name in config.FakeClientHello.
+// clientHelloRecord returns a Client Hello record for www.example.com, whose
+// name is as long as the IP literals that replace it in place.
+func clientHelloRecord(t *testing.T) []byte {
+	t.Helper()
+	raw, err := proto.NewTLSFakeClientHello("www.example.com", 0)
+	require.NoError(t, err)
+	return raw
+}
+
+// clientHelloSNI returns the server name in clientHelloRecord.
 func clientHelloSNI(t *testing.T) string {
 	t.Helper()
-	raw := []byte(config.FakeClientHello)
+	raw := clientHelloRecord(t)
 	start, end, err := proto.SNIOffset(raw)
 	require.NoError(t, err)
 	return string(raw[start:end])
@@ -203,7 +212,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 	const dstCIDR = "203.0.113.0/24"
 	sni := clientHelloSNI(t)
 
-	clientHello := []byte(config.FakeClientHello)
+	clientHello := clientHelloRecord(t)
 	plain := []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
 
 	// An IP literal of the same length as the SNI, so that it can replace it
@@ -355,7 +364,7 @@ const (
 func TestTCPHandler_AppliedConfig(t *testing.T) {
 	const dstIP = "203.0.113.7"
 	sni := clientHelloSNI(t)
-	clientHello := []byte(config.FakeClientHello)
+	clientHello := clientHelloRecord(t)
 
 	// An IP literal of the same length as the SNI, so that it can replace it
 	// in place.
@@ -498,7 +507,7 @@ func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	assert.Equal(t, 1, registeredAtDial, "dst is registered before the dial")
 	assert.Equal(t, [][]netip.Addr{{dst.Addr()}}, hops.registered)
 
-	clientHello := []byte(config.FakeClientHello)
+	clientHello := clientHelloRecord(t)
 	assert.True(
 		t,
 		handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), clientHello),
@@ -553,6 +562,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			cursors := &cursorStub{cursor: desync.TCPFlowCursor{Seq: 1001, Ack: 7001}}
 			cfg := config.DefaultConfig().RuntimeConfig
 			cfg.Desync.TLS.FakePreflight = 1
+			cfg.Desync.SafeSNI = testSafeSNI
 			h := NewTCPHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(
@@ -587,7 +597,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			_, _, registered := hops.Learn(desync.ProtoTCP, remote.IP, 64-12)
 			require.True(t, registered, "Dial registers the server for hop learning")
 
-			clientHello := []byte(config.FakeClientHello)
+			clientHello := clientHelloRecord(t)
 			assert.True(
 				t,
 				handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), clientHello),
@@ -773,7 +783,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 		{"not tls", notTLS, []string{"addr"}},
 		{
 			"client hello with sni",
-			[]byte(config.FakeClientHello),
+			clientHelloRecord(t),
 			[]string{"addr", "domain"},
 		},
 	}
@@ -988,7 +998,7 @@ func TestTCPHandler_Handle_AlertReportSNI(t *testing.T) {
 		hello   []byte
 		wantSNI string
 	}{
-		{"with sni", []byte(config.FakeClientHello), clientHelloSNI(t)},
+		{"with sni", clientHelloRecord(t), clientHelloSNI(t)},
 		{"without sni", noSNIClientHello(t), ""},
 	}
 	for _, tc := range tcs {

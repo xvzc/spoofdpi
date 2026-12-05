@@ -21,9 +21,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
+	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
+
+// clientHelloRecord returns a Client Hello record for www.google.com.
+func clientHelloRecord(t *testing.T) []byte {
+	t.Helper()
+	raw, err := proto.NewTLSFakeClientHello("www.google.com", 0)
+	require.NoError(t, err)
+	return raw
+}
 
 func TestProxy_StopsWithIdleConnection(t *testing.T) {
 	var logs bytes.Buffer
@@ -361,7 +370,7 @@ func TestProxy_HandleNewConnection_Connect(t *testing.T) {
 	assert.Equal(t, "200 Connection Established", readStatus(t, br))
 
 	// The ClientHello reaches the upstream, which echoes it back.
-	hello := []byte(config.FakeClientHello)
+	hello := clientHelloRecord(t)
 	_, err = client.Write(hello)
 	require.NoError(t, err)
 	got := make([]byte, len(hello))
@@ -420,7 +429,7 @@ func TestProxy_HandleNewConnection_ConnectLinkLocal(t *testing.T) {
 	assert.Equal(t, "200 Connection Established", readStatus(t, br))
 
 	// The ClientHello reaches the upstream, which echoes it back.
-	hello := []byte(config.FakeClientHello)
+	hello := clientHelloRecord(t)
 	_, err = client.Write(hello)
 	require.NoError(t, err)
 	got := make([]byte, len(hello))
@@ -935,7 +944,7 @@ func TestProxy_HandleNewConnection_RequestTimeoutSparesTunnel(t *testing.T) {
 
 	// The ClientHello, sent after the timeout, reaches the upstream, which
 	// echoes it back.
-	hello := []byte(config.FakeClientHello)
+	hello := clientHelloRecord(t)
 	_, err = client.Write(hello)
 	require.NoError(t, err)
 	got := make([]byte, len(hello))
@@ -962,7 +971,7 @@ func TestProxy_HandleNewConnection_ConnectWithEarlyData(t *testing.T) {
 
 	client, done := runConn(t, p)
 	br := bufio.NewReader(client)
-	hello := []byte(config.FakeClientHello)
+	hello := clientHelloRecord(t)
 	go func() {
 		_, _ = client.Write(
 			append([]byte(connectRequest(echo.IP.String(), echo.Port)), hello...),
@@ -1130,7 +1139,7 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 				case connect:
 					assert.Equal(t, "200 Connection Established", readStatus(t, br))
 					// The ClientHello reaches the upstream, which echoes it.
-					hello := []byte(config.FakeClientHello)
+					hello := clientHelloRecord(t)
 					_, err = client.Write(hello)
 					require.NoError(t, err)
 					_, err = io.ReadFull(br, make([]byte, len(hello)))
