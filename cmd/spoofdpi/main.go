@@ -196,6 +196,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	// livetest waits for this message to know that spoofdpi is ready
 	// (internal/livetest/case.go).
 	logger.Info().Msgf("server started on %s", srv.Addr())
+	serveCtx := appctx
 	if cfg.App.AutoConfigureNetwork {
 		if stateFile, acErr := srv.SetupNetworkJobs(appctx); acErr != nil {
 			// Non-fatal: server is running, just couldn't auto-set
@@ -204,17 +205,42 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		} else if acErr := server.ApplyJobs(logger, stateFile); acErr != nil {
 			logger.Error().Err(acErr).Msg("failed to apply network config")
 		} else {
-			// Restore the network config as soon as shutdown starts, not
-			// after the server has drained its connections.
-			defer runOnceWhenDone(appctx, func() {
+			// Restore the network config as soon as shutdown starts, and
+			// only then shut the server down: closing a TUN device removes
+			// its routes, which would make their reset commands fail.
+			var restore func()
+			serveCtx, restore = shutdownAfter(appctx, func() {
 				server.ResetJobs(logger, stateFile)
-			})()
+			})
+			defer restore()
 		}
 	}
 
 	sw.SetWriter(writer)
 
-	return srv.Serve(appctx)
+	return srv.Serve(serveCtx)
+}
+
+// shutdownAfterLimit bounds how long shutdownAfter holds the server up while
+// fn runs, so a hung reset command cannot keep the server from stopping.
+const shutdownAfterLimit = 5 * time.Second
+
+// shutdownAfter returns a context for the server that ends once ctx is done
+// and fn has returned, or shutdownAfterLimit after ctx is done, so fn runs
+// while the server is still up. It keeps ctx's values. The returned func runs
+// fn now if it has not run yet, and ends the context.
+func shutdownAfter(ctx context.Context, fn func()) (context.Context, func()) {
+	serveCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	runNow := runOnceWhenDone(ctx, func() {
+		limit := time.AfterFunc(shutdownAfterLimit, stop)
+		defer limit.Stop()
+		defer stop()
+		fn()
+	})
+	return serveCtx, func() {
+		defer stop()
+		runNow()
+	}
 }
 
 // runOnceWhenDone runs fn once, as soon as ctx is done, and returns a func
@@ -301,6 +327,23 @@ func setupNetworkStack(
 	return
 }
 
+// noIPv4RouteError explains err, a failed IPv4 default route discovery,
+// and what the user can do about it. hasIPv6 tells whether the host has an
+// IPv6 route to the internet.
+func noIPv4RouteError(err error, hasIPv6 bool) error {
+	ipv6Route := "absent"
+	if hasIPv6 {
+		ipv6Route = "present"
+	}
+	return fmt.Errorf(
+		"fake packets and TUN mode need an IPv4 default route; none found "+
+			"(IPv6 route: %s). IPv6-only networks are not supported yet; disable "+
+			"fake packets, use HTTP/SOCKS5 mode, or set --gateway: %w",
+		ipv6Route,
+		err,
+	)
+}
+
 func createServer(
 	appctx context.Context,
 	logger zerolog.Logger,
@@ -331,6 +374,10 @@ func createServer(
 	if cfg.NeedsRoute() {
 		var err error
 		defaultRoute, err = netutil.DiscoverRoute(cfg.App.Gateway)
+		if errors.Is(err, netutil.ErrNoIPv4Route) {
+			_, hasIPv6 := netutil.IPv6Egress()
+			return nil, noIPv4RouteError(err, hasIPv6)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to find default route: %w", err)
 		}
@@ -357,14 +404,18 @@ func createServer(
 		tcpHops   packet.HopReader
 		tcpWriter packet.TCPSeqWriter
 		seqs      *packet.SeqTracker
+		tcpCaps   packet.FakeCapability
 		udpHops   packet.HopReader
 		udpWriter packet.Writer
+		udpCaps   packet.FakeCapability
 	)
 	if tcpStack != nil {
 		tcpHops, tcpWriter, seqs = hops, tcpStack.Writer, tcpStack.Seqs
+		tcpCaps = tcpStack
 	}
 	if udpStack != nil {
 		udpHops, udpWriter = hops, udpStack.Writer
+		udpCaps = udpStack
 	}
 
 	tlsDesyncer := desync.NewTLSDesyncer(
@@ -372,11 +423,13 @@ func createServer(
 		tcpWriter,
 		tcpHops,
 		seqs,
+		tcpCaps,
 	)
 	udpDesyncer := desync.NewUDPDesyncer(
 		logging.WithScope(logger, "dsn"),
 		udpWriter,
 		udpHops,
+		udpCaps,
 	)
 
 	switch cfg.App.Mode {
