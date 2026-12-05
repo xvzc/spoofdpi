@@ -152,7 +152,7 @@ func TestTLSAlertWatcher_Inspector(t *testing.T) {
 			require.Len(t, lines, 1)
 			assert.Contains(t, lines[0], "WRN")
 			assert.Contains(t, lines[0], "https; "+msg+hint+
-				", or check with 'spoofdpi probe example.com'; "+
+				", or check with 'spoofdpi probe --url example.com'; "+
 				"alert=decode_error dst=172.66.147.243:443 sni=example.com")
 
 			out.Reset()
@@ -202,7 +202,7 @@ func TestTLSAlertWatcher_Inspector(t *testing.T) {
 		assert.Contains(
 			t,
 			strings.Join(logLines(out), "\n"),
-			"or check with 'spoofdpi probe host.test'; "+
+			"or check with 'spoofdpi probe --url host.test'; "+
 				"alert=illegal_parameter dst=172.66.147.243:443 host=host.test",
 		)
 	})

@@ -102,7 +102,7 @@ func (w *TLSAlertWatcher) report(
 	hint := tlsAlertMsg + "; if fake packets are on, they may have reached " +
 		"the server: try a lower desync.fake-ttl-offset (default -1)"
 	if name != "" {
-		hint += ", or check with 'spoofdpi probe " + name + "'"
+		hint += ", or check with 'spoofdpi probe --url " + name + "'"
 	}
 	event.Msg(hint)
 }

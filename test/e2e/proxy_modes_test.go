@@ -130,7 +130,7 @@ func (r proxyRun) args(configPath string) []string {
 	// replaces the search of the default locations. The trace level logs
 	// the rule that each request matches.
 	args := []string{
-		"run", "--no-tui", "--config", configPath,
+		"serve", "--no-tui", "--config", configPath,
 		"--app-mode", r.mode, "--listen-addr", proxyModesAddr(),
 		"--dns-mode", r.dnsMode, "--log-level", "trace",
 		"--desync-tls-fake-preflight", "0", "--desync-udp-fake-preflight", "0",

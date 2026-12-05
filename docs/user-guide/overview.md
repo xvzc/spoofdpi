@@ -1,28 +1,20 @@
 # Overview
 
-There are two methods to configure spoofdpi, and both can be used together.
-
-- TOML Config File
-- Command-Line Flags
+Configure spoofdpi with a TOML file, command-line flags, or both.
 
 ## Commands
 
 | Command | Description |
 | :--- | :--- |
-| `spoofdpi run` | Runs the server. |
-| `spoofdpi livetest` | Tests DPI bypass options against real sites. See [Live Test](livetest.md). |
+| `spoofdpi serve` | Runs the server. See [Serve](serve.md). |
+| `spoofdpi try` | Tests DPI bypass options against real sites. See [Try](try.md). |
 | `spoofdpi probe` | Measures hop counts to sites, how a DPI blocks them and whether fake packets fool it, and how the servers handle fake packets. See [Probe](probe.md). |
 
-Without a command, spoofdpi runs `run`, so `spoofdpi --desync-tls-disorder` and `spoofdpi run --desync-tls-disorder` are equivalent. `spoofdpi --help` lists the commands, and `spoofdpi help <command>` or `spoofdpi <command> --help` shows the options of a command.
+Without a command, spoofdpi runs `serve`, so `spoofdpi --desync-tls-disorder` and `spoofdpi serve --desync-tls-disorder` are equivalent. `spoofdpi --help` lists the commands, and `spoofdpi <command> --help` shows the options of a command.
 
 ## Configuration Priority
-spoofdpi applies settings in the following order:
 
-1. Values defined in the TOML config file
-2. Values passed via command-line (CLI) flags
-
-Command-line flags will always override values set in the TOML config file.
-For example, if `config.toml` contains `listen-addr = "127.0.0.1:8080"`, but the user runs `$ spoofdpi --listen-addr :9090`, the `:9090` port will be used.
+Command-line flags override the config file, for example `--listen-addr :9090` overrides `listen-addr` in the file.
 
 ## Config File Path
 
@@ -35,7 +27,7 @@ If a specific path is not provided via a `--config` flag, spoofdpi will search f
 
 ## Options
 
-The configuration is organized into eight main categories. Click on each category to view detailed options.
+Options by section:
 
 | Category | Description |
 | :--- | :--- |
@@ -50,11 +42,9 @@ The configuration is organized into eight main categories. Click on each categor
 
 ## Example
 
-The following two methods will achieve the exact same configuration.
+These are equivalent:
 
 ### Method 1: Using Command-Line Flags
-
-All settings are passed directly via flags.
 
 ```console
 $ spoofdpi --app-mode socks5 --dns-mode https --desync-tls-disorder
@@ -75,7 +65,7 @@ mode = "https"
 disorder = true
 ```
 
-Then, run spoofdpi without those flags (it will automatically load the file if placed in a standard path):
+Then run `spoofdpi`.
 
 ```console
 $ spoofdpi

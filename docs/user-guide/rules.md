@@ -1,6 +1,6 @@
 # Rules
 
-By defining rules, you can granularly control how spoofdpi handles connections to specific domains or IP addresses. You can define per-domain bypass strategies and DNS settings.
+Rules give specific domains or IP ranges their own desync, DNS and connection settings.
 
 !!! note
     Rules are only available via the TOML config file and cannot be set via command-line flags.
@@ -18,31 +18,17 @@ The top-level `[[rules]]` array contains one table per rule. Each rule consists 
 | `ipv6`     | Bool   | Overrides the global [`ipv6`](app.md#ipv6) for this rule. Unset, the rule follows the global value. Ignored in [TUN mode](app.md#ipv6-in-tun-mode). See [IPv6](#ipv6). |
 
 !!! note
-    The `block` field was removed: spoofdpi bypasses DPI and is not a firewall. A rule that still sets `block` loads, but the field is ignored, and the traffic the rule matches is no longer blocked. To block traffic, use a firewall instead.
+    The `block` field was removed. A rule that still sets `block` loads, but the field is ignored, and the traffic the rule matches is no longer blocked. To block traffic, use a firewall instead.
 
 ### IPv6
 
 A rule's `ipv6`, its own or the global one it follows, decides the [record types](dns.md#record-types) a name is looked up with when the name matches the rule's `domains`: A records only when it is off, A and AAAA records when it is on.
 
-A rule that sets `ipv6 = false` itself also keeps the connections and datagrams that select it on IPv4:
-
-- Only the IPv4 addresses of the destination are connected to. The IPv6 addresses that a name resolves to are dropped.
-- A SOCKS5 `UDP ASSOCIATE` datagram whose first resolved address is IPv6 goes to the name's first IPv4 address instead. The rule was selected with all the name's addresses, so a higher-priority rule for that IPv4 address already applies to the datagram.
-- A destination with no IPv4 address left is refused. This includes an IPv6 literal: an HTTP host such as `[2001:db8::1]`, a SOCKS5 IPv6 address, and an IPv6 address sent as a SOCKS5 name.
-    - The HTTP and HTTPS proxy replies `502 Bad Gateway`.
-    - SOCKS5 `CONNECT` replies "connection not allowed by ruleset" (`0x02`).
-    - SOCKS5 `UDP ASSOCIATE` drops the datagram.
-- An IPv4-mapped address, such as `::ffff:192.0.2.1`, counts as IPv4 and is connected to.
-
-For TCP, and for SOCKS5 UDP datagrams to a name, the rule is selected before the IPv6 addresses are dropped, from all the addresses, so a rule can be selected by an IPv6 address in its `cidrs` that it then does not connect to.
-
-A rule that does not set `ipv6`, and traffic that matches no rule, still connect to IPv6 literals, even when the global `ipv6` is off. With `ipv6` off, names resolve to IPv4 addresses only. To keep a site on IPv4 in every case, set `ipv6 = false` in its rule.
-
-TUN mode ignores the `ipv6` of rules (see [IPv6 in TUN Mode](app.md#ipv6-in-tun-mode)).
+A rule that sets `ipv6 = false` also connects only to IPv4 addresses; a destination with none is refused. A rule that does not set `ipv6` still connects to IPv6 literals. To keep a site on IPv4, set `ipv6 = false` in its rule.
 
 ## Rule Selection
 
-Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `ipv6`, `desync`, `connection` and `dns`, except for TUN TCP, where the connection to the server is made before the domain name is known (see below). When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
+Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `ipv6`, `desync`, `connection` and `dns`, except for TUN TCP (see below). When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address. A requested name is matched before it is resolved, so the `dns` settings of the domain rule it matches decide how it is looked up; a rule's `dns` settings apply only when the rule is matched by domain.
 
 | Traffic                | Address                           | Domain name                                  |
 | :--------------------- | :-------------------------------- | :------------------------------------------- |
@@ -52,13 +38,11 @@ Each TCP connection, and each UDP datagram, uses exactly one rule. Its address i
 | TUN UDP                | Destination of the packets        | None, or the server name of a QUIC flow      |
 | SOCKS5 `UDP ASSOCIATE` | Requested or resolved addresses   | Name the datagram is sent to, if any; for an IP address, the server name of a QUIC flow |
 
-In TUN mode, spoofdpi connects to the server before it completes the application's TCP handshake, so that an application whose server cannot be reached sees its connection refused and can try another address. Only the destination address is known then, so the rule matched by the address alone gives the [`tcp-timeout`](connection.md#tcp-timeout) of the connection to the server. The rule selected with the SNI then applies to the Client Hello: its `desync` settings desync the Client Hello. Its `tcp-timeout` does not apply. A Client Hello without an SNI, as a client that connects to an IP address sends, keeps the rule matched by the address. Data that is not a Client Hello is relayed as it is.
+In TUN mode, `tcp-timeout` comes from the rule matched by address, because the connection is made before the SNI is known.
 
-When a name resolves to several addresses, an address rule matches if any of them is in its `cidrs`, even one that is never connected to; this holds for a SOCKS5 `UDP ASSOCIATE` datagram sent to a name too, although it goes to one address. A datagram sent to an IP literal is matched by that address. In TUN mode, only the single destination address is matched.
+A name matches an address rule if any of its addresses is in `cidrs`.
 
-On an [IPv6-only network](app.md#ipv6-only-networks) with NAT64, a NAT64 address, such as `64:ff9b::102:304`, is matched both as itself and as the IPv4 address it embeds, `1.2.3.4`, in every mode, and an IPv4 address both as itself and as its NAT64 address. A name is matched by its whole answer, A and AAAA records alike, even when only the AAAA ones are connected to (see [DNS on IPv6-only Networks](dns.md#dns-on-ipv6-only-networks)). A rule for an IPv4 range in `cidrs` thus applies to a site of that range reached through NAT64, whether it was given as an IPv4 literal or resolved from a name, and so does a rule for the NAT64 prefix itself, such as `64:ff9b::/96`; when both match, the higher-priority one is selected, and with the same priority the rule that matches the NAT64 address itself wins over the one that matches only the IPv4 address in it. Under a rule with `ipv6 = false`, NAT64 addresses count as IPv4 addresses and are kept.
-
-For SOCKS5 `CONNECT` and the HTTP and HTTPS proxy, a requested name is matched before it is resolved, so the domain rule's `dns` settings decide how it is looked up. A rule's `dns` settings apply only when the rule is matched by domain. SOCKS5 `UDP ASSOCIATE` resolves names the same way (see [UDP traffic](#udp-traffic)).
+With NAT64, a rule for an IPv4 range also matches that range's NAT64 addresses, and the reverse.
 
 ## Match Criteria (`match`)
 
@@ -69,7 +53,7 @@ You can specify a `domains` list or a `cidrs` list.
 | `domains` | Array  | List of domain patterns. Supports wildcards (`*`, `**`).                    |
 | `cidrs`   | Array  | List of IP ranges in CIDR notation (e.g., `["10.0.0.0/8"]`).               |
 
-An IPv4-mapped IPv6 range, such as `::ffff:10.0.0.0/104`, matches the IPv4 addresses it maps, here `10.0.0.0/8`. Its prefix length must be at least 96. Ranges written differently but covering the same addresses, such as `10.0.0.1/8`, `10.0.0.0/8` and `::ffff:10.0.0.0/104`, are the same range: for it, the rule with the higher priority is kept, and two rules of equal priority are an error.
+An IPv4-mapped range such as `::ffff:10.0.0.0/104` matches the IPv4 addresses it maps; its prefix must be at least /96. Ranges covering the same addresses, such as `10.0.0.0/8` and `::ffff:10.0.0.0/104`, are the same range, and two rules of equal priority may not share one.
 
 ### File-based match lists
 
@@ -95,8 +79,7 @@ desync.tls = { fake-preflight = 5 }
 
 - Lines beginning with `#` are treated as comments and ignored.
 - Blank lines are ignored.
-- If the file does not exist, the entry is skipped (the server still starts).
-- Any other I/O error (e.g. permission denied) is fatal.
+- A file that does not exist is skipped and the server still starts, so check the path.
 
 ```
 # assets/streaming-domains.txt
@@ -107,22 +90,15 @@ desync.tls = { fake-preflight = 5 }
 
 ### QUIC flows
 
-A [QUIC flow](quic.md) is matched by its server name too. In TUN mode, spoofdpi reads the ClientHello of the flow and selects the rule with its server name, as for TLS over TCP, so the flow may start up to about a second late. In SOCKS5 mode, the server name is used only for a datagram sent to an IP address; a datagram sent to a domain name keeps the rule of that name. When the server name cannot be read, the rule matched by the address applies. As for TCP, the address match wins a tie.
+A [QUIC flow](quic.md) is also matched by its server name.
 
 ### UDP traffic
 
-UDP traffic is matched per datagram, by its destination, so one flow of datagrams can use different settings for different destinations. A SOCKS5 client may send each datagram to a domain name instead of an address; the name is resolved like a `CONNECT` name, with the `dns` settings of the domain rule it matches, and the datagram goes to the first address it resolves to. The answer is [cached](dns.md#caching), so a name is not looked up for every datagram.
-
-A SOCKS5 association selects and applies a rule for each datagram, and keeps one flow per client address and destination address and port. Names that resolve to the same address and port share that flow even when they select different rules:
-
-- Fake packets are sent only at the start of a flow, with the `desync` settings of the rule its first datagram selects.
-- The flow's `udp-idle-timeout` follows the rule of its latest datagram.
-
-A SOCKS5 association keeps at most 256 flows; opening another closes the one used least recently. All of its flows close when the association ends.
+UDP traffic is matched per datagram, by its destination; a SOCKS5 datagram sent to a name uses the `dns` settings of the rule that name matches. Fake packets for a UDP flow use the rule of its first datagram.
 
 ## DNS Override (`dns`)
 
-Customize how domain names are resolved for matched traffic. The available fields mirror the global [DNS Configuration](dns.md).
+The fields mirror the global [DNS Configuration](dns.md).
 
 | Field       | Type   | Description                                      |
 | :---------- | :----- | :----------------------------------------------- |
@@ -135,7 +111,7 @@ The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dn
 
 ## Desync Override (`desync`)
 
-Customize how fake packets and fragmentation are applied to matched traffic. The available fields mirror the global [Desync Configuration](desync.md), with the `tls`, `udp` and `quic` subtables mirroring [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md). Write them as dotted keys, such as `desync.tls = { … }`, because a rule that sets `desync = { … }` inline cannot add `desync.tls`, `desync.udp` or `desync.quic` later.
+The fields mirror the global [Desync Configuration](desync.md), and the `tls`, `udp` and `quic` subtables mirror [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md). Write them as dotted keys, such as `desync.tls = { … }`, because a rule that sets `desync = { … }` inline cannot add `desync.tls`, `desync.udp` or `desync.quic` later.
 
 | Field                    | Type | Description                                                   |
 | :----------------------- | :--- | :------------------------------------------------------------ |
@@ -182,7 +158,7 @@ Customize how fake packets and fragmentation are applied to matched traffic. The
 
 ## Connection Override (`connection`)
 
-Customize the connection settings of matching connections. The available fields mirror the global [Connection Configuration](connection.md).
+The fields mirror the global [Connection Configuration](connection.md).
 
 | Field              | Type | Description                                                   |
 | :----------------- | :--- | :------------------------------------------------------------ |

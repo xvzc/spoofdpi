@@ -56,18 +56,27 @@ nav:
     - 'Quick Start': getting-started/quick-start.md
   - 'User Guide':
     - 'Overview': user-guide/overview.md
-    - 'Options':
-      - 'App': user-guide/app.md
-      - 'Connection': user-guide/connection.md
-      - 'DNS': user-guide/dns.md
-      - 'Desync': user-guide/desync.md
-      - 'TLS': user-guide/tls.md
-      - 'UDP': user-guide/udp.md
-      - 'QUIC': user-guide/quic.md
-      - 'Rules': user-guide/rules.md
-    - 'Configuration Examples': user-guide/examples.md
-    - 'Live Test': user-guide/livetest.md
-    - 'Probe': user-guide/probe.md
+    - 'Finding Settings That Work': user-guide/finding-settings.md
+    - 'Commands':
+      - 'Serve':
+        - 'Overview': user-guide/serve.md
+        - 'Options':
+          - 'App': user-guide/app.md
+          - 'Connection': user-guide/connection.md
+          - 'DNS': user-guide/dns.md
+          - 'Desync':
+            - 'Overview': user-guide/desync.md
+            - 'TLS': user-guide/tls.md
+            - 'UDP': user-guide/udp.md
+            - 'QUIC': user-guide/quic.md
+          - 'Rules': user-guide/rules.md
+        - 'Examples': user-guide/examples.md
+      - 'Try':
+        - 'Overview': user-guide/try.md
+        - 'Options': user-guide/try-options.md
+      - 'Probe':
+        - 'Overview': user-guide/probe.md
+        - 'Options': user-guide/probe-options.md
   - 'Developer Guide':
     - 'Build and Run': developer-guide/build-and-run.md
     - 'Running Tests': developer-guide/running-tests.md

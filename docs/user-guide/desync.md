@@ -3,15 +3,9 @@
 Settings for the fake packets that desynchronize traffic from DPI. The `[desync]` section sets the TTL of fake packets. It also sets the [`safe-sni`](#safe-sni) name. Its `[desync.tls]`, `[desync.udp]` and `[desync.quic]` subsections hold the options for [TLS](tls.md), [UDP](udp.md) and [QUIC](quic.md).
 
 !!! note
-    A config that uses `[desync]` needs this release or later. Older versions ignore the section silently.
+    A config that uses `[desync]` needs a spoofdpi release newer than v1.6.1. v1.6.1 and earlier ignore the section.
 
-Fake packets should pass the DPI but expire before reaching the server, so they are sent with a [Time To Live (TTL)](https://en.wikipedia.org/wiki/Time_to_live), the hop limit over IPv6, that is lower than the number of hops to the server. spoofdpi learns the hop count from the TTL or hop limit left on the server's replies, separately for TCP and UDP. The TTL of a fake packet is set like this:
-
-1. While the hop count to the server is unknown, the TTL is [`fake-ttl-default`](#fake-ttl-default). Fake packets use the hop count learned over their own protocol, or else the one learned over the other protocol.
-2. Once it is learned, the TTL is the hop count plus [`fake-ttl-offset`](#fake-ttl-offset).
-3. The TTL is then kept between [`fake-ttl-min` and `fake-ttl-max`](#fake-ttl-min-fake-ttl-max).
-
-The defaults make fake packets expire at the last router before the server once the hop count is learned.
+Fake packets use a TTL (IPv6 hop limit) low enough to expire before the server: [`fake-ttl-default`](#fake-ttl-default) until the hop count is learned, then the hop count plus [`fake-ttl-offset`](#fake-ttl-offset); either TTL is kept between [`fake-ttl-min` and `fake-ttl-max`](#fake-ttl-min-fake-ttl-max).
 
 ## `fake-ttl-default`
 
@@ -51,9 +45,7 @@ Added to a learned hop count to give the TTL of fake packets. `(default: -1, min
 
 The default of `-1` makes fake packets expire at the last router before the server.
 
-The hop count is learned by assuming that the server started from a common initial TTL (64, 128 or 255), which is not always true, and the path back from the server can differ from the path to it. A lower offset makes fake packets expire earlier, for networks where the learned hop count tends to be too high and fakes reach the server.
-
-If fake packets reach the server, the server may reject the fake Client Hello. Lower this offset by 1, or check the site with [`spoofdpi probe`](probe.md).
+Lower it if fake packets reach servers on your network. To check a site, use [`spoofdpi probe`](probe.md).
 
 ### Usage
 
@@ -118,13 +110,3 @@ $ spoofdpi --desync-safe-sni www.example.com
 [desync]
 safe-sni = "www.example.com"
 ```
-
----
-
-## TLS, UDP and QUIC
-
-The `[desync.tls]`, `[desync.udp]` and `[desync.quic]` subsections, and their `--desync-tls-*`, `--desync-udp-*` and `--desync-quic-*` flags, are described on their own pages:
-
-- [TLS](tls.md): `[desync.tls]`
-- [UDP](udp.md): `[desync.udp]`
-- [QUIC](quic.md): `[desync.quic]`
