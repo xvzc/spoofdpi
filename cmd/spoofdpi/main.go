@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,7 +25,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/server/http"
 	"github.com/xvzc/spoofdpi/internal/server/socks5"
 	"github.com/xvzc/spoofdpi/internal/server/tun"
-	"github.com/xvzc/spoofdpi/internal/session"
 )
 
 // Version and commit are set at build time.
@@ -84,10 +84,13 @@ func main() {
 
 func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err error) {
 	appctx, cancel := signal.NotifyContext(
-		session.WithNewTraceID(mainctx),
+		mainctx,
 		syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP,
 	)
 	defer cancel()
+	// Once shutdown starts, a second signal gets its default behavior and
+	// ends the process at once.
+	context.AfterFunc(appctx, cancel)
 
 	var writer io.Writer
 	// Channel to capture critical TUI execution failures
@@ -188,8 +191,8 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	}
 
 	time.Sleep(300 * time.Millisecond)
-	if err := srv.ListenAndServe(appctx); err != nil {
-		return fmt.Errorf("listen and serve: %w", err)
+	if err := srv.Listen(appctx); err != nil {
+		return fmt.Errorf("listen: %w", err)
 	}
 	// livetest waits for this message to know that spoofdpi is ready
 	// (internal/livetest/case.go).
@@ -202,15 +205,30 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		} else if acErr := server.ApplyJobs(logger, stateFile); acErr != nil {
 			logger.Error().Err(acErr).Msg("failed to apply network config")
 		} else {
-			defer server.ResetJobs(logger, stateFile)
+			// Restore the network config as soon as shutdown starts, not
+			// after the server has drained its connections.
+			defer runOnceWhenDone(appctx, func() {
+				server.ResetJobs(logger, stateFile)
+			})()
 		}
 	}
 
 	sw.SetWriter(writer)
 
-	<-appctx.Done()
+	return srv.Serve(appctx)
+}
 
-	return nil
+// runOnceWhenDone runs fn once, as soon as ctx is done, and returns a func
+// that runs fn now if it has not run yet. A call of the returned func while
+// fn is running waits for fn to return.
+func runOnceWhenDone(ctx context.Context, fn func()) func() {
+	once := sync.OnceFunc(fn)
+	stop := context.AfterFunc(ctx, once)
+
+	return func() {
+		stop()
+		once()
+	}
 }
 
 func setupNetworkStack(
@@ -364,41 +382,43 @@ func createServer(
 	case config.AppModeHTTP:
 		return http.NewHTTPProxy(
 			logging.WithScope(logger, "srv"),
-			http.NewHTTPHandler(logging.WithScope(logger, "hnd")),
+			http.NewHTTPHandler(
+				logging.WithScope(logger, "hnd"),
+				resolver,
+				ruleSet,
+				cfg.App.ListenAddr,
+				&cfg.RuntimeConfig,
+			),
 			http.NewHTTPSHandler(
 				logging.WithScope(logger, "hnd"),
 				tlsDesyncer,
+				resolver,
+				ruleSet,
+				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
-			resolver,
-			ruleSet,
 			cfg.App.ListenAddr,
-			&cfg.RuntimeConfig,
 		), nil
 
 	case config.AppModeSOCKS5:
-		udpPool := netutil.NewConnRegistry[netutil.NATKey](4096)
-		udpPool.RunCleanupLoop(appctx)
 		return socks5.NewSOCKS5Proxy(
 			logging.WithScope(logger, "srv"),
 			socks5.NewConnectHandler(
 				logging.WithScope(logger, "hnd"),
 				tlsDesyncer,
+				resolver,
+				ruleSet,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
 			socks5.NewBindHandler(logging.WithScope(logger, "hnd")),
 			socks5.NewUdpAssociateHandler(
 				logging.WithScope(logger, "hnd"),
-				udpPool,
 				udpDesyncer,
 				ruleSet,
 				&cfg.RuntimeConfig,
 			),
-			resolver,
-			ruleSet,
 			cfg.App.ListenAddr,
-			&cfg.RuntimeConfig,
 		), nil
 
 	case config.AppModeTUN:
