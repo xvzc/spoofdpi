@@ -1,5 +1,115 @@
 # Changelog
 
+## [1.7.0](https://github.com/xvzc/spoofdpi/compare/v1.6.1...v1.7.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **rules:** remove the block option
+* **tun:** freebsd-fib has no default; set it to a FIB that only spoofdpi uses.
+* **dns:** the cache option is deprecated and ignored.
+* **dns:** the qtype option is deprecated and ignored.
+* **proxy:** select one rule per connection and UDP destination by priority
+* **config:** require positive tcp and udp idle timeouts
+* **config:** [policy] and [[policy.overrides]], deprecated since v1.5.0, are now ignored.
+
+### Features
+
+* **capture:** filter PPP and raw links and refuse unknown link types ([62e4f5c](https://github.com/xvzc/spoofdpi/commit/62e4f5cdbf07431c6e64804cc4b6eb13296feeb5))
+* **cli:** add the run, livetest and probe subcommands ([2682c5f](https://github.com/xvzc/spoofdpi/commit/2682c5fae0fd7d876dccab6b23baf8a755e074fb))
+* **config:** add [desync.quic] and desync.safe-sni ([9953c07](https://github.com/xvzc/spoofdpi/commit/9953c0756ced5a8253051ea6017b82d51f92ae5f))
+* **config:** add the ipv6 option and derive the DNS record types from it ([dee9efc](https://github.com/xvzc/spoofdpi/commit/dee9efc33cfd71e3f5f17f85a302e67a6deea945))
+* **config:** default udp-idle-timeout to 2 minutes ([6f2dcee](https://github.com/xvzc/spoofdpi/commit/6f2dceea900f0759ef57267d1fb02d372e7db71c))
+* **config:** drop support for the [policy] table ([4d8d2d2](https://github.com/xvzc/spoofdpi/commit/4d8d2d223151ac22fab6c38cb3007501646774af))
+* **config:** read desync settings from a [desync] section with --desync-* flags ([b3aa55d](https://github.com/xvzc/spoofdpi/commit/b3aa55df787041d3be4223ce7b15d2a27fcae399))
+* **config:** rename fake-count to fake-preflight and move the chunk size into split-mode ([d59009b](https://github.com/xvzc/spoofdpi/commit/d59009b1444bd2aae7b62dab5a9a006257c0639f))
+* **config:** rename fake-packet to fake-preflight-data ([b3aa55d](https://github.com/xvzc/spoofdpi/commit/b3aa55df787041d3be4223ce7b15d2a27fcae399))
+* **config:** rename the https options to tls ([4d8d2d2](https://github.com/xvzc/spoofdpi/commit/4d8d2d223151ac22fab6c38cb3007501646774af))
+* **config:** turn ipv6 on by default ([4ba8b95](https://github.com/xvzc/spoofdpi/commit/4ba8b9508340d3c6a352c8203f99f639d19e8ecb))
+* deprecate the gateway option and always use the system route ([e0c738b](https://github.com/xvzc/spoofdpi/commit/e0c738bb33e02041180fca4e54806036755c1569))
+* **desync:** add fake-stutter and fake-bad-md5sig ([d59009b](https://github.com/xvzc/spoofdpi/commit/d59009b1444bd2aae7b62dab5a9a006257c0639f))
+* **desync:** add the fake-seq, fake-ack and syn-ack-timeout options ([4d8d2d2](https://github.com/xvzc/spoofdpi/commit/4d8d2d223151ac22fab6c38cb3007501646774af))
+* **desync:** base the fake TTL on the hop count and read it from [desync.fake-ttl] ([4ca4a09](https://github.com/xvzc/spoofdpi/commit/4ca4a09bb09d780745f4754e41f357547e402abf))
+* **desync:** build the TLS fake from safe-sni and pick safe-sni at startup ([06328fc](https://github.com/xvzc/spoofdpi/commit/06328fcbd7a74940c4a87d48bf3180c6f16a57e7))
+* **desync:** cut preflight fakes where the real Client Hello is cut ([cb9f408](https://github.com/xvzc/spoofdpi/commit/cb9f4082edd19ebbcab90b1bb9243bee24982550))
+* **desync:** desync QUIC flows with fake Initials ([9953c07](https://github.com/xvzc/spoofdpi/commit/9953c0756ced5a8253051ea6017b82d51f92ae5f))
+* **desync:** learn hop counts per protocol and IP ([5faf381](https://github.com/xvzc/spoofdpi/commit/5faf381269370aa54a4fd912b649573203e9ec7b))
+* **desync:** log the SNI with every TLS desync log ([5faf381](https://github.com/xvzc/spoofdpi/commit/5faf381269370aa54a4fd912b649573203e9ec7b))
+* **desync:** make fake-stutter send copies of the real segments ([cb9f408](https://github.com/xvzc/spoofdpi/commit/cb9f4082edd19ebbcab90b1bb9243bee24982550))
+* **desync:** send fake packets to IPv6 servers in the proxy modes ([0f89279](https://github.com/xvzc/spoofdpi/commit/0f892791ce950cc491790b8738f00d40e680c070))
+* **desync:** send fake packets with raw IP sockets on darwin and FreeBSD ([17f77f5](https://github.com/xvzc/spoofdpi/commit/17f77f5c9f31c084db8019e8872045a3d6ccceb0))
+* **desync:** send fakes with raw IP sockets on Linux and check each server's route ([62e4f5c](https://github.com/xvzc/spoofdpi/commit/62e4f5cdbf07431c6e64804cc4b6eb13296feeb5))
+* **desync:** send fakes with real TCP sequence numbers ([4d8d2d2](https://github.com/xvzc/spoofdpi/commit/4d8d2d223151ac22fab6c38cb3007501646774af))
+* **desync:** set the TTL of fake packets with fake-ttl options ([b3aa55d](https://github.com/xvzc/spoofdpi/commit/b3aa55df787041d3be4223ce7b15d2a27fcae399))
+* **desync:** turn fake packets off for a family whose capture was lost ([1f4e00a](https://github.com/xvzc/spoofdpi/commit/1f4e00af4bc7d8e9a2a9e5493affc541a61d155b))
+* **desync:** use the least of the last 8 hop counts ([26e715c](https://github.com/xvzc/spoofdpi/commit/26e715c73e29e3560720d04586cc728c5a3271ec))
+* dial IPv6 link-local destinations with their zone ([dee9efc](https://github.com/xvzc/spoofdpi/commit/dee9efc33cfd71e3f5f17f85a302e67a6deea945))
+* discover the IPv4 and IPv6 routes and the egress from the OS ([62e4f5c](https://github.com/xvzc/spoofdpi/commit/62e4f5cdbf07431c6e64804cc4b6eb13296feeb5))
+* **dns:** always cache DNS answers, keyed by the DNS options ([dee9efc](https://github.com/xvzc/spoofdpi/commit/dee9efc33cfd71e3f5f17f85a302e67a6deea945))
+* **dns:** derive the DNS record types from ipv6 ([dee9efc](https://github.com/xvzc/spoofdpi/commit/dee9efc33cfd71e3f5f17f85a302e67a6deea945))
+* **livetest:** check QUIC, take server options and print each case as it finishes ([acbb23e](https://github.com/xvzc/spoofdpi/commit/acbb23ebf0c815ff37ee59c77884f06fe44ed1f5))
+* log a TLS alert that answers the Client Hello ([3866a26](https://github.com/xvzc/spoofdpi/commit/3866a2658cb3d14d84973c5c85497cfdc8ffe139))
+* **netutil:** dial with Happy Eyeballs (RFC 8305) ([dee9efc](https://github.com/xvzc/spoofdpi/commit/dee9efc33cfd71e3f5f17f85a302e67a6deea945))
+* **probe:** check QUIC fake packets and the server's tolerance ([9953c07](https://github.com/xvzc/spoofdpi/commit/9953c0756ced5a8253051ea6017b82d51f92ae5f))
+* **probe:** recommend cases and run them with livetest ([acbb23e](https://github.com/xvzc/spoofdpi/commit/acbb23ebf0c815ff37ee59c77884f06fe44ed1f5))
+* **rules:** remove the block option ([877ddcd](https://github.com/xvzc/spoofdpi/commit/877ddcdb561bf122d015629bfcbf144964ebc867))
+* run on IPv6-only networks and reach IPv4-only sites through NAT64 ([4ba8b95](https://github.com/xvzc/spoofdpi/commit/4ba8b9508340d3c6a352c8203f99f639d19e8ecb))
+* **tun:** configure TUN mode without commands and clean up after crashes ([e0c738b](https://github.com/xvzc/spoofdpi/commit/e0c738bb33e02041180fca4e54806036755c1569))
+* **tun:** forward IPv6 through the TUN and send IPv6 fakes ([4ba8b95](https://github.com/xvzc/spoofdpi/commit/4ba8b9508340d3c6a352c8203f99f639d19e8ecb))
+* **tun:** pick the TUN subnet around existing routes and route out without a gateway ([62e4f5c](https://github.com/xvzc/spoofdpi/commit/62e4f5cdbf07431c6e64804cc4b6eb13296feeb5))
+* **tun:** require freebsd-fib for TUN mode on FreeBSD ([e0c738b](https://github.com/xvzc/spoofdpi/commit/e0c738bb33e02041180fca4e54806036755c1569))
+* **tun:** route global IPv6 into the TUN when the host has IPv6 egress ([d73cace](https://github.com/xvzc/spoofdpi/commit/d73cace9e921c645f4e81894d73c3d8abe70d8be))
+
+
+### Bug Fixes
+
+* **app:** restore the network config before the server shuts down ([d73cace](https://github.com/xvzc/spoofdpi/commit/d73cace9e921c645f4e81894d73c3d8abe70d8be))
+* **capture:** correct the SYN/ACK filter jump offsets ([76573d5](https://github.com/xvzc/spoofdpi/commit/76573d5eb13a4be40c94713b29ce6a6035d9f862))
+* **config:** do not warn that no config file was found with --clean ([6f2dcee](https://github.com/xvzc/spoofdpi/commit/6f2dceea900f0759ef57267d1fb02d372e7db71c))
+* **config:** require positive tcp and udp idle timeouts ([596ed17](https://github.com/xvzc/spoofdpi/commit/596ed177ed2740eea5d34f922c9e285855d54ba3))
+* correct capture, dialing and address handling ([76573d5](https://github.com/xvzc/spoofdpi/commit/76573d5eb13a4be40c94713b29ce6a6035d9f862))
+* **desync:** send UDP fakes on the flow and learn hops from private servers ([d59009b](https://github.com/xvzc/spoofdpi/commit/d59009b1444bd2aae7b62dab5a9a006257c0639f))
+* **desync:** split fake packets at the connection's MSS ([d59009b](https://github.com/xvzc/spoofdpi/commit/d59009b1444bd2aae7b62dab5a9a006257c0639f))
+* exit when TUN mode cannot set up its network config ([e0c738b](https://github.com/xvzc/spoofdpi/commit/e0c738bb33e02041180fca4e54806036755c1569))
+* **http:** keep the bytes a client sends right after its request ([6f2dcee](https://github.com/xvzc/spoofdpi/commit/6f2dceea900f0759ef57267d1fb02d372e7db71c))
+* **http:** select rules for every plain HTTP request ([48f34f8](https://github.com/xvzc/spoofdpi/commit/48f34f845759dbf3e08f3c3f90f14e31e739de14))
+* **http:** stop after the 403 self-connection reply ([48f34f8](https://github.com/xvzc/spoofdpi/commit/48f34f845759dbf3e08f3c3f90f14e31e739de14))
+* **http:** strip the brackets from an IPv6 Host without a port ([76573d5](https://github.com/xvzc/spoofdpi/commit/76573d5eb13a4be40c94713b29ce6a6035d9f862))
+* **netconfig:** stop a network command that runs for over 10 seconds ([b7ccfc5](https://github.com/xvzc/spoofdpi/commit/b7ccfc53dc9a006851b0e8bf9c71a623ace9bc08))
+* **netutil:** close the losing connections in DialFastest and reject unspecified addresses ([76573d5](https://github.com/xvzc/spoofdpi/commit/76573d5eb13a4be40c94713b29ce6a6035d9f862))
+* **proxy:** close clients that send no request in time ([6f2dcee](https://github.com/xvzc/spoofdpi/commit/6f2dceea900f0759ef57267d1fb02d372e7db71c))
+* **proxy:** pass a reset of one side of a tunnel on to the other ([acbb23e](https://github.com/xvzc/spoofdpi/commit/acbb23ebf0c815ff37ee59c77884f06fe44ed1f5))
+* **proxy:** select one rule per connection and UDP destination by priority ([48f34f8](https://github.com/xvzc/spoofdpi/commit/48f34f845759dbf3e08f3c3f90f14e31e739de14))
+* **rule:** match IPv4-mapped CIDR rules as IPv4 ([dee9efc](https://github.com/xvzc/spoofdpi/commit/dee9efc33cfd71e3f5f17f85a302e67a6deea945))
+* **server:** back off on accept errors from 5ms up to 1s ([48f34f8](https://github.com/xvzc/spoofdpi/commit/48f34f845759dbf3e08f3c3f90f14e31e739de14))
+* **server:** derive the PAC proxy address from the listen address ([76573d5](https://github.com/xvzc/spoofdpi/commit/76573d5eb13a4be40c94713b29ce6a6035d9f862))
+* **socks5:** answer CONNECT requests with an empty or one-letter name ([56741c7](https://github.com/xvzc/spoofdpi/commit/56741c7d8f3ef657a0e5d722b9e8f6df90639313))
+* **socks5:** apply rules to UDP ASSOCIATE by destination ([596ed17](https://github.com/xvzc/spoofdpi/commit/596ed177ed2740eea5d34f922c9e285855d54ba3))
+* **socks5:** bound the BIND wait and drop its watch goroutine ([48f34f8](https://github.com/xvzc/spoofdpi/commit/48f34f845759dbf3e08f3c3f90f14e31e739de14))
+* **socks5:** encode IPv6 bind addresses with ATYP 4 ([76573d5](https://github.com/xvzc/spoofdpi/commit/76573d5eb13a4be40c94713b29ce6a6035d9f862))
+* **socks5:** reply to a request with an unknown address type ([b3aa55d](https://github.com/xvzc/spoofdpi/commit/b3aa55df787041d3be4223ce7b15d2a27fcae399))
+* **socks5:** reply when the requested name does not resolve ([0f89279](https://github.com/xvzc/spoofdpi/commit/0f892791ce950cc491790b8738f00d40e680c070))
+* **socks5:** resolve UDP ASSOCIATE names with the main resolver ([dee9efc](https://github.com/xvzc/spoofdpi/commit/dee9efc33cfd71e3f5f17f85a302e67a6deea945))
+* **tun:** bring the macOS utun down instead of destroying it on reset ([d73cace](https://github.com/xvzc/spoofdpi/commit/d73cace9e921c645f4e81894d73c3d8abe70d8be))
+* **tun:** capture only unmarked traffic on Linux ([e0c738b](https://github.com/xvzc/spoofdpi/commit/e0c738bb33e02041180fca4e54806036755c1569))
+* **tun:** give the FreeBSD TUN its /30 instead of a classful /8 ([17f77f5](https://github.com/xvzc/spoofdpi/commit/17f77f5c9f31c084db8019e8872045a3d6ccceb0))
+* **tun:** leave the main routing table alone on Linux ([6f2dcee](https://github.com/xvzc/spoofdpi/commit/6f2dceea900f0759ef57267d1fb02d372e7db71c))
+* **tun:** relay TCP whose client does not speak first ([6f2dcee](https://github.com/xvzc/spoofdpi/commit/6f2dceea900f0759ef57267d1fb02d372e7db71c))
+* **tun:** relay TLS without an SNI instead of closing it ([56741c7](https://github.com/xvzc/spoofdpi/commit/56741c7d8f3ef657a0e5d722b9e8f6df90639313))
+* **udp:** relay datagrams whole and drop the ones that cannot be sent ([6f2dcee](https://github.com/xvzc/spoofdpi/commit/6f2dceea900f0759ef57267d1fb02d372e7db71c))
+
+
+### Performance Improvements
+
+* **cli:** drop the startup delays ([26e715c](https://github.com/xvzc/spoofdpi/commit/26e715c73e29e3560720d04586cc728c5a3271ec))
+* **desync:** sample the UDP hop count once a second per destination ([4ca4a09](https://github.com/xvzc/spoofdpi/commit/4ca4a09bb09d780745f4754e41f357547e402abf))
+* let Linux splice the proxy relays ([3866a26](https://github.com/xvzc/spoofdpi/commit/3866a2658cb3d14d84973c5c85497cfdc8ffe139))
+
+
+### Miscellaneous Chores
+
+* release 1.7.0 instead of 2.0.0 ([ba79e30](https://github.com/xvzc/spoofdpi/commit/ba79e308383b4a7e8ff2253a2d75cb4250cf4a59))
+
 ## [1.6.1](https://github.com/xvzc/spoofdpi/compare/v1.6.0...v1.6.1) (2026-12-03)
 
 
