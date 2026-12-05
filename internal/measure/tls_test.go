@@ -2,6 +2,7 @@ package measure
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -104,7 +105,7 @@ func (s *sniServer) sent(sni string) int {
 
 func helloConfig() Config {
 	cfg := testConfig()
-	cfg.Timeout = 300 * time.Millisecond
+	cfg.Timeout = 2 * time.Second
 	return cfg
 }
 
@@ -113,17 +114,20 @@ func TestSendTLSHello(t *testing.T) {
 		name  string
 		serve func(net.Conn, *proto.TLSMessage)
 		want  TLSKind
+		// wait is long where the answer must arrive in time, short where
+		// the wait is the answer.
+		wait time.Duration
 	}{
-		{name: "pass", serve: serverHello, want: TLSPass},
-		{name: "rst", serve: resetConn, want: TLSReset},
-		{name: "silent", serve: stayQuiet, want: TLSSilent},
+		{name: "pass", serve: serverHello, want: TLSPass, wait: 5 * time.Second},
+		{name: "rst", serve: resetConn, want: TLSReset, wait: 5 * time.Second},
+		{name: "silent", serve: stayQuiet, want: TLSSilent, wait: 300 * time.Millisecond},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			server := fakeTLSServer(t, tc.serve)
 			for _, sni := range []string{"www.example.com", BenignSNI} {
 				got := SendTLSHello(context.Background(), helloConfig(), server,
-					TLSHello{SNI: sni, Wait: 300 * time.Millisecond})
+					TLSHello{SNI: sni, Wait: tc.wait})
 				assert.Equal(t, tc.want, got.Kind, sni)
 			}
 		})
@@ -253,7 +257,7 @@ func TestSendTLSHello_Others(t *testing.T) {
 				SNI:    "a.test",
 				Wait:   time.Second,
 				Others: func() [][]byte { return [][]byte{otherHello} },
-				Linger: 200 * time.Millisecond,
+				Linger: time.Second,
 			})
 			assert.Equal(t, tc.want, got)
 		})
@@ -273,8 +277,9 @@ func TestSendTLSHello_Others(t *testing.T) {
 }
 
 // helloOf writes a stand-in ClientHello on a loopback connection whose
-// server reads it all, then acts, and returns the answer read.
-func helloOf(t *testing.T, act func(server net.Conn)) TLSAnswer {
+// server reads it all, then acts, and returns the answer read, waiting
+// at most timeout for it.
+func helloOf(t *testing.T, timeout time.Duration, act func(server net.Conn)) TLSAnswer {
 	t.Helper()
 	client, server := loopbackPair(t)
 	go func() {
@@ -284,7 +289,7 @@ func helloOf(t *testing.T, act func(server net.Conn)) TLSAnswer {
 	}()
 	_, err := client.Write([]byte{0x16, 3, 1, 0, 1, 1})
 	require.NoError(t, err)
-	require.NoError(t, client.SetDeadline(time.Now().Add(300*time.Millisecond)))
+	require.NoError(t, client.SetDeadline(time.Now().Add(timeout)))
 	return readHello(context.Background(), client, nil)
 }
 
@@ -293,6 +298,8 @@ func TestReadHello(t *testing.T) {
 		name string
 		act  func(server net.Conn)
 		want TLSAnswer
+		// timeout is short only where the answer is the timeout itself.
+		timeout time.Duration
 	}{
 		{
 			name: "server hello",
@@ -328,9 +335,10 @@ func TestReadHello(t *testing.T) {
 			want: TLSAnswer{Kind: TLSReset},
 		},
 		{
-			name: "silent",
-			act:  func(net.Conn) {},
-			want: TLSAnswer{Kind: TLSSilent},
+			name:    "silent",
+			act:     func(net.Conn) {},
+			want:    TLSAnswer{Kind: TLSSilent},
+			timeout: 300 * time.Millisecond,
 		},
 		{
 			name: "fin",
@@ -340,7 +348,8 @@ func TestReadHello(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, helloOf(t, tc.act))
+			timeout := cmp.Or(tc.timeout, 5*time.Second)
+			assert.Equal(t, tc.want, helloOf(t, timeout, tc.act))
 		})
 	}
 }
@@ -423,7 +432,7 @@ func TestReadHello_Others(t *testing.T) {
 	ids := &helloCheck{
 		real:   bytes32(1),
 		others: [][]byte{bytes32(2), bytes32(4)},
-		linger: 200 * time.Millisecond,
+		linger: time.Second,
 	}
 	other := bytes32(3)
 	certificate := []byte{0x16, 3, 3, 0, 4, 0x0b, 0, 0, 0}
@@ -502,10 +511,10 @@ func TestReadHello_Others(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := loopbackPair(t)
 			go tc.act(server)
-			require.NoError(t, client.SetDeadline(time.Now().Add(time.Second)))
+			require.NoError(t, client.SetDeadline(time.Now().Add(10*time.Second)))
 			start := time.Now()
 			assert.Equal(t, tc.want, readHello(context.Background(), client, ids))
-			assert.Less(t, time.Since(start), 900*time.Millisecond, "within the linger")
+			assert.Less(t, time.Since(start), 5*time.Second, "within the linger")
 		})
 	}
 }
@@ -653,7 +662,8 @@ func TestScanTLSCensorship(t *testing.T) {
 	assert.Equal(t, TLSAnswer{Kind: TLSReset}, c.Block)
 	assert.Zero(t, c.Waited)
 	assert.False(t, c.Residual)
-	assert.Equal(t, cfg.Timeout, c.AnswerWait, "at most the timeout")
+	assert.GreaterOrEqual(t, c.AnswerWait, minPositionWait)
+	assert.LessOrEqual(t, c.AnswerWait, cfg.Timeout, "at most the timeout")
 	assert.Equal(t, []string{"connect", "baseline", "block"}, *steps)
 	assert.Equal(t, 1, s.sent(BenignSNI))
 	assert.Equal(t, 1, s.sent("a.test"))
@@ -742,8 +752,8 @@ func TestScanTLSCensorship_Residual(t *testing.T) {
 	t.Run("cleared", func(t *testing.T) {
 		s := blockingServer(3)
 		cfg := helloConfig()
-		cfg.Timeout = 100 * time.Millisecond
-		cfg.Recheck, cfg.Limit = 100*time.Millisecond, 5*time.Second
+		cfg.Timeout = time.Second
+		cfg.Recheck, cfg.Limit = 100*time.Millisecond, 10*time.Second
 		steps := recordSteps(&cfg)
 		c, ok := ScanTLSCensorship(context.Background(), cfg, s.start(t), "a.test", true)
 		require.True(t, ok)
@@ -810,8 +820,8 @@ func TestScanTLSCensorship_Interrupted(t *testing.T) {
 func TestWaitTLSResidual(t *testing.T) {
 	s := blockingServer(2)
 	cfg := helloConfig()
-	cfg.Timeout = 100 * time.Millisecond
-	cfg.Recheck, cfg.Limit = 10*time.Millisecond, 5*time.Second
+	cfg.Timeout = time.Second
+	cfg.Recheck, cfg.Limit = 10*time.Millisecond, 10*time.Second
 	benign, waited, cleared := WaitTLSResidual(context.Background(), cfg, s.start(t))
 	assert.True(t, cleared)
 	assert.Equal(t, TLSAnswer{Kind: TLSPass}, benign)

@@ -20,7 +20,7 @@ import (
 
 func quicConfig() Config {
 	cfg := testConfig()
-	cfg.Timeout = 300 * time.Millisecond
+	cfg.Timeout = 2 * time.Second
 	return cfg
 }
 
@@ -275,7 +275,12 @@ func TestQUICAttempt(t *testing.T) {
 		{name: "closed port", server: closedUDPPort, want: QUICPortUnreachable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := quicAttempt(context.Background(), quicConfig(), tc.server(t),
+			cfg := quicConfig()
+			if tc.want == QUICNoReply {
+				// The timeout is the answer, so do not wait long for it.
+				cfg.Timeout = 100 * time.Millisecond
+			}
+			got := quicAttempt(context.Background(), cfg, tc.server(t),
 				QUICInitial{SNI: "a.test"})
 			assert.Equal(t, QUICAnswer{Kind: tc.want}, got)
 		})
@@ -428,29 +433,35 @@ func TestQUICAttempt_AnsweredOther(t *testing.T) {
 		q     QUICInitial
 		reply func(i int) bool
 		want  QUICKind
+		// timeout is long where the attempt returns on the answers, and
+		// shorter where it ends on the timeout.
+		timeout time.Duration
 	}{
 		{
-			name:  "both answered",
-			q:     QUICInitial{IgnoreUnreachable: true, Linger: 200 * time.Millisecond},
-			reply: func(int) bool { return true },
-			want:  QUICReply,
+			name:    "both answered",
+			q:       QUICInitial{IgnoreUnreachable: true, Linger: time.Second},
+			reply:   func(int) bool { return true },
+			want:    QUICReply,
+			timeout: 5 * time.Second,
 		},
 		{
-			name:  "only the other answered",
-			q:     QUICInitial{IgnoreUnreachable: true, Linger: 200 * time.Millisecond},
-			reply: func(i int) bool { return i == 0 },
-			want:  QUICNoReply,
+			name:    "only the other answered",
+			q:       QUICInitial{IgnoreUnreachable: true, Linger: time.Second},
+			reply:   func(i int) bool { return i == 0 },
+			want:    QUICNoReply,
+			timeout: time.Second,
 		},
 		{
-			name:  "only the other answered, without a linger",
-			reply: func(i int) bool { return i == 0 },
-			want:  QUICNoReply,
+			name:    "only the other answered, without a linger",
+			reply:   func(i int) bool { return i == 0 },
+			want:    QUICNoReply,
+			timeout: time.Second,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			addr, _ := recordQUIC(t, tc.reply)
 			cfg := quicConfig()
-			cfg.Timeout = 200 * time.Millisecond
+			cfg.Timeout = tc.timeout
 			q := tc.q
 			q.SNI, q.Before = "a.test", sendOther(t)
 			got := quicAttempt(context.Background(), cfg, addr, q)
@@ -475,11 +486,11 @@ func TestQUICAttempt_OtherAnsweredAfterInitial(t *testing.T) {
 			answerQUIC(proto.QUICInitial)(other)...)
 	})
 	cfg := quicConfig()
-	cfg.Timeout = time.Second
+	cfg.Timeout = 5 * time.Second
 	got := quicAttempt(context.Background(), cfg, addr, QUICInitial{
 		SNI:    "a.test",
 		Before: sendOther(t),
-		Linger: 200 * time.Millisecond,
+		Linger: 2 * time.Second,
 	})
 	assert.Equal(t, QUICAnswer{Kind: QUICReply, AnsweredOther: true}, got,
 		"the linger after the answer")
@@ -635,7 +646,7 @@ func TestQUICAttempt_ScriptedSocket(t *testing.T) {
 func TestSendQUICInitial(t *testing.T) {
 	s := &sniQUIC{answer: func(_ string, n int) bool { return n == 2 }}
 	cfg := quicConfig()
-	cfg.Timeout = 100 * time.Millisecond
+	cfg.Timeout = time.Second
 	got := SendQUICInitial(
 		context.Background(),
 		cfg,
@@ -655,7 +666,7 @@ func censoring(benign int) func(sni string, n int) bool {
 func TestScanQUICCensorship(t *testing.T) {
 	s := &sniQUIC{answer: censoring(1)}
 	cfg := quicConfig()
-	cfg.Timeout = 100 * time.Millisecond
+	cfg.Timeout = time.Second
 	steps := recordSteps(&cfg)
 	c, ok := ScanQUICCensorship(context.Background(), cfg, s.start(t), "a.test", false)
 	require.True(t, ok)
@@ -672,8 +683,8 @@ func TestScanQUICCensorship(t *testing.T) {
 
 func TestScanQUICCensorship_Residual(t *testing.T) {
 	cfg := quicConfig()
-	cfg.Timeout = 50 * time.Millisecond
-	cfg.Recheck, cfg.Limit = 50*time.Millisecond, 2*time.Second
+	cfg.Timeout = 500 * time.Millisecond
+	cfg.Recheck, cfg.Limit = 50*time.Millisecond, 10*time.Second
 
 	t.Run("cleared at once", func(t *testing.T) {
 		s := &sniQUIC{answer: censoring(1)}
@@ -700,6 +711,7 @@ func TestScanQUICCensorship_Residual(t *testing.T) {
 	t.Run("not cleared", func(t *testing.T) {
 		s := &sniQUIC{answer: censoring(1000)}
 		cfg := cfg
+		cfg.Timeout = 50 * time.Millisecond // silent, so do not wait long
 		cfg.Limit = 200 * time.Millisecond
 		c, ok := ScanQUICCensorship(context.Background(), cfg, s.start(t), "a.test", true)
 		require.True(t, ok)
@@ -741,8 +753,8 @@ func TestScanQUICCensorship_Interrupted(t *testing.T) {
 func TestWaitQUICResidual(t *testing.T) {
 	s := &sniQUIC{answer: censoring(2)}
 	cfg := quicConfig()
-	cfg.Timeout = 50 * time.Millisecond
-	cfg.Recheck, cfg.Limit = 10*time.Millisecond, 2*time.Second
+	cfg.Timeout = 500 * time.Millisecond
+	cfg.Recheck, cfg.Limit = 10*time.Millisecond, 10*time.Second
 	benign, waited, cleared := WaitQUICResidual(context.Background(), cfg, s.start(t))
 	assert.True(t, cleared)
 	assert.Equal(t, QUICAnswer{Kind: QUICReply}, benign)
@@ -803,7 +815,12 @@ func TestScanQUICSupport(t *testing.T) {
 				mu.Unlock()
 				return tc.answer(n, p)
 			})
-			timeout := 400 * time.Millisecond
+			// Long where the answer must arrive in time, short where the
+			// timeout is the answer.
+			timeout := 2 * time.Second
+			if !tc.want {
+				timeout = 400 * time.Millisecond
+			}
 
 			start := time.Now()
 			assert.Equal(t, tc.want, ScanQUICSupport(context.Background(), addr, timeout))

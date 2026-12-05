@@ -129,8 +129,10 @@ func fakeSpoofdpi(t *testing.T) string {
 	script := "#!/bin/sh\n" +
 		"echo \"args: $*\"\n" +
 		"echo 'WRN warmup'\n" +
-		"echo 'INF server started on test'\n" +
-		"echo 'WRN after start'\n" +
+		// One write, so that the WRN line is in the pipe by the time the
+		// started line is read, and is counted however late spoofdpi is
+		// stopped.
+		"printf 'INF server started on test\\nWRN after start\\n'\n" +
 		"exec sleep 30\n"
 	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
 	return bin

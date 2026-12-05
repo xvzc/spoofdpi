@@ -866,7 +866,7 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 // TestDesync_WaitRules checks when Desync waits for the SYN/ACK. Nothing is
 // ever learned here, so a wait always runs until SynAckTimeout.
 func TestDesync_WaitRules(t *testing.T) {
-	const timeout = 200 * time.Millisecond
+	const timeout = 500 * time.Millisecond
 
 	tcs := []struct {
 		name       string

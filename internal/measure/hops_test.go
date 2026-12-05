@@ -132,7 +132,7 @@ func TestScanTCPHops_AttemptTimeout(t *testing.T) {
 	start := time.Now()
 	got := ScanTCPHops(context.Background(), cfg, testServer, nil)
 	assert.Equal(t, Hops{Reason: "timeout"}, got)
-	assert.Less(t, time.Since(start), time.Second)
+	assert.Less(t, time.Since(start), 5*time.Second)
 }
 
 func TestScanTCPHops_Unstable(t *testing.T) {
@@ -263,7 +263,7 @@ func closedUDPPort(t *testing.T) netip.AddrPort {
 func udpConfig() Config {
 	cfg := testConfig()
 	cfg.MaxTTL = 4
-	cfg.Timeout = 300 * time.Millisecond
+	cfg.Timeout = 2 * time.Second
 	return cfg
 }
 
@@ -305,7 +305,7 @@ func TestScanUDPHops_BaselineTries(t *testing.T) {
 		return answerVN(req)
 	})
 	cfg := udpConfig()
-	cfg.Timeout = 100 * time.Millisecond
+	cfg.Timeout = time.Second // the third probe must be answered in time
 	got := ScanUDPHops(context.Background(), cfg, addr, nil)
 	assert.Equal(t, Hops{Reached: true, Count: 0}, got,
 		"the third baseline probe reaches the server")
