@@ -9,15 +9,19 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
 type HTTPHandler struct {
-	logger     zerolog.Logger
-	resolver   dns.Resolver
-	ruleSet    *rule.RuleSet
+	logger   zerolog.Logger
+	resolver dns.Resolver
+	ruleSet  *rule.RuleSet
+	// translator is the NAT64 translator of an IPv6-only network, else
+	// nil.
+	translator *nat64.Translator
 	listenAddr net.TCPAddr
 	cfg        *config.RuntimeConfig
 }
@@ -26,6 +30,7 @@ func NewHTTPHandler(
 	logger zerolog.Logger,
 	resolver dns.Resolver,
 	ruleSet *rule.RuleSet,
+	translator *nat64.Translator,
 	listenAddr net.TCPAddr,
 	cfg *config.RuntimeConfig,
 ) *HTTPHandler {
@@ -33,6 +38,7 @@ func NewHTTPHandler(
 		logger:     logger,
 		resolver:   resolver,
 		ruleSet:    ruleSet,
+		translator: translator,
 		listenAddr: listenAddr,
 		cfg:        cfg,
 	}
@@ -101,7 +107,7 @@ func (c *httpConn) selectDestination(ctx context.Context) bool {
 	}
 
 	c.dst, c.matched, c.cfg, err = resolveDestination(
-		ctx, c.logger, c.h.resolver, c.h.ruleSet, c.h.cfg, host, port,
+		ctx, c.logger, c.h.resolver, c.h.ruleSet, c.h.translator, c.h.cfg, host, port,
 	)
 	if err != nil {
 		_ = proto.HTTPBadGatewayResponse().Write(c.conn)
@@ -116,7 +122,13 @@ func (c *httpConn) selectDestination(ctx context.Context) bool {
 // and a 502 for one that the rule's ipv6 = false leaves no address of. It
 // reports false when the request must not go on.
 func (c *httpConn) checkDestination() bool {
-	switch verifyDestination(c.logger, c.dst, c.matched, &c.h.listenAddr) {
+	switch verifyDestination(
+		c.logger,
+		c.dst,
+		c.matched,
+		&c.h.listenAddr,
+		c.h.translator,
+	) {
 	case destinationSelf:
 		_ = proto.HTTPForbiddenResponse().Write(c.conn)
 		return false

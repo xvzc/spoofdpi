@@ -189,6 +189,25 @@ func crashedIPv6(table, pref uint32) []route.Rule {
 	}
 }
 
+// crashedIPv6Block returns the IPv6 rules of a run with k from rules that
+// used table and the block of prefs starting at pref, as a dump shows them
+// after a crash: the from rules, the main lookup rule and the capture rule,
+// in pref order. With k = 0 it is crashedIPv6.
+func crashedIPv6Block(table, pref uint32, k int) []route.Rule {
+	var rules []route.Rule
+	for i := range k {
+		src := netip.PrefixFrom(netip.AddrFrom16([16]byte{
+			0x20, 0x01, 0x0d, 0xb8, 0, byte(i + 1),
+		}), 64)
+		rules = append(rules, dumpedRule(fromRule6(pref+uint32(i), src)))
+	}
+	end := pref + uint32(k)
+	return append(rules,
+		dumpedRule(mainLookupRule(netutil.FamilyV6, end)),
+		dumpedRule(captureRule(netutil.FamilyV6, end+1, table)),
+	)
+}
+
 // capturedRoutes returns the routes of a run in table as a dump shows
 // them, with the TUN gone: such routes only stay when they were restored
 // without it, such as by `ip route restore`.
@@ -407,6 +426,153 @@ func TestCleanCaptureLeftovers_IPv6Only(t *testing.T) {
 	assert.Equal(t, defaultHostRules(), f.allRules())
 	assert.Equal(t, 2, removed(lines))
 	assert.Empty(t, warnings(lines))
+}
+
+// The NAT64 route of a crashed run goes with the other routes of its
+// table, whatever prefix the network has now; one in another table is only
+// reported.
+func TestCleanCaptureLeftovers_NAT64Route(t *testing.T) {
+	nat64 := nat64CaptureRoute(tableA, 0, netip.MustParsePrefix("64:ff9b::/96"))
+	nat64.Metric = 1024
+	stray := nat64CaptureRoute(tableB, 0, netip.MustParsePrefix("64:ff9b::/96"))
+	rules := append(defaultHostRules(), crashedIPv6(tableA, 32764)...)
+	f := newFakeNetlink(rules, append(capturedRoutes(tableA), nat64, stray))
+
+	lines := runCleanup(t, f)
+
+	assert.Equal(t, defaultHostRules(), f.allRules())
+	assert.Equal(t, []route.RouteEntry{stray}, f.allRoutes())
+	assert.Equal(t, 5, removed(lines))
+	assert.Equal(t, []string{
+		"ip -6 route del 64:ff9b::/96 table 1397769217 proto 213",
+	}, warnings(lines))
+}
+
+func TestCleanCaptureLeftovers_IPv6Block(t *testing.T) {
+	assert.Equal(t, crashedIPv6(tableA, 32764), crashedIPv6Block(tableA, 32764, 0),
+		"without from rules the block is the one of earlier builds")
+	for _, k := range []int{0, 1, 3} {
+		t.Run(fmt.Sprintf("%d from rules", k), func(t *testing.T) {
+			pref := 32765 - uint32(k) - 1
+			rules := append(defaultHostRules(), crashedIPv6Block(tableA, pref, k)...)
+			f := newFakeNetlink(rules, capturedRoutes(tableA))
+
+			var order []string
+			f.beforeDelete = func(f *fakeNetlink) {
+				order = append(order, strings.Join(describe(f), ","))
+			}
+			lines := runCleanup(t, f)
+
+			assert.Equal(t, defaultHostRules(), f.allRules())
+			assert.Empty(t, f.allRoutes())
+			assert.Equal(t, k+4, removed(lines))
+			assert.Empty(t, warnings(lines))
+
+			// The routes go first, then the from rules from the lowest pref
+			// up, then the main lookup rule, and the anchor last: one at a
+			// time from the front of what is left.
+			left := []string{"route4", "route6"}
+			for p := pref; p <= 32765; p++ {
+				left = append(left, fmt.Sprint(p))
+			}
+			var want []string
+			for ; len(left) > 0; left = left[1:] {
+				want = append(want, strings.Join(left, ","))
+			}
+			assert.Equal(t, want, order)
+		})
+	}
+}
+
+func TestCleanCaptureLeftovers_IPv6PartialBlock(t *testing.T) {
+	// The IPv6 jobs add the capture rule, the main lookup rule, then the
+	// from rules from the highest pref down. Every prefix of that order is
+	// what a run leaves that crashed, or whose IPv6 egress failed, after
+	// one job.
+	const k = 3
+	block := crashedIPv6Block(tableA, 32761, k)
+	added := []route.Rule{block[4], block[3], block[2], block[1], block[0]}
+	for n := 1; n <= len(added); n++ {
+		t.Run(fmt.Sprintf("after %d jobs", n), func(t *testing.T) {
+			f := newFakeNetlink(append(defaultHostRules(), added[:n]...), nil)
+
+			lines := runCleanup(t, f)
+
+			assert.Equal(t, defaultHostRules(), f.allRules(),
+				"the anchor ties every rule of the run")
+			assert.Equal(t, n, removed(lines))
+			assert.Empty(t, warnings(lines))
+		})
+	}
+}
+
+func TestCleanCaptureLeftovers_IPv6MultipleBlocks(t *testing.T) {
+	rules := defaultHostRules()
+	rules = append(rules, crashedIPv6Block(tableA, 32762, 2)...)
+	rules = append(rules, crashedIPv6Block(tableB, 32758, 2)...)
+	f := newFakeNetlink(rules, nil)
+
+	lines := runCleanup(t, f)
+
+	assert.Equal(t, defaultHostRules(), f.allRules())
+	assert.Equal(t, 8, removed(lines))
+	assert.Empty(t, warnings(lines))
+}
+
+func TestCleanCaptureLeftovers_IPv6UntaggedLookalike(t *testing.T) {
+	block := crashedIPv6Block(tableA, 32762, 2)
+	untagged := block[1]
+	untagged.Protocol = 0
+	block[1] = untagged
+	f := newFakeNetlink(append(defaultHostRules(), block...), nil)
+
+	lines := runCleanup(t, f)
+
+	assert.Equal(t,
+		newFakeNetlink(append(defaultHostRules(), block[0], untagged), nil).allRules(),
+		f.allRules(),
+		"the untagged rule stays and ends the anchor's block",
+	)
+	assert.Equal(t, 2, removed(lines), "the main lookup rule and the anchor go")
+	assert.Equal(t, []string{
+		"ip -6 rule del pref 32762 from 2001:db8:1::/64 lookup main protocol 213",
+	}, warnings(lines), "the tagged rule behind it is only reported")
+}
+
+func TestCleanCaptureLeftovers_IPv6TaggedRulesFarFromAnchor(t *testing.T) {
+	farFrom := dumpedRule(fromRule6(32000, netip.MustParsePrefix("2001:db8:9::/64")))
+	farMain := dumpedRule(mainLookupRule(netutil.FamilyV6, 31000))
+	rules := append(defaultHostRules(), crashedIPv6Block(tableA, 32763, 1)...)
+	rules = append(rules, farFrom, farMain)
+	f := newFakeNetlink(rules, nil)
+
+	lines := runCleanup(t, f)
+
+	assert.Equal(t,
+		newFakeNetlink(append(defaultHostRules(), farFrom, farMain), nil).allRules(),
+		f.allRules(), "the anchor's block goes, the rules far from it stay")
+	assert.Equal(t, 3, removed(lines))
+	assert.Equal(t, []string{
+		"ip -6 rule del pref 31000 lookup main suppress_prefixlength 0 protocol 213",
+		"ip -6 rule del pref 32000 from 2001:db8:9::/64 lookup main protocol 213",
+	}, warnings(lines))
+}
+
+func TestCleanCaptureLeftovers_IPv6AnchorWithoutMain(t *testing.T) {
+	// A from rule right below the anchor, with no main lookup rule between
+	// them, is not a block a run leaves.
+	from := dumpedRule(fromRule6(32764, netip.MustParsePrefix("2001:db8:1::/64")))
+	anchor := dumpedRule(captureRule(netutil.FamilyV6, 32765, tableA))
+	f := newFakeNetlink(append(defaultHostRules(), from, anchor), nil)
+
+	lines := runCleanup(t, f)
+
+	assert.Equal(t, newFakeNetlink(append(defaultHostRules(), from), nil).allRules(),
+		f.allRules())
+	assert.Equal(t, 1, removed(lines), "only the anchor goes")
+	assert.Equal(t, []string{
+		"ip -6 rule del pref 32764 from 2001:db8:1::/64 lookup main protocol 213",
+	}, warnings(lines))
 }
 
 func TestCleanCaptureLeftovers_PartialBlock(t *testing.T) {
@@ -754,6 +920,20 @@ func TestLeftoversAfterReset(t *testing.T) {
 		"ip route del default table 1397769216 proto 213",
 	}, cmds)
 
+	withNAT64 := newFakeNetlink(defaultHostRules(), []route.RouteEntry{
+		mainRoute(),
+		nat64CaptureRoute(tableA, 7, netip.MustParsePrefix("64:ff9b::/96")),
+	})
+	snap, err = takeCaptureSnapshot(withNAT64)
+	require.NoError(t, err)
+	cmds = nil
+	for _, l := range leftoversAfterReset(snap, run) {
+		cmds = append(cmds, l.ManualCommand)
+	}
+	assert.Equal(t, []string{
+		"ip -6 route del 64:ff9b::/96 table 1397769216 proto 213",
+	}, cmds, "the NAT64 route of the run is reported")
+
 	clean := newFakeNetlink(defaultHostRules(), []route.RouteEntry{mainRoute()})
 	snap, err = takeCaptureSnapshot(clean)
 	require.NoError(t, err)
@@ -779,4 +959,53 @@ func TestRouteText(t *testing.T) {
 		" dev 1073741824 ",
 		"a missing interface stays an index",
 	)
+}
+
+// TestCleanCaptureLeftovers_IPv6OnlyRun checks that the block of a run on
+// an IPv6-only network, which has no IPv4 rule or route, is removed with
+// the IPv6 routes of its table, NAT64 route included, and that what is
+// left of it after reset is reported by its IPv6 prefs alone.
+func TestCleanCaptureLeftovers_IPv6OnlyRun(t *testing.T) {
+	capture6 := captureRoute(netutil.FamilyV6, tableA, 0)
+	nat64 := nat64CaptureRoute(tableA, 0, netip.MustParsePrefix("64:ff9b::/96"))
+	capture6.Metric, nat64.Metric = 1024, 1024
+	block := crashedIPv6Block(tableA, 32762, 2)
+	f := newFakeNetlink(
+		append(defaultHostRules(), block...),
+		[]route.RouteEntry{capture6, nat64},
+	)
+
+	var order []string
+	f.beforeDelete = func(f *fakeNetlink) {
+		order = append(order, strings.Join(describe(f), ","))
+	}
+	lines := runCleanup(t, f)
+
+	assert.Equal(t, defaultHostRules(), f.allRules())
+	assert.Empty(t, f.allRoutes())
+	assert.Equal(t, 6, removed(lines))
+	assert.Empty(t, warnings(lines))
+	assert.Equal(t, []string{
+		"route6,route6,32762,32763,32764,32765",
+		"route6,32762,32763,32764,32765",
+		"32762,32763,32764,32765",
+		"32763,32764,32765",
+		"32764,32765",
+		"32765",
+	}, order, "the routes go first, the anchor last")
+
+	run := captureRun{
+		table: tableA,
+		prefs: map[netutil.Family][]uint32{netutil.FamilyV6: {32762, 32763, 32764, 32765}},
+	}
+	left := newFakeNetlink(append(defaultHostRules(), block[3]), nil)
+	snap, err := takeCaptureSnapshot(left)
+	require.NoError(t, err)
+	var cmds []string
+	for _, l := range leftoversAfterReset(snap, run) {
+		cmds = append(cmds, l.ManualCommand)
+	}
+	assert.Equal(t, []string{
+		"ip -6 rule del pref 32765 fwmark 0/0xffffffff lookup 1397769216 protocol 213",
+	}, cmds)
 }

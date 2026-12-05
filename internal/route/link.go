@@ -2,21 +2,18 @@ package route
 
 import "fmt"
 
-// LinkKind is what kind of link an interface is.
+// LinkKind is what kind of link an interface is. Callers decide only on
+// physical and loopback links; LinkInfo.Detail tells the others apart for
+// logs.
 type LinkKind uint8
 
 const (
-	LinkUnknown LinkKind = iota
+	// LinkOther is a link that is neither physical nor loopback: a VPN,
+	// tunnel or PPP link, or one the OS cannot tell.
+	LinkOther LinkKind = iota
 	// LinkPhysical is Ethernet, Wi-Fi, a cellular modem, or a bond,
 	// bridge, VLAN or veth on top of them.
 	LinkPhysical
-	// LinkPPP is PPPoE, cellular PPP, or an L2TP/PPTP VPN.
-	LinkPPP
-	// LinkIPTunnel is 6in4, sit, gif, stf, ipip or gre.
-	LinkIPTunnel
-	// LinkVPN is WireGuard, a Linux tun, a darwin utun or ipsec, xfrm, vti
-	// or ovpn.
-	LinkVPN
 	LinkLoopback
 )
 
@@ -24,16 +21,10 @@ func (k LinkKind) String() string {
 	switch k {
 	case LinkPhysical:
 		return "physical"
-	case LinkPPP:
-		return "ppp"
-	case LinkIPTunnel:
-		return "ip-tunnel"
-	case LinkVPN:
-		return "vpn"
 	case LinkLoopback:
 		return "loopback"
 	default:
-		return "unknown"
+		return "other"
 	}
 }
 

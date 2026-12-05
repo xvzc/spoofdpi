@@ -38,7 +38,7 @@ func (r *countingResolver) resolve(
 func newCountingClient(
 	ttl uint32,
 ) (c *Client, udp, https, system *countingResolver) {
-	c = NewClient(zerolog.Nop(), &config.DNSOptions{})
+	c = NewClient(zerolog.Nop(), &config.DNSOptions{}, nil)
 	udp = &countingResolver{ttl: ttl}
 	https = &countingResolver{ttl: ttl}
 	system = &countingResolver{}

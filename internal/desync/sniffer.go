@@ -71,18 +71,21 @@ type captureWarnings struct {
 // that newSniffer makes for e's families. It returns the sniffer and the
 // families it captures, or a nil sniffer and no families when nothing is
 // captured on e, after logging warn.none. Only the failures that cost
-// IPv4 are errors, which name the interface:
+// required, the family that must be captured, are errors, which name the
+// interface:
 //
 //   - A link type the filter does not support costs every family of e,
 //     and is a warning.
-//   - Any other failure of an interface without IPv4 is a warning.
-//   - If the sniffer of both families does not start, the sniffer of IPv4
-//     is tried on the same handle, after logging warn.ipv6.
+//   - Any other failure of an interface without required is a warning.
+//   - If the sniffer of both families does not start while IPv4 is
+//     required, the sniffer of IPv4 is tried on the same handle, after
+//     logging warn.ipv6.
 //
 // The handle is closed unless the sniffer starts.
 func startSniffer[S Sniffer](
 	logger zerolog.Logger,
 	e EgressIface,
+	required netutil.Family,
 	newSniffer func(capture.Handle, netutil.FamilySet) S,
 	warn captureWarnings,
 ) (sniffer S, learns netutil.FamilySet, err error) {
@@ -92,7 +95,7 @@ func startSniffer[S Sniffer](
 
 	handle, err := newCaptureHandle(&e.Iface)
 	if err != nil {
-		if e.Fams.Has(netutil.FamilyV4) {
+		if e.Fams.Has(required) {
 			return none, 0, fmt.Errorf("on %s: %w", e.Iface.Name, err)
 		}
 		logger.Warn().Err(err).Msg(warn.none)
@@ -107,11 +110,11 @@ func startSniffer[S Sniffer](
 		case err == nil:
 			return sniffer, fams, nil
 		case errors.Is(err, capture.ErrUnsupportedLinkType),
-			!fams.Has(netutil.FamilyV4):
+			!fams.Has(required):
 			handle.Close()
 			logger.Warn().Err(err).Msg(warn.none)
 			return none, 0, nil
-		case fams != ipv4:
+		case required == netutil.FamilyV4 && fams != ipv4:
 			logger.Warn().Err(err).Msg(warn.ipv6)
 			fams = ipv4
 		default:

@@ -88,7 +88,7 @@ func routeText(e route.RouteEntry) string {
 type captureAnchor struct {
 	rule route.Rule
 	// linked are the rules of the anchor's block, in the order they are
-	// removed: the from rule, then the main lookup rule.
+	// removed: the from rules, then the main lookup rule.
 	linked []route.Rule
 }
 
@@ -157,18 +157,20 @@ func (s captureSnapshot) isAnchor(r route.Rule, mainPref uint32) bool {
 		r.Priority < mainPref && s.tableOwned(r.Table)
 }
 
-// linkedRules returns the tagged rules of anchor's block in rules: the
-// from rule right before it (IPv4 only), and the main lookup rule right
-// before that, in the order they are removed.
+// linkedRules returns the tagged rules of anchor's block in rules, in the
+// order they are removed. For IPv4, they are the from rule right before the
+// anchor and the main lookup rule right before that. For IPv6, they are the
+// main lookup rule right before the anchor and the from rules (fromRule6)
+// at the consecutive prefs right before that; the from rules go first,
+// lowest pref first, then the main lookup rule.
 func linkedRules(anchor route.Rule, rules []route.Rule) []route.Rule {
-	type slot struct {
+	if anchor.Family == netutil.FamilyV6 {
+		return linkedRules6(anchor, rules)
+	}
+	slots := []struct {
 		offset uint32
 		shape  func(route.Rule) bool
-	}
-	slots := []slot{{1, isMainLookupShape}}
-	if anchor.Family == netutil.FamilyV4 {
-		slots = []slot{{1, isFromShape}, {2, isMainLookupShape}}
-	}
+	}{{1, isFromShape}, {2, isMainLookupShape}}
 	var linked []route.Rule
 	for _, sl := range slots {
 		if anchor.Priority <= sl.offset {
@@ -182,6 +184,38 @@ func linkedRules(anchor route.Rule, rules []route.Rule) []route.Rule {
 		}
 	}
 	return linked
+}
+
+// linkedRules6 is linkedRules for an IPv6 anchor. A run adds the anchor,
+// the main lookup rule and the from rules from the highest pref down, so
+// whatever it left after a crash or a failed job sits at the consecutive
+// prefs right below the anchor.
+func linkedRules6(anchor route.Rule, rules []route.Rule) []route.Rule {
+	at := func(pref uint32, shape func(route.Rule) bool) []route.Rule {
+		var found []route.Rule
+		for _, r := range rules {
+			if r.Priority == pref && isTagged(r) && shape(r) {
+				found = append(found, r)
+			}
+		}
+		return found
+	}
+	if anchor.Priority < 1 {
+		return nil
+	}
+	main := at(anchor.Priority-1, isMainLookupShape)
+	if len(main) == 0 {
+		return nil
+	}
+	var from []route.Rule
+	for pref := anchor.Priority - 1; pref > 0; pref-- {
+		found := at(pref-1, isFromShape6)
+		if len(found) == 0 {
+			break
+		}
+		from = append(found, from...)
+	}
+	return append(from, main...)
 }
 
 // isLegacyCapture reports whether r is shaped like the capture rule of a

@@ -26,9 +26,9 @@ func fakeLinks(t *testing.T, infos map[int]LinkInfo, infoErr error) {
 
 func TestEgressOf(t *testing.T) {
 	en0 := LinkInfo{Index: 4, Name: "en0", Kind: LinkPhysical, Detail: "IFT_ETHER"}
-	utun := LinkInfo{Index: 20, Name: "utun4", Kind: LinkVPN, Detail: "IFT_OTHER p2p"}
-	ppp := LinkInfo{Index: 8, Name: "ppp0", Kind: LinkPPP, Detail: "ARPHRD_PPP"}
-	unk := LinkInfo{Index: 10, Name: "x0", Kind: LinkUnknown, Detail: "kind=dummy"}
+	utun := LinkInfo{Index: 20, Name: "utun4", Kind: LinkOther, Detail: "IFT_OTHER p2p"}
+	ppp := LinkInfo{Index: 8, Name: "ppp0", Kind: LinkOther, Detail: "ARPHRD_PPP"}
+	unk := LinkInfo{Index: 10, Name: "x0", Kind: LinkOther, Detail: "kind=dummy"}
 	lo := LinkInfo{Index: 1, Name: "lo0", Kind: LinkLoopback, Detail: "IFT_LOOP"}
 
 	pathOn := func(fam netutil.Family, link LinkInfo) *Path {

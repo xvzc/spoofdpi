@@ -23,8 +23,8 @@ var testGate = NewStaticGate(
 	nil,
 	&FakesOffError{
 		Family: netutil.FamilyV6,
-		Kind:   FakesOffIPv6Unsupported,
-		Reason: "IPv6 fakes are not supported yet",
+		Kind:   FakesOffIPv6NoSender,
+		Reason: "the IPv6 sender did not open",
 	},
 )
 
@@ -208,7 +208,7 @@ func TestDesync_CannotFakeLogsReasons(t *testing.T) {
 	assert.Equal(t, "warn", entries[0]["level"])
 	assert.Equal(t, "2001:db8::1", entries[0]["dst"])
 	assert.Equal(t, "ipv6", entries[0]["family"])
-	assert.Equal(t, "IPv6 fakes are not supported yet", entries[0]["reason"])
+	assert.Equal(t, "the IPv6 sender did not open", entries[0]["reason"])
 	assert.Equal(t, "warn", entries[1]["level"])
 	assert.Equal(t, "no route", entries[1]["reason"])
 	assert.NotContains(t, entries[1], "family")
@@ -267,7 +267,7 @@ func TestDesync_CannotFakeWarnsOncePerKind(t *testing.T) {
 	})
 	assert.ElementsMatch(
 		t,
-		[]any{"ipv4/test-off", "ipv6/ipv6-unsupported"},
+		[]any{"ipv4/test-off", "ipv6/ipv6-no-sender"},
 		keys,
 	)
 }
@@ -293,6 +293,8 @@ func TestStaticGate_CanFake(t *testing.T) {
 		{"link-local ipv6 off", nil, off6, net.ParseIP("fe80::1"), off6},
 		{"ipv4 off", off4, nil, net.ParseIP("203.0.113.1"), off4},
 		{"ipv6 allowed", off4, nil, net.ParseIP("2001:db8::1"), nil},
+		{"nat64 address is ipv6", off4, nil, net.ParseIP("64:ff9b::102:304"), nil},
+		{"nat64 address with ipv6 off", nil, off6, net.ParseIP("64:ff9b::102:304"), off6},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {

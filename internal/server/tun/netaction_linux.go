@@ -39,6 +39,13 @@ func (a addressAction) String() string {
 	if a.add {
 		verb = "add"
 	}
+	if a.addr.Local.Is6() {
+		s := fmt.Sprintf("ip -6 addr %s %s/%d", verb, a.addr.Local, a.addr.PrefixLen)
+		if a.addr.Peer.IsValid() {
+			s += fmt.Sprintf(" peer %s", a.addr.Peer)
+		}
+		return s + " dev " + a.dev
+	}
 	s := fmt.Sprintf("ip addr %s %s", verb, a.addr.Local)
 	if a.addr.Peer.IsValid() {
 		s += fmt.Sprintf(" peer %s", a.addr.Peer)

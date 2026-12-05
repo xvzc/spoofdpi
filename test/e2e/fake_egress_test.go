@@ -20,9 +20,10 @@ import (
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
-// Both root tests check that spoofdpi's low-TTL fake packets leave through the
-// physical interface (and never through the TUN), and the TUN test also checks
-// that a run puts the routes, rules and interfaces back on SIGINT.
+// Both root tests check that spoofdpi's low-TTL (IPv4) or low-hop-limit (IPv6)
+// fake packets leave through the physical interface (and never through the
+// TUN), and the TUN test also checks that a run puts the routes, rules and
+// interfaces back on SIGINT.
 
 func TestFakeEgress_Proxy_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
@@ -207,8 +208,8 @@ func runFakeEgress(t *testing.T, tun bool) {
 		}
 	})
 
-	// A fake with TTL 1 expires at the first hop, which is what a wrongly
-	// learned hop count of 1 sends. The log lines `ttl(tcp) update` in the
+	// A fake with TTL (IPv6: hop limit) 1 expires at the first hop, which is
+	// what a wrongly learned hop count of 1 sends. The log lines `ttl(tcp) update` in the
 	// artifacts show how that count was learned.
 	t.Run("fakes-ttl-above-1", func(t *testing.T) {
 		for _, c := range captures {

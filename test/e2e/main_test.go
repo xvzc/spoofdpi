@@ -1,7 +1,8 @@
 //go:build e2e
 
-// Package e2e runs the real spoofdpi binary and checks where its fake packets
-// leave, and that TUN mode resets the network on exit.
+// Package e2e runs the real spoofdpi binary. It checks where its fake packets
+// leave, that TUN mode resets the network on exit, and that the HTTP and
+// SOCKS5 modes work on the network the host is on.
 package e2e
 
 import (
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -43,13 +45,23 @@ func (l *urlList) Set(v string) error {
 }
 
 var (
-	binFlag      = flag.String("bin", "", "spoofdpi binary (default out/e2e/spoofdpi)")
-	portFlag     = flag.Int("port", 18089, "proxy listen port")
+	binFlag = flag.String(
+		"bin",
+		"",
+		"spoofdpi binary (default out/e2e/spoofdpi)",
+	)
+	portFlag           = flag.Int("port", 18089, "proxy listen port")
+	proxyModesPortFlag = flag.Int(
+		"proxy-modes-port", 18090,
+		"proxy listen port of the proxy mode test; it differs from -port because "+
+			"macOS refuses a port that connections of another user, such as root, "+
+			"keep in TIME_WAIT",
+	)
 	startTimeout = flag.Duration("start-timeout", 20*time.Second, "startup timeout")
 	outFlag      = flag.String(
 		"out",
 		"",
-		"artifacts dir (default out/e2e/fake-egress-<time>)",
+		"artifacts dir of all tests (default out/e2e/fake-egress-<time>)",
 	)
 	urlsFlag urlList
 
@@ -167,6 +179,7 @@ func startSpoofdpi(t *testing.T, logPath string, args ...string) *spoofdpiProc {
 	cmd := exec.Command(requireBin(t), args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	setParentDeathSignal(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start spoofdpi: %v", err)
 	}
@@ -214,7 +227,8 @@ func (p *spoofdpiProc) stop(timeout time.Duration) bool {
 
 func (p *spoofdpiProc) exitCode() int { return p.cmd.ProcessState.ExitCode() }
 
-// capture counts the low-TTL IPv4 packets (the fakes) seen on one interface.
+// capture counts the low-TTL packets (the fakes), IPv4 or IPv6, seen on one
+// interface. For IPv6 the TTL is the hop limit.
 type capture struct {
 	iface  string
 	cancel context.CancelFunc
@@ -249,7 +263,9 @@ func startCapture(t *testing.T, iface string) *capture {
 	if err != nil {
 		t.Fatalf("capture %s: %v", iface, err)
 	}
-	if err := handle.SetBPFFilter("tcp port 443 and ip[8] < 16"); err != nil {
+	if err := handle.SetBPFFilter(
+		"tcp port 443 and (ip[8] < 16 or ip6[7] < 16)",
+	); err != nil {
 		handle.Close()
 		t.Fatalf("capture %s: %v", iface, err)
 	}
@@ -283,19 +299,25 @@ func (c *capture) run(ctx context.Context, handle *pcap.Handle) {
 }
 
 func (c *capture) record(packet gopacket.Packet) {
-	ip, ok := packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
-	if !ok {
+	var ttl uint8
+	var src, dst net.IP
+	switch ip := packet.NetworkLayer().(type) {
+	case *layers.IPv4:
+		ttl, src, dst = ip.TTL, ip.SrcIP, ip.DstIP
+	case *layers.IPv6:
+		ttl, src, dst = ip.HopLimit, ip.SrcIP, ip.DstIP
+	default:
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fakes++
-	c.ttlsSeen[ip.TTL] = true
+	c.ttlsSeen[ttl] = true
 	// With checksum offload the host leaves the TCP checksum zero (or only the
 	// pseudo-header sum) in packets captured before the NIC. A zero checksum is
 	// therefore skipped, and the check only catches a wrong, non-zero value.
 	tcp, ok := packet.Layer(layers.LayerTypeTCP).(*layers.TCP)
-	if ok && tcp.Checksum != 0 && !tcpChecksumValid(ip) {
+	if ok && tcp.Checksum != 0 && !tcpChecksumValid(src, dst, tcp.Contents, tcp.Payload) {
 		c.badSums++
 	}
 }
@@ -334,9 +356,10 @@ func (c *capture) counts() (fakes, badSums int) {
 	return c.fakes, c.badSums
 }
 
-// tcpChecksumValid recomputes the TCP checksum over the pseudo header and the
-// segment; a valid segment sums to 0xffff.
-func tcpChecksumValid(ip *layers.IPv4) bool {
+// tcpChecksumValid recomputes the TCP checksum over the IPv4 or IPv6 pseudo
+// header and the segment (its header and its payload); a valid segment sums to
+// 0xffff.
+func tcpChecksumValid(src, dst net.IP, header, payload []byte) bool {
 	var sum uint32
 	add := func(b []byte) {
 		for i := 0; i+1 < len(b); i += 2 {
@@ -346,10 +369,17 @@ func tcpChecksumValid(ip *layers.IPv4) bool {
 			sum += uint32(b[len(b)-1]) << 8
 		}
 	}
-	add(ip.SrcIP.To4())
-	add(ip.DstIP.To4())
-	sum += uint32(layers.IPProtocolTCP) + uint32(len(ip.Payload))
-	add(ip.Payload)
+	for _, addr := range []net.IP{src, dst} {
+		if v4 := addr.To4(); v4 != nil {
+			add(v4)
+		} else {
+			add(addr.To16())
+		}
+	}
+	sum += uint32(layers.IPProtocolTCP) + uint32(len(header)+len(payload))
+	// The header has an even length, so the two parts sum like one segment.
+	add(header)
+	add(payload)
 	for sum>>16 != 0 {
 		sum = sum&0xffff + sum>>16
 	}

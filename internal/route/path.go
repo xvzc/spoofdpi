@@ -42,8 +42,9 @@ type Path struct {
 	// Zone is Iface's name when Gateway is an IPv6 link-local address,
 	// and empty otherwise.
 	Zone string
-	// Src is the route's interface address on darwin and FreeBSD, and the
-	// kernel's preferred source address on Linux. It may be the zero Addr.
+	// Src is the route's interface address on darwin and FreeBSD, or else
+	// the source of a connected UDP socket, and the kernel's preferred
+	// source address on Linux. It may be the zero Addr.
 	Src netip.Addr
 	// Table is the Linux routing table that holds the route, and 0 on
 	// other OSes.

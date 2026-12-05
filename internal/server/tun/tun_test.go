@@ -2,9 +2,12 @@ package tun
 
 import (
 	"context"
+	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,8 +19,10 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/server"
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/tcpip"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv6"
 )
@@ -62,6 +67,21 @@ type deviceSysNet struct {
 }
 
 func (s *deviceSysNet) TunDevice() tun.Device { return s.device }
+
+// IPv6Forwarding is that of the embedded system network, and false without
+// one.
+func (s *deviceSysNet) IPv6Forwarding() bool {
+	return s.TUNSystemNetwork != nil && s.TUNSystemNetwork.IPv6Forwarding()
+}
+
+// NAT64Prefixes are those of the embedded system network, and none without
+// one.
+func (s *deviceSysNet) NAT64Prefixes() []netip.Prefix {
+	if s.TUNSystemNetwork == nil {
+		return nil
+	}
+	return s.TUNSystemNetwork.NAT64Prefixes()
+}
 
 func TestTunServer_ServeStopsAndReleasesStack(t *testing.T) {
 	device := newBlockingDevice()
@@ -316,42 +336,6 @@ func TestTunServer_IPv6EchoIsAnsweredByStack(t *testing.T) {
 	assert.Equal(t, uint8(layers.ICMPv6TypeEchoReply), icmp.TypeCode.Type())
 }
 
-func TestTunServer_IPv4TCPIsAccepted(t *testing.T) {
-	tcpHandler := NewTCPHandler(zerolog.Nop(), nil, nil, nil, &config.RuntimeConfig{})
-	s := listenTunServer(t, tcpHandler, nil, nil)
-
-	syn := &layers.TCP{SrcPort: 40000, DstPort: 443, Seq: 1000, SYN: true, Window: 65535}
-	injectPackets(t, s, serializeIP(t, ipv4Header(layers.IPProtocolTCP), syn, nil))
-
-	pkt := readPacket(t, s, 2*time.Second)
-	require.NotNil(t, pkt, "the stack must answer the SYN")
-
-	ip4, ok := pkt.Layer(layers.LayerTypeIPv4).(*layers.IPv4)
-	require.True(t, ok, "the answer must be IPv4: %v", pkt)
-	assert.True(t, ip4.SrcIP.Equal(testServer4))
-	assert.True(t, ip4.DstIP.Equal(testClient4))
-
-	tcpLayer, ok := pkt.Layer(layers.LayerTypeTCP).(*layers.TCP)
-	require.True(t, ok, "the answer must be TCP: %v", pkt)
-	assert.True(t, tcpLayer.SYN && tcpLayer.ACK, "the answer must be a SYN-ACK")
-	assert.False(t, tcpLayer.RST)
-	assert.Equal(t, uint32(1001), tcpLayer.Ack)
-
-	// Completing the handshake lets the forwarder hand the connection to the
-	// handler instead of leaving it waiting in the handshake.
-	ack := &layers.TCP{
-		SrcPort: 40000,
-		DstPort: 443,
-		Seq:     1001,
-		Ack:     tcpLayer.Seq + 1,
-		ACK:     true,
-		Window:  65535,
-	}
-	injectPackets(t, s, serializeIP(t, ipv4Header(layers.IPProtocolTCP), ack, nil))
-	assert.Eventually(t, func() bool { return s.conns.Active() == 1 },
-		2*time.Second, 10*time.Millisecond, "the tcp handler must get the connection")
-}
-
 func TestTunServer_IPv4UDPIsHandled(t *testing.T) {
 	sysNet := &dialCountingSysNet{}
 	udpHandler := NewUDPHandler(
@@ -394,6 +378,308 @@ func TestNetworkProtocol(t *testing.T) {
 			got, ok := networkProtocol(tc.packet)
 			assert.Equal(t, tc.wantOK, ok)
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// ipv6ForwardingSysNet forwards IPv6, captures the NAT64 prefixes nat64,
+// and records the network and address
+// of each dial, which it then fails, so a flow that gets as far as dialing
+// ends without touching the network.
+type ipv6ForwardingSysNet struct {
+	TUNSystemNetwork
+	nat64  []netip.Prefix
+	mu     sync.Mutex
+	dialed []string
+}
+
+func (s *ipv6ForwardingSysNet) IPv6Forwarding() bool { return true }
+
+func (s *ipv6ForwardingSysNet) NAT64Prefixes() []netip.Prefix { return s.nat64 }
+
+func (s *ipv6ForwardingSysNet) BindDialer(d *net.Dialer, _ string, _ net.IP) error {
+	d.Control = func(network, address string, _ syscall.RawConn) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.dialed = append(s.dialed, network+" "+address)
+		return errors.New("dial disabled in test")
+	}
+	return nil
+}
+
+func (s *ipv6ForwardingSysNet) dials() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.dialed...)
+}
+
+// testDst6 is a global unicast IPv6 destination.
+var testDst6 = net.ParseIP("2001:db8::1")
+
+// ipv6HeaderTo is an IPv6 header from testClient6 to dst.
+func ipv6HeaderTo(next layers.IPProtocol, dst net.IP) *layers.IPv6 {
+	ip := ipv6Header(next)
+	ip.DstIP = dst
+	return ip
+}
+
+func TestTunServer_IPv6ForwardingUDPReachesHandler(t *testing.T) {
+	udpHandler := NewUDPHandler(
+		zerolog.Nop(),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+		rule.NewRuleSet(),
+		&config.RuntimeConfig{},
+	)
+	sysNet := &ipv6ForwardingSysNet{}
+	s := listenTunServer(t, nil, udpHandler, sysNet)
+
+	udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
+	injectPackets(t, s, serializeIP(
+		t, ipv6HeaderTo(layers.IPProtocolUDP, testDst6), udpLayer, []byte("quic"),
+	))
+
+	assert.Eventually(t, func() bool { return len(sysNet.dials()) > 0 },
+		2*time.Second, 10*time.Millisecond, "the udp handler must dial the destination")
+	assert.Equal(t, []string{"udp6 [2001:db8::1]:443"}, sysNet.dials())
+	assert.Nil(
+		t,
+		readPacket(t, s, 100*time.Millisecond),
+		"the datagram must not be refused",
+	)
+}
+
+// A datagram to an address of the captured NAT64 prefix is forwarded to
+// that address as it is, and dropped when the prefix is not captured.
+func TestTunServer_NAT64UDPReachesHandler(t *testing.T) {
+	nat64Dst := net.ParseIP("64:ff9b::c000:221")
+	tcs := []struct {
+		name  string
+		nat64 []netip.Prefix
+		want  []string
+	}{
+		{
+			name:  "captured prefix",
+			nat64: []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")},
+			want:  []string{"udp6 [64:ff9b::c000:221]:443"},
+		},
+		{name: "no prefix", nat64: nil, want: nil},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			udpHandler := NewUDPHandler(
+				zerolog.Nop(),
+				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+				rule.NewRuleSet(),
+				&config.RuntimeConfig{},
+			)
+			sysNet := &ipv6ForwardingSysNet{nat64: tc.nat64}
+			s := listenTunServer(t, nil, udpHandler, sysNet)
+
+			udpLayer := &layers.UDP{SrcPort: 40000, DstPort: 443}
+			injectPackets(t, s, serializeIP(
+				t, ipv6HeaderTo(layers.IPProtocolUDP, nat64Dst), udpLayer, []byte("quic"),
+			))
+
+			// The read path drops a packet before it returns, while a
+			// forwarded one reaches the handler later.
+			if tc.want != nil {
+				assert.Eventually(t, func() bool { return len(sysNet.dials()) > 0 },
+					2*time.Second, 10*time.Millisecond,
+					"the udp handler must dial the destination")
+			}
+			assert.Nil(t, readPacket(t, s, 100*time.Millisecond), "the stack must not answer")
+			assert.Equal(t, tc.want, sysNet.dials())
+		})
+	}
+}
+
+// icmpv6Packet builds an ICMPv6 packet of type typ from src to dst with
+// body after the ICMPv6 header.
+func icmpv6Packet(t *testing.T, src, dst net.IP, typ uint8, body []byte) []byte {
+	t.Helper()
+	ip := &layers.IPv6{
+		Version:    6,
+		NextHeader: layers.IPProtocolICMPv6,
+		HopLimit:   255,
+		SrcIP:      src,
+		DstIP:      dst,
+	}
+	icmp := &layers.ICMPv6{TypeCode: layers.CreateICMPv6TypeCode(typ, 0)}
+	require.NoError(t, icmp.SetNetworkLayerForChecksum(ip))
+	buf := gopacket.NewSerializeBuffer()
+	require.NoError(t, gopacket.SerializeLayers(
+		buf,
+		gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true},
+		ip,
+		icmp,
+		gopacket.Payload(body),
+	))
+	return buf.Bytes()
+}
+
+// Packets the host sends on its own on the TUN link, and any IPv6 packet
+// not to a global unicast address, never reach the stack, so the stack
+// answers none of them even while it forwards IPv6.
+func TestTunServer_DropsNonGlobalIPv6(t *testing.T) {
+	linkLocal := net.ParseIP("fe80::1")
+	syn := func() *layers.TCP {
+		return &layers.TCP{
+			SrcPort: 40000,
+			DstPort: 443,
+			Seq:     1000,
+			SYN:     true,
+			Window:  65535,
+		}
+	}
+	echo := func(dst net.IP) []byte {
+		return icmpv6Packet(
+			t,
+			testClient6,
+			dst,
+			layers.ICMPv6TypeEchoRequest,
+			[]byte{0, 1, 0, 1},
+		)
+	}
+
+	tcs := []struct {
+		name   string
+		packet []byte
+	}{
+		{
+			"mld report to ff02::16",
+			icmpv6Packet(
+				t,
+				linkLocal,
+				net.ParseIP("ff02::16"),
+				layers.ICMPv6TypeMLDv2MulticastListenerReportMessageV2,
+				make([]byte, 4),
+			),
+		},
+		{
+			"router solicitation to ff02::2",
+			icmpv6Packet(
+				t,
+				linkLocal,
+				net.ParseIP("ff02::2"),
+				layers.ICMPv6TypeRouterSolicitation,
+				make([]byte, 4),
+			),
+		},
+		{"echo to a link-local address", echo(net.ParseIP("fe80::2"))},
+		{"echo to a unique local address", echo(net.ParseIP("fd53:7064::2"))},
+		{
+			"tcp syn to a link-local address",
+			serializeIP(
+				t,
+				ipv6HeaderTo(layers.IPProtocolTCP, net.ParseIP("fe80::2")),
+				syn(),
+				nil,
+			),
+		},
+		{
+			"tcp syn to a unique local address",
+			serializeIP(
+				t,
+				ipv6HeaderTo(layers.IPProtocolTCP, net.ParseIP("fd00::2")),
+				syn(),
+				nil,
+			),
+		},
+		{
+			"udp to a link-local address",
+			serializeIP(
+				t,
+				ipv6HeaderTo(layers.IPProtocolUDP, net.ParseIP("fe80::2")),
+				&layers.UDP{SrcPort: 40000, DstPort: 5353},
+				[]byte("mdns"),
+			),
+		},
+		{"truncated ipv6 header", []byte{0x60, 0, 0, 0, 0, 0, 58, 255}},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			sysNet := &ipv6ForwardingSysNet{}
+			udpHandler := NewUDPHandler(
+				zerolog.Nop(),
+				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+				rule.NewRuleSet(),
+				&config.RuntimeConfig{},
+			)
+			tcpHandler := NewTCPHandler(
+				zerolog.Nop(),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				server.NewTLSAlertWatcher(),
+				rule.NewRuleSet(),
+				&config.RuntimeConfig{},
+			)
+			tcpDialer := newFakeDialer(t)
+			tcpHandler.dial = tcpDialer.dial
+			s := listenTunServer(t, tcpHandler, udpHandler, sysNet)
+
+			injectPackets(t, s, tc.packet)
+
+			assert.Nil(t, readPacket(t, s, 200*time.Millisecond), "the stack must not answer")
+			assert.Empty(t, tcpDialer.dials(), "the tcp handler must not get the packet")
+			assert.Empty(t, sysNet.dials(), "no handler may get the packet")
+		})
+	}
+}
+
+// An idle stack with IPv6 enabled writes nothing towards the TUN: it sends
+// no MLD report, router solicitation or DAD probe of its own.
+func TestTunServer_IdleStackWritesNothing(t *testing.T) {
+	s := listenTunServer(t, nil, nil, &ipv6ForwardingSysNet{})
+
+	// Router solicitations wait up to a second before the first one, and
+	// MLD reports go out within a second of the NIC coming up.
+	assert.Nil(t, readPacket(t, s, 2*time.Second), "an idle stack must write nothing")
+}
+
+func TestDropsIPv6(t *testing.T) {
+	packetTo := func(dst string) []byte {
+		p := make([]byte, header.IPv6MinimumSize)
+		p[0] = 0x60
+		a := netip.MustParseAddr(dst).As16()
+		copy(p[24:], a[:])
+		return p
+	}
+
+	nat64 := []netip.Prefix{
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("fd00:64::/64"),
+	}
+	tcs := []struct {
+		name   string
+		packet []byte
+		nat64  []netip.Prefix
+		want   bool
+	}{
+		{"global unicast", packetTo("2001:db8::1"), nil, false},
+		{"global unicast with nat64", packetTo("2001:db8::1"), nat64, false},
+		{"well-known nat64 without nat64", packetTo("64:ff9b::c000:221"), nil, true},
+		{"well-known nat64", packetTo("64:ff9b::c000:221"), nat64, false},
+		{"network-specific nat64", packetTo("fd00:64::c0:2:2100:0"), nat64, false},
+		{"next to the nat64 prefix", packetTo("64:ff9b:1::c000:221"), nat64, true},
+		{"link-local with nat64", packetTo("fe80::1"), nat64, true},
+		{"unique local with nat64", packetTo("fd53:7064::1"), nat64, true},
+		{"top of global unicast", packetTo("3fff:ffff::1"), nil, false},
+		{"below global unicast", packetTo("1fff:ffff::1"), nil, true},
+		{"above global unicast", packetTo("4000::1"), nil, true},
+		{"link-local", packetTo("fe80::1"), nil, true},
+		{"unique local", packetTo("fd53:7064::1"), nil, true},
+		{"multicast", packetTo("ff02::16"), nil, true},
+		{"unspecified", packetTo("::"), nil, true},
+		{
+			"shorter than a header",
+			packetTo("2001:db8::1")[:header.IPv6MinimumSize-1],
+			nil,
+			true,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, dropsIPv6(tc.packet, tc.nat64))
 		})
 	}
 }

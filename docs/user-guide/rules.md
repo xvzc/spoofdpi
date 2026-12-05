@@ -25,14 +25,14 @@ A rule's `ipv6`, its own or the global one it follows, decides the [record types
 A rule that sets `ipv6 = false` itself also keeps the connections and datagrams that select it on IPv4:
 
 - Only the IPv4 addresses of the destination are connected to. The IPv6 addresses that a name resolves to are dropped.
-- A SOCKS5 `UDP ASSOCIATE` datagram whose first resolved address is IPv6 goes to the name's first IPv4 address instead. That address is matched against the rules too, with this rule as a candidate, so the higher-priority rule of the two applies: a rule for the IPv4 address with a higher priority, such as a block, still applies to the datagram.
+- A SOCKS5 `UDP ASSOCIATE` datagram whose first resolved address is IPv6 goes to the name's first IPv4 address instead. The rule was selected with all the name's addresses, so a higher-priority rule for that IPv4 address, such as a block, already applies to the datagram.
 - A destination with no IPv4 address left is refused. This includes an IPv6 literal: an HTTP host such as `[2001:db8::1]`, a SOCKS5 IPv6 address, and an IPv6 address sent as a SOCKS5 name.
     - The HTTP and HTTPS proxy replies `502 Bad Gateway`.
     - SOCKS5 `CONNECT` replies "connection not allowed by ruleset" (`0x02`).
     - SOCKS5 `UDP ASSOCIATE` drops the datagram.
 - An IPv4-mapped address, such as `::ffff:192.0.2.1`, counts as IPv4 and is connected to.
 
-For TCP, the rule is selected before the IPv6 addresses are dropped, from all the addresses, so a rule can be selected by an IPv6 address in its `cidrs` that it then does not connect to.
+For TCP, and for SOCKS5 UDP datagrams to a name, the rule is selected before the IPv6 addresses are dropped, from all the addresses, so a rule can be selected by an IPv6 address in its `cidrs` that it then does not connect to.
 
 A rule that does not set `ipv6`, and traffic that matches no rule, still connect to IPv6 literals, even when the global `ipv6` is off. With `ipv6` off, names resolve to IPv4 addresses only. To keep a site on IPv4 in every case, set `ipv6 = false` in its rule.
 
@@ -40,7 +40,7 @@ TUN mode ignores the `ipv6` of rules (see [IPv6 in TUN Mode](app.md#ipv6-in-tun-
 
 ## Rule Selection
 
-Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `block`, `ipv6`, `tls`, `udp`, `connection` and `dns`. When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
+Each TCP connection, and each UDP datagram, uses exactly one rule. Its address is matched against `cidrs` and, when its domain name is known, the name is matched against `domains`. The higher-priority of the two matches is selected, and the address match wins a tie. All of the selected rule's settings apply: `block`, `ipv6`, `tls`, `udp`, `connection` and `dns`, except for TUN TCP, where the connection to the server is made before the domain name is known (see below). When no rule matches, the global settings apply. A name that is an IP literal is never matched against `domains`, only as an address.
 
 | Traffic                | Address                           | Domain name                                  |
 | :--------------------- | :-------------------------------- | :------------------------------------------- |
@@ -48,9 +48,13 @@ Each TCP connection, and each UDP datagram, uses exactly one rule. Its address i
 | HTTP and HTTPS proxy   | Requested or resolved address     | Requested host, if not an IP literal         |
 | TUN TCP                | Destination of the packets        | TLS SNI, if present and not an IP literal    |
 | TUN UDP                | Destination of the packets        | None                                         |
-| SOCKS5 `UDP ASSOCIATE` | Resolved address of each datagram | Name the datagram is sent to, if any         |
+| SOCKS5 `UDP ASSOCIATE` | Requested or resolved addresses   | Name the datagram is sent to, if any         |
 
-When a name resolves to several addresses, an address rule matches if any of them is in its `cidrs`, even one that is never connected to. In TUN mode, and for each SOCKS5 `UDP ASSOCIATE` datagram, only the single destination address is matched; a datagram that a rule with `ipv6 = false` sends to another address is matched again by that address (see [IPv6](#ipv6)).
+In TUN mode, spoofdpi connects to the server before it completes the application's TCP handshake, so that an application whose server cannot be reached sees its connection refused and can try another address. Only the destination address is known then, so the rule matched by the address alone decides whether the connection is blocked, which resets it, and gives the [`tcp-timeout`](connection.md#tcp-timeout) of the connection to the server. The rule selected with the SNI then applies to the Client Hello: its `block` closes the connection, so a host blocked by its SNI sees a TCP handshake but no data, and its `tls` settings desync the Client Hello. Its `tcp-timeout` does not apply.
+
+When a name resolves to several addresses, an address rule matches if any of them is in its `cidrs`, even one that is never connected to; this holds for a SOCKS5 `UDP ASSOCIATE` datagram sent to a name too, although it goes to one address. A datagram sent to an IP literal is matched by that address. In TUN mode, only the single destination address is matched.
+
+On an [IPv6-only network](app.md#ipv6-only-networks) with NAT64, a NAT64 address, such as `64:ff9b::102:304`, is matched both as itself and as the IPv4 address it embeds, `1.2.3.4`, in every mode, and an IPv4 address both as itself and as its NAT64 address. A name is matched by its whole answer, A and AAAA records alike, even when only the AAAA ones are connected to (see [DNS on IPv6-only Networks](dns.md#dns-on-ipv6-only-networks)). A rule for an IPv4 range in `cidrs` thus applies to a site of that range reached through NAT64, whether it was given as an IPv4 literal or resolved from a name, and so does a rule for the NAT64 prefix itself, such as `64:ff9b::/96`; when both match, the higher-priority one is selected, and with the same priority the rule that matches the NAT64 address itself wins over the one that matches only the IPv4 address in it. Under a rule with `ipv6 = false`, NAT64 addresses count as IPv4 addresses and are kept.
 
 For SOCKS5 `CONNECT` and the HTTP and HTTPS proxy, a requested name is matched before it is resolved, so the domain rule's `dns` settings decide how it is looked up. A rule's `dns` settings apply only when the rule is matched by domain. SOCKS5 `UDP ASSOCIATE` resolves names the same way (see [UDP traffic](#udp-traffic)).
 
@@ -124,7 +128,7 @@ Customize how domain names are resolved for matched traffic. The available field
 | `https-url` | String | Custom DoH URL (e.g., `https://dns.google/dns-query`). |
 | `timeout`   | Int    | Milliseconds to wait for each DNS lookup.        |
 
-The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dns.md#record-types)). The `qtype` field is deprecated and ignored with a warning: for `qtype = "all"` or `"ipv6"`, set `ipv6 = true` in the rule instead; `"ipv4"` is the default.
+The record types follow the rule's [`ipv6`](#rule-fields) (see [Record Types](dns.md#record-types)). The `qtype` field is deprecated and ignored with a warning: for `qtype = "ipv4"`, set `ipv6 = false` in the rule instead; A and AAAA records are the default.
 
 ## TLS Override (`tls`)
 

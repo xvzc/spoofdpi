@@ -3,6 +3,7 @@
 package tun
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -19,21 +20,33 @@ var thisRun struct {
 
 // recordThisRun keeps the table and rule prefs of info as this run's.
 func recordThisRun(info *tunNetworkInfoLinux) {
-	run := captureRun{
-		table: info.CaptureTableID,
-		prefs: map[netutil.Family][]uint32{
-			netutil.FamilyV4: {info.MainRulePref, info.FromRulePref, info.CaptureRulePref},
-		},
-	}
-	if info.IPv6MainRulePref != 0 {
-		run.prefs[netutil.FamilyV6] = []uint32{
-			info.IPv6MainRulePref,
-			info.IPv6CaptureRulePref,
-		}
-	}
+	run := captureRunOf(info)
 	thisRun.Lock()
 	defer thisRun.Unlock()
 	thisRun.run = &run
+}
+
+// captureRunOf returns the table and rule prefs of info, without the
+// prefs of a family that has no rules, such as IPv4 on an IPv6-only
+// network.
+func captureRunOf(info *tunNetworkInfoLinux) captureRun {
+	run := captureRun{
+		table: info.CaptureTableID,
+		prefs: map[netutil.Family][]uint32{},
+	}
+	if info.MainRulePref != 0 {
+		run.prefs[netutil.FamilyV4] = []uint32{
+			info.MainRulePref, info.FromRulePref, info.CaptureRulePref,
+		}
+	}
+	if info.IPv6MainRulePref != 0 {
+		run.prefs[netutil.FamilyV6] = append(
+			slices.Clone(info.IPv6FromRulePrefs),
+			info.IPv6MainRulePref,
+			info.IPv6CaptureRulePref,
+		)
+	}
+	return run
 }
 
 // CleanLeftovers removes the rules and routes that earlier TUN mode runs

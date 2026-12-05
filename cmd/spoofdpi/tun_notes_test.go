@@ -15,7 +15,7 @@ import (
 func TestLogTUNNotes(t *testing.T) {
 	const (
 		bypassWarn = "IPv6 traffic bypasses spoofdpi in TUN mode"
-		enableHint = "enable --ipv6 or disable IPv6 on the system"
+		enableHint = "remove `ipv6 = false` or --ipv6=false, or disable IPv6 on the system"
 		noRouteOff = "IPv6 was disabled because no usable IPv6 route was found; " +
 			"IPv6 traffic bypasses spoofdpi in TUN mode; " +
 			"disable IPv6 on the system to keep it from leaking"
@@ -41,7 +41,7 @@ func TestLogTUNNotes(t *testing.T) {
 	}{
 		{
 			name:          "ipv6 disabled for no route, with IPv6 egress",
-			cfg:           tunConfig(nil),
+			cfg:           tunConfig((*config.Config).DisableIPv6),
 			hasIPv6Egress: true,
 			ipv6Off:       ipv6OffNoRoute,
 			want:          []string{noRouteOff},
@@ -49,34 +49,33 @@ func TestLogTUNNotes(t *testing.T) {
 		},
 		{
 			name:    "ipv6 disabled for no route, without IPv6 egress",
-			cfg:     tunConfig(nil),
+			cfg:     tunConfig((*config.Config).DisableIPv6),
 			ipv6Off: ipv6OffNoRoute,
 			notWant: []string{noRouteOff, bypassWarn},
 		},
 		{
 			name:          "ipv6 off with IPv6 egress",
-			cfg:           tunConfig(nil),
+			cfg:           tunConfig((*config.Config).DisableIPv6),
 			hasIPv6Egress: true,
 			want:          []string{bypassWarn, enableHint},
 			notWant:       []string{ignoredInfo, noRouteOff},
 		},
 		{
 			name:          "ipv6 off without IPv6 egress",
-			cfg:           tunConfig(nil),
+			cfg:           tunConfig((*config.Config).DisableIPv6),
 			hasIPv6Egress: false,
 			notWant:       []string{bypassWarn, ignoredInfo},
 		},
 		{
-			name: "ipv6 on with IPv6 egress",
-			cfg: tunConfig(func(cfg *config.Config) {
-				cfg.App.IPv6 = true
-			}),
+			name:          "ipv6 on with IPv6 egress",
+			cfg:           tunConfig(nil),
 			hasIPv6Egress: true,
 			notWant:       []string{bypassWarn, ignoredInfo},
 		},
 		{
 			name: "a rule enabling ipv6 does not count",
 			cfg: tunConfig(func(cfg *config.Config) {
+				cfg.DisableIPv6()
 				r := config.Rule{Config: cfg.RuntimeConfig, IPv6: lo.ToPtr(true)}
 				r.Config.IPv6 = true
 				cfg.Rules = []config.Rule{r}

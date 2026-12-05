@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/trie"
 )
 
@@ -22,6 +23,9 @@ type RuleSet struct {
 	domainKeys map[string]*config.Rule
 	// cidrKeys holds the rule of each prefix, by its canonical form.
 	cidrKeys map[string]*config.Rule
+	// translator gives the IPv4 address of a NAT64 address on an
+	// IPv6-only network, which CIDR rules match too; it is nil elsewhere.
+	translator *nat64.Translator
 }
 
 func NewRuleSet() *RuleSet {
@@ -31,6 +35,15 @@ func NewRuleSet() *RuleSet {
 		domainKeys: make(map[string]*config.Rule),
 		cidrKeys:   make(map[string]*config.Rule),
 	}
+}
+
+// SetTranslator makes MatchAddrs match each NAT64 address of t by its
+// IPv4 address too (nat64.Translator.PolicyAddrs), so that a rule for an
+// IPv4 range applies to the destinations of that range reached through
+// NAT64. A nil t, the default, matches the addresses alone. It must be
+// called before the set is used.
+func (rs *RuleSet) SetTranslator(t *nat64.Translator) {
+	rs.translator = t
 }
 
 func (rs *RuleSet) Add(r *config.Rule) error {
@@ -133,11 +146,14 @@ func (rs *RuleSet) MatchName(name string) *config.Rule {
 }
 
 // MatchAddrs returns the higher-priority rule that matches any of addrs, as
-// Search does. It returns nil for no addresses and on a nil RuleSet.
+// Search does, and, with a translator set (SetTranslator), any of the IPv4
+// addresses that the NAT64 addresses among them embed. It returns nil for
+// no addresses and on a nil RuleSet.
 func (rs *RuleSet) MatchAddrs(addrs []net.IP) *config.Rule {
 	if rs == nil || len(addrs) == 0 {
 		return nil
 	}
+	addrs = rs.translator.PolicyAddrs(addrs)
 
 	queries := make([]Query, len(addrs))
 	for i, addr := range addrs {

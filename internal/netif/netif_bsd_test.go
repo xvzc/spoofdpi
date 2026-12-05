@@ -94,6 +94,7 @@ func TestSockaddrInet4(t *testing.T) {
 // not wrap an errno: one would mean the input reached the kernel.
 func TestAddrs_RejectInvalidInput(t *testing.T) {
 	v4 := netip.MustParsePrefix("198.51.100.1/30")
+	v6 := netip.MustParsePrefix("fd53:7064::1/128")
 
 	tcs := []struct {
 		name string
@@ -126,6 +127,46 @@ func TestAddrs_RejectInvalidInput(t *testing.T) {
 		{
 			name: "delete bad name",
 			call: func() error { return DelAddr4("", v4.Addr()) },
+		},
+		{
+			name: "add6 IPv4 prefix",
+			call: func() error { return AddAddr6("lo0", v4) },
+		},
+		{
+			name: "add6 IPv4-mapped prefix",
+			call: func() error { return AddAddr6("lo0", netip.MustParsePrefix("::ffff:198.51.100.1/128")) },
+		},
+		{
+			name: "add6 zero prefix",
+			call: func() error { return AddAddr6("lo0", netip.Prefix{}) },
+		},
+		{
+			name: "add6 bad name",
+			call: func() error { return AddAddr6("", v6) },
+		},
+		{
+			name: "delete6 IPv4 address",
+			call: func() error { return DelAddr6("lo0", v4.Addr()) },
+		},
+		{
+			name: "delete6 zoned address",
+			call: func() error { return DelAddr6("lo0", netip.MustParseAddr("fe80::1%lo0")) },
+		},
+		{
+			name: "add6 link-local address",
+			call: func() error { return AddAddr6("lo0", netip.MustParsePrefix("fe80::1/128")) },
+		},
+		{
+			name: "add6 multicast address",
+			call: func() error { return AddAddr6("lo0", netip.MustParsePrefix("ff02::1/128")) },
+		},
+		{
+			name: "delete6 link-local address",
+			call: func() error { return DelAddr6("lo0", netip.MustParseAddr("fe80::1")) },
+		},
+		{
+			name: "delete6 bad name",
+			call: func() error { return DelAddr6("", v6.Addr()) },
 		},
 	}
 

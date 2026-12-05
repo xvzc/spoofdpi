@@ -62,6 +62,7 @@ func testAddDeleteRoute(t *testing.T, fam netutil.Family, fib int, r TableRoute)
 	want := unix.RTF_UP | unix.RTF_STATIC | unix.RTF_PROTO2
 	assert.Equal(t, want, got.Flags&want, "flags %#x", got.Flags)
 	assert.Equal(t, r.Gateway, got.Gateway)
+	assert.Equal(t, r.GatewayScope, got.GatewayScope)
 	assert.Equal(t, r.GatewayLink, got.GatewayLink)
 	assert.Equal(t, r.Gateway.IsValid(), got.Flags&unix.RTF_GATEWAY != 0)
 	assert.Equal(t, r.Dst.IsSingleIP(), got.Flags&unix.RTF_HOST != 0)

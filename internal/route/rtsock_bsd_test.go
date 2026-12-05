@@ -189,7 +189,34 @@ func TestRouteMessage_Errors(t *testing.T) {
 				Dst:     netip.MustParsePrefix("::/0"),
 				Gateway: netip.MustParseAddr("2001:db8::1%en0"),
 			},
-			want: "link-local",
+			want: "zone",
+		},
+		{
+			name: "zoned link-local gateway with a scope",
+			r: TableRoute{
+				Dst:          netip.MustParsePrefix("::/0"),
+				Gateway:      netip.MustParseAddr("fe80::1%3"),
+				GatewayScope: 3,
+			},
+			want: "zone",
+		},
+		{
+			name: "gateway scope with a global gateway",
+			r: TableRoute{
+				Dst:          netip.MustParsePrefix("::/0"),
+				Gateway:      netip.MustParseAddr("2001:db8::1"),
+				GatewayScope: 3,
+			},
+			want: "gateway scope without an IPv6 link-local gateway",
+		},
+		{
+			name: "gateway scope with a link gateway",
+			r: TableRoute{
+				Dst:          netip.MustParsePrefix("2000::/3"),
+				GatewayLink:  3,
+				GatewayScope: 3,
+			},
+			want: "gateway scope without an IPv6 link-local gateway",
 		},
 		{
 			name: "ip and link gateway",
@@ -277,6 +304,23 @@ func TestTableRoutes(t *testing.T) {
 		// IPv6 tagged route.
 		dump(tagged, 20,
 			inet6("2000::"), &xroute.LinkAddr{Index: 20}, inet6("e000::"), nil),
+		// IPv6 default via a link-local gateway with its scope in
+		// sin6_scope_id.
+		dump(upGw|unix.RTF_STATIC, 4,
+			inet6("::"), &xroute.Inet6Addr{
+				IP:     netip.MustParseAddr("fe80::1").As16(),
+				ZoneID: 4,
+			}, inet6("::"), en0),
+		// The same with the scope embedded in bytes 2 and 3 of the address,
+		// the KAME kernel-internal form.
+		dump(upGw|unix.RTF_STATIC, 4,
+			inet6("::"), inet6("fe80:4::1"), inet6("::"), en0),
+		// A global gateway has no scope, even with a sin6_scope_id.
+		dump(upGw|unix.RTF_STATIC, 4,
+			inet6("2000::"), &xroute.Inet6Addr{
+				IP:     netip.MustParseAddr("2001:db8::1").As16(),
+				ZoneID: 4,
+			}, inet6("e000::"), en0),
 	)
 
 	assert.Equal(t, []TableRoute{
@@ -310,6 +354,29 @@ func TestTableRoutes(t *testing.T) {
 			IfName:      "utun4",
 			Flags:       tagged,
 		},
+		{
+			Dst:          netip.MustParsePrefix("::/0"),
+			Gateway:      netip.MustParseAddr("fe80::1"),
+			GatewayScope: 4,
+			Index:        4,
+			IfName:       "en0",
+			Flags:        upGw | unix.RTF_STATIC,
+		},
+		{
+			Dst:          netip.MustParsePrefix("::/0"),
+			Gateway:      netip.MustParseAddr("fe80::1"),
+			GatewayScope: 4,
+			Index:        4,
+			IfName:       "en0",
+			Flags:        upGw | unix.RTF_STATIC,
+		},
+		{
+			Dst:     netip.MustParsePrefix("2000::/3"),
+			Gateway: netip.MustParseAddr("2001:db8::1"),
+			Index:   4,
+			IfName:  "en0",
+			Flags:   upGw | unix.RTF_STATIC,
+		},
 	}, tableRoutes(msgs, netutil.FamilyV6, names))
 }
 
@@ -329,6 +396,13 @@ func TestTableRouteString(t *testing.T) {
 
 	r = TableRoute{Dst: netip.MustParsePrefix("2000::/3"), GatewayLink: 20}
 	assert.Equal(t, "2000::/3 gateway link#20 flags 0x0", r.String())
+
+	r = TableRoute{
+		Dst:          netip.MustParsePrefix("::/0"),
+		Gateway:      netip.MustParseAddr("fe80::1"),
+		GatewayScope: 3,
+	}
+	assert.Equal(t, "::/0 gateway fe80::1%3 flags 0x0", r.String())
 }
 
 // TestDumpRoutes_Loopback reads the real routing table, which needs no

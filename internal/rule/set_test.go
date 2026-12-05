@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 )
 
 func mkRule(
@@ -264,6 +266,57 @@ func TestRuleSet_MatchAddrs(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			r := tc.rs.MatchAddrs(tc.addrs)
+			if tc.want == "" {
+				assert.Nil(t, r)
+				return
+			}
+			if assert.NotNil(t, r) {
+				assert.Equal(t, tc.want, r.Name)
+			}
+		})
+	}
+}
+
+func TestRuleSet_SetTranslator(t *testing.T) {
+	p, err := nat64.ParsePrefix("64:ff9b::/96")
+	require.NoError(t, err)
+	translator := nat64.NewTranslator([]nat64.Prefix{p})
+
+	newSet := func(t *testing.T, tr *nat64.Translator, rules ...*config.Rule) *RuleSet {
+		t.Helper()
+		rs := NewRuleSet()
+		rs.SetTranslator(tr)
+		for _, r := range rules {
+			require.NoError(t, rs.Add(r))
+		}
+		return rs
+	}
+	v4 := mkRule("v4", 10, nil, []string{"1.2.3.0/24"})
+	nat64Range := mkRule("nat64", 20, nil, []string{"64:ff9b::/96"})
+	nat64Low := mkRule("nat64-low", 5, nil, []string{"64:ff9b::/96"})
+	nat64Tie := mkRule("nat64-tie", 10, nil, []string{"64:ff9b::/96"})
+	addr := []net.IP{net.ParseIP("64:ff9b::102:304")}
+
+	tcs := []struct {
+		name string
+		rs   *RuleSet
+		want string
+	}{
+		{"IPv4 rule matches the NAT64 address", newSet(t, translator, v4), "v4"},
+		{"NAT64 prefix rule matches", newSet(t, translator, nat64Range), "nat64"},
+		{"higher priority: NAT64 rule", newSet(t, translator, v4, nat64Range), "nat64"},
+		{"higher priority: IPv4 rule", newSet(t, translator, v4, nat64Low), "v4"},
+		{"same priority: NAT64 rule", newSet(t, translator, v4, nat64Tie), "nat64-tie"},
+		{
+			"same priority, added first: NAT64 rule",
+			newSet(t, translator, nat64Tie, v4),
+			"nat64-tie",
+		},
+		{"nil translator: IPv4 rule does not match", newSet(t, nil, v4), ""},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			r := tc.rs.MatchAddrs(addr)
 			if tc.want == "" {
 				assert.Nil(t, r)
 				return

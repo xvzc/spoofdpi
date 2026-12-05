@@ -237,8 +237,9 @@ func TestConnectHandler_Handle(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				server.NewTLSAlertWatcher(),
-				dns.NewClient(zerolog.Nop(), &base.DNS),
+				dns.NewClient(zerolog.Nop(), &base.DNS, nil),
 				rs,
+				nil,
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 				base,
 			)
@@ -291,8 +292,9 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS),
+		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
 		rs,
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)
@@ -320,8 +322,9 @@ func TestConnectHandler_Handle_NoAddress(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS),
+		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
 		rule.NewRuleSet(),
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)
@@ -360,8 +363,9 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		server.NewTLSAlertWatcher(),
-		dns.NewClient(zerolog.Nop(), &base.DNS),
+		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
 		rs,
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)
@@ -409,6 +413,7 @@ func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 				server.NewTLSAlertWatcher(),
 				resolver,
 				rule.NewRuleSet(),
+				nil,
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 				&config.RuntimeConfig{},
 			)
@@ -452,6 +457,7 @@ func TestConnectHandler_Handle_LinkLocalNameWithZone(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		resolver,
 		rule.NewRuleSet(),
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)
@@ -506,6 +512,7 @@ func TestConnectHandler_Handle_Unspecified(t *testing.T) {
 					server.NewTLSAlertWatcher(),
 					&stubResolver{},
 					rule.NewRuleSet(),
+					nil,
 					l.listen,
 					&config.RuntimeConfig{},
 				)
@@ -531,6 +538,7 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		resolver,
 		rule.NewRuleSet(),
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)
@@ -610,6 +618,7 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		nil,
 		rule.NewRuleSet(),
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)
@@ -672,6 +681,7 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		nil,
 		rule.NewRuleSet(),
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)
@@ -744,6 +754,7 @@ func TestConnectHandler_Handle_RelayDirections(t *testing.T) {
 		server.NewTLSAlertWatcher(),
 		nil,
 		rule.NewRuleSet(),
+		nil,
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		base,
 	)

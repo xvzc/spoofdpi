@@ -4,6 +4,7 @@ package tun
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"testing"
@@ -81,6 +82,7 @@ func (s *fakeSystem) env() leftoverEnv {
 		deleteRoute: func(fib int, r route.TableRoute) error {
 			i := slices.IndexFunc(s.routes[fib], func(have route.TableRoute) bool {
 				return have.Dst == r.Dst && have.Gateway == r.Gateway &&
+					have.GatewayScope == r.GatewayScope &&
 					have.GatewayLink == r.GatewayLink
 			})
 			if i < 0 {
@@ -115,6 +117,29 @@ func defaultViaGateway(gateway string, flags int) route.TableRoute {
 		Index:   testPhysIndex,
 		IfName:  "em0",
 		Flags:   flags | unix.RTF_GATEWAY,
+	}
+}
+
+// default6ViaLinkLocal returns the IPv6 default route through fe80::1 on
+// the interface with index scope, as a dump shows it.
+func default6ViaLinkLocal(scope int, flags int) route.TableRoute {
+	return route.TableRoute{
+		Dst:          netip.MustParsePrefix("::/0"),
+		Gateway:      netip.MustParseAddr("fe80::1"),
+		GatewayScope: scope,
+		Index:        scope,
+		IfName:       "em0",
+		Flags:        flags | unix.RTF_GATEWAY,
+	}
+}
+
+func default6ViaLink(flags int) route.TableRoute {
+	return route.TableRoute{
+		Dst:         netip.MustParsePrefix("::/0"),
+		GatewayLink: testPhysIndex,
+		Index:       testPhysIndex,
+		IfName:      "em0",
+		Flags:       flags,
 	}
 }
 
@@ -370,6 +395,52 @@ func TestCleanLeftovers_ForeignRoutesStay(t *testing.T) {
 		"FIB 2 is not spoofdpi's alone")
 }
 
+// TestCleanLeftovers_NAT64Route checks that a tagged route of a NAT64
+// prefix into the closed tun goes with the other routes of FIB 0, whatever
+// prefix the network has now, while an untagged one, one into another
+// interface and one to an IPv6 destination that is no NAT64 prefix stay.
+func TestCleanLeftovers_NAT64Route(t *testing.T) {
+	routes := crashedRun(2)
+	routes[0] = append(routes[0],
+		tunRouteOf("64:ff9b::/96", tagFlags),
+		tunRouteOf("2001:db8:100::/40", tagFlags),
+	)
+	foreign := []route.TableRoute{
+		tunRouteOf("64:ff9b:1::/96", staticFlags),
+		{
+			Dst:         netip.MustParsePrefix("64:ff9b:2::/96"),
+			GatewayLink: 9,
+			Flags:       tagFlags,
+		},
+		tunRouteOf("fd00::/8", tagFlags),
+		tunRouteOf("64:ff9b::/80", tagFlags),
+	}
+	routes[0] = append(routes[0], foreign...)
+	s := &fakeSystem{tun: tunClosed, fibs: 4, routes: routes}
+
+	leftovers := clean(t, s, 2)
+
+	assert.Equal(t, []string{
+		"fib 0 0.0.0.0/1",
+		"fib 0 128.0.0.0/1",
+		"fib 0 2000::/3",
+		"fib 0 64:ff9b::/96",
+		"fib 0 2001:db8:100::/40",
+		"fib 2 0.0.0.0/0",
+		"fib 2 192.168.1.0/24",
+	}, s.deleted)
+	assert.Equal(t, foreign, s.routes[0])
+	var warned []string
+	for _, l := range leftovers {
+		if l.Remove == nil {
+			warned = append(warned, l.ManualCommand)
+		}
+	}
+	assert.Equal(t, []string{
+		"route -n delete -inet6 -net 64:ff9b:1::/96 -interface tun-spoofdpi -fib 0",
+	}, warned, "only the untagged lookalike is warned about")
+}
+
 func TestCleanLeftovers_RechecksBeforeRemoving(t *testing.T) {
 	t.Run("route changed since it was found", func(t *testing.T) {
 		s := &fakeSystem{tun: tunMissing, fibs: 4, routes: crashedRun(3)}
@@ -472,4 +543,118 @@ func TestManualRouteDelete(t *testing.T) {
 			Dst:         netip.MustParsePrefix("192.0.2.0/24"),
 			GatewayLink: 4,
 		}), "without the interface name, any route to the subnet")
+}
+
+// TestCleanLeftovers_IPv6Default checks that the tagged IPv6 default route
+// of the configured FIB goes, by its gateway and scope, while one in
+// another FIB is only warned about.
+func TestCleanLeftovers_IPv6Default(t *testing.T) {
+	// No interface has this index, so the commands fall back to IfName.
+	const scope = 1 << 20
+	routes := crashedRun(3)
+	routes[3] = append(routes[3], default6ViaLinkLocal(scope, tagFlags))
+	routes[2] = []route.TableRoute{default6ViaLink(tagFlags)}
+	s := &fakeSystem{tun: tunMissing, fibs: 4, routes: routes}
+	var deletes []route.TableRoute
+	env := s.env()
+	deleteRoute := env.deleteRoute
+	env.deleteRoute = func(fib int, r route.TableRoute) error {
+		deletes = append(deletes, r)
+		return deleteRoute(fib, r)
+	}
+
+	leftovers := env.find(zerolog.Nop(), 3)
+	server.RemoveLeftovers(zerolog.Nop(), leftovers)
+
+	assert.Equal(t, []string{
+		"fib 3 0.0.0.0/0",
+		"fib 3 192.168.1.0/24",
+		"fib 3 ::/0",
+	}, s.deleted)
+	assert.Contains(t, deletes, route.TableRoute{
+		Dst:          netip.MustParsePrefix("::/0"),
+		Gateway:      netip.MustParseAddr("fe80::1"),
+		GatewayScope: scope,
+	}, "the delete carries the scope of the link-local gateway")
+	assert.Equal(t, []route.TableRoute{default6ViaLink(tagFlags)}, s.routes[2])
+
+	var warned []server.Leftover
+	for _, l := range leftovers {
+		if l.Remove == nil {
+			warned = append(warned, l)
+		}
+	}
+	require.Len(t, warned, 1)
+	assert.Contains(t, warned[0].Description, "--freebsd-fib 2")
+	assert.Equal(t,
+		"route -n delete -inet6 default -interface em0 -fib 2",
+		warned[0].ManualCommand)
+}
+
+func TestIsFIBRouteShape6(t *testing.T) {
+	assert.True(t, isFIBRouteShape6(default6ViaLinkLocal(testPhysIndex, staticFlags)))
+	assert.True(t, isFIBRouteShape6(default6ViaLink(staticFlags)))
+
+	noScope := default6ViaLinkLocal(testPhysIndex, staticFlags)
+	noScope.GatewayScope = 0
+	assert.False(t, isFIBRouteShape6(noScope), "a link-local gateway needs its scope")
+	global := default6ViaLinkLocal(0, staticFlags)
+	global.Gateway = netip.MustParseAddr("2001:db8::1")
+	assert.False(t, isFIBRouteShape6(global), "spoofdpi adds no global gateway")
+	notDefault := default6ViaLink(staticFlags)
+	notDefault.Dst = netip.MustParsePrefix("2001:db8::/32")
+	assert.False(t, isFIBRouteShape6(notDefault))
+	notStatic := default6ViaLink(unix.RTF_UP)
+	assert.False(t, isFIBRouteShape6(notStatic))
+	assert.False(t, isFIBRouteShape6(subnetVia("192.168.1.0/24", staticFlags)))
+	assert.False(t, isFIBRouteShape(default6ViaLink(staticFlags)),
+		"the IPv4 shape takes no IPv6 route")
+}
+
+func TestManualRouteDelete_LinkLocalGateway(t *testing.T) {
+	lo, err := net.InterfaceByName("lo0")
+	require.NoError(t, err)
+	r := default6ViaLinkLocal(lo.Index, staticFlags)
+	assert.Equal(t,
+		"route -n delete -inet6 default fe80::1%lo0 -fib 3",
+		manualRouteDelete(3, r), "the zone names the interface of the scope")
+
+	r.GatewayScope = 1 << 20
+	assert.Equal(t,
+		"route -n delete -inet6 default fe80::1%em0 -fib 3",
+		manualRouteDelete(3, r), "an unknown scope falls back to IfName")
+
+	r.IfName = ""
+	assert.Equal(t,
+		"route -n delete -inet6 default fe80::1%1048576 -fib 3",
+		manualRouteDelete(3, r))
+}
+
+// TestCleanLeftovers_IPv6OnlyRun checks that what a run on an IPv6-only
+// network leaves, with no IPv4 route in either FIB, goes: the main FIB's
+// IPv6 routes into the closed tun, the NAT64 one included, the configured
+// FIB's IPv6 default route, and the tun.
+func TestCleanLeftovers_IPv6OnlyRun(t *testing.T) {
+	routes := map[int][]route.TableRoute{
+		0: {
+			tunRouteOf("2000::/3", tagFlags),
+			tunRouteOf("64:ff9b::/96", tagFlags),
+		},
+		3: {loopbackRoute(), default6ViaLinkLocal(testPhysIndex, tagFlags)},
+	}
+	s := &fakeSystem{tun: tunClosed, fibs: 4, routes: routes}
+
+	leftovers := clean(t, s, 3)
+
+	assert.Equal(t, []string{
+		"fib 0 2000::/3",
+		"fib 0 64:ff9b::/96",
+		"fib 3 ::/0",
+	}, s.deleted)
+	assert.True(t, s.destroyed)
+	assert.Empty(t, s.routes[0])
+	assert.Equal(t, []route.TableRoute{loopbackRoute()}, s.routes[3])
+	for _, l := range leftovers {
+		assert.NotNil(t, l.Remove, "nothing is only warned about: %s", l.Description)
+	}
 }

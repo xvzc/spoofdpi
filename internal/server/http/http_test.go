@@ -112,13 +112,14 @@ func newTestProxy(
 ) *HTTPProxy {
 	return NewHTTPProxy(
 		logger,
-		NewHTTPHandler(logger, resolver, rs, listenAddr, base),
+		NewHTTPHandler(logger, resolver, rs, nil, listenAddr, base),
 		NewHTTPSHandler(
 			logger,
 			desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 			server.NewTLSAlertWatcher(),
 			resolver,
 			rs,
+			nil,
 			listenAddr,
 			base,
 		),
@@ -443,6 +444,7 @@ func TestResolveDestination_Zone(t *testing.T) {
 				zerolog.Nop(),
 				resolver,
 				rule.NewRuleSet(),
+				nil,
 				&config.RuntimeConfig{},
 				tc.host,
 				443,

@@ -50,7 +50,43 @@ func routeTo(dst netip.Addr) (kernelRoute, error) {
 	if err != nil {
 		return kernelRoute{}, fmt.Errorf("route lookup %s: %w", dst, err)
 	}
-	return kernelRouteFromReply(m, dst)
+	kr, err := kernelRouteFromReply(m, dst)
+	if err != nil {
+		return kernelRoute{}, err
+	}
+	if !kr.src.IsValid() {
+		kr.src = connectSource(dst)
+	}
+	return kr, nil
+}
+
+// connectSource returns the source address the kernel picks for a UDP
+// socket connected to dst, or the zero Addr when it picks none or a
+// link-local one. Connecting sends no packet. routeTo uses it when the
+// route's interface address is no usable source: FreeBSD gives the IPv6
+// default route learned from its router the link-local address of the
+// interface, so RTAX_IFA says nothing about the global source. The address
+// may be a ULA or a temporary one; it is only logged.
+func connectSource(dst netip.Addr) netip.Addr {
+	conn, err := net.DialUDP(
+		"udp",
+		nil,
+		net.UDPAddrFromAddrPort(netip.AddrPortFrom(dst, 9)),
+	)
+	if err != nil {
+		return netip.Addr{}
+	}
+	defer func() { _ = conn.Close() }()
+
+	addr, ok := netip.AddrFromSlice(conn.LocalAddr().(*net.UDPAddr).IP)
+	if !ok {
+		return netip.Addr{}
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.Is4() != dst.Is4() {
+		return netip.Addr{}
+	}
+	return addr
 }
 
 // PrimaryFallback tells what PrimaryInterface did because the primary

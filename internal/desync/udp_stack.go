@@ -23,16 +23,19 @@ type UDPStack struct {
 // sniffers read them until then.
 //
 // A family whose packets cannot be captured is not learned: its fake
-// packets use the default hop count. Only IPv4 must be captured:
+// packets use the default hop count. Only required, the family of the
+// network's own egress (IPv4, or IPv6 on an IPv6-only network), must be
+// captured:
 //
 //   - On a link type the capture filter does not support, the handle is
 //     closed with a warning, whatever its families.
 //   - Any other failure to open or start the handle of an interface
-//     without IPv4 is a warning; a handle that opened is closed.
-//   - If the sniffer of an interface of both families does not start, the
-//     sniffer of IPv4 alone is started on it, with a warning.
+//     without required is a warning; a handle that opened is closed.
+//   - If the sniffer of an interface of both families does not start
+//     while IPv4 is required, the sniffer of IPv4 alone is started on it,
+//     with a warning.
 //
-// The other handles are kept. OpenUDPStack fails if the handle of IPv4
+// The other handles are kept. OpenUDPStack fails if the handle of required
 // cannot be opened or its sniffer cannot start, with an error that names
 // the interface; the sniffers already started keep their handles, as the
 // error is meant to end the process.
@@ -40,6 +43,7 @@ func OpenUDPStack(
 	runID string,
 	logger zerolog.Logger,
 	ifaces []EgressIface,
+	required netutil.Family,
 	senders Senders,
 	hops *HopStore,
 ) (*UDPStack, error) {
@@ -48,7 +52,7 @@ func OpenUDPStack(
 		return NewUDPSniffer(runID, logger, h, fams, hops)
 	}
 	for _, e := range ifaces {
-		sniffer, _, err := startSniffer(logger, e, newSniffer, udpCaptureWarnings)
+		sniffer, _, err := startSniffer(logger, e, required, newSniffer, udpCaptureWarnings)
 		if err != nil {
 			return nil, err
 		}

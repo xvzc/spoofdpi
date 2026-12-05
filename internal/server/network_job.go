@@ -61,12 +61,17 @@ type NetworkJob struct {
 	// group has failed, the later jobs of that group are skipped. Jobs
 	// without a group are applied on their own.
 	Group string
+	// RequiresGroup names a group that the job depends on without joining
+	// it: once an optional job of that group has failed, the job is
+	// skipped, but its own failure skips no other job of that group.
+	RequiresGroup string
 }
 
 // ApplyJobs applies jobs in order and returns the ones applied, which
 // ResetJobs resets at shutdown. When an optional job fails it logs the
 // failure, leaves the job out and goes on with the next job; the later jobs
-// of its Group are skipped and left out the same way. When a required job
+// of its Group, and those that require it (RequiresGroup), are skipped and
+// left out the same way. When a required job
 // fails, it rolls back: it resets the jobs applied before it in LIFO order
 // and returns the error. The failed job and the later ones are not reset, as
 // they changed nothing, and their Reset could undo a matching configuration
@@ -80,6 +85,13 @@ func ApplyJobs(logger zerolog.Logger, jobs []NetworkJob) ([]NetworkJob, error) {
 				Str("job", job.Description).
 				Str("group", job.Group).
 				Msg("network job skipped: an earlier job of its group failed")
+			continue
+		}
+		if job.RequiresGroup != "" && failedGroups[job.RequiresGroup] {
+			logger.Warn().
+				Str("job", job.Description).
+				Str("group", job.RequiresGroup).
+				Msg("network job skipped: a job of the group it requires failed")
 			continue
 		}
 		if job.Apply == nil {

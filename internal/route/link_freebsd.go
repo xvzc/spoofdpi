@@ -10,27 +10,19 @@ const (
 	ifTypeMBIM      = 0xf9 // IFT_MBIM, a cellular modem
 )
 
-// bsdLinkKind returns the kind of a FreeBSD interface of type ifType.
-//   - tun is IFT_PPP and serves both ppp(8) and OpenVPN, so it counts as
-//     PPP: whether it is the uplink is left to the other default routes.
-//   - tap and vmnet are IFT_ETHER, so they count as physical.
-//   - ovpn is IFT_TUNNEL like gre, so it counts as an IP tunnel and is
-//     likewise decided by the other default routes.
-func bsdLinkKind(ifType int, _ bool) LinkKind {
+// bsdLinkKind returns the kind of a FreeBSD interface of type ifType. tap
+// and vmnet are IFT_ETHER, so they count as physical; tun and ovpn are
+// IFT_PPP and IFT_TUNNEL, so they do not, and the other default routes
+// decide whether one is the uplink.
+func bsdLinkKind(ifType int) LinkKind {
 	switch ifType {
 	case syscall.IFT_ETHER, syscall.IFT_BRIDGE, syscall.IFT_L2VLAN,
 		syscall.IFT_IEEE8023ADLAG, ifTypeMBIM:
 		return LinkPhysical
-	case ifTypeWireGuard:
-		return LinkVPN
-	case syscall.IFT_PPP:
-		return LinkPPP
-	case syscall.IFT_GIF, syscall.IFT_TUNNEL, syscall.IFT_STF:
-		return LinkIPTunnel
 	case syscall.IFT_LOOP:
 		return LinkLoopback
 	}
-	return LinkUnknown
+	return LinkOther
 }
 
 // bsdLinkTypeNames names the interface types of bsdLinkKind for logs.

@@ -3,8 +3,10 @@ package tun
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/route"
 )
@@ -98,6 +100,46 @@ func fromRule(pref uint32, src netip.Addr) route.Rule {
 	}
 }
 
+// fromRule6 returns the IPv6 rule at pref that looks up the main table in
+// full for traffic from src, a prefix of the IPv6 egress interface.
+func fromRule6(pref uint32, src netip.Prefix) route.Rule {
+	return route.Rule{
+		Family:      netutil.FamilyV6,
+		Priority:    pref,
+		Src:         src,
+		Table:       mainTable,
+		Action:      route.RuleActionToTable,
+		Protocol:    captureProtocol,
+		HasProtocol: true,
+	}
+}
+
+// ipv6SourcePrefixes returns the prefixes of addrs, the addresses of an
+// interface with their prefix lengths, that fromRule6 covers: every IPv6
+// address that is not link-local, loopback or multicast, masked to its
+// prefix, without duplicates and sorted.
+func ipv6SourcePrefixes(addrs []netip.Prefix) []netip.Prefix {
+	var prefixes []netip.Prefix
+	for _, a := range addrs {
+		addr := a.Addr().WithZone("")
+		if !addr.Is6() || addr.Is4In6() || addr.IsLinkLocalUnicast() ||
+			addr.IsLoopback() || addr.IsMulticast() {
+			continue
+		}
+		p := netip.PrefixFrom(addr, a.Bits()).Masked()
+		if !slices.Contains(prefixes, p) {
+			prefixes = append(prefixes, p)
+		}
+	}
+	slices.SortFunc(prefixes, func(a, b netip.Prefix) int {
+		if c := a.Addr().Compare(b.Addr()); c != 0 {
+			return c
+		}
+		return a.Bits() - b.Bits()
+	})
+	return prefixes
+}
+
 // captureRoute returns the route of fam in table that leads into the TUN
 // with index oif: the default route for IPv4, ipv6CaptureCIDR for IPv6.
 func captureRoute(fam netutil.Family, table uint32, oif int) route.RouteEntry {
@@ -113,6 +155,15 @@ func captureRoute(fam netutil.Family, table uint32, oif int) route.RouteEntry {
 		e.Dst = ipv6CapturePrefix
 		e.Scope = route.RouteScopeUniverse
 	}
+	return e
+}
+
+// nat64CaptureRoute returns the IPv6 route of table that sends the NAT64
+// prefix into the TUN, the link with index oif, as `ip -6 route add prefix
+// dev tun table table proto 213` adds it.
+func nat64CaptureRoute(table uint32, oif int, prefix netip.Prefix) route.RouteEntry {
+	e := captureRoute(netutil.FamilyV6, table, oif)
+	e.Dst = prefix
 	return e
 }
 
@@ -164,6 +215,13 @@ func isFromShape(r route.Rule) bool {
 		!r.HasSuppressPrefixlen
 }
 
+// isFromShape6 reports whether r has the shape of fromRule6, whatever its
+// tag and source prefix.
+func isFromShape6(r route.Rule) bool {
+	return r.Family == netutil.FamilyV6 && isPlainLookup(r) && r.Src.IsValid() &&
+		selectsNoMark(r) && r.Table == mainTable && !r.HasSuppressPrefixlen
+}
+
 // isMainRule reports whether r is the system's "from all lookup main" rule,
 // whatever its tag.
 func isMainRule(r route.Rule) bool {
@@ -171,8 +229,10 @@ func isMainRule(r route.Rule) bool {
 		r.Table == mainTable && !r.HasSuppressPrefixlen
 }
 
-// isCaptureRouteShape reports whether e has the shape of captureRoute,
-// whatever its tag, table and output link.
+// isCaptureRouteShape reports whether e has the shape of captureRoute or
+// nat64CaptureRoute, whatever its tag, table and output link. Any valid
+// NAT64 prefix counts, as the network's prefix may have changed since the
+// run that added the route.
 func isCaptureRouteShape(e route.RouteEntry) bool {
 	if e.Gateway.IsValid() || e.Type != route.RouteTypeUnicast || e.TOS != 0 {
 		return false
@@ -180,7 +240,11 @@ func isCaptureRouteShape(e route.RouteEntry) bool {
 	if e.Dst.Addr().Is4() {
 		return e.Dst.Bits() == 0 && e.Scope == route.RouteScopeLink
 	}
-	return e.Dst == ipv6CapturePrefix
+	if e.Dst == ipv6CapturePrefix {
+		return true
+	}
+	_, err := nat64.PrefixFrom(e.Dst)
+	return err == nil
 }
 
 // inCaptureTableRange reports whether table is a capture table ID.

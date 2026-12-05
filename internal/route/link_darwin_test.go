@@ -15,7 +15,6 @@ func TestBSDLinkKind_Darwin(t *testing.T) {
 	tcs := []struct {
 		name   string
 		ifType int
-		p2p    bool
 		want   LinkKind
 	}{
 		{name: "ethernet", ifType: unix.IFT_ETHER, want: LinkPhysical},
@@ -23,18 +22,17 @@ func TestBSDLinkKind_Darwin(t *testing.T) {
 		{name: "bridge", ifType: unix.IFT_BRIDGE, want: LinkPhysical},
 		{name: "vlan", ifType: unix.IFT_L2VLAN, want: LinkPhysical},
 		{name: "lacp bond", ifType: unix.IFT_IEEE8023ADLAG, want: LinkPhysical},
-		{name: "utun or ipsec", ifType: unix.IFT_OTHER, p2p: true, want: LinkVPN},
-		{name: "other without p2p", ifType: unix.IFT_OTHER, want: LinkUnknown},
-		{name: "ppp", ifType: unix.IFT_PPP, p2p: true, want: LinkPPP},
-		{name: "gif", ifType: unix.IFT_GIF, p2p: true, want: LinkIPTunnel},
-		{name: "stf", ifType: unix.IFT_STF, want: LinkIPTunnel},
+		{name: "utun or ipsec", ifType: unix.IFT_OTHER, want: LinkOther},
+		{name: "ppp", ifType: unix.IFT_PPP, want: LinkOther},
+		{name: "gif", ifType: unix.IFT_GIF, want: LinkOther},
+		{name: "stf", ifType: unix.IFT_STF, want: LinkOther},
 		{name: "loopback", ifType: unix.IFT_LOOP, want: LinkLoopback},
-		{name: "unlisted type", ifType: unix.IFT_PROPVIRTUAL, p2p: true, want: LinkUnknown},
+		{name: "unlisted type", ifType: unix.IFT_PROPVIRTUAL, want: LinkOther},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, bsdLinkKind(tc.ifType, tc.p2p))
+			assert.Equal(t, tc.want, bsdLinkKind(tc.ifType))
 		})
 	}
 }

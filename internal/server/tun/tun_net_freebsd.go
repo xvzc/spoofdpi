@@ -3,10 +3,12 @@
 package tun
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"syscall"
 
 	"github.com/rs/zerolog"
@@ -44,11 +46,22 @@ type tunNetworkInfoFreeBSD struct {
 	TUNName           string
 	TUNIndex          int
 	// TunAddr is the TUN's local address with the prefix length of its
-	// subnet.
+	// subnet, or the zero Prefix on an IPv6-only network.
 	TunAddr       netip.Prefix
 	RouteTargets  []netip.Prefix
 	IPv6Enabled   bool
 	HasIPv6Egress bool
+	// IPv6FIBDefault is the IPv6 default route of the FIB that lets the
+	// TUN netstack forward IPv6, as ipv6FIBDefault returns it, or the zero
+	// TableRoute when IPv6 is refused.
+	IPv6FIBDefault route.TableRoute
+	// NAT64Prefixes are the NAT64 prefixes that the IPv6 jobs route into
+	// the TUN besides ipv6CaptureCIDR.
+	NAT64Prefixes []netip.Prefix
+	// IPv6Only reports an IPv6-only network: there is no IPv4 egress, so
+	// the physical interface fields are zero, no IPv4 route job is built,
+	// and the IPv6 jobs are required.
+	IPv6Only bool
 }
 
 func createTunDevice() (tun.Device, error) {
@@ -67,9 +80,128 @@ func collectNetworkInfo(
 		return nil, fmt.Errorf("failed to get TUN interface %s: %w", tunName, err)
 	}
 
+	ipv6Only := sysNet.egress4 == nil
+	var phys physIfaceInfo
+	if !ipv6Only {
+		if phys, err = collectPhysIfaceInfo(sysNet); err != nil {
+			return nil, err
+		}
+	}
+
+	var tunAddr netip.Prefix
+	if !ipv6Only {
+		if tunAddr, err = tunAddress4(); err != nil {
+			return nil, err
+		}
+	}
+
+	// The TUN's own /30 needs no route job: the address below is set with
+	// its prefix length, so the kernel adds the /30 interface route.
+	routeTargets := mainFIBTargetsV4
+	if ipv6Only {
+		routeTargets = nil
+	}
+
+	// Runs before the TUN routes exist, so it sees the system's own route.
+	_, hasIPv6Egress := route.IPv6Egress()
+	ipv6Routable := sysNet.egress6 != nil && hasIPv6Egress
+
+	var fibDefault6 route.TableRoute
+	var fibDefault6Err error
+	if ipv6Routable {
+		fibDefault6, fibDefault6Err = collectIPv6FIBDefault(sysNet, tunIface.Index)
+	}
+	switch {
+	case ipv6Only:
+		if err := checkIPv6OnlyRoutable(ipv6Routable, fibDefault6Err); err != nil {
+			return nil, err
+		}
+	case fibDefault6Err != nil:
+		sysNet.logger.Warn().Err(fibDefault6Err).Msg("IPv6 is refused")
+	}
+
+	return &tunNetworkInfoFreeBSD{ //exhaustruct:enforce
+		FIBID:             sysNet.FIBID(),
+		Gateway:           phys.gateway,
+		PhysIfaceName:     phys.name,
+		PhysIfaceIndex:    phys.index,
+		PhysIfaceSubnet:   phys.subnet,
+		PhysIfaceP2P:      phys.p2p,
+		FIBHasSubnetRoute: phys.fibHasSubnetRoute,
+		TUNName:           tunName,
+		TUNIndex:          tunIface.Index,
+		TunAddr:           tunAddr,
+		RouteTargets:      routeTargets,
+		IPv6Enabled:       sysNet.egress6 != nil,
+		HasIPv6Egress:     hasIPv6Egress,
+		IPv6FIBDefault:    fibDefault6,
+		NAT64Prefixes:     sysNet.nat64,
+		IPv6Only:          ipv6Only,
+	}, nil
+}
+
+// checkIPv6OnlyRoutable returns an error when IPv6 cannot be routed into
+// the TUN on an IPv6-only network, where TUN mode carries nothing without
+// it: IPv6 is off or the host has no IPv6 route to the internet
+// (ipv6Routable), or fibDefault6Err tells why the FIB cannot get its IPv6
+// default route, so that the TUN netstack would refuse IPv6.
+func checkIPv6OnlyRoutable(ipv6Routable bool, fibDefault6Err error) error {
+	switch {
+	case !ipv6Routable:
+		return errors.New("IPv6-only network: no IPv6 route to the internet was found")
+	case fibDefault6Err != nil:
+		return fmt.Errorf(
+			"IPv6-only network: the TUN cannot forward IPv6: %w", fibDefault6Err,
+		)
+	}
+	return nil
+}
+
+// tunAddress4 returns the TUN's IPv4 address, the first of a /30 that
+// FindSafeCIDR chooses, with the prefix length of that subnet.
+func tunAddress4() (netip.Prefix, error) {
+	cidr, err := route.FindSafeCIDR()
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("failed to find safe subnet: %w", err)
+	}
+	tunSubnet, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("failed to parse safe subnet %s: %w", cidr, err)
+	}
+	tunLocalIP, err := route.AddrInCIDR(cidr, 1)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("failed to get %dth ip in %s: %w", 1, cidr, err)
+	}
+	tunLocalAddr, err := netip.ParseAddr(tunLocalIP)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf(
+			"failed to parse TUN address %s: %w",
+			tunLocalIP,
+			err,
+		)
+	}
+	return netip.PrefixFrom(tunLocalAddr, tunSubnet.Bits()), nil
+}
+
+// physIfaceInfo is what collectNetworkInfo collects of the physical
+// interface of the IPv4 egress.
+type physIfaceInfo struct {
+	name  string
+	index int
+	// gateway is the zero Addr when the default route has no gateway.
+	gateway netip.Addr
+	p2p     bool
+	// subnet is the zero Prefix when the FIB needs no subnet route.
+	subnet            netip.Prefix
+	fibHasSubnetRoute bool
+}
+
+// collectPhysIfaceInfo collects the physical interface of the IPv4 egress
+// of sysNet, and checks that the FIB of sysNet is free for its IPv4 routes.
+func collectPhysIfaceInfo(sysNet *tunSystemNetworkFreeBSD) (physIfaceInfo, error) {
 	fibRoutes, err := route.DumpRoutes(netutil.FamilyV4, sysNet.FIBID())
 	if err != nil {
-		return nil, fmt.Errorf(
+		return physIfaceInfo{}, fmt.Errorf(
 			"failed to read the routes of FIB %d: %w",
 			sysNet.FIBID(),
 			err,
@@ -79,7 +211,7 @@ func collectNetworkInfo(
 	if gw := gatewayIP(sysNet.egress4); gw != "" {
 		gateway, err = netip.ParseAddr(gw)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse gateway %s: %w", gw, err)
+			return physIfaceInfo{}, fmt.Errorf("failed to parse gateway %s: %w", gw, err)
 		}
 		gateway = gateway.Unmap()
 	}
@@ -88,57 +220,144 @@ func collectNetworkInfo(
 	if needsFIBSubnetRoute(physIfaceP2P, gateway) {
 		physIfaceSubnet, err = getInterfaceSubnet(sysNet.egress4.Iface.Name)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get interface subnet: %w", err)
+			return physIfaceInfo{}, fmt.Errorf("failed to get interface subnet: %w", err)
 		}
 	}
 	if err := checkFIBUnused(sysNet.FIBID(), fibRoutes, physIfaceSubnet); err != nil {
-		return nil, err
+		return physIfaceInfo{}, err
 	}
-	fibHasSubnetRoute := hasKernelSubnetRoute(
-		fibRoutes,
-		physIfaceSubnet,
-		sysNet.egress4.Iface.Index,
-	)
-
-	cidr, err := route.FindSafeCIDR()
-	if err != nil {
-		return nil, fmt.Errorf("failed to find safe subnet: %w", err)
-	}
-	tunSubnet, err := netip.ParsePrefix(cidr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse safe subnet %s: %w", cidr, err)
-	}
-	tunLocalIP, err := route.AddrInCIDR(cidr, 1)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get %dth ip in %s: %w", 1, cidr, err)
-	}
-	tunLocalAddr, err := netip.ParseAddr(tunLocalIP)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse TUN address %s: %w", tunLocalIP, err)
-	}
-
-	// The TUN's own /30 needs no route job: the address below is set with
-	// its prefix length, so the kernel adds the /30 interface route.
-	routeTargets := mainFIBTargetsV4
-
-	// Runs before the TUN routes exist, so it sees the system's own route.
-	_, hasIPv6Egress := route.IPv6Egress()
-
-	return &tunNetworkInfoFreeBSD{ //exhaustruct:enforce
-		FIBID:             sysNet.FIBID(),
-		Gateway:           gateway,
-		PhysIfaceName:     sysNet.egress4.Iface.Name,
-		PhysIfaceIndex:    sysNet.egress4.Iface.Index,
-		PhysIfaceSubnet:   physIfaceSubnet,
-		PhysIfaceP2P:      physIfaceP2P,
-		FIBHasSubnetRoute: fibHasSubnetRoute,
-		TUNName:           tunName,
-		TUNIndex:          tunIface.Index,
-		TunAddr:           netip.PrefixFrom(tunLocalAddr, tunSubnet.Bits()),
-		RouteTargets:      routeTargets,
-		IPv6Enabled:       sysNet.egress6 != nil,
-		HasIPv6Egress:     hasIPv6Egress,
+	return physIfaceInfo{
+		name:    sysNet.egress4.Iface.Name,
+		index:   sysNet.egress4.Iface.Index,
+		gateway: gateway,
+		p2p:     physIfaceP2P,
+		subnet:  physIfaceSubnet,
+		fibHasSubnetRoute: hasKernelSubnetRoute(
+			fibRoutes,
+			physIfaceSubnet,
+			sysNet.egress4.Iface.Index,
+		),
 	}, nil
+}
+
+// collectIPv6FIBDefault reads what ipv6FIBDefault needs for the FIB of
+// sysNet and returns its result. tunIndex is the TUN's interface index.
+func collectIPv6FIBDefault(
+	sysNet *tunSystemNetworkFreeBSD,
+	tunIndex int,
+) (route.TableRoute, error) {
+	addrs, err := interfaceAddrs()
+	if err != nil {
+		return route.TableRoute{}, err
+	}
+	var conflictName string
+	if index, found := ulaConflict(addrs, tunIndex); found {
+		conflictName = strconv.Itoa(index)
+		if iface, err := net.InterfaceByIndex(index); err == nil {
+			conflictName = iface.Name
+		}
+	}
+	fibRoutes6, err := route.DumpRoutes(netutil.FamilyV6, sysNet.FIBID())
+	if err != nil {
+		return route.TableRoute{}, fmt.Errorf(
+			"failed to read the IPv6 routes of FIB %d: %w",
+			sysNet.FIBID(),
+			err,
+		)
+	}
+	return ipv6FIBDefault(sysNet.FIBID(), sysNet.egress6, fibRoutes6, conflictName)
+}
+
+// ipv6FIBDefault returns the tagged IPv6 default route of fib through
+// egress6, which spoofdpi's own IPv6 sockets take, or an error that tells
+// why IPv6 is refused instead: ulaConflictIface, the name of an interface
+// with an address in tunULASite or "", has one, fibRoutes6, the IPv6
+// routes of fib, hold a default route, or egress6 has a global gateway.
+// The default route of an earlier run that CleanLeftovers would have
+// removed means that it could not, and the error tells how to remove it by
+// hand. A link-local gateway leaves through the interface of egress6, its
+// scope; without a gateway, the route leaves through that interface itself.
+func ipv6FIBDefault(
+	fib int,
+	egress6 *route.Route,
+	fibRoutes6 []route.TableRoute,
+	ulaConflictIface string,
+) (route.TableRoute, error) {
+	if ulaConflictIface != "" {
+		return route.TableRoute{}, fmt.Errorf(
+			"interface %s has an address in %s, which the TUN takes its "+
+				"IPv6 address %s from",
+			ulaConflictIface, tunULASite, tunULA.Addr(),
+		)
+	}
+	for _, r := range fibRoutes6 {
+		if r.Dst.Bits() != 0 {
+			continue
+		}
+		if isTaggedRoute(r) && isFIBRouteShape6(r) {
+			return route.TableRoute{}, fmt.Errorf(
+				"FIB %d still has the IPv6 default route %s of an earlier "+
+					"spoofdpi run, which could not be removed; remove it with '%s'",
+				fib, r, manualRouteDelete(fib, r),
+			)
+		}
+		return route.TableRoute{}, fmt.Errorf(
+			"FIB %d already has an IPv6 default route %s",
+			fib, r,
+		)
+	}
+	r := route.TableRoute{
+		Dst:   netip.PrefixFrom(netip.IPv6Unspecified(), 0),
+		Flags: routeTag,
+	}
+	switch {
+	case egress6.Gateway == nil:
+		r.GatewayLink = egress6.Iface.Index
+		r.IfName = egress6.Iface.Name
+	case egress6.Zone != "":
+		gateway, ok := netip.AddrFromSlice(egress6.Gateway)
+		if !ok {
+			return route.TableRoute{}, fmt.Errorf(
+				"invalid IPv6 gateway %s", egress6.GatewayString(),
+			)
+		}
+		r.Gateway = gateway
+		r.GatewayScope = egress6.Iface.Index
+	default:
+		return route.TableRoute{}, fmt.Errorf(
+			"the IPv6 gateway %s is not link-local, which is not supported",
+			egress6.GatewayString(),
+		)
+	}
+	return r, nil
+}
+
+// interfaceAddrs returns the addresses of every interface by interface
+// index.
+func interfaceAddrs() (map[int][]netip.Addr, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the interfaces: %w", err)
+	}
+	addrs := make(map[int][]netip.Addr, len(ifaces))
+	for _, iface := range ifaces {
+		ifaceAddrs, err := iface.Addrs()
+		if err != nil {
+			return nil, fmt.Errorf(
+				"failed to get the addresses of %s: %w", iface.Name, err,
+			)
+		}
+		for _, a := range ifaceAddrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if addr, ok := netip.AddrFromSlice(ipnet.IP); ok {
+				addrs[iface.Index] = append(addrs[iface.Index], addr)
+			}
+		}
+	}
+	return addrs, nil
 }
 
 // checkFIBUnused returns an error when fibRoutes, the IPv4 routes of fib,
@@ -204,12 +423,18 @@ func (n *tunSystemNetworkFreeBSD) BuildJobs() ([]server.NetworkJob, error) {
 		return nil, err
 	}
 	rememberRun(runInfo{FIB: info.FIBID, TUNName: info.TUNName, TUNIndex: info.TUNIndex})
-	return buildJobs(info), nil
+	return buildJobs(info, &n.ipv6, n.logger), nil
 }
 
 // buildJobs returns the jobs that route traffic into the TUN described by
-// info. Every route they add carries routeTag.
-func buildJobs(info *tunNetworkInfoFreeBSD) []server.NetworkJob {
+// info. Every route they add carries routeTag. sw is the switch that the
+// IPv6 jobs turn on, so that the TUN netstack forwards IPv6, and logger
+// logs what the netstack does with the IPv6 routed into the TUN.
+func buildJobs(
+	info *tunNetworkInfoFreeBSD,
+	sw *ipv6Switch,
+	logger zerolog.Logger,
+) []server.NetworkJob {
 	var jobs []server.NetworkJob
 
 	// wireguard-go puts the FreeBSD tun into IFF_BROADCAST mode, so a
@@ -217,12 +442,44 @@ func buildJobs(info *tunNetworkInfoFreeBSD) []server.NetworkJob {
 	// address goes without one, with the /30 chosen by FindSafeCIDR as its
 	// netmask. The TUN cannot be destroyed while spoofdpi holds it open, so
 	// the reset only removes the address; closing the TUN at shutdown
-	// destroys it.
-	jobs = append(jobs, server.NetworkJob{
-		Description: "configure TUN interface address",
-		Apply:       tunAddressAddAction{Name: info.TUNName, Addr: info.TunAddr},
-		Reset:       tunAddressDeleteAction{Name: info.TUNName, Addr: info.TunAddr.Addr()},
-	})
+	// destroys it. The job also brings the TUN up. On an IPv6-only network
+	// the TUN gets no IPv4 address and is only brought up.
+	if info.IPv6Only {
+		jobs = append(jobs, server.NetworkJob{
+			Description: "bring TUN interface up",
+			Apply:       linkUpAction{Name: info.TUNName},
+			Reset:       linkDownAction{Name: info.TUNName},
+		})
+	} else {
+		jobs = append(jobs, server.NetworkJob{
+			Description: "configure TUN interface address",
+			Apply:       tunAddressAddAction{Name: info.TUNName, Addr: info.TunAddr},
+			Reset: tunAddressDeleteAction{
+				Name: info.TUNName,
+				Addr: info.TunAddr.Addr(),
+			},
+		})
+		jobs = append(jobs, ipv4RouteJobs(info)...)
+	}
+
+	// Without --ipv6, IPv6 is left to the system's routes. With it, the TUN
+	// netstack forwards IPv6 through the FIB's IPv6 default route, or
+	// refuses it without one, so that applications fall back to IPv4. The
+	// IPv6 jobs are optional: IPv4 keeps working without them. On an
+	// IPv6-only network, the IPv4 route jobs are left out and the IPv6 jobs
+	// are required, as TUN mode carries nothing without them.
+	if info.IPv6Enabled && info.HasIPv6Egress {
+		jobs = append(jobs, ipv6Jobs(info, sw, logger, mainFIBTargetV6)...)
+	}
+
+	return jobs
+}
+
+// ipv4RouteJobs returns the IPv4 route jobs of buildJobs: the FIB's subnet
+// and default routes, which spoofdpi's own IPv4 sockets take, and the
+// routes into the TUN.
+func ipv4RouteJobs(info *tunNetworkInfoFreeBSD) []server.NetworkJob {
+	var jobs []server.NetworkJob
 
 	// With the kernel's own route to the subnet in the FIB, the job would
 	// fail as a duplicate, and its reset would delete the kernel's route.
@@ -259,22 +516,74 @@ func buildJobs(info *tunNetworkInfoFreeBSD) []server.NetworkJob {
 			tunRoute(t, info),
 		))
 	}
+	return jobs
+}
 
-	// Without --ipv6, IPv6 is left to the system's routes. With it, the TUN
-	// server refuses IPv6, so applications fall back to IPv4. The route is
-	// optional: IPv4 keeps working without it.
-	if info.IPv6Enabled && info.HasIPv6Egress {
+// ipv6Jobs returns the IPv6 jobs of buildJobs, whose capture route sends
+// capture of the main FIB into the TUN: the egress jobs when
+// info.IPv6FIBDefault is set, then the capture route and the routes of
+// info.NAT64Prefixes.
+func ipv6Jobs(
+	info *tunNetworkInfoFreeBSD,
+	sw *ipv6Switch,
+	logger zerolog.Logger,
+	capture netip.Prefix,
+) []server.NetworkJob {
+	var jobs []server.NetworkJob
+	if info.IPv6FIBDefault.Dst.IsValid() {
+		jobs = append(jobs, ipv6EgressJobs(info, sw)...)
+	}
+	captureJob := routeJob(
+		fmt.Sprintf("add IPv6 route %s via TUN", capture),
+		mainFIB,
+		tunRoute(capture, info),
+	)
+	captureJob.Apply = ipv6CaptureStartAction{
+		add:    captureJob.Apply,
+		sw:     sw,
+		logger: logger,
+	}
+	captureJob.Optional = true
+	captureJob.Group = ipv6CaptureGroup
+	jobs = append(jobs, captureJob)
+
+	// The NAT64 routes come after the capture route and require its group
+	// without joining it: a failed capture route skips them all, while a
+	// failed NAT64 route skips nothing.
+	for _, prefix := range info.NAT64Prefixes {
 		job := routeJob(
-			fmt.Sprintf("add IPv6 route %s via TUN", ipv6CaptureCIDR),
+			fmt.Sprintf("add IPv6 route %s via TUN", prefix),
 			mainFIB,
-			tunRoute(mainFIBTargetV6, info),
+			tunRoute(prefix, info),
 		)
 		job.Optional = true
-		job.Warning = ipv6RejectWarning
+		job.RequiresGroup = ipv6CaptureGroup
 		jobs = append(jobs, job)
 	}
-
+	if info.IPv6Only {
+		return requireJobs(jobs)
+	}
 	return jobs
+}
+
+// ipv6EgressJobs returns the jobs of ipv6EgressGroup, which let the TUN
+// netstack forward IPv6 and turn sw on last. The TUN's unique local
+// address is not needed to route into the TUN, but applications pick it as
+// their IPv6 source address. The FIB's IPv6 default route carries
+// spoofdpi's own IPv6 sockets out of the physical interface.
+func ipv6EgressJobs(info *tunNetworkInfoFreeBSD, sw *ipv6Switch) []server.NetworkJob {
+	address := server.NetworkJob{
+		Description: "configure TUN interface IPv6 address",
+		Apply:       tunAddress6AddAction{Name: info.TUNName, Addr: tunULA},
+		Reset:       tunAddress6DeleteAction{Name: info.TUNName, Addr: tunULA.Addr()},
+	}
+	fibDefault := routeJob("add FIB IPv6 default route", info.FIBID, info.IPv6FIBDefault)
+	jobs := []server.NetworkJob{address, fibDefault}
+	for i := range jobs {
+		jobs[i].Optional = true
+		jobs[i].Group = ipv6EgressGroup
+	}
+	return append(jobs, ipv6ForwardJob(sw))
 }
 
 // mainFIB is the FIB of the processes that do not set one, whose traffic
@@ -359,6 +668,63 @@ func (a tunAddressAddAction) String() string {
 	return fmt.Sprintf("set address %s on %s and bring it up", a.Addr, a.Name)
 }
 
+// linkUpAction brings the interface Name up, as `ifconfig Name up` does.
+type linkUpAction struct {
+	Name string
+}
+
+func (a linkUpAction) Run() error {
+	return netif.SetUp(a.Name)
+}
+
+func (a linkUpAction) String() string {
+	return "bring " + a.Name + " up"
+}
+
+// linkDownAction brings the interface Name down, as `ifconfig Name down`
+// does.
+type linkDownAction struct {
+	Name string
+}
+
+func (a linkDownAction) Run() error {
+	return netif.SetDown(a.Name)
+}
+
+func (a linkDownAction) String() string {
+	return "bring " + a.Name + " down"
+}
+
+// tunAddress6AddAction adds the IPv6 address Addr to the interface Name,
+// as `ifconfig Name inet6 Addr alias` does.
+type tunAddress6AddAction struct {
+	Name string
+	Addr netip.Prefix
+}
+
+func (a tunAddress6AddAction) Run() error {
+	return netif.AddAddr6(a.Name, a.Addr)
+}
+
+func (a tunAddress6AddAction) String() string {
+	return fmt.Sprintf("add address %s to %s", a.Addr, a.Name)
+}
+
+// tunAddress6DeleteAction deletes the IPv6 address Addr from the interface
+// Name.
+type tunAddress6DeleteAction struct {
+	Name string
+	Addr netip.Addr
+}
+
+func (a tunAddress6DeleteAction) Run() error {
+	return netif.DelAddr6(a.Name, a.Addr)
+}
+
+func (a tunAddress6DeleteAction) String() string {
+	return fmt.Sprintf("delete address %s from %s", a.Addr, a.Name)
+}
+
 // tunAddressDeleteAction deletes Addr from the interface Name, which also
 // removes the route to its subnet.
 type tunAddressDeleteAction struct {
@@ -390,24 +756,32 @@ type tunSystemNetworkFreeBSD struct {
 	egress4   *route.Route
 	// egress6 is nil when IPv6 is off.
 	egress6 *route.Route
-	fibID   int
+	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
+	nat64 []netip.Prefix
+	fibID int
+	ipv6  ipv6Switch
 }
 
 // NewTUNSystemNetwork creates a new TUNSystemNetwork for TUN mode on
 // FreeBSD with the IPv4 and IPv6 egresses, which routes spoofdpi's own
 // traffic through FIB fibID. It fails when the kernel has no such FIB.
 // egress6 is nil when IPv6 is off; IPv6 is routed into the TUN only when
-// it is not.
+// it is not. nat64Prefixes are the NAT64 prefixes of the network that the
+// IPv6 capture routes into the TUN besides 2000::/3.
 func NewTUNSystemNetwork(
 	logger zerolog.Logger,
 	egress4, egress6 *route.Route,
+	nat64Prefixes []netip.Prefix,
 	fibID int,
 ) (TUNSystemNetwork, error) {
 	fibs, err := unix.SysctlUint32("net.fibs")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read net.fibs: %w", err)
 	}
-	if err := checkFIBNumber(fibID, int(fibs)); err != nil {
+	// security.jail.vnet is 1 only in a VNET jail; a failed read counts as
+	// 0.
+	vnetJail, _ := unix.SysctlUint32("security.jail.vnet")
+	if err := checkFIBNumber(fibID, int(fibs), vnetJail == 1); err != nil {
 		return nil, err
 	}
 
@@ -421,27 +795,47 @@ func NewTUNSystemNetwork(
 		tunDevice: dev,
 		egress4:   egress4,
 		egress6:   egress6,
+		nat64:     nat64Prefixes,
 		fibID:     fibID,
 	}, nil
 }
 
 // checkFIBNumber returns an error unless fib is a FIB other than the main
-// one among the fibs FIBs of the kernel (net.fibs).
-func checkFIBNumber(fib, fibs int) error {
+// one among the fibs FIBs of the kernel (net.fibs). vnetJail reports that
+// spoofdpi runs in a VNET jail (security.jail.vnet), whose net.fibs is its
+// own; other jails share the host's.
+func checkFIBNumber(fib, fibs int, vnetJail bool) error {
 	if fib >= 1 && fib < fibs {
 		return nil
 	}
-	return fmt.Errorf(
+	need := max(fib+1, 2)
+	err := fmt.Errorf(
 		"freebsd-fib %d is not available: the kernel has %d FIBs (net.fibs), "+
 			"and spoofdpi needs one of FIBs 1 to net.fibs-1 for itself alone; "+
 			"to add FIBs, run 'sysctl net.fibs=%d' or set net.fibs in "+
 			"/boot/loader.conf",
-		fib, fibs, max(fib+1, 2),
+		fib, fibs, need,
 	)
+	if vnetJail {
+		err = fmt.Errorf(
+			"%w; net.fibs is per jail in a VNET jail, so raise it inside the "+
+				"jail with 'sysctl net.fibs=%d'",
+			err, need,
+		)
+	}
+	return err
 }
 
 func (n *tunSystemNetworkFreeBSD) TunDevice() tun.Device {
 	return n.tunDevice
+}
+
+func (n *tunSystemNetworkFreeBSD) IPv6Forwarding() bool {
+	return n.ipv6.on.Load()
+}
+
+func (n *tunSystemNetworkFreeBSD) NAT64Prefixes() []netip.Prefix {
+	return n.nat64
 }
 
 func (n *tunSystemNetworkFreeBSD) FIBID() int {
@@ -452,11 +846,10 @@ func (n *tunSystemNetworkFreeBSD) FIBID() int {
 // fibID with SO_SETFIB, whose default route is the physical one, as TUN
 // mode needs: the main FIB's routes would otherwise carry the traffic into
 // the TUN. The FIB applies to IPv4 and IPv6 sockets alike, so rt, of
-// either family, is not used on FreeBSD. The FIB has only an IPv4 default
-// route for now; its IPv6 default route is added in a later step (B2).
-// It returns nil when fibID is not positive. BindDialer pins the dialed
-// connections with it, and TUN mode pins the raw sockets of fake packets
-// with it too, so the two cannot diverge.
+// either family, is not used on FreeBSD. It returns nil when fibID is not
+// positive. BindDialer pins the dialed connections with it, and TUN mode
+// pins the raw sockets of fake packets with it too, so the two cannot
+// diverge.
 func EgressControl(
 	rt *route.Route,
 	fibID int,
@@ -478,10 +871,25 @@ func EgressControl(
 			return fmt.Errorf("failed to control socket: %w", err)
 		}
 		if sockErr != nil {
-			return fmt.Errorf("failed to set SO_SETFIB to %d: %w", fibID, sockErr)
+			return setFIBError(fibID, sockErr)
 		}
 		return nil
 	}
+}
+
+// setFIBError returns the error of setting SO_SETFIB to fib that failed
+// with err. The kernel fails with EINVAL for a FIB it does not have, so the
+// error then tells where to raise net.fibs, inside a jail too.
+func setFIBError(fib int, err error) error {
+	err = fmt.Errorf("failed to set SO_SETFIB to %d: %w", fib, err)
+	if errors.Is(err, unix.EINVAL) {
+		err = fmt.Errorf(
+			"%w; FIB %d may not exist: raise net.fibs to at least %d, "+
+				"inside the jail when spoofdpi runs in a VNET jail",
+			err, fib, fib+1,
+		)
+	}
+	return err
 }
 
 func (n *tunSystemNetworkFreeBSD) BindDialer(

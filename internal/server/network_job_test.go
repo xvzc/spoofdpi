@@ -113,6 +113,35 @@ func TestApplyJobs_GroupFailureSkipsLaterGroupJobs(t *testing.T) {
 		"a skipped job's warning must not be logged")
 }
 
+func TestApplyJobs_RequiresGroup(t *testing.T) {
+	var l actionLog
+	failedFirst := l.failingJob("needs-h-1", true)
+	failedFirst.RequiresGroup = "h"
+	second := l.job("needs-h-2", true)
+	second.RequiresGroup = "h"
+	failedG := l.failingJob("g-failed", true)
+	failedG.Group = "g"
+	needsG := l.job("needs-g", true)
+	needsG.RequiresGroup = "g"
+	groupH := l.job("h-after", true)
+	groupH.Group = "h"
+
+	var logs bytes.Buffer
+	applied, err := ApplyJobs(zerolog.New(&logs), []NetworkJob{
+		failedFirst, second, failedG, needsG, groupH,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{
+		"apply needs-h-1", "apply needs-h-2", "apply g-failed", "apply h-after",
+	}, l.ran, "a job that requires a failed group is skipped")
+	assert.Equal(t, []string{"needs-h-2", "h-after"}, descriptions(applied),
+		"a failed job that requires a group fails neither that group nor "+
+			"the other jobs that require it")
+	assert.Contains(t, logs.String(), "a job of the group it requires failed")
+	assert.Contains(t, logs.String(), `"job":"needs-g"`)
+}
+
 func TestApplyJobs_GroupSkipsJobWithoutApply(t *testing.T) {
 	var l actionLog
 	failed := l.failingJob("failed", true)
