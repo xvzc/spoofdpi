@@ -1,9 +1,9 @@
 # TLS Configuration
 
-Settings for manipulating TLS packets (such as HTTPS) to bypass DPI.
+Settings for manipulating TLS packets (such as HTTPS) to bypass DPI. They belong to the `[desync.tls]` section, a subsection of [`[desync]`](desync.md).
 
 !!! note
-    This section was previously named `[https]`, with `--https-*` flags. The old names still work but print a deprecation warning. If both `[https]` and `[tls]` are set, `[https]` is ignored. On the command line, a `--tls-*` flag takes precedence over the same `--https-*` flag.
+    This section was previously named `[https]`, with `--https-*` flags. The old names still work but are deprecated. If both `[https]` and `[desync.tls]` are set, `[https]` is ignored. On the command line, a `--desync-tls-*` flag takes precedence over the same `--https-*` flag.
 
 ## `split-mode`
 
@@ -26,17 +26,17 @@ Specifies the default packet fragmentation strategy to use for the Client Hello 
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-split-mode chunk:10
+$ spoofdpi --desync-tls-split-mode chunk:10
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 split-mode = "chunk:10"
 ```
 
 !!! note
-    The chunk size was previously set with `chunk-size` (`--https-chunk-size`). It is no longer supported: spoofdpi ignores it and prints a warning. Use `split-mode = "chunk:N"` instead.
+    The chunk size was previously set with `chunk-size` (`--https-chunk-size`). It is no longer supported and is ignored. Use `split-mode = "chunk:N"` instead.
 
 ---
 
@@ -57,12 +57,12 @@ When enabled, this option varies the TTL of fragmented Client Hello packets, pot
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-disorder
+$ spoofdpi --desync-tls-disorder
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 disorder = true
 ```
 
@@ -77,12 +77,14 @@ disorder = true
 Specifies the number of fake packets to be sent before the actual Client Hello. `(default: 0)`
 
 !!! note
-    This option was previously named `fake-count` (`--tls-fake-count`). The old name still works but prints a deprecation warning. If both are set in the TOML config, `fake-count` is ignored.
+    This option was previously named `fake-count` (`--https-fake-count`). The old name still works but is deprecated. If both are set in the TOML config, `fake-count` is ignored.
 
 Sending fake packets can trick DPI systems into inspecting invalid traffic, allowing the real Client Hello to pass through.
-Each fake packet starts at the real Client Hello's sequence number (plus [`fake-seq-offset`](#fake-seq-offset)) and is sent whole, cut at the offsets where the real Client Hello is cut that fall inside it. Its pieces always go out in order: [`disorder`](#disorder) does not apply to them. If [`fake-packet`](#fake-packet) is empty, this option sends nothing.
+Each fake packet starts at the real Client Hello's sequence number (plus [`fake-seq-offset`](#fake-seq-offset)) and is sent whole, cut at the offsets where the real Client Hello is cut that fall inside it. Its pieces always go out in order: [`disorder`](#disorder) does not apply to them. If [`fake-preflight-data`](#fake-preflight-data) is empty, this option sends nothing.
 
-Fake packets are not sent to a server found to be on the local link (0 hops away), since no TTL can stop them before such a server. They are not sent to a link-local or multicast address either, such as `fe80::/10` or `169.254.0.0/16`, without waiting for a hop count to be learned. To turn fake packets off for other servers, such as those on a LAN or a corporate network, use a [rule](rules.md), for example `tls = { fake-preflight = 0, fake-stutter = 0 }` for their CIDRs.
+The TTL of fake packets is set by the [`fake-ttl-*` options](desync.md).
+
+Fake packets are not sent to a server found to be on the local link (0 hops away), since no TTL can stop them before such a server. They are not sent to a link-local or multicast address either, such as `fe80::/10` or `169.254.0.0/16`, without waiting for a hop count to be learned. To turn fake packets off for other servers, such as those on a LAN or a corporate network, use a [rule](rules.md), for example `desync.tls = { fake-preflight = 0, fake-stutter = 0 }` for their CIDRs.
 
 Fake packets, from this option and [`fake-stutter`](#fake-stutter), are sent to IPv6 servers too, in every mode, when [`ipv6`](app.md#ipv6) is enabled and spoofdpi finds an IPv6 route at startup; in TUN mode, they are sent to the IPv6 servers it forwards to (see [IPv6 in TUN Mode](app.md#ipv6-in-tun-mode)). Fake packets are off for IPv6 for one of these reasons, or because the raw socket for IPv6 cannot be opened. They are off for an IP version, IPv4 included, when its packets cannot be captured at startup (see [`syn-ack-timeout`](#syn-ack-timeout)). When fake packets are off for an IP version, they are skipped for its servers, and the Client Hello is still split. In every mode, spoofdpi sends its IPv6 fake packets and opens its own IPv6 connections without a flow label (label 0), so that a fake looks like part of the connection it imitates to a network that tells IPv6 flows apart by their label. On Linux, `sysctl net.ipv6.auto_flowlabels=3` forces a label on every packet and defeats this.
 
@@ -97,12 +99,12 @@ By default, fake packets carry the connection's real TCP sequence and acknowledg
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-fake-preflight 7
+$ spoofdpi --desync-tls-fake-preflight 7
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 fake-preflight = 7
 ```
 
@@ -116,7 +118,7 @@ fake-preflight = 7
 
 Specifies the number of fake copies of each segment of the Client Hello to send with it. `(default: 0)`
 
-For each real segment, as split by [`split-mode`](#split-mode), spoofdpi sends N copies of its exact bytes as fake packets, and the real segment at a random position among the N + 1 packets, chosen anew for each segment. A copy and the real segment carry the same data, so DPI cannot tell which of them is the real one by its content. Copies use the same TTL as other fake packets, so that they expire before the server, and can be combined with [`fake-preflight`](#fake-preflight). [`fake-packet`](#fake-packet) is not used for them. [`disorder`](#disorder) applies to the real segments only.
+For each real segment, as split by [`split-mode`](#split-mode), spoofdpi sends N copies of its exact bytes as fake packets, and the real segment at a random position among the N + 1 packets, chosen anew for each segment. A copy and the real segment carry the same data, so DPI cannot tell which of them is the real one by its content. Copies use the same TTL as other fake packets, so that they expire before the server, and can be combined with [`fake-preflight`](#fake-preflight). [`fake-preflight-data`](#fake-preflight-data) is not used for them. [`disorder`](#disorder) applies to the real segments only.
 
 [`fake-seq-offset`](#fake-seq-offset), [`fake-ack-offset`](#fake-ack-offset) and [`fake-bad-md5sig`](#fake-bad-md5sig) apply to the copies as to other fake packets. With the default `fake-seq-offset` of `0`, a copy carries the same bytes at the same position as its real segment, so a server that it reaches (for example when the hop count is wrong) takes it as the real data or drops it as a duplicate. A non-zero `fake-seq-offset` moves each copy to another position in the stream, which is safe only in the cases described in [`fake-seq-offset`](#fake-seq-offset). `fake-ack-offset` and `fake-bad-md5sig` keep each copy at its position and make a server that it reaches drop it; with this option, they matter only with a non-zero `fake-seq-offset`, or as an extra safeguard.
 
@@ -128,25 +130,28 @@ The number of packets grows to the number of segments times (N + 1), so a [`spli
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-split-mode chunk:10 --tls-fake-stutter 1
+$ spoofdpi --desync-tls-split-mode chunk:10 --desync-tls-fake-stutter 1
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 split-mode = "chunk:10"
 fake-stutter = 1
 ```
 
 ---
 
-## `fake-packet`
+## `fake-preflight-data`
 
 `type: byte array`
 
 ### Description
 
 Customizes the content of the fake packets used by [`fake-preflight`](#fake-preflight). [`fake-stutter`](#fake-stutter) does not use it: its fakes are copies of the real segments. `(default: built-in fake packet)`
+
+!!! note
+    This option was previously named `fake-packet` (`--https-fake-packet`). The old name still works but is deprecated. If both are set in the TOML config, `fake-packet` is ignored.
 
 The value should be a sequence of bytes representing a valid (or semi-valid) TLS Client Hello or other protocol data.
 
@@ -156,15 +161,15 @@ The value should be a sequence of bytes representing a valid (or semi-valid) TLS
 Provide a comma-separated string of hexadecimal bytes (e.g., `0x16, 0x03, 0x01, ...`).
 
 ```console
-$ spoofdpi --tls-fake-packet "0x16, 0x03, 0x01, 0x00, 0xa1, ..."
+$ spoofdpi --desync-tls-fake-preflight-data "0x16, 0x03, 0x01, 0x00, 0xa1, ..."
 ```
 
 **TOML Config**
 Provide an array of integers (bytes).
 
 ```toml
-[tls]
-fake-packet = [0x16, 0x03, 0x01, 0x00]
+[desync.tls]
+fake-preflight-data = [0x16, 0x03, 0x01, 0x00]
 ```
 
 ---
@@ -179,7 +184,7 @@ Adds an offset (mod 2^32) to the connection's real TCP sequence number in fake p
 
 With the default `0`, each [`fake-preflight`](#fake-preflight) fake overlaps the real Client Hello, which works against DPI that tracks the TCP window. If such a fake outlives its TTL and reaches the server, though, the server accepts it as data and the connection breaks.
 
-The server drops a [`fake-preflight`](#fake-preflight) fake that reaches it only if the fake lies entirely before the data it has already received, that is, when the offset is at most minus the length of the [`fake-packet`](#fake-packet). For example, `-10000`. A negative offset smaller than that is not safe: the end of each fake still overlaps the real data. spoofdpi does not check this.
+The server drops a [`fake-preflight`](#fake-preflight) fake that reaches it only if the fake lies entirely before the data it has already received, that is, when the offset is at most minus the length of the [`fake-preflight-data`](#fake-preflight-data). For example, `-10000`. A negative offset smaller than that is not safe: the end of each fake still overlaps the real data. spoofdpi does not check this.
 
 DPI that checks the TCP window strictly may ignore such fakes too. Which offsets a DPI accepts varies by network, so test them on yours. To make fakes safe for the server while keeping the sequence number DPI expects, see [`fake-ack-offset`](#fake-ack-offset).
 
@@ -191,12 +196,12 @@ If the real number cannot be learned (see [`syn-ack-timeout`](#syn-ack-timeout))
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-fake-preflight 2 --tls-fake-seq-offset -10000
+$ spoofdpi --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset -10000
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 fake-preflight = 2
 fake-seq-offset = -10000
 ```
@@ -226,7 +231,7 @@ Services handle such fakes differently, though: some drop them, while others acc
 [[rules]]
 name = "fake-ack-offset for example.com"
 match = { domains = ["example.com", "*.example.com"] }
-tls = { fake-ack-offset = -1073741824 }
+desync.tls = { fake-ack-offset = -1073741824 }
 ```
 
 Which offsets a DPI accepts also varies by network, so test them on yours.
@@ -235,12 +240,12 @@ Which offsets a DPI accepts also varies by network, so test them on yours.
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-fake-preflight 2 --tls-fake-ack-offset -1073741824
+$ spoofdpi --desync-tls-fake-preflight 2 --desync-tls-fake-ack-offset -1073741824
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 fake-preflight = 2
 fake-ack-offset = -1073741824
 ```
@@ -263,7 +268,7 @@ Services handle the MD5 signature option differently, though: some drop such fak
 [[rules]]
 name = "md5sig for example.com"
 match = { domains = ["example.com", "*.example.com"] }
-tls = { fake-bad-md5sig = true }
+desync.tls = { fake-bad-md5sig = true }
 ```
 
 Fakes normally expire before the server anyway; this option only matters when the hop count is wrong. Also note:
@@ -275,12 +280,12 @@ Fakes normally expire before the server anyway; this option only matters when th
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-fake-stutter 1 --tls-fake-bad-md5sig
+$ spoofdpi --desync-tls-fake-stutter 1 --desync-tls-fake-bad-md5sig
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 fake-stutter = 1
 fake-bad-md5sig = true
 ```
@@ -297,7 +302,7 @@ The maximum time in milliseconds to wait, before sending fake packets, for the s
 
 The SYN/ACK gives the connection's real sequence numbers and the number of hops to the server, which sets the TTL of fake packets. spoofdpi waits for it on every connection that sends fake packets.
 
-The wait ends as soon as the SYN/ACK is processed. If it is not processed in time, random sequence numbers and the default TTL are used. `0` disables waiting: only numbers already learned are used.
+The wait ends as soon as the SYN/ACK is processed. If it is not processed in time, random sequence numbers and [`fake-ttl-default`](desync.md#fake-ttl-default) are used. `0` disables waiting: only numbers already learned are used.
 
 IPv6 servers are learned too when fake packets are sent to them (see [`fake-preflight`](#fake-preflight)).
 
@@ -307,12 +312,12 @@ If the packets of an IP version cannot be captured at startup on the interface o
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-syn-ack-timeout 50
+$ spoofdpi --desync-tls-syn-ack-timeout 50
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 syn-ack-timeout = 50
 ```
 
@@ -330,12 +335,12 @@ If set to `true`, TLS traffic will be processed without any DPI bypass technique
 
 **Command-Line Flag**
 ```console
-$ spoofdpi --tls-skip
+$ spoofdpi --desync-tls-skip
 ```
 
 **TOML Config**
 ```toml
-[tls]
+[desync.tls]
 skip = true
 ```
 
@@ -350,7 +355,7 @@ skip = true
 Defines the positions at which the Client Hello packet is split, for fine-grained control. This option is only used when `split-mode` is set to `"custom"`.
 
 !!! note
-    This option was previously named `custom-segments`. The old name still works but prints a deprecation warning. If both are set, `custom-segments` is ignored.
+    This option was previously named `custom-segments`. The old name still works but is deprecated. If both are set, `custom-segments` is ignored.
 
 Each segment plan specifies where to split the packet relative to a reference point (`from`) with an offset (`at`).
 
@@ -374,7 +379,7 @@ Each segment plan specifies where to split the packet relative to a reference po
 **TOML Config**
 
 ```toml
-[tls]
+[desync.tls]
 split-mode = "custom"
 custom-split = [
     { from = "head", at = 2 },                    # Split 2 bytes from start

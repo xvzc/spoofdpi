@@ -27,19 +27,22 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 
 	// Conn Config
 	cfg.Conn = config.ConnOptions{
-		HopCountDefault: uint8(64),
-		TCPTimeout:      time.Duration(0),
-		UDPIdleTimeout:  time.Duration(0),
+		TCPTimeout:     time.Duration(0),
+		UDPIdleTimeout: time.Duration(0),
+	}
+
+	cfg.Desync.FakeTTL = config.FakeTTLOptions{
+		Default: uint8(64),
 	}
 
 	// HTTPS Config (Ensure FakePreflight is 0 to disable PCAP)
-	cfg.HTTPS = config.HTTPSOptions{
-		Disorder:      false,
-		FakePreflight: uint8(0),
-		FakePacket:    []byte{},
-		SplitMode:     config.HTTPSSplitModeChunk,
-		ChunkSize:     uint8(10),
-		Skip:          false,
+	cfg.Desync.TLS = config.HTTPSOptions{
+		Disorder:          false,
+		FakePreflight:     uint8(0),
+		FakePreflightData: []byte{},
+		SplitMode:         config.HTTPSSplitModeChunk,
+		ChunkSize:         uint8(10),
+		Skip:              false,
 	}
 
 	// Rules
@@ -72,13 +75,16 @@ func TestCreateProxy_WithRules(t *testing.T) {
 
 	// Conn Config
 	cfg.Conn = config.ConnOptions{
-		HopCountDefault: uint8(64),
-		TCPTimeout:      time.Duration(0),
-		UDPIdleTimeout:  time.Duration(0),
+		TCPTimeout:     time.Duration(0),
+		UDPIdleTimeout: time.Duration(0),
+	}
+
+	cfg.Desync.FakeTTL = config.FakeTTLOptions{
+		Default: uint8(64),
 	}
 
 	// HTTPS Config
-	cfg.HTTPS = config.HTTPSOptions{
+	cfg.Desync.TLS = config.HTTPSOptions{
 		FakePreflight: uint8(0),
 	}
 
@@ -93,8 +99,10 @@ func TestCreateProxy_WithRules(t *testing.T) {
 				DNS: config.DNSOptions{
 					Mode: config.DNSModeSystem,
 				},
-				HTTPS: config.HTTPSOptions{
-					Skip: true,
+				Desync: config.DesyncOptions{
+					TLS: config.HTTPSOptions{
+						Skip: true,
+					},
 				},
 			},
 		},

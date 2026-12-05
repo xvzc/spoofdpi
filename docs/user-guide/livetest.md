@@ -5,8 +5,8 @@ Whether a DPI bypass option works depends on the network it runs on. `spoofdpi l
 ```console
 $ sudo spoofdpi livetest --tries 10 \
     --url https://example.com/ \
-    --add "label:preflight, --tls-fake-preflight 2" \
-    --add "label:stutter, --tls-fake-stutter 1 --tls-split-mode chunk:10"
+    --add "label:preflight, --desync-tls-fake-preflight 2" \
+    --add "label:stutter, --desync-tls-fake-stutter 1 --desync-tls-split-mode chunk:10"
 baseline config: /home/user/.config/spoofdpi/spoofdpi.toml
 
 CASE       URL                   OK     OUTCOMES  WARN  ERR
@@ -44,8 +44,8 @@ Each `--add` adds a case, in the form `"label:NAME, ARGS"` or `"ARGS"`:
 
 ```console
 $ sudo spoofdpi livetest --url https://example.com/ \
-    --add "label:hello-world, --tls-fake-stutter 1 --tls-split-mode chunk:10" \
-    --add "--tls-fake-packet 0x16,0x03,0x01 --tls-fake-preflight 1"
+    --add "label:hello-world, --desync-tls-fake-stutter 1 --desync-tls-split-mode chunk:10" \
+    --add "--desync-tls-fake-preflight-data 0x16,0x03,0x01 --desync-tls-fake-preflight 1"
 ```
 
 - `ARGS` are spoofdpi options, split on white space. Quotes are not interpreted.
@@ -61,7 +61,7 @@ A case may set any spoofdpi server option except the ones livetest sets itself. 
 
 ```console
 $ sudo spoofdpi livetest --url https://example.com/ \
-    --add "label:t, --config /tmp/a.toml --tsl-fake-stutter 1 --tls-fake-stutter 1"
+    --add "label:t, --config /tmp/a.toml --tsl-fake-stutter 1 --desync-tls-fake-stutter 1"
 livetest: case "t": ignored --config /tmp/a.toml (set by livetest)
 livetest: case "t": ignored unknown flag --tsl-fake-stutter
 livetest: case "t": ignored argument 1
@@ -80,7 +80,7 @@ livetest: case "t": ignored argument 1
 | Any flag spoofdpi does not have | Unknown; it may be a typo. |
 | An argument that is not an option or its value, such as `help`, `-` or `-5` | spoofdpi ignores it, and one that starts with `-` would end spoofdpi's option parsing. |
 
-Every spelling of a flag is recognized: `--name`, `-name`, `--name=value` and `-name=value`. When an ignored option takes a value, such as `--config FILE`, the value is dropped with it. An unknown flag is dropped alone, so a value after it is dropped as an argument, as `1` is in the example above. The value of an option a case may set is the next argument even if it starts with `-`, as in `--tls-fake-seq-offset -10`.
+Every spelling of a flag is recognized: `--name`, `-name`, `--name=value` and `-name=value`. When an ignored option takes a value, such as `--config FILE`, the value is dropped with it. An unknown flag is dropped alone, so a value after it is dropped as an argument, as `1` is in the example above. The value of an option a case may set is the next argument even if it starts with `-`, as in `--desync-tls-fake-seq-offset -10`.
 
 ## Options
 
@@ -98,7 +98,7 @@ Every spelling of a flag is recognized: `--name`, `-name`, `--name=value` and `-
 | `--out` | | Directory to write each case's log to, as `<label>.log`. Without it, no logs are written. |
 | `--no-baseline` | `false` | Skips the baseline case. |
 
-Options of the server, such as `--tls-fake-stutter`, are not livetest options; give them to a case with `--add`.
+Options of the server, such as `--desync-tls-fake-stutter`, are not livetest options; give them to a case with `--add`.
 
 ## Logs
 

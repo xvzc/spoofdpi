@@ -133,7 +133,7 @@ func (r proxyRun) args(configPath string) []string {
 		"run", "--no-tui", "--config", configPath,
 		"--app-mode", r.mode, "--listen-addr", proxyModesAddr(),
 		"--dns-mode", r.dnsMode, "--log-level", "trace",
-		"--tls-fake-preflight", "0", "--udp-fake-preflight", "0",
+		"--desync-tls-fake-preflight", "0", "--desync-udp-fake-preflight", "0",
 	}
 	if r.ipv6Off {
 		args = append(args, "--ipv6=false")

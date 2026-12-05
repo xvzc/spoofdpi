@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"sync"
 
+	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/cache"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
@@ -119,6 +120,15 @@ type HopEstimate struct {
 	Source HopSource
 }
 
+// MarshalZerologObject logs the source of e, and its hop count only when it
+// is learned: a default has none.
+func (e HopEstimate) MarshalZerologObject(ev *zerolog.Event) {
+	ev.Stringer("hop_source", e.Source)
+	if e.Learned() {
+		ev.Uint8("hops", e.Hops)
+	}
+}
+
 // Learned reports whether Hops was learned, over either protocol.
 func (e HopEstimate) Learned() bool {
 	return e.Source == HopSourceLearned || e.Source == HopSourceLearnedOther
@@ -225,37 +235,29 @@ func (s *HopEstimator) Lookup(p Proto, ip net.IP) HopEstimate {
 	return HopEstimate{Source: HopSourceDefault}
 }
 
-// HopPolicy turns a hop count estimate into the TTL of fake packets.
-type HopPolicy struct {
-	Default uint8 // hop count assumed until it is learned
-	Min     uint8 // lower bound of the hop count
-	Max     uint8 // upper bound of the hop count; 0 means no bound
-	Offset  int8  // added to the bounded hop count, learned or Default
-}
-
-// Hops returns the hop count that the TTL for est starts from: the learned
-// one, or Default if none was learned.
-func (p HopPolicy) Hops(est HopEstimate) uint8 {
-	if est.Learned() {
-		return est.Hops
-	}
-	return p.Default
+// FakeTTLPolicy turns a hop count estimate into the TTL of fake packets.
+//
+// It is in TTL units: Default is a TTL, and Offset is added to a learned hop
+// count to get one. Min and Max bound the TTL that results either way.
+type FakeTTLPolicy struct {
+	Default uint8 // TTL while no hop count is learned
+	Offset  int8  // added to a learned hop count, not to Default
+	Min     uint8 // lower bound of the TTL
+	Max     uint8 // upper bound of the TTL
 }
 
 // TTL returns the TTL for fake packets to a server whose hop count
-// estimate is est: its hop count (see Hops) clamped to [Min, Max], plus
-// Offset. The result is between 1 and 255.
-//
-// The bounds apply before Offset, so that they bound the hop count, not
-// the TTL: with the default Offset of -1, the TTL stays one below them.
-func (p HopPolicy) TTL(est HopEstimate) uint8 {
-	upper := int(p.Max)
-	if upper == 0 {
-		upper = 255
+// estimate is est: the learned hop count plus Offset, or Default if none was
+// learned, clamped to [Min, Max]. The result is between 1 and 255 whatever
+// the policy, since a TTL of 0 would never leave the host.
+func (p FakeTTLPolicy) TTL(est HopEstimate) uint8 {
+	ttl := int(p.Default)
+	if est.Learned() {
+		ttl = int(est.Hops) + int(p.Offset)
 	}
-	hops := min(max(int(p.Hops(est)), int(p.Min)), upper)
+	ttl = min(max(ttl, int(p.Min)), int(p.Max))
 
-	return uint8(min(max(hops+int(p.Offset), 1), 255))
+	return uint8(min(max(ttl, 1), 255))
 }
 
 // EstimateHops estimates the number of hops a packet took from the TTL or

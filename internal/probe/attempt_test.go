@@ -348,7 +348,7 @@ func (s scriptedSender) Desync(
 	conn net.Conn,
 	msg *proto.TLSMessage,
 	opts *config.HTTPSOptions,
-	_ *config.ConnOptions,
+	_ *config.FakeTTLOptions,
 ) (int, error) {
 	local := conn.LocalAddr().(*net.TCPAddr)
 	remote := conn.RemoteAddr().(*net.TCPAddr)

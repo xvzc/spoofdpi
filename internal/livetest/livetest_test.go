@@ -35,7 +35,7 @@ func TestOptionsCases(t *testing.T) {
 	assert.Equal(t, []testCase{{label: "config", baseline: true}}, cases)
 
 	opts := valid()
-	opts.Adds = []string{"--tls-disorder"}
+	opts.Adds = []string{"--desync-tls-disorder"}
 	cases, err = opts.cases()
 	require.NoError(t, err)
 	require.Len(t, cases, 2)
@@ -139,7 +139,10 @@ func TestRun(t *testing.T) {
 	outDir := filepath.Join(t.TempDir(), "logs")
 	opts := testOptions(bin, fakeProxy(t, DefaultUserAgent))
 	opts.URLs = []string{"http://ok.test/", "http://fail.test/"}
-	opts.Adds = []string{"label:a, --tls-fake-stutter 1", "--tls-fake-packet 0x16,0x03"}
+	opts.Adds = []string{
+		"label:a, --desync-tls-fake-stutter 1",
+		"--desync-tls-fake-preflight-data 0x16,0x03",
+	}
 	opts.OutDir = outDir
 
 	var stdout, stderr bytes.Buffer
@@ -179,10 +182,14 @@ func TestRun(t *testing.T) {
 
 	log = readLog(t, outDir, "a")
 	assert.Contains(t, log, "args: run --no-tui ")
-	assert.Contains(t, log, "--auto-configure-network=false --clean --tls-fake-stutter 1")
+	assert.Contains(
+		t,
+		log,
+		"--auto-configure-network=false --clean --desync-tls-fake-stutter 1",
+	)
 
 	log = readLog(t, outDir, "add-2")
-	assert.Contains(t, log, "--clean --tls-fake-packet 0x16,0x03")
+	assert.Contains(t, log, "--clean --desync-tls-fake-preflight-data 0x16,0x03")
 }
 
 func readLog(t *testing.T, dir, label string) string {
@@ -196,7 +203,7 @@ func TestRun_NoBaselineWithConfig(t *testing.T) {
 	bin := fakeSpoofdpi(t, "INF loaded config file; dir=/x.toml")
 	outDir := filepath.Join(t.TempDir(), "logs")
 	opts := testOptions(bin, fakeProxy(t, DefaultUserAgent))
-	opts.Adds = []string{"label:a, --tls-disorder"}
+	opts.Adds = []string{"label:a, --desync-tls-disorder"}
 	opts.NoBaseline = true
 	opts.Config = filepath.Join(t.TempDir(), "spoofdpi.toml")
 	require.NoError(t, os.WriteFile(opts.Config, nil, 0o644))
@@ -209,7 +216,7 @@ func TestRun_NoBaselineWithConfig(t *testing.T) {
 	assert.NotContains(t, stderr.String(), "case config:")
 	assert.NoFileExists(t, filepath.Join(outDir, "config.log"))
 	log := readLog(t, outDir, "a")
-	assert.Contains(t, log, "--config "+opts.Config+" --tls-disorder")
+	assert.Contains(t, log, "--config "+opts.Config+" --desync-tls-disorder")
 	assert.NotContains(t, log, "--clean")
 }
 
@@ -258,7 +265,7 @@ func TestRun_IgnoredFlagsAreWarnedAndDropped(t *testing.T) {
 	opts.NoBaseline = true
 	opts.OutDir = outDir
 	opts.Adds = []string{
-		"label:x, --config /tmp/a -c /tmp/b --log-level=info --tsl-typo --tls-fake-stutter 1",
+		"label:x, --config /tmp/a -c /tmp/b --log-level=info --tsl-typo --desync-tls-fake-stutter 1",
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -281,7 +288,7 @@ func TestRun_IgnoredFlagsAreWarnedAndDropped(t *testing.T) {
 	assert.Contains(
 		t,
 		log,
-		"--auto-configure-network=false --clean --tls-fake-stutter 1\n",
+		"--auto-configure-network=false --clean --desync-tls-fake-stutter 1\n",
 	)
 	for _, dropped := range []string{"/tmp/a", "/tmp/b", "=info", "--tsl-typo"} {
 		assert.NotContains(t, log, dropped)
@@ -400,7 +407,10 @@ func TestRun_CancelMidCase(t *testing.T) {
 	opts.Tries = 3
 	opts.URLs = []string{"http://ok.test/", "http://next.test/"}
 	opts.NoBaseline = true
-	opts.Adds = []string{"label:a, --tls-disorder", "label:b, --tls-disorder"}
+	opts.Adds = []string{
+		"label:a, --desync-tls-disorder",
+		"label:b, --desync-tls-disorder",
+	}
 
 	var stdout, stderr bytes.Buffer
 	err := Run(ctx, opts, &stdout, &stderr)
@@ -420,7 +430,7 @@ func TestRun_CancelBeforeStart(t *testing.T) {
 	bin := writeScript(t, "exec sleep 30\n")
 	opts := testOptions(bin, "127.0.0.1:1")
 	opts.NoBaseline = true
-	opts.Adds = []string{"label:a, --tls-disorder"}
+	opts.Adds = []string{"label:a, --desync-tls-disorder"}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

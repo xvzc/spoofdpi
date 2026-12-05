@@ -58,61 +58,56 @@ func familySenders(
 	return v6, v4
 }
 
-// fakeTTLCases are fake TTLs for the connection options a connection was
+// fakeTTLCases are fake TTLs for the fake-ttl options a connection was
 // given: the base options, or those of the rule it matched.
 var fakeTTLCases = []struct {
-	name string
-	hops stubHops
-	conn *config.ConnOptions
-	want uint8
+	name    string
+	hops    stubHops
+	fakeTTL *config.FakeTTLOptions
+	want    uint8
 }{
-	{"base options, not learned", stubHops{}, baseConnOpts(), 7},
+	{"base options, not learned", stubHops{}, baseFakeTTL(), 7},
 	{
 		"base options, learned",
 		stubHops{hopLearned: true, hops: 16},
-		baseConnOpts(),
+		baseFakeTTL(),
 		15,
 	},
 	{
-		"rule hop-count-default, not learned",
+		"rule fake-ttl-default, not learned",
 		stubHops{},
-		&config.ConnOptions{HopCountDefault: 12, HopCountMax: 255, HopCountOffset: -1},
-		11,
+		&config.FakeTTLOptions{Default: 12, Offset: -1, Min: 1, Max: 255},
+		12,
 	},
 	{
-		"rule hop-count-default, learned",
+		"rule fake-ttl-default, learned",
 		stubHops{hopLearned: true, hops: 16},
-		&config.ConnOptions{HopCountDefault: 12, HopCountMax: 255, HopCountOffset: -1},
+		&config.FakeTTLOptions{Default: 12, Offset: -1, Min: 1, Max: 255},
 		15,
 	},
 	{
-		"rule hop-count-offset, learned",
+		"rule fake-ttl-offset, learned",
 		stubHops{hopLearned: true, hops: 16},
-		&config.ConnOptions{HopCountDefault: 8, HopCountMax: 255, HopCountOffset: -5},
+		&config.FakeTTLOptions{Default: 7, Offset: -5, Min: 1, Max: 255},
 		11,
 	},
 	{
-		"rule hop-count-offset, not learned",
+		"rule fake-ttl-offset, not learned",
 		stubHops{},
-		&config.ConnOptions{HopCountDefault: 8, HopCountMax: 255, HopCountOffset: -5},
-		3,
+		&config.FakeTTLOptions{Default: 7, Offset: -5, Min: 1, Max: 255},
+		7,
 	},
 	{
-		"rule hop-count-max",
+		"rule fake-ttl-max",
 		stubHops{hopLearned: true, hops: 43},
-		&config.ConnOptions{HopCountDefault: 8, HopCountMax: 20, HopCountOffset: -1},
-		19,
+		&config.FakeTTLOptions{Default: 7, Offset: -1, Min: 1, Max: 20},
+		20,
 	},
 	{
-		"rule hop-count-min",
+		"rule fake-ttl-min",
 		stubHops{hopLearned: true, hops: 5},
-		&config.ConnOptions{
-			HopCountDefault: 8,
-			HopCountMin:     10,
-			HopCountMax:     255,
-			HopCountOffset:  -1,
-		},
-		9,
+		&config.FakeTTLOptions{Default: 7, Offset: -1, Min: 10, Max: 255},
+		10,
 	},
 }
 
@@ -120,7 +115,7 @@ var fakeTTLCases = []struct {
 // the hop estimator, never registered or evicted, gets the fake TTL of an
 // unlearned one rather than one that reaches it.
 func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
-	const want = 7 // baseConnOpts' default hop count minus 1
+	const want = 7 // baseFakeTTL's default
 
 	t.Run("tls", func(t *testing.T) {
 		w := &recordingWriter{}
@@ -133,7 +128,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 			newStubConn("203.0.113.1"),
 			fakeMsg(),
 			opts,
-			baseConnOpts(),
+			baseFakeTTL(),
 		)
 		require.NoError(t, err)
 		require.NotEmpty(t, w.packets)
@@ -153,8 +148,8 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 		_, err := d.Desync(
 			context.Background(),
 			conn,
-			&config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)},
-			baseConnOpts(),
+			&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
+			baseFakeTTL(),
 		)
 		require.NoError(t, err)
 		require.Equal(t, 1, w.n)
@@ -162,16 +157,16 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 	})
 }
 
-// TestDesync_LocalLinkIgnoresRuleHopCount checks that a server learned on
+// TestDesync_LocalLinkIgnoresRuleFakeTTL checks that a server learned on
 // the local link gets no fakes, even when the connection's options would
 // raise its hop count.
-func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
+func TestDesync_LocalLinkIgnoresRuleFakeTTL(t *testing.T) {
 	hops := stubHops{hopLearned: true, hops: 0}
-	connOpts := &config.ConnOptions{
-		HopCountDefault: 8,
-		HopCountMin:     10,
-		HopCountMax:     255,
-		HopCountOffset:  5,
+	fakeTTL := &config.FakeTTLOptions{
+		Default: 7,
+		Offset:  5,
+		Min:     10,
+		Max:     255,
 	}
 
 	t.Run("tls", func(t *testing.T) {
@@ -185,7 +180,7 @@ func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 			newStubConn("192.168.1.20"),
 			fakeMsg(),
 			opts,
-			connOpts,
+			fakeTTL,
 		)
 		require.NoError(t, err)
 		assert.Empty(t, w.packets)
@@ -202,8 +197,8 @@ func TestDesync_LocalLinkIgnoresRuleHopCount(t *testing.T) {
 		_, err := d.Desync(
 			context.Background(),
 			conn,
-			&config.UDPOptions{FakePreflight: 1, FakePacket: make([]byte, 8)},
-			connOpts,
+			&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
+			fakeTTL,
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 0, w.n)
@@ -570,9 +565,9 @@ func (s stubHops) Lookup(Proto, net.IP) HopEstimate {
 	return HopEstimate{Hops: s.hops, Source: HopSourceLearned}
 }
 
-// baseConnOpts are the default hop-count options.
-func baseConnOpts() *config.ConnOptions {
-	return &config.ConnOptions{HopCountDefault: 8, HopCountMax: 255, HopCountOffset: -1}
+// baseFakeTTL are the default fake-ttl options.
+func baseFakeTTL() *config.FakeTTLOptions {
+	return &config.FakeTTLOptions{Default: 7, Offset: -1, Min: 1, Max: 255}
 }
 
 // stubConn is a net.Conn with TCP addresses that accepts every write.
@@ -596,11 +591,11 @@ func newStubConn(remoteIP string) *stubConn {
 
 func tlsOpts(fakeCount, chunkSize uint8) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
-		FakePreflight: fakeCount,
-		FakePacket:    []byte(config.FakeClientHello),
-		SplitMode:     config.HTTPSSplitModeChunk,
-		ChunkSize:     chunkSize,
-		SynAckTimeout: 100 * time.Millisecond,
+		FakePreflight:     fakeCount,
+		FakePreflightData: []byte(config.FakeClientHello),
+		SplitMode:         config.HTTPSSplitModeChunk,
+		ChunkSize:         chunkSize,
+		SynAckTimeout:     100 * time.Millisecond,
 	}
 }
 

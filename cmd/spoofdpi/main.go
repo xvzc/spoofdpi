@@ -133,18 +133,18 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 
 	logger.Info().Msg("tls info")
 	logger.Info().
-		Str("split-mode", cfg.HTTPS.SplitMode.String()).
-		Uint8("chunk-size", uint8(cfg.HTTPS.ChunkSize)).
-		Bool("disorder", cfg.HTTPS.Disorder).
+		Str("split-mode", cfg.Desync.TLS.SplitMode.String()).
+		Uint8("chunk-size", uint8(cfg.Desync.TLS.ChunkSize)).
+		Bool("disorder", cfg.Desync.TLS.Disorder).
 		Msg(" split")
 
 	logger.Info().
-		Uint8("preflight", uint8(cfg.HTTPS.FakePreflight)).
-		Uint8("stutter", uint8(cfg.HTTPS.FakeStutter)).
-		Int64("seq-offset", cfg.HTTPS.FakeSeqOffset).
-		Int64("ack-offset", cfg.HTTPS.FakeAckOffset).
-		Bool("bad-md5sig", cfg.HTTPS.FakeBadMD5Sig).
-		Str("syn-ack-timeout", fmt.Sprintf("%dms", cfg.HTTPS.SynAckTimeout.Milliseconds())).
+		Uint8("preflight", uint8(cfg.Desync.TLS.FakePreflight)).
+		Uint8("stutter", uint8(cfg.Desync.TLS.FakeStutter)).
+		Int64("seq-offset", cfg.Desync.TLS.FakeSeqOffset).
+		Int64("ack-offset", cfg.Desync.TLS.FakeAckOffset).
+		Bool("bad-md5sig", cfg.Desync.TLS.FakeBadMD5Sig).
+		Str("syn-ack-timeout", fmt.Sprintf("%dms", cfg.Desync.TLS.SynAckTimeout.Milliseconds())).
 		Msg(" fake")
 
 	if cfg.DNS.Timeout > 0 {

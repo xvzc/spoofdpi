@@ -703,7 +703,7 @@ func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 			Match:    &config.MatchAttrs{Domains: []string{name}},
 		}
 		r.Config.Conn.UDPIdleTimeout = timeout
-		r.Config.UDP.FakePreflight = fakes
+		r.Config.Desync.UDP.FakePreflight = fakes
 		return r
 	}
 
@@ -1207,7 +1207,7 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 	translator := nat64.NewTranslator([]nat64.Prefix{p})
 	hops := desync.NewHopEstimator()
 	base := &config.RuntimeConfig{}
-	base.UDP.FakePreflight = 1
+	base.Desync.UDP.FakePreflight = 1
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, nil),

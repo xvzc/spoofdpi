@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,7 +85,7 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 			name: "global https fake count > 0",
 			config: Config{
 				RuntimeConfig: RuntimeConfig{
-					HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: true,
@@ -94,7 +96,7 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 				Rules: []Rule{
 					{
 						Config: RuntimeConfig{
-							HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+							Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 						},
 					},
 				},
@@ -105,7 +107,7 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 			name: "udp fake count alone is not TCP",
 			config: Config{
 				RuntimeConfig: RuntimeConfig{
-					UDP: UDPOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{UDP: UDPOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: false,
@@ -133,7 +135,7 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 			name: "global udp fake count > 0",
 			config: Config{
 				RuntimeConfig: RuntimeConfig{
-					UDP: UDPOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{UDP: UDPOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: true,
@@ -144,7 +146,7 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 				Rules: []Rule{
 					{
 						Config: RuntimeConfig{
-							UDP: UDPOptions{FakePreflight: uint8(1)},
+							Desync: DesyncOptions{UDP: UDPOptions{FakePreflight: uint8(1)}},
 						},
 					},
 				},
@@ -155,7 +157,7 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 			name: "https fake count alone is not UDP",
 			config: Config{
 				RuntimeConfig: RuntimeConfig{
-					HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: false,
@@ -191,7 +193,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			config: Config{
 				App: AppOptions{Mode: AppModeHTTP},
 				RuntimeConfig: RuntimeConfig{
-					HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: true,
@@ -201,7 +203,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			config: Config{
 				App: AppOptions{Mode: AppModeHTTP},
 				RuntimeConfig: RuntimeConfig{
-					UDP: UDPOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{UDP: UDPOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: true,
@@ -213,7 +215,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 				Rules: []Rule{
 					{
 						Config: RuntimeConfig{
-							HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+							Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 						},
 					},
 				},
@@ -232,7 +234,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			config: Config{
 				App: AppOptions{Mode: AppModeSOCKS5},
 				RuntimeConfig: RuntimeConfig{
-					HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: true,
@@ -242,7 +244,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			config: Config{
 				App: AppOptions{Mode: AppModeSOCKS5},
 				RuntimeConfig: RuntimeConfig{
-					UDP: UDPOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{UDP: UDPOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: true,
@@ -254,7 +256,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 				Rules: []Rule{
 					{
 						Config: RuntimeConfig{
-							HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+							Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 						},
 					},
 				},
@@ -273,7 +275,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			config: Config{
 				App: AppOptions{Mode: AppModeTUN},
 				RuntimeConfig: RuntimeConfig{
-					HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: true,
@@ -283,7 +285,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			config: Config{
 				App: AppOptions{Mode: AppModeTUN},
 				RuntimeConfig: RuntimeConfig{
-					UDP: UDPOptions{FakePreflight: uint8(1)},
+					Desync: DesyncOptions{UDP: UDPOptions{FakePreflight: uint8(1)}},
 				},
 			},
 			expect: true,
@@ -295,7 +297,7 @@ func TestConfig_NeedsRoute(t *testing.T) {
 				Rules: []Rule{
 					{
 						Config: RuntimeConfig{
-							HTTPS: HTTPSOptions{FakePreflight: uint8(1)},
+							Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
 						},
 					},
 				},
@@ -733,73 +735,137 @@ func TestFakePreflightRename(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
 			"",
-			"--tls-fake-preflight",
+			"--desync-tls-fake-preflight",
 			"3",
-			"--udp-fake-preflight",
+			"--desync-udp-fake-preflight",
 			"4",
 		)
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
-		assert.Equal(t, uint8(4), cfg.UDP.FakePreflight)
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("deprecated flags still work and warn", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--tls-fake-count", "3", "--udp-fake-count", "4")
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
-		assert.Equal(t, uint8(4), cfg.UDP.FakePreflight)
+		cfg, warns := runWithTOML(t, "", "--https-fake-count", "3", "--udp-fake-count", "4")
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
 		assert.Contains(
 			t,
 			warns,
-			"'--tls-fake-count' is deprecated; use '--tls-fake-preflight'",
+			"'--https-fake-count' is deprecated; use '--desync-tls-fake-preflight'",
 		)
 		assert.Contains(
 			t,
 			warns,
-			"'--udp-fake-count' is deprecated; use '--udp-fake-preflight'",
-		)
-
-		// Separate run: two deprecated names for one option apply in no
-		// defined order.
-		cfg, warns = runWithTOML(t, "", "--https-fake-count", "5")
-		assert.Equal(t, uint8(5), cfg.HTTPS.FakePreflight)
-		assert.Contains(
-			t,
-			warns,
-			"'--https-fake-count' is deprecated; use '--tls-fake-preflight'",
+			"'--udp-fake-count' is deprecated; use '--desync-udp-fake-preflight'",
 		)
 	})
 
+	// --tls-fake-count and --udp-fake-preflight were never released.
+	t.Run("unreleased flags are rejected", func(t *testing.T) {
+		for _, name := range []string{"--tls-fake-count", "--tls-fake-preflight", "--udp-fake-preflight"} {
+			_, _, err := runCmd(t, "", name, "3")
+			assert.Error(t, err, name)
+		}
+	})
+
 	for _, args := range [][]string{
-		{"--tls-fake-preflight", "3", "--tls-fake-count", "9"},
-		{"--tls-fake-count", "9", "--tls-fake-preflight", "3"},
+		{"--desync-tls-fake-preflight", "3", "--https-fake-count", "9"},
+		{"--https-fake-count", "9", "--desync-tls-fake-preflight", "3"},
 	} {
 		t.Run("new flag wins", func(t *testing.T) {
 			cfg, _ := runWithTOML(t, "", args...)
-			assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+			assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		})
+	}
+
+	for _, args := range [][]string{
+		{"--desync-udp-fake-preflight", "3", "--udp-fake-count", "9"},
+		{"--udp-fake-count", "9", "--desync-udp-fake-preflight", "3"},
+	} {
+		t.Run("new udp flag wins", func(t *testing.T) {
+			cfg, _ := runWithTOML(t, "", args...)
+			assert.Equal(t, uint8(3), cfg.Desync.UDP.FakePreflight)
 		})
 	}
 
 	t.Run("toml", func(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
-			"[tls]\nfake-preflight = 3\n[udp]\nfake-preflight = 4\n",
+			"[desync.tls]\nfake-preflight = 3\n[desync.udp]\nfake-preflight = 4\n",
 		)
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
-		assert.Equal(t, uint8(4), cfg.UDP.FakePreflight)
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("deprecated toml keys still work and warn", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[tls]\nfake-count = 3\n[udp]\nfake-count = 4\n")
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
-		assert.Equal(t, uint8(4), cfg.UDP.FakePreflight)
+		cfg, warns := runWithTOML(
+			t,
+			"[desync.tls]\nfake-count = 3\n[desync.udp]\nfake-count = 4\n",
+		)
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
 		assert.Contains(t, warns, "'fake-count' is deprecated; rename to 'fake-preflight'")
 	})
 
 	t.Run("deprecated toml key is ignored when the new one is set", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[tls]\nfake-preflight = 3\nfake-count = 9\n")
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		cfg, warns := runWithTOML(t, "[desync.tls]\nfake-preflight = 3\nfake-count = 9\n")
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
 		assert.Contains(t, warns, "'fake-count' is ignored because 'fake-preflight' is set")
+	})
+
+	t.Run("deprecated fake-packet key still works and warns", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[https]
+fake-packet = [0x01]
+[udp]
+fake-packet = [0x02]
+`)
+		assert.Equal(t, []byte{1}, cfg.Desync.TLS.FakePreflightData)
+		assert.Equal(t, []byte{2}, cfg.Desync.UDP.FakePreflightData)
+		assert.Contains(
+			t,
+			warns,
+			"'fake-packet' is deprecated; rename to 'fake-preflight-data'",
+		)
+	})
+
+	t.Run(
+		"fake-packet key is ignored when fake-preflight-data is set",
+		func(t *testing.T) {
+			cfg, warns := runWithTOML(t, `
+[desync.tls]
+fake-preflight-data = [0x01]
+fake-packet = [0x09]
+[desync.udp]
+fake-preflight-data = [0x02]
+fake-packet = [0x09]
+`)
+			assert.Equal(t, []byte{1}, cfg.Desync.TLS.FakePreflightData)
+			assert.Equal(t, []byte{2}, cfg.Desync.UDP.FakePreflightData)
+			assert.Contains(
+				t,
+				warns,
+				"'fake-packet' is ignored because 'fake-preflight-data' is set",
+			)
+		},
+	)
+
+	t.Run("rule fake-packet key", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[[rules]]
+name = "r"
+match = { domains = ["example.com"] }
+desync.udp = { fake-packet = [0x05] }
+`)
+		require.Len(t, cfg.Rules, 1)
+		assert.Equal(t, []byte{5}, cfg.Rules[0].Config.Desync.UDP.FakePreflightData)
+		assert.Contains(
+			t,
+			warns,
+			"rule 0: 'fake-packet' is deprecated; rename to 'fake-preflight-data'",
+		)
 	})
 
 	t.Run("rule", func(t *testing.T) {
@@ -807,10 +873,10 @@ func TestFakePreflightRename(t *testing.T) {
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-tls = { fake-count = 3 }
+desync.tls = { fake-count = 3 }
 `)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(3), cfg.Rules[0].Config.HTTPS.FakePreflight)
+		assert.Equal(t, uint8(3), cfg.Rules[0].Config.Desync.TLS.FakePreflight)
 		assert.Contains(
 			t,
 			warns,
@@ -821,53 +887,53 @@ tls = { fake-count = 3 }
 
 func TestSplitModeChunkSize(t *testing.T) {
 	t.Run("chunk:N sets the size", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--tls-split-mode", "chunk:12")
-		assert.Equal(t, HTTPSSplitModeChunk, cfg.HTTPS.SplitMode)
-		assert.Equal(t, uint8(12), cfg.HTTPS.ChunkSize)
+		cfg, warns := runWithTOML(t, "", "--desync-tls-split-mode", "chunk:12")
+		assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
+		assert.Equal(t, uint8(12), cfg.Desync.TLS.ChunkSize)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("toml chunk:N", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "[tls]\nsplit-mode = \"chunk:12\"\n")
-		assert.Equal(t, uint8(12), cfg.HTTPS.ChunkSize)
+		cfg, _ := runWithTOML(t, "[desync.tls]\nsplit-mode = \"chunk:12\"\n")
+		assert.Equal(t, uint8(12), cfg.Desync.TLS.ChunkSize)
 	})
 
 	t.Run("chunk alone always uses the default size", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "[tls]\nsplit-mode = \"chunk\"\n")
-		assert.Equal(t, HTTPSSplitModeChunk, cfg.HTTPS.SplitMode)
-		assert.Equal(t, DefaultChunkSize, cfg.HTTPS.ChunkSize)
+		cfg, _ := runWithTOML(t, "[desync.tls]\nsplit-mode = \"chunk\"\n")
+		assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
+		assert.Equal(t, DefaultChunkSize, cfg.Desync.TLS.ChunkSize)
 
 		cfg, _ = runWithTOML(
 			t,
-			"[tls]\nsplit-mode = \"chunk:12\"\n",
-			"--tls-split-mode",
+			"[desync.tls]\nsplit-mode = \"chunk:12\"\n",
+			"--desync-tls-split-mode",
 			"chunk",
 		)
-		assert.Equal(t, DefaultChunkSize, cfg.HTTPS.ChunkSize, "not the TOML size")
+		assert.Equal(t, DefaultChunkSize, cfg.Desync.TLS.ChunkSize, "not the TOML size")
 
 		cfg, _ = runWithTOML(t, `
-[tls]
+[desync.tls]
 split-mode = "chunk:1"
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-tls = { split-mode = "chunk" }
+desync.tls = { split-mode = "chunk" }
 `)
 		require.Len(t, cfg.Rules, 1)
 		assert.Equal(
 			t,
 			DefaultChunkSize,
-			cfg.Rules[0].Config.HTTPS.ChunkSize,
+			cfg.Rules[0].Config.Desync.TLS.ChunkSize,
 			"not the base size",
 		)
 	})
 
 	t.Run("invalid values are rejected", func(t *testing.T) {
 		for _, v := range []string{"chunk:0", "chunk:256", "chunk:abc", "chunk:", "chunk=12", "sni:3"} {
-			_, _, err := runCmd(t, "", "--tls-split-mode", v)
+			_, _, err := runCmd(t, "", "--desync-tls-split-mode", v)
 			assert.Error(t, err, v)
-			_, _, err = runCmd(t, "[tls]\nsplit-mode = \""+v+"\"\n")
+			_, _, err = runCmd(t, "[desync.tls]\nsplit-mode = \""+v+"\"\n")
 			assert.Error(t, err, v)
 		}
 	})
@@ -876,12 +942,12 @@ tls = { split-mode = "chunk" }
 		const msg = "'chunk-size' is no longer supported and is ignored; " +
 			"use 'split-mode = \"chunk:N\"'"
 		for _, toml := range []string{
-			"[tls]\nsplit-mode = \"chunk\"\nchunk-size = 12\n",
+			"[desync.tls]\nsplit-mode = \"chunk\"\nchunk-size = 12\n",
 			"[https]\nsplit-mode = \"chunk\"\nchunk-size = 12\n",
-			"[tls]\nsplit-mode = \"chunk:20\"\nchunk-size = 12\n",
+			"[desync.tls]\nsplit-mode = \"chunk:20\"\nchunk-size = 12\n",
 		} {
 			cfg, warns := runWithTOML(t, toml)
-			assert.NotEqual(t, uint8(12), cfg.HTTPS.ChunkSize, toml)
+			assert.NotEqual(t, uint8(12), cfg.Desync.TLS.ChunkSize, toml)
 			assert.Contains(t, warns, msg, toml)
 		}
 
@@ -889,9 +955,9 @@ tls = { split-mode = "chunk" }
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-tls = { split-mode = "chunk", chunk-size = 12 }
+desync.tls = { split-mode = "chunk", chunk-size = 12 }
 `)
-		assert.Equal(t, DefaultChunkSize, cfg.Rules[0].Config.HTTPS.ChunkSize)
+		assert.Equal(t, DefaultChunkSize, cfg.Rules[0].Config.Desync.TLS.ChunkSize)
 		assert.Contains(t, warns, "rule 0: "+msg)
 	})
 
@@ -899,19 +965,19 @@ tls = { split-mode = "chunk", chunk-size = 12 }
 		cfg, warns := runWithTOML(
 			t,
 			"",
-			"--tls-split-mode",
+			"--desync-tls-split-mode",
 			"chunk",
 			"--https-chunk-size",
 			"12",
 		)
-		assert.Equal(t, DefaultChunkSize, cfg.HTTPS.ChunkSize)
+		assert.Equal(t, DefaultChunkSize, cfg.Desync.TLS.ChunkSize)
 		assert.Contains(t, warns,
 			"'--https-chunk-size' is no longer supported and is ignored; "+
-				"use '--tls-split-mode chunk:N'")
+				"use '--desync-tls-split-mode chunk:N'")
 	})
 
-	t.Run("--tls-chunk-size does not exist", func(t *testing.T) {
-		_, _, err := runCmd(t, "", "--tls-chunk-size", "12")
+	t.Run("--desync-tls-chunk-size does not exist", func(t *testing.T) {
+		_, _, err := runCmd(t, "", "--desync-tls-chunk-size", "12")
 		assert.Error(t, err)
 	})
 }
@@ -922,18 +988,18 @@ func TestCustomSplitRename(t *testing.T) {
 	t.Run("custom-split", func(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
-			"[tls]\nsplit-mode = \"custom\"\ncustom-split = ["+plans+"]\n",
+			"[desync.tls]\nsplit-mode = \"custom\"\ncustom-split = ["+plans+"]\n",
 		)
-		assert.Len(t, cfg.HTTPS.CustomSplit, 2)
+		assert.Len(t, cfg.Desync.TLS.CustomSplit, 2)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("deprecated custom-segments still works and warns", func(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
-			"[tls]\nsplit-mode = \"custom\"\ncustom-segments = ["+plans+"]\n",
+			"[desync.tls]\nsplit-mode = \"custom\"\ncustom-segments = ["+plans+"]\n",
 		)
-		assert.Len(t, cfg.HTTPS.CustomSplit, 2)
+		assert.Len(t, cfg.Desync.TLS.CustomSplit, 2)
 		assert.Contains(
 			t,
 			warns,
@@ -944,9 +1010,9 @@ func TestCustomSplitRename(t *testing.T) {
 	t.Run("custom-segments is ignored when custom-split is set", func(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
-			"[tls]\nsplit-mode = \"custom\"\ncustom-split = [{ from = \"head\", at = 1 }]\ncustom-segments = ["+plans+"]\n",
+			"[desync.tls]\nsplit-mode = \"custom\"\ncustom-split = [{ from = \"head\", at = 1 }]\ncustom-segments = ["+plans+"]\n",
 		)
-		assert.Len(t, cfg.HTTPS.CustomSplit, 1)
+		assert.Len(t, cfg.Desync.TLS.CustomSplit, 1)
 		assert.Contains(
 			t,
 			warns,
@@ -955,7 +1021,7 @@ func TestCustomSplitRename(t *testing.T) {
 	})
 
 	t.Run("custom without custom-split is an error", func(t *testing.T) {
-		_, _, err := runCmd(t, "[tls]\nsplit-mode = \"custom\"\n")
+		_, _, err := runCmd(t, "[desync.tls]\nsplit-mode = \"custom\"\n")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "custom-split must be provided")
 	})
@@ -970,79 +1036,111 @@ func TestRenamedFlagsHiddenFromHelp(t *testing.T) {
 	cmd.Writer = &out
 	require.NoError(t, cmd.Run(context.Background(), []string{"spoofdpi", "--help"}))
 
-	for _, name := range []string{"--tls-fake-preflight", "--udp-fake-preflight", "--tls-split-mode"} {
+	for _, name := range []string{
+		"--desync-fake-ttl-default", "--desync-fake-ttl-offset",
+		"--desync-fake-ttl-min", "--desync-fake-ttl-max",
+		"--desync-tls-fake-preflight", "--desync-tls-fake-preflight-data",
+		"--desync-tls-disorder", "--desync-tls-split-mode", "--desync-tls-skip",
+		"--desync-tls-fake-stutter", "--desync-tls-fake-seq-offset",
+		"--desync-tls-fake-ack-offset", "--desync-tls-fake-bad-md5sig",
+		"--desync-tls-syn-ack-timeout",
+		"--desync-udp-fake-preflight", "--desync-udp-fake-preflight-data", "--desync-udp-skip",
+		"--udp-idle-timeout", "--tcp-timeout",
+	} {
 		assert.Contains(t, out.String(), name)
 	}
-	for _, name := range []string{"--tls-fake-count", "--udp-fake-count", "--https-chunk-size"} {
+	for _, name := range []string{
+		"--https-fake-count", "--https-fake-packet", "--https-disorder",
+		"--https-split-mode", "--https-skip", "--https-chunk-size",
+		"--udp-fake-count", "--udp-fake-packet", "--udp-skip",
+		"--default-fake-ttl",
+	} {
 		assert.NotContains(t, out.String(), name+" ")
 	}
+	assert.NotContains(t, out.String(), "--desync-udp-idle-timeout")
 	assert.Contains(t, out.String(), "chunk:N")
 }
 
-func TestHopCountDefaultRename(t *testing.T) {
+func TestFakeTTLDefaultRename(t *testing.T) {
 	t.Run("new flag", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--hop-count-default", "12")
-		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		cfg, warns := runWithTOML(t, "", "--desync-fake-ttl-default", "12")
+		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("deprecated flag still works and warns", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "", "--default-fake-ttl", "12")
-		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		assert.Equal(t, uint8(11), cfg.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"'--default-fake-ttl' is deprecated; use '--hop-count-default'",
+			"'--default-fake-ttl' is deprecated; use '--desync-fake-ttl-default 11', the TTL it gave",
 		)
+	})
+
+	// v1.6.1 sent fakes with a TTL of max(N, 2) - 1 for a hop count N.
+	t.Run("deprecated flag keeps the v1.6.1 TTL", func(t *testing.T) {
+		for in, want := range map[string]uint8{"1": 1, "2": 1, "8": 7, "64": 63, "255": 254} {
+			cfg, _ := runWithTOML(t, "", "--default-fake-ttl", in)
+			assert.Equal(t, want, cfg.Desync.FakeTTL.Default, "N=%s", in)
+		}
 	})
 
 	// urfave/cli runs flag actions in map order, so check both orders.
 	for _, args := range [][]string{
-		{"--hop-count-default", "12", "--default-fake-ttl", "20"},
-		{"--default-fake-ttl", "20", "--hop-count-default", "12"},
+		{"--desync-fake-ttl-default", "12", "--default-fake-ttl", "20"},
+		{"--default-fake-ttl", "20", "--desync-fake-ttl-default", "12"},
 	} {
 		t.Run("new flag wins over deprecated flag", func(t *testing.T) {
 			cfg, _ := runWithTOML(t, "", args...)
-			assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+			assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		})
 	}
 
 	t.Run("deprecated flag overrides TOML", func(t *testing.T) {
 		cfg, _ := runWithTOML(
 			t,
-			"[connection]\nhop-count-default = 12\n",
+			"[desync]\nfake-ttl-default = 12\n",
 			"--default-fake-ttl",
 			"20",
 		)
-		assert.Equal(t, uint8(20), cfg.Conn.HopCountDefault)
+		assert.Equal(t, uint8(19), cfg.Desync.FakeTTL.Default)
 	})
 
 	t.Run("new TOML key", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[connection]\nhop-count-default = 12\n")
-		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		cfg, warns := runWithTOML(t, "[desync]\nfake-ttl-default = 12\n")
+		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("deprecated TOML key still works and warns", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[connection]\ndefault-fake-ttl = 12\n")
-		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		assert.Equal(t, uint8(11), cfg.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"'default-fake-ttl' is deprecated; rename to 'hop-count-default'",
+			"'connection.default-fake-ttl' is deprecated; "+
+				"set 'desync.fake-ttl-default = 11', the TTL it gave",
 		)
+	})
+
+	t.Run("deprecated TOML key keeps the v1.6.1 TTL", func(t *testing.T) {
+		for in, want := range map[string]uint8{"1": 1, "2": 1, "8": 7, "64": 63, "255": 254} {
+			cfg, _ := runWithTOML(t, "[connection]\ndefault-fake-ttl = "+in+"\n")
+			assert.Equal(t, want, cfg.Desync.FakeTTL.Default, "N=%s", in)
+		}
 	})
 
 	t.Run("deprecated TOML key is ignored when the new one is set", func(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
-			"[connection]\nhop-count-default = 12\ndefault-fake-ttl = 20\n",
+			"[desync]\nfake-ttl-default = 12\n[connection]\ndefault-fake-ttl = 20\n",
 		)
-		assert.Equal(t, uint8(12), cfg.Conn.HopCountDefault)
+		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"'default-fake-ttl' is ignored because 'hop-count-default' is set",
+			"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
 		)
 	})
 
@@ -1054,11 +1152,12 @@ match = { domains = ["example.com"] }
 connection = { default-fake-ttl = 20 }
 `)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(20), cfg.Rules[0].Config.Conn.HopCountDefault)
+		assert.Equal(t, uint8(19), cfg.Rules[0].Config.Desync.FakeTTL.Default)
 		assert.Contains(
 			t,
 			warns,
-			"rule 0: 'default-fake-ttl' is deprecated; rename to 'hop-count-default'",
+			"rule 0: 'connection.default-fake-ttl' is deprecated; "+
+				"set 'desync.fake-ttl-default = 19', the TTL it gave",
 		)
 	})
 
@@ -1070,7 +1169,7 @@ connection = { default-fake-ttl = 20 }
 		)
 		cmd.Writer = &out
 		require.NoError(t, cmd.Run(context.Background(), []string{"spoofdpi", "--help"}))
-		assert.Contains(t, out.String(), "--hop-count-default")
+		assert.Contains(t, out.String(), "--desync-fake-ttl-default")
 		assert.NotContains(t, out.String(), "--default-fake-ttl")
 	})
 }
@@ -1130,8 +1229,8 @@ func runWithTOML(t *testing.T, toml string, args ...string) (*Config, []string) 
 
 func TestTLSCompat_CLI(t *testing.T) {
 	t.Run("tls flag", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--tls-fake-preflight", "3")
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+		cfg, warns := runWithTOML(t, "", "--desync-tls-fake-preflight", "3")
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
 		assert.Empty(t, warns)
 	})
 
@@ -1140,31 +1239,31 @@ func TestTLSCompat_CLI(t *testing.T) {
 			"--https-fake-count", "3",
 			"--https-split-mode", "chunk",
 		)
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
-		assert.Equal(t, HTTPSSplitModeChunk, cfg.HTTPS.SplitMode)
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
 		assert.Contains(t, warns,
-			"'--https-fake-count' is deprecated; use '--tls-fake-preflight'")
+			"'--https-fake-count' is deprecated; use '--desync-tls-fake-preflight'")
 		assert.Contains(t, warns,
-			"'--https-split-mode' is deprecated; use '--tls-split-mode'")
+			"'--https-split-mode' is deprecated; use '--desync-tls-split-mode'")
 	})
 
 	// urfave/cli runs flag actions in map order, not argument order, so
 	// check both orders.
 	for _, args := range [][]string{
-		{"--tls-fake-preflight", "5", "--https-fake-count", "3", "--https-disorder"},
-		{"--https-disorder", "--https-fake-count", "3", "--tls-fake-preflight", "5"},
+		{"--desync-tls-fake-preflight", "5", "--https-fake-count", "3", "--https-disorder"},
+		{"--https-disorder", "--https-fake-count", "3", "--desync-tls-fake-preflight", "5"},
 	} {
 		t.Run("tls flag wins over the same https flag", func(t *testing.T) {
 			cfg, _ := runWithTOML(t, "", args...)
-			assert.Equal(t, uint8(5), cfg.HTTPS.FakePreflight, "--tls-* wins")
-			assert.True(t, cfg.HTTPS.Disorder,
+			assert.Equal(t, uint8(5), cfg.Desync.TLS.FakePreflight, "--desync-tls-* wins")
+			assert.True(t, cfg.Desync.TLS.Disorder,
 				"an https flag without a tls value still applies")
 		})
 	}
 
 	t.Run("deprecated https flags override TOML", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[tls]
+[desync.tls]
 fake-preflight = 5
 disorder = true
 skip = true
@@ -1174,10 +1273,10 @@ skip = true
 			"--https-skip=false",
 			"--https-fake-packet", "0xff,0xee",
 		)
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
-		assert.False(t, cfg.HTTPS.Disorder)
-		assert.False(t, cfg.HTTPS.Skip)
-		assert.Equal(t, []byte{0xff, 0xee}, cfg.HTTPS.FakePacket)
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		assert.False(t, cfg.Desync.TLS.Disorder)
+		assert.False(t, cfg.Desync.TLS.Skip)
+		assert.Equal(t, []byte{0xff, 0xee}, cfg.Desync.TLS.FakePreflightData)
 	})
 
 	t.Run("help lists tls flags only", func(t *testing.T) {
@@ -1189,132 +1288,338 @@ skip = true
 		cmd.Writer = &out
 		require.NoError(t, cmd.Run(context.Background(), []string{"spoofdpi", "--help"}))
 
-		assert.Contains(t, out.String(), "--tls-fake-preflight")
+		assert.Contains(t, out.String(), "--desync-tls-fake-preflight")
 		assert.NotContains(t, out.String(), "--https-")
 	})
 }
 
-func TestTLSCompat_TOML(t *testing.T) {
-	t.Run("tls section", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[tls]\nfake-preflight = 3\n")
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
+func TestDesyncTOML(t *testing.T) {
+	t.Run("new sections", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[desync]
+fake-ttl-default = 12
+fake-ttl-offset = -2
+
+[desync.tls]
+fake-preflight = 3
+
+[desync.udp]
+fake-preflight = 4
+skip = true
+
+[connection]
+tcp-timeout = 1000
+`)
+		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
+		assert.Equal(t, int8(-2), cfg.Desync.FakeTTL.Offset)
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
+		assert.True(t, cfg.Desync.UDP.Skip)
+		assert.Equal(t, time.Second, cfg.Conn.TCPTimeout)
 		assert.Empty(t, warns)
 	})
 
-	t.Run("deprecated https section still works and warns", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[https]\nfake-preflight = 3\n")
-		assert.Equal(t, uint8(3), cfg.HTTPS.FakePreflight)
-		assert.Contains(t, warns, "'[https]' is deprecated; rename to '[tls]'")
+	t.Run("released names still work and warn", func(t *testing.T) {
+		newCfg, _ := runWithTOML(t, `
+[desync]
+fake-ttl-default = 11
+[desync.tls]
+fake-preflight = 3
+disorder = true
+[desync.udp]
+fake-preflight = 4
+`)
+		oldCfg, warns := runWithTOML(t, `
+[connection]
+default-fake-ttl = 12
+[https]
+fake-preflight = 3
+disorder = true
+[udp]
+fake-preflight = 4
+`)
+		assert.Equal(t, newCfg.RuntimeConfig, oldCfg.RuntimeConfig)
+		assert.ElementsMatch(t, []string{
+			"'[https]' is deprecated; rename to '[desync.tls]'",
+			"'[udp]' is deprecated; rename to '[desync.udp]'",
+			"'connection.default-fake-ttl' is deprecated; " +
+				"set 'desync.fake-ttl-default = 11', the TTL it gave",
+		}, warns)
 	})
 
-	t.Run("https section is ignored when tls is set", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, `
-[tls]
+	t.Run(
+		"the new names win and the old ones are ignored as a whole",
+		func(t *testing.T) {
+			cfg, warns := runWithTOML(t, `
+[desync]
+fake-ttl-default = 12
+
+[desync.tls]
 fake-preflight = 5
+
+[desync.udp]
+fake-preflight = 6
+
+[connection]
+default-fake-ttl = 20
 
 [https]
 fake-preflight = 3
 chunk-size = 9
 split-mode = "custom"
+
+[udp]
+fake-preflight = 4
+skip = true
 `)
-		assert.Equal(t, uint8(5), cfg.HTTPS.FakePreflight)
+			assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
+			assert.Equal(t, uint8(5), cfg.Desync.TLS.FakePreflight)
+			assert.Equal(t, uint8(35), cfg.Desync.TLS.ChunkSize,
+				"keys only in [https] are ignored too")
+			assert.Equal(t, HTTPSSplitModeSNI, cfg.Desync.TLS.SplitMode,
+				"an invalid [https] is not even parsed")
+			assert.Equal(t, uint8(6), cfg.Desync.UDP.FakePreflight)
+			assert.False(t, cfg.Desync.UDP.Skip, "keys only in [udp] are ignored too")
+			assert.ElementsMatch(t, []string{
+				"'[https]' is ignored because '[desync.tls]' is set",
+				"'[udp]' is ignored because '[desync.udp]' is set",
+				"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
+			}, warns)
+		},
+	)
+
+	t.Run("[desync] without tls does not hide [https]", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[desync]
+fake-ttl-offset = -2
+
+[https]
+fake-preflight = 3
+`)
+		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
+		assert.Equal(t, int8(-2), cfg.Desync.FakeTTL.Offset)
 		assert.Equal(
 			t,
-			uint8(35),
-			cfg.HTTPS.ChunkSize,
-			"keys only in [https] are ignored too",
+			[]string{"'[https]' is deprecated; rename to '[desync.tls]'"},
+			warns,
 		)
-		assert.Equal(t, HTTPSSplitModeSNI, cfg.HTTPS.SplitMode,
-			"an invalid [https] is not even parsed")
-		assert.Contains(t, warns, "'[https]' is ignored because '[tls]' is set")
 	})
 
-	t.Run("type error names tls", func(t *testing.T) {
-		_, _, err := runCmd(t, "tls = 1\n")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "'tls' must be table type")
-	})
-}
-
-func TestTLSCompat_Rules(t *testing.T) {
-	t.Run("tls in a rule", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, `
-[[rules]]
-name = "r"
-match = { domains = ["example.com"] }
-tls = { fake-preflight = 3 }
-`)
-		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(3), cfg.Rules[0].Config.HTTPS.FakePreflight)
+	t.Run("[connection] without default-fake-ttl does not warn", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[connection]\ntcp-timeout = 1000\n")
+		assert.Equal(t, time.Second, cfg.Conn.TCPTimeout)
 		assert.Empty(t, warns)
 	})
 
-	t.Run("deprecated https in a rule still works and warns", func(t *testing.T) {
+	t.Run("unreleased names are no longer read", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, `
-[[rules]]
-name = "r"
-match = { domains = ["example.com"] }
-https = { fake-preflight = 3 }
+[tls]
+fake-preflight = 3
+
+[connection]
+fake-ttl-default = 12
+fake-ttl-min = 3
+fake-ttl-max = 20
+fake-ttl-offset = -5
 `)
-		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(3), cfg.Rules[0].Config.HTTPS.FakePreflight)
-		assert.Contains(t, warns, "rule 0: 'https' is deprecated; rename to 'tls'")
+		assert.Equal(t, DefaultConfig().Desync, cfg.Desync)
+		assert.Empty(t, warns)
 	})
 
-	t.Run("https in a rule is ignored when tls is set", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, `
+	t.Run("wrong types are errors", func(t *testing.T) {
+		for toml, want := range map[string]string{
+			"desync = 1\n":          "'desync' must be table type",
+			"desync.tls = 1\n":      "must be table type",
+			"desync.udp = 1\n":      "must be table type",
+			"connection = 1\n":      "non-table type connection config",
+			"https = 1\n":           "must be table type",
+			"udp = 1\n":             "must be table type",
+			"desync.tls.skip = 1\n": "skip",
+		} {
+			_, _, err := runCmd(t, toml)
+			require.Error(t, err, toml)
+			assert.Contains(t, err.Error(), want, toml)
+		}
+	})
+}
+
+func TestDesyncTOML_Rules(t *testing.T) {
+	const match = `match = { domains = ["example.com"] }`
+
+	t.Run("inline and dotted forms", func(t *testing.T) {
+		for name, rule := range map[string]string{
+			"inline": `desync = { fake-ttl-offset = -3, tls = { disorder = true }, udp = { skip = true } }`,
+			"dotted": "desync.fake-ttl-offset = -3\ndesync.tls = { disorder = true }\ndesync.udp.skip = true",
+		} {
+			t.Run(name, func(t *testing.T) {
+				cfg, warns := runWithTOML(t, "[[rules]]\n"+match+"\n"+rule+"\n")
+				require.Len(t, cfg.Rules, 1)
+				got := cfg.Rules[0].Config.Desync
+				assert.Equal(t, int8(-3), got.FakeTTL.Offset)
+				assert.True(t, got.TLS.Disorder)
+				assert.True(t, got.UDP.Skip)
+				assert.Empty(t, warns)
+			})
+		}
+	})
+
+	t.Run("inherits from the base config", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[desync]
+fake-ttl-offset = -5
+[desync.tls]
+fake-preflight = 3
+disorder = true
+
 [[rules]]
-name = "r"
-match = { domains = ["example.com"] }
-https = { fake-count = 3, chunk-size = 9, split-mode = "custom" }
-tls = { fake-preflight = 5 }
+`+match+`
+desync = { tls = { disorder = false } }
 `)
-		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(5), cfg.Rules[0].Config.HTTPS.FakePreflight)
-		assert.Equal(t, uint8(35), cfg.Rules[0].Config.HTTPS.ChunkSize,
-			"keys only in https are ignored too")
-		assert.Contains(t, warns, "rule 0: 'https' is ignored because 'tls' is set")
+		got := cfg.Rules[0].Config.Desync
+		assert.Equal(t, int8(-5), got.FakeTTL.Offset)
+		assert.Equal(t, uint8(3), got.TLS.FakePreflight)
+		assert.False(t, got.TLS.Disorder)
+	})
+
+	t.Run("skip is not inherited", func(t *testing.T) {
+		for name, toml := range map[string]string{
+			"new keys": "[desync.tls]\nskip = true\n[desync.udp]\nskip = true\n",
+			"old keys": "[https]\nskip = true\n[udp]\nskip = true\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				cfg, _ := runWithTOML(t, toml+"\n[[rules]]\n"+match+"\n")
+				assert.True(t, cfg.Desync.TLS.Skip)
+				assert.True(t, cfg.Desync.UDP.Skip)
+				assert.False(t, cfg.Rules[0].Config.Desync.TLS.Skip)
+				assert.False(t, cfg.Rules[0].Config.Desync.UDP.Skip)
+			})
+		}
+	})
+
+	t.Run("released names still work and warn with the rule prefix", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
+https = { fake-preflight = 3 }
+udp = { fake-preflight = 4 }
+connection = { default-fake-ttl = 20, tcp-timeout = 1000 }
+`)
+		got := cfg.Rules[0].Config
+		assert.Equal(t, uint8(3), got.Desync.TLS.FakePreflight)
+		assert.Equal(t, uint8(4), got.Desync.UDP.FakePreflight)
+		assert.Equal(t, uint8(19), got.Desync.FakeTTL.Default)
+		assert.Equal(t, time.Second, got.Conn.TCPTimeout)
+		assert.ElementsMatch(t, []string{
+			"rule 0: 'https' is deprecated; rename to 'desync.tls'",
+			"rule 0: 'udp' is deprecated; rename to 'desync.udp'",
+			"rule 0: 'connection.default-fake-ttl' is deprecated; " +
+				"set 'desync.fake-ttl-default = 19', the TTL it gave",
+		}, warns)
+	})
+
+	t.Run("the new names win over the old ones", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
+https = { fake-count = 3, chunk-size = 9, split-mode = "custom" }
+desync = { fake-ttl-default = 12, tls = { fake-preflight = 5 } }
+connection = { default-fake-ttl = 20 }
+`)
+		got := cfg.Rules[0].Config.Desync
+		assert.Equal(t, uint8(5), got.TLS.FakePreflight)
+		assert.Equal(t, uint8(35), got.TLS.ChunkSize, "keys only in https are ignored too")
+		assert.Equal(t, uint8(12), got.FakeTTL.Default)
+		assert.ElementsMatch(t, []string{
+			"rule 0: 'https' is ignored because 'desync.tls' is set",
+			"rule 0: 'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
+		}, warns)
+	})
+
+	t.Run("a rule mixes desync.tls with the old udp", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
+desync.tls = { disorder = true }
+udp = { fake-preflight = 4 }
+`)
+		got := cfg.Rules[0].Config.Desync
+		assert.True(t, got.TLS.Disorder)
+		assert.Equal(t, uint8(4), got.UDP.FakePreflight)
+		assert.Equal(
+			t,
+			[]string{"rule 0: 'udp' is deprecated; rename to 'desync.udp'"},
+			warns,
+		)
+	})
+
+	t.Run("hop count and timeout keys come from different tables", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
+desync.fake-ttl-offset = -3
+connection.tcp-timeout = 1000
+`)
+		got := cfg.Rules[0].Config
+		assert.Equal(t, int8(-3), got.Desync.FakeTTL.Offset)
+		assert.Equal(t, time.Second, got.Conn.TCPTimeout)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("unreleased names are no longer read", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[[rules]]\n"+match+`
+tls = { disorder = true }
+connection = { fake-ttl-offset = -3, fake-ttl-max = 12 }
+`)
+		assert.Equal(t, DefaultConfig().Desync, cfg.Rules[0].Config.Desync)
+		assert.Empty(t, warns)
+	})
+
+	t.Run("hop count range is validated per rule", func(t *testing.T) {
+		_, _, err := runCmd(
+			t,
+			"[[rules]]\n"+match+"\ndesync = { fake-ttl-min = 20, fake-ttl-max = 10 }\n",
+		)
+		assert.Error(t, err)
+	})
+
+	t.Run("wrong types are errors", func(t *testing.T) {
+		for _, rule := range []string{"desync = 1", "desync.tls = 1", "connection = 1", "https = 1"} {
+			_, _, err := runCmd(t, "[[rules]]\n"+match+"\n"+rule+"\n")
+			assert.Error(t, err, rule)
+		}
 	})
 }
 
 func TestFakeBadMD5SigOption(t *testing.T) {
 	t.Run("default off", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "")
-		assert.False(t, cfg.HTTPS.FakeBadMD5Sig)
+		assert.False(t, cfg.Desync.TLS.FakeBadMD5Sig)
 	})
 
 	t.Run("cli", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--tls-fake-bad-md5sig")
-		assert.True(t, cfg.HTTPS.FakeBadMD5Sig)
+		cfg, warns := runWithTOML(t, "", "--desync-tls-fake-bad-md5sig")
+		assert.True(t, cfg.Desync.TLS.FakeBadMD5Sig)
 		assert.Empty(t, warns)
 	})
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[tls]
+[desync.tls]
 fake-bad-md5sig = true
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-tls = { fake-bad-md5sig = false }
+desync.tls = { fake-bad-md5sig = false }
 `)
-		assert.True(t, cfg.HTTPS.FakeBadMD5Sig)
+		assert.True(t, cfg.Desync.TLS.FakeBadMD5Sig)
 		require.Len(t, cfg.Rules, 1)
-		assert.False(t, cfg.Rules[0].Config.HTTPS.FakeBadMD5Sig)
+		assert.False(t, cfg.Rules[0].Config.Desync.TLS.FakeBadMD5Sig)
 	})
 
 	t.Run("cli overrides toml", func(t *testing.T) {
 		cfg, _ := runWithTOML(
 			t,
-			"[tls]\nfake-bad-md5sig = true\n",
-			"--tls-fake-bad-md5sig=false",
+			"[desync.tls]\nfake-bad-md5sig = true\n",
+			"--desync-tls-fake-bad-md5sig=false",
 		)
-		assert.False(t, cfg.HTTPS.FakeBadMD5Sig)
+		assert.False(t, cfg.Desync.TLS.FakeBadMD5Sig)
 	})
 
 	t.Run("invalid values and https alias", func(t *testing.T) {
-		_, _, err := runCmd(t, "[tls]\nfake-bad-md5sig = 1\n")
+		_, _, err := runCmd(t, "[desync.tls]\nfake-bad-md5sig = 1\n")
 		assert.Error(t, err)
 		_, _, err = runCmd(t, "", "--https-fake-bad-md5sig")
 		assert.Error(t, err, "new option has no --https-* alias")
@@ -1324,32 +1629,32 @@ tls = { fake-bad-md5sig = false }
 func TestFakeStutterOption(t *testing.T) {
 	t.Run("default off", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "")
-		assert.Equal(t, uint8(0), cfg.HTTPS.FakeStutter)
-		assert.False(t, cfg.HTTPS.UsesFakes())
+		assert.Equal(t, uint8(0), cfg.Desync.TLS.FakeStutter)
+		assert.False(t, cfg.Desync.TLS.UsesFakes())
 		assert.False(t, cfg.NeedsTCPStack())
 	})
 
 	t.Run("cli", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--tls-fake-stutter", "2")
-		assert.Equal(t, uint8(2), cfg.HTTPS.FakeStutter)
-		assert.True(t, cfg.HTTPS.UsesFakes())
+		cfg, warns := runWithTOML(t, "", "--desync-tls-fake-stutter", "2")
+		assert.Equal(t, uint8(2), cfg.Desync.TLS.FakeStutter)
+		assert.True(t, cfg.Desync.TLS.UsesFakes())
 		assert.True(t, cfg.NeedsTCPStack(), "stutter alone needs packet capture")
 		assert.Empty(t, warns)
 	})
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[tls]
+[desync.tls]
 fake-stutter = 2
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-tls = { fake-stutter = 3 }
+desync.tls = { fake-stutter = 3 }
 `)
-		assert.Equal(t, uint8(2), cfg.HTTPS.FakeStutter)
+		assert.Equal(t, uint8(2), cfg.Desync.TLS.FakeStutter)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(3), cfg.Rules[0].Config.HTTPS.FakeStutter)
+		assert.Equal(t, uint8(3), cfg.Rules[0].Config.Desync.TLS.FakeStutter)
 	})
 
 	t.Run("rule-only stutter needs packet capture", func(t *testing.T) {
@@ -1357,13 +1662,13 @@ tls = { fake-stutter = 3 }
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-tls = { fake-stutter = 1 }
+desync.tls = { fake-stutter = 1 }
 `)
 		assert.True(t, cfg.NeedsTCPStack())
 	})
 
 	t.Run("invalid and deprecated names", func(t *testing.T) {
-		_, _, err := runCmd(t, "", "--tls-fake-stutter", "256")
+		_, _, err := runCmd(t, "", "--desync-tls-fake-stutter", "256")
 		assert.Error(t, err)
 		_, _, err = runCmd(t, "", "--https-fake-stutter", "1")
 		assert.Error(t, err, "new option has no --https-* alias")
@@ -1373,30 +1678,30 @@ tls = { fake-stutter = 1 }
 func TestFakeSeqOffsetOptions(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "")
-		assert.Equal(t, int64(0), cfg.HTTPS.FakeSeqOffset)
-		assert.Equal(t, int64(0), cfg.HTTPS.FakeAckOffset)
-		assert.Equal(t, 100*time.Millisecond, cfg.HTTPS.SynAckTimeout)
+		assert.Equal(t, int64(0), cfg.Desync.TLS.FakeSeqOffset)
+		assert.Equal(t, int64(0), cfg.Desync.TLS.FakeAckOffset)
+		assert.Equal(t, 100*time.Millisecond, cfg.Desync.TLS.SynAckTimeout)
 	})
 
 	t.Run("cli", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "",
-			"--tls-fake-seq-offset", "-10000",
-			"--tls-fake-ack-offset=-1073741824",
-			"--tls-syn-ack-timeout", "0",
+			"--desync-tls-fake-seq-offset", "-10000",
+			"--desync-tls-fake-ack-offset=-1073741824",
+			"--desync-tls-syn-ack-timeout", "0",
 		)
 		assert.Equal(
 			t,
 			int64(-10000),
-			cfg.HTTPS.FakeSeqOffset,
+			cfg.Desync.TLS.FakeSeqOffset,
 			"negative value after a space",
 		)
-		assert.Equal(t, int64(-1073741824), cfg.HTTPS.FakeAckOffset)
-		assert.Equal(t, time.Duration(0), cfg.HTTPS.SynAckTimeout)
+		assert.Equal(t, int64(-1073741824), cfg.Desync.TLS.FakeAckOffset)
+		assert.Equal(t, time.Duration(0), cfg.Desync.TLS.SynAckTimeout)
 	})
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[tls]
+[desync.tls]
 fake-seq-offset = 10
 fake-ack-offset = 66000
 syn-ack-timeout = 50
@@ -1404,14 +1709,14 @@ syn-ack-timeout = 50
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-tls = { fake-seq-offset = -10000 }
+desync.tls = { fake-seq-offset = -10000 }
 `)
-		assert.Equal(t, int64(10), cfg.HTTPS.FakeSeqOffset)
-		assert.Equal(t, int64(66000), cfg.HTTPS.FakeAckOffset)
-		assert.Equal(t, 50*time.Millisecond, cfg.HTTPS.SynAckTimeout)
+		assert.Equal(t, int64(10), cfg.Desync.TLS.FakeSeqOffset)
+		assert.Equal(t, int64(66000), cfg.Desync.TLS.FakeAckOffset)
+		assert.Equal(t, 50*time.Millisecond, cfg.Desync.TLS.SynAckTimeout)
 
 		require.Len(t, cfg.Rules, 1)
-		r := cfg.Rules[0].Config.HTTPS
+		r := cfg.Rules[0].Config.Desync.TLS
 		assert.Equal(t, int64(-10000), r.FakeSeqOffset)
 		assert.Equal(t, int64(66000), r.FakeAckOffset, "rule inherits fake-ack-offset")
 		assert.Equal(
@@ -1424,24 +1729,24 @@ tls = { fake-seq-offset = -10000 }
 
 	t.Run("range is |N| < 2^32", func(t *testing.T) {
 		for _, v := range []string{"4294967295", "-4294967295"} {
-			_, _, err := runCmd(t, "", "--tls-fake-seq-offset="+v)
+			_, _, err := runCmd(t, "", "--desync-tls-fake-seq-offset="+v)
 			assert.NoError(t, err, v)
 		}
 		for _, v := range []string{"4294967296", "-4294967296", "abc", "1.5"} {
-			_, _, err := runCmd(t, "", "--tls-fake-seq-offset="+v)
+			_, _, err := runCmd(t, "", "--desync-tls-fake-seq-offset="+v)
 			assert.Error(t, err, v)
 		}
-		_, _, err := runCmd(t, "[tls]\nfake-ack-offset = 4294967296\n")
+		_, _, err := runCmd(t, "[desync.tls]\nfake-ack-offset = 4294967296\n")
 		assert.Error(t, err)
-		_, _, err = runCmd(t, "[tls]\nfake-ack-offset = \"offset:0\"\n")
+		_, _, err = runCmd(t, "[desync.tls]\nfake-ack-offset = \"offset:0\"\n")
 		assert.Error(t, err, "string values are rejected")
-		_, _, err = runCmd(t, "", "--tls-syn-ack-timeout", "70000")
+		_, _, err = runCmd(t, "", "--desync-tls-syn-ack-timeout", "70000")
 		assert.Error(t, err)
 	})
 
 	t.Run("old names and https aliases do not exist", func(t *testing.T) {
 		for _, flag := range []string{
-			"--tls-fake-seq", "--tls-fake-ack",
+			"--desync-tls-fake-seq", "--desync-tls-fake-ack",
 			"--https-fake-seq-offset", "--https-fake-ack-offset", "--https-syn-ack-timeout",
 		} {
 			_, _, err := runCmd(t, "", flag, "1")
@@ -1450,13 +1755,13 @@ tls = { fake-seq-offset = -10000 }
 	})
 }
 
-func TestHopCountOptions(t *testing.T) {
+func TestFakeTTLOptions(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "")
-		assert.Equal(t, uint8(8), cfg.Conn.HopCountDefault)
-		assert.Equal(t, uint8(0), cfg.Conn.HopCountMin)
-		assert.Equal(t, uint8(255), cfg.Conn.HopCountMax)
-		assert.Equal(t, int8(-1), cfg.Conn.HopCountOffset)
+		assert.Equal(t, uint8(7), cfg.Desync.FakeTTL.Default)
+		assert.Equal(t, uint8(1), cfg.Desync.FakeTTL.Min)
+		assert.Equal(t, uint8(255), cfg.Desync.FakeTTL.Max)
+		assert.Equal(t, int8(-1), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("rule inherits the default offset", func(t *testing.T) {
@@ -1464,79 +1769,289 @@ func TestHopCountOptions(t *testing.T) {
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-connection = { hop-count-max = 12 }
+desync = { fake-ttl-max = 12 }
 `)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, int8(-1), cfg.Rules[0].Config.Conn.HopCountOffset)
+		assert.Equal(t, int8(-1), cfg.Rules[0].Config.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("zero offset overrides the default", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[connection]
-hop-count-offset = 0
+[desync]
+fake-ttl-offset = 0
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-connection = { hop-count-offset = -3 }
+desync = { fake-ttl-offset = -3 }
 `)
-		assert.Equal(t, int8(0), cfg.Conn.HopCountOffset)
+		assert.Equal(t, int8(0), cfg.Desync.FakeTTL.Offset)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, int8(-3), cfg.Rules[0].Config.Conn.HopCountOffset)
+		assert.Equal(t, int8(-3), cfg.Rules[0].Config.Desync.FakeTTL.Offset)
 
-		cfg, _ = runWithTOML(t, "", "--hop-count-offset", "0")
-		assert.Equal(t, int8(0), cfg.Conn.HopCountOffset)
+		cfg, _ = runWithTOML(t, "", "--desync-fake-ttl-offset", "0")
+		assert.Equal(t, int8(0), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("cli", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "",
-			"--hop-count-min", "3",
-			"--hop-count-max", "20",
-			"--hop-count-offset=-5",
+			"--desync-fake-ttl-min", "3",
+			"--desync-fake-ttl-max", "20",
+			"--desync-fake-ttl-offset=-5",
 		)
-		assert.Equal(t, uint8(3), cfg.Conn.HopCountMin)
-		assert.Equal(t, uint8(20), cfg.Conn.HopCountMax)
-		assert.Equal(t, int8(-5), cfg.Conn.HopCountOffset)
+		assert.Equal(t, uint8(3), cfg.Desync.FakeTTL.Min)
+		assert.Equal(t, uint8(20), cfg.Desync.FakeTTL.Max)
+		assert.Equal(t, int8(-5), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("cli negative offset as a separate argument", func(t *testing.T) {
-		cfg, _, err := runCmd(t, "", "--hop-count-offset", "-5")
+		cfg, _, err := runCmd(t, "", "--desync-fake-ttl-offset", "-5")
 		require.NoError(t, err)
-		assert.Equal(t, int8(-5), cfg.Conn.HopCountOffset)
+		assert.Equal(t, int8(-5), cfg.Desync.FakeTTL.Offset)
 	})
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[connection]
-hop-count-min = 3
-hop-count-max = 20
-hop-count-offset = -5
+[desync]
+fake-ttl-min = 3
+fake-ttl-max = 20
+fake-ttl-offset = -5
 
 [[rules]]
 name = "r"
 match = { domains = ["example.com"] }
-connection = { hop-count-max = 12 }
+desync = { fake-ttl-max = 12 }
 `)
-		assert.Equal(t, uint8(3), cfg.Conn.HopCountMin)
-		assert.Equal(t, uint8(20), cfg.Conn.HopCountMax)
-		assert.Equal(t, int8(-5), cfg.Conn.HopCountOffset)
+		assert.Equal(t, uint8(3), cfg.Desync.FakeTTL.Min)
+		assert.Equal(t, uint8(20), cfg.Desync.FakeTTL.Max)
+		assert.Equal(t, int8(-5), cfg.Desync.FakeTTL.Offset)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, uint8(12), cfg.Rules[0].Config.Conn.HopCountMax)
-		assert.Equal(t, int8(-5), cfg.Rules[0].Config.Conn.HopCountOffset, "rule inherits")
+		assert.Equal(t, uint8(12), cfg.Rules[0].Config.Desync.FakeTTL.Max)
+		assert.Equal(
+			t,
+			int8(-5),
+			cfg.Rules[0].Config.Desync.FakeTTL.Offset,
+			"rule inherits",
+		)
 	})
 
 	t.Run("invalid values are rejected", func(t *testing.T) {
 		for _, args := range [][]string{
-			{"--hop-count-max", "0"},
-			{"--hop-count-max", "256"},
-			{"--hop-count-min", "-1"},
-			{"--hop-count-offset", "200"},
-			{"--hop-count-min", "20", "--hop-count-max", "10"},
+			{"--desync-fake-ttl-default", "0"},
+			{"--desync-fake-ttl-max", "0"},
+			{"--desync-fake-ttl-max", "256"},
+			{"--desync-fake-ttl-min", "0"},
+			{"--desync-fake-ttl-min", "-1"},
+			{"--desync-fake-ttl-offset", "200"},
+			{"--desync-fake-ttl-min", "20", "--desync-fake-ttl-max", "10"},
 		} {
 			_, _, err := runCmd(t, "", args...)
 			assert.Error(t, err, args)
 		}
-		_, _, err := runCmd(t, "[connection]\nhop-count-min = 20\nhop-count-max = 10\n")
+		_, _, err := runCmd(t, "[desync]\nfake-ttl-min = 20\nfake-ttl-max = 10\n")
 		assert.Error(t, err)
 	})
+}
+
+// desyncFlagCases are the --desync-* flags with the field each one sets. A
+// case with oldFlag also has a deprecated name from v1.6.1 whose values are
+// set through oldArgs, with the warning that names the new flag.
+var desyncFlagCases = []struct {
+	name    string
+	newArgs []string // sets the field to the value check asserts
+	oldFlag string
+	oldArgs []string // sets the field to another value
+	check   func(*testing.T, *Config)
+}{
+	{
+		name:    "tls fake-preflight",
+		newArgs: []string{"--desync-tls-fake-preflight", "3"},
+		oldFlag: "--https-fake-count",
+		oldArgs: []string{"--https-fake-count", "9"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, uint8(3), c.Desync.TLS.FakePreflight) },
+	},
+	{
+		name:    "tls fake-preflight-data",
+		newArgs: []string{"--desync-tls-fake-preflight-data", "0x01,0x02"},
+		oldFlag: "--https-fake-packet",
+		oldArgs: []string{"--https-fake-packet", "0x09"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, []byte{1, 2}, c.Desync.TLS.FakePreflightData) },
+	},
+	{
+		name:    "tls disorder",
+		newArgs: []string{"--desync-tls-disorder"},
+		oldFlag: "--https-disorder", oldArgs: []string{"--https-disorder=false"},
+		check: func(t *testing.T, c *Config) { assert.True(t, c.Desync.TLS.Disorder) },
+	},
+	{
+		name:    "tls split-mode",
+		newArgs: []string{"--desync-tls-split-mode", "chunk:7"},
+		oldFlag: "--https-split-mode", oldArgs: []string{"--https-split-mode", "random"},
+		check: func(t *testing.T, c *Config) {
+			assert.Equal(t, HTTPSSplitModeChunk, c.Desync.TLS.SplitMode)
+			assert.Equal(t, uint8(7), c.Desync.TLS.ChunkSize)
+		},
+	},
+	{
+		name:    "tls skip",
+		newArgs: []string{"--desync-tls-skip"},
+		oldFlag: "--https-skip", oldArgs: []string{"--https-skip=false"},
+		check: func(t *testing.T, c *Config) { assert.True(t, c.Desync.TLS.Skip) },
+	},
+	{
+		name:    "udp fake-preflight",
+		newArgs: []string{"--desync-udp-fake-preflight", "3"},
+		oldFlag: "--udp-fake-count",
+		oldArgs: []string{"--udp-fake-count", "9"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, uint8(3), c.Desync.UDP.FakePreflight) },
+	},
+	{
+		name:    "udp fake-preflight-data",
+		newArgs: []string{"--desync-udp-fake-preflight-data", "0x01,0x02"},
+		oldFlag: "--udp-fake-packet",
+		oldArgs: []string{"--udp-fake-packet", "0x09"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, []byte{1, 2}, c.Desync.UDP.FakePreflightData) },
+	},
+	{
+		name:    "udp skip",
+		newArgs: []string{"--desync-udp-skip"},
+		oldFlag: "--udp-skip", oldArgs: []string{"--udp-skip=false"},
+		check: func(t *testing.T, c *Config) { assert.True(t, c.Desync.UDP.Skip) },
+	},
+	{
+		name:    "fake-ttl-default",
+		newArgs: []string{"--desync-fake-ttl-default", "12"},
+		oldFlag: "--default-fake-ttl",
+		oldArgs: []string{"--default-fake-ttl", "20"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, uint8(12), c.Desync.FakeTTL.Default) },
+	},
+	{
+		name:    "fake-ttl-min",
+		newArgs: []string{"--desync-fake-ttl-min", "4"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, uint8(4), c.Desync.FakeTTL.Min) },
+	},
+	{
+		name:    "fake-ttl-max",
+		newArgs: []string{"--desync-fake-ttl-max", "40"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, uint8(40), c.Desync.FakeTTL.Max) },
+	},
+	{
+		name:    "fake-ttl-offset",
+		newArgs: []string{"--desync-fake-ttl-offset=-3"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, int8(-3), c.Desync.FakeTTL.Offset) },
+	},
+	{
+		name:    "tls fake-stutter",
+		newArgs: []string{"--desync-tls-fake-stutter", "2"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, uint8(2), c.Desync.TLS.FakeStutter) },
+	},
+	{
+		name:    "tls fake-seq-offset",
+		newArgs: []string{"--desync-tls-fake-seq-offset", "-5"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, int64(-5), c.Desync.TLS.FakeSeqOffset) },
+	},
+	{
+		name:    "tls fake-ack-offset",
+		newArgs: []string{"--desync-tls-fake-ack-offset", "-6"},
+		check:   func(t *testing.T, c *Config) { assert.Equal(t, int64(-6), c.Desync.TLS.FakeAckOffset) },
+	},
+	{
+		name:    "tls fake-bad-md5sig",
+		newArgs: []string{"--desync-tls-fake-bad-md5sig"},
+		check:   func(t *testing.T, c *Config) { assert.True(t, c.Desync.TLS.FakeBadMD5Sig) },
+	},
+	{
+		name:    "tls syn-ack-timeout",
+		newArgs: []string{"--desync-tls-syn-ack-timeout", "70"},
+		check: func(t *testing.T, c *Config) {
+			assert.Equal(t, 70*time.Millisecond, c.Desync.TLS.SynAckTimeout)
+		},
+	},
+}
+
+func TestDesyncFlags(t *testing.T) {
+	// The TOML sets every option to a value that differs from the new flags'
+	// and from the old flags' (the booleans are BOOL).
+	const tomlTemplate = `
+[desync]
+fake-ttl-default = 99
+fake-ttl-min = 2
+fake-ttl-max = 90
+fake-ttl-offset = -9
+[desync.tls]
+fake-preflight = 8
+fake-preflight-data = [0xaa]
+disorder = BOOL
+split-mode = "sni"
+skip = BOOL
+fake-stutter = 8
+fake-seq-offset = 8
+fake-ack-offset = 8
+fake-bad-md5sig = BOOL
+syn-ack-timeout = 88
+[desync.udp]
+fake-preflight = 8
+fake-preflight-data = [0xaa]
+skip = BOOL
+`
+	// The new boolean flags set true, the old ones false.
+	tomlForNew := strings.ReplaceAll(tomlTemplate, "BOOL", "false")
+	tomlForOld := strings.ReplaceAll(tomlTemplate, "BOOL", "true")
+
+	for _, tc := range desyncFlagCases {
+		t.Run(tc.name+" sets the field", func(t *testing.T) {
+			cfg, warns := runWithTOML(t, "", tc.newArgs...)
+			tc.check(t, cfg)
+			assert.Empty(t, warns)
+		})
+
+		t.Run(tc.name+" beats TOML", func(t *testing.T) {
+			cfg, _ := runWithTOML(t, tomlForNew, tc.newArgs...)
+			tc.check(t, cfg)
+		})
+
+		if tc.oldFlag == "" {
+			continue
+		}
+
+		t.Run(tc.name+" old flag warns with the new name", func(t *testing.T) {
+			_, warns := runWithTOML(t, "", tc.oldArgs...)
+			require.Len(t, warns, 1)
+			assert.Contains(
+				t,
+				warns[0],
+				"'"+tc.oldFlag+"' is deprecated; use '"+tc.newArgs[0],
+			)
+		})
+
+		t.Run(tc.name+" old flag beats TOML", func(t *testing.T) {
+			fromTOML, _ := runWithTOML(t, tomlForOld)
+			cfg, _ := runWithTOML(t, tomlForOld, tc.oldArgs...)
+			assert.NotEqual(t, fromTOML.Desync, cfg.Desync)
+		})
+
+		// urfave/cli runs flag actions in map order, so check both orders.
+		t.Run(tc.name+" new flag wins in either order", func(t *testing.T) {
+			cfg, _ := runWithTOML(t, "", slices.Concat(tc.newArgs, tc.oldArgs)...)
+			tc.check(t, cfg)
+			cfg, _ = runWithTOML(t, "", slices.Concat(tc.oldArgs, tc.newArgs)...)
+			tc.check(t, cfg)
+		})
+	}
+}
+
+func TestDesyncFlagsRemoved(t *testing.T) {
+	// Flags that were never released.
+	for _, name := range []string{
+		"--fake-ttl-default", "--fake-ttl-min", "--fake-ttl-max", "--fake-ttl-offset",
+		"--tls-fake-preflight", "--tls-fake-packet", "--tls-disorder",
+		"--desync-tls-fake-packet", "--desync-udp-fake-packet",
+		"--tls-split-mode", "--tls-skip", "--tls-fake-stutter",
+		"--tls-fake-seq-offset", "--tls-fake-ack-offset", "--tls-fake-bad-md5sig",
+		"--tls-syn-ack-timeout", "--tls-fake-count", "--udp-fake-preflight",
+		"--desync-udp-idle-timeout",
+	} {
+		_, _, err := runCmd(t, "", name, "1")
+		assert.Error(t, err, name)
+	}
 }

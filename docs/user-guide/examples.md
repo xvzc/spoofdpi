@@ -17,9 +17,9 @@ https-url = "https://dns.google/dns-query"
 If the default settings are not enough, you can try more aggressive settings. This configuration uses multiple fake packets and disorders the Client Hello.
 
 ```toml
-[tls]
+[desync.tls]
 fake-preflight = 5
-fake-packet = [0x16, 0x03, 0x01] # Simple fake Client Hello prefix
+fake-preflight-data = [0x16, 0x03, 0x01] # Simple fake Client Hello prefix
 disorder = true
 split-mode = "chunk:1"
 ```
@@ -33,11 +33,11 @@ Route traffic differently based on the domain or IP address.
 [[rules]]
 name = "unblock site"
 match = { domains = ["blocked-site.com"] }
-tls = { fake-preflight = 2, disorder = true }
+desync.tls = { fake-preflight = 2, disorder = true }
 
 # Use local network directly (no processing)
 [[rules]]
 name = "local bypass"
 match = { cidrs = ["192.168.0.0/16"] }
-tls = { skip = true }
+desync.tls = { skip = true }
 ```

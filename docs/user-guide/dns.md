@@ -45,7 +45,7 @@ mode = "https"
 
 Upstream DNS server address for standard UDP queries. `(default: 8.8.8.8:53)`
 
-This is used when `dns-mode` is set to `udp`. On an [IPv6-only network](app.md#ipv6-only-networks) with NAT64, an IPv4 server, such as the default, is reached at its NAT64 address, such as `[64:ff9b::808:808]:53`; the logs show the address as configured, and a debug `dns server via nat64` line shows the one used.
+This is used when `dns-mode` is set to `udp`. On an [IPv6-only network](app.md#ipv6-only-networks) with NAT64, an IPv4 server, such as the default, is reached at its NAT64 address, such as `[64:ff9b::808:808]:53`.
 
 ### Usage
 
@@ -96,7 +96,7 @@ The record types that spoofdpi asks for a name follow the `ipv6` of the [rule](r
 
 When a name resolves to several addresses, spoofdpi connects with Happy Eyeballs (RFC 8305). It tries the addresses in the order of RFC 6724, alternating between IPv6 and IPv4 when both are present, and starts each attempt 250 ms after the previous one, or as soon as an attempt fails. It uses the first connection that succeeds.
 
-The `qtype` option (`--dns-qtype`, and `qtype` in `[dns]` and in rules) is deprecated. It is ignored with a warning. To migrate:
+The `qtype` option (`--dns-qtype`, and `qtype` in `[dns]` and in rules) is deprecated. It is ignored. To migrate:
 
 - `qtype = "ipv4"`: set `ipv6 = false` in `[app]` (`--ipv6=false`), or in the rule. Names then resolve to IPv4 addresses only.
 - `qtype = "all"` or `qtype = "ipv6"`: remove it; A and AAAA records are the default. AAAA records alone can no longer be asked for.
@@ -124,7 +124,7 @@ DNS answers are always cached:
 
 An answer is cached for the options it was looked up with: `mode`, `addr` or `https-url`, and the [record types](#record-types). A [rule](rules.md#dns-override-dns) with other DNS settings looks the name up again rather than using that answer. Failed lookups are not cached.
 
-The `cache` option (`--dns-cache`, and `cache` in `[dns]` and in rules) is deprecated. It is ignored with a warning.
+The `cache` option (`--dns-cache`, and `cache` in `[dns]` and in rules) is deprecated. It is ignored.
 
 ---
 

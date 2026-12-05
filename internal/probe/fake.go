@@ -38,12 +38,12 @@ func ackVariant(m int64) fakeVariant {
 // crafted as v says: spoofdpi's default fake, for www.google.com.
 func fakeOpts(v fakeVariant) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
-		SplitMode:     config.HTTPSSplitModeNone,
-		FakePreflight: 1,
-		FakePacket:    []byte(config.FakeClientHello),
-		FakeSeqOffset: v.seqOffset,
-		FakeAckOffset: v.ackOffset,
-		FakeBadMD5Sig: v.badMD5,
+		SplitMode:         config.HTTPSSplitModeNone,
+		FakePreflight:     1,
+		FakePreflightData: []byte(config.FakeClientHello),
+		FakeSeqOffset:     v.seqOffset,
+		FakeAckOffset:     v.ackOffset,
+		FakeBadMD5Sig:     v.badMD5,
 		// The fake's sequence numbers are checked against the capture, so
 		// the wait can be longer than spoofdpi's.
 		SynAckTimeout: defaultLearnWait,

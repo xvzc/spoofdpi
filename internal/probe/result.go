@@ -116,7 +116,7 @@ const (
 )
 
 // LearnedResult is the hop count spoofdpi would learn from the server's
-// SYN/ACK or UDP reply, before its hop-count-offset, -min and -max apply.
+// SYN/ACK or UDP reply, before its fake-ttl-offset, -min and -max apply.
 type LearnedResult struct {
 	Status LearnedStatus
 	// Hops is the learned hop count, and TTLLeft the TTL the reply

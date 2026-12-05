@@ -48,7 +48,7 @@ func TestFakeEgress_NonRoot(t *testing.T) {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "run", "--clean", "--no-tui",
 		"--app-mode", "http", "--listen-addr", listenAddr(),
-		"--tls-fake-preflight", "1").CombinedOutput()
+		"--desync-tls-fake-preflight", "1").CombinedOutput()
 	if werr := os.WriteFile(logPath, out, 0o644); werr != nil {
 		t.Fatalf("write log: %v", werr)
 	}
@@ -63,7 +63,7 @@ func TestFakeEgress_NonRoot(t *testing.T) {
 	default:
 		t.Logf("exit=%d", exitErr.ExitCode())
 	}
-	for _, want := range []string{"fake packets need root", "tls.fake-preflight"} {
+	for _, want := range []string{"fake packets need root", "desync.tls.fake-preflight"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -165,7 +165,7 @@ func runFakeEgress(t *testing.T, tun bool) {
 	} else {
 		args = append(args, "--app-mode", "http", "--listen-addr", listenAddr())
 	}
-	args = append(args, "--tls-fake-preflight", "1", "--log-level", "trace")
+	args = append(args, "--desync-tls-fake-preflight", "1", "--log-level", "trace")
 	logPath := filepath.Join(dir, "spoofdpi.log")
 	spoofdpi := startSpoofdpi(t, logPath, args...)
 

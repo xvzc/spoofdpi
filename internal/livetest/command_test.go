@@ -39,16 +39,20 @@ func TestCommand_Run(t *testing.T) {
 		"--listen", fakeProxy(t, DefaultUserAgent),
 		"--url", "http://ok.test/",
 		"--tries", "1",
-		"--add", "label:pkt, --tls-fake-packet 0x16,0x03",
-		"--add", "--tls-disorder",
+		"--add", "label:pkt, --desync-tls-fake-preflight-data 0x16,0x03",
+		"--add", "--desync-tls-disorder",
 		"--out", outDir,
 	)
 	require.NoError(t, err, stderr)
 
 	assert.Contains(t, stdout, "baseline config: none (defaults)")
 	assert.Contains(t, stdout, "1/1")
-	assert.Contains(t, readLog(t, outDir, "pkt"), "--clean --tls-fake-packet 0x16,0x03")
-	assert.Contains(t, readLog(t, outDir, "add-2"), "--clean --tls-disorder")
+	assert.Contains(
+		t,
+		readLog(t, outDir, "pkt"),
+		"--clean --desync-tls-fake-preflight-data 0x16,0x03",
+	)
+	assert.Contains(t, readLog(t, outDir, "add-2"), "--clean --desync-tls-disorder")
 }
 
 func TestCommand_UserAgent(t *testing.T) {
@@ -70,7 +74,7 @@ func TestCommand_IgnoredFlagExitsZero(t *testing.T) {
 		"--url", "http://ok.test/",
 		"--tries", "1",
 		"--no-baseline",
-		"--add", "--app-mode socks5 --tls-disorder",
+		"--add", "--app-mode socks5 --desync-tls-disorder",
 	)
 	require.NoError(t, err, stderr)
 	assert.Contains(
@@ -78,8 +82,12 @@ func TestCommand_IgnoredFlagExitsZero(t *testing.T) {
 		stderr,
 		`livetest: case "add-1": ignored --app-mode socks5 (set by livetest)`,
 	)
-	assert.NotContains(t, stderr, "--app-mode socks5 --tls-disorder")
-	assert.Contains(t, stderr, "--auto-configure-network=false --clean --tls-disorder\n")
+	assert.NotContains(t, stderr, "--app-mode socks5 --desync-tls-disorder")
+	assert.Contains(
+		t,
+		stderr,
+		"--auto-configure-network=false --clean --desync-tls-disorder\n",
+	)
 }
 
 func TestCommand_FailedCaseExitsZero(t *testing.T) {
@@ -104,8 +112,8 @@ func TestCommand_UsageErrors(t *testing.T) {
 		{name: "no url", args: nil, wantErr: "--url"},
 		{
 			name:    "server flag",
-			args:    []string{"--url", "http://a/", "--tls-fake-stutter", "1"},
-			wantErr: "flag provided but not defined: -tls-fake-stutter",
+			args:    []string{"--url", "http://a/", "--desync-tls-fake-stutter", "1"},
+			wantErr: "flag provided but not defined: -desync-tls-fake-stutter",
 		},
 		{
 			name:    "log level is not a livetest flag",
@@ -218,7 +226,7 @@ func TestCommand_Help(t *testing.T) {
 	}
 	assert.Contains(t, stdout, `(default: "`+DefaultUserAgent+`")`)
 	assert.NotContains(t, stdout, "--log-level")
-	for _, flag := range []string{"--tls-", "--app-mode", "--listen-addr", "--no-tui"} {
+	for _, flag := range []string{"--desync-tls-", "--app-mode", "--listen-addr", "--no-tui"} {
 		assert.NotContains(t, stdout, flag)
 	}
 }

@@ -126,6 +126,10 @@ func (p *Proxy) handleConnection(ctx context.Context, conn net.Conn) {
 		case err == io.EOF || shutdown:
 		case errors.Is(err, os.ErrDeadlineExceeded):
 			logger.Debug().Err(err).Msg("no request in time")
+		case errors.Is(err, proto.ErrSOCKS5AddrType):
+			// RFC 1928 answers an unknown address type with X'08'.
+			logger.Warn().Err(err).Msg("failed to read request")
+			_ = proto.SOCKS5AddrNotSupportedResponse().Write(conn)
 		default:
 			logger.Warn().Err(err).Msg("failed to read request")
 		}
