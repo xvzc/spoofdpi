@@ -527,7 +527,8 @@ func (c *udpAssociateConn) selectRule(
 		c.logger.Debug().Msg("dropped udp packet with an empty domain name")
 		return nil, nil, proxy.ResolvedHost{}, false
 	}
-	dstPort, _ := strconv.Atoi(dstPortStr)
+	port, _ := strconv.ParseUint(dstPortStr, 10, 16)
+	dstPort := int(port)
 
 	// Flows are dialed and keyed without a zone, so a zoned literal sent as
 	// a name, and a link-local address, which is reachable only with a zone,
