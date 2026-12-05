@@ -320,11 +320,16 @@ func (m model) View() string {
 
 var p *tea.Program
 
+// TUIWriter writes log lines to the TUI. It is used only once startTUI has
+// returned, when the program takes messages.
 type TUIWriter struct{}
 
+// Write sends b to the TUI and returns once the program has taken it, so
+// lines logged in order show in order. Send returns at once when the
+// program has quit.
 func (TUIWriter) Write(b []byte) (n int, err error) {
 	if p != nil {
-		go p.Send(logMsg(strings.TrimSpace(string(b))))
+		p.Send(logMsg(strings.TrimSpace(string(b))))
 	}
 	return len(b), nil
 }

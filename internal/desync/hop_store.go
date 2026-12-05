@@ -13,6 +13,17 @@ import (
 // takes one entry per protocol.
 const hopStoreCapacity = 16384
 
+// hopWindowSize is the number of recent hop count samples a HopEntry keeps
+// in its window. The hop count measured to one IP varies between
+// connections, for example 8, 10 and 12 to the same anycast address, since
+// each can take a different return path. An overestimate lets the fake
+// packets reach the server, so the least sample in the window is used.
+//
+// TCP adds one sample per SYN/ACK, so the window spans recent connections.
+// UDP adds one per captured packet, so it spans recent packets, mostly of
+// the latest flow.
+const hopWindowSize = 8
+
 // Proto is the transport protocol a hop count is learned over.
 type Proto uint8
 
@@ -48,9 +59,27 @@ func (k HopKey) Bytes() []byte { return k.IP.Bytes() }
 
 // HopEntry is a HopStore entry.
 type HopEntry struct {
-	Hops    uint8 // the learned hop count; 0 until Learned
+	Hops    uint8 // the least sample in the window; 0 until Learned
 	Learned bool  // learned from a captured packet, not only registered
 	Warned  bool  // a warning about the destination was logged
+
+	window [hopWindowSize]uint8 // the most recent samples, a ring
+	count  uint8                // number of samples filled, up to hopWindowSize
+	next   uint8                // index in window the next sample goes to
+}
+
+// withSample returns e with hops added as its newest sample, replacing the
+// oldest one when full, and Hops set to the least sample.
+func (e HopEntry) withSample(hops uint8) HopEntry {
+	e.window[e.next] = hops
+	e.next = (e.next + 1) % hopWindowSize
+	e.count = min(e.count+1, hopWindowSize)
+	e.Hops = e.window[0]
+	for _, h := range e.window[1:e.count] {
+		e.Hops = min(e.Hops, h)
+	}
+	e.Learned = true
+	return e
 }
 
 // HopSource is where the hop count of a HopEstimate comes from.
@@ -132,30 +161,36 @@ func (s *HopStore) Register(p Proto, addrs []netip.Addr) {
 	}
 }
 
-// Learn records hops as the hop count to ip over p if that destination is
-// registered, and reports whether it is. prev is its entry before.
+// Learn adds hops as a sample of the hop count to ip over p if that
+// destination is registered, and reports whether it is. prev and cur are its
+// entry before and after. When it is not registered, cur is the zero
+// HopEntry and prev is not to be used.
 func (s *HopStore) Learn(
 	p Proto,
 	ip net.IP,
 	hops uint8,
-) (prev HopEntry, registered bool) {
+) (prev, cur HopEntry, registered bool) {
 	key := HopKey{Proto: p, IP: netutil.NewIPKey(ip)}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The update-only Set decides whether key is registered, so a key
 	// evicted after this Get is not re-inserted.
 	prev, _ = s.entries.Get(key)
+	cur = prev.withSample(hops)
 	registered = s.entries.Set(
 		key,
-		HopEntry{Hops: hops, Learned: true, Warned: prev.Warned},
+		cur,
 		cache.Options().WithUpdateExistingOnly(true),
 	)
-	return prev, registered
+	if !registered {
+		return prev, HopEntry{}, false
+	}
+	return prev, cur, true
 }
 
-// Lookup returns the hop count to ip over p: the one learned over p, or
-// else the one learned over the other protocol, or else HopSourceDefault,
-// whether ip is in the store or not.
+// Lookup returns the hop count to ip over p, the least sample in its
+// window: the one learned over p, or else the one learned over the other
+// protocol, or else HopSourceDefault, whether ip is in the store or not.
 func (s *HopStore) Lookup(p Proto, ip net.IP) HopEstimate {
 	ipKey := netutil.NewIPKey(ip)
 	if own, _ := s.entries.Get(HopKey{Proto: p, IP: ipKey}); own.Learned {
