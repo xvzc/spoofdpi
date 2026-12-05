@@ -15,6 +15,8 @@ var _ Sniffer = (*TCPSniffer)(nil)
 
 type TCPSniffer struct {
 	logger zerolog.Logger
+	// runID is the trace ID of the logs of the capture goroutine.
+	runID string
 
 	hops *HopStore
 	seqs *SeqTracker
@@ -23,12 +25,14 @@ type TCPSniffer struct {
 }
 
 func NewTCPSniffer(
+	runID string,
 	logger zerolog.Logger,
 	handle capture.Handle,
 	hops *HopStore,
 	seqs *SeqTracker,
 ) *TCPSniffer {
 	return &TCPSniffer{
+		runID:  runID,
 		logger: logger,
 		handle: handle,
 		hops:   hops,
@@ -37,13 +41,18 @@ func NewTCPSniffer(
 }
 
 // StartCapturing begins monitoring for SYN/ACK packets in a background
-// goroutine. It returns an error if the SYN/ACK filter cannot be installed.
+// goroutine. It returns an error if the SYN/ACK filter cannot be built, in
+// which case it wraps capture.ErrUnsupportedLinkType for a link type the
+// filter does not support, or installed.
 func (ts *TCPSniffer) StartCapturing() error {
 	// Detaching fails on a Linux socket that has no filter yet (ENOENT),
 	// and attaching a filter replaces any previous one, so a failed clear
 	// is harmless.
 	_ = ts.handle.ClearBPF()
-	filter := capture.SynAckFilter(ts.handle.LinkType())
+	filter, err := capture.SynAckFilter(ts.handle.LinkType())
+	if err != nil {
+		return fmt.Errorf("build SYN/ACK capture filter: %w", err)
+	}
 	if err := ts.handle.SetBPFRawInstructionFilter(filter); err != nil {
 		return fmt.Errorf("set SYN/ACK capture filter: %w", err)
 	}
@@ -51,12 +60,12 @@ func (ts *TCPSniffer) StartCapturing() error {
 	packetSource := gopacket.NewPacketSource(ts.handle, ts.handle.LinkType())
 	packets := packetSource.Packets()
 
+	// Every captured packet logs under the run's trace ID: a packet belongs
+	// to no connection of its own.
+	ctx := logging.ContextWithTraceID(context.Background(), ts.runID)
 	go func() {
 		for packet := range packets {
-			ts.processPacket(
-				logging.ContextWithTraceID(context.Background(), logging.NewTraceID()),
-				packet,
-			)
+			ts.processPacket(ctx, packet)
 		}
 	}()
 
@@ -79,6 +88,12 @@ func (ts *TCPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
 	// that, without re-inserting a server evicted meanwhile.
 	prev, registered := ts.hops.Learn(ProtoTCP, sa.Src, nhops)
 	if !registered {
+		logger.Trace().
+			Str("src", joinAddrPort(sa.Src, sa.SrcPort)).
+			Str("dst", joinAddrPort(sa.Dst, sa.DstPort)).
+			Uint8("nhops", nhops).
+			Uint8("ttlLeft", sa.TTLLeft).
+			Msgf("ttl(tcp) ignored, destination not registered")
 		return
 	}
 
@@ -90,11 +105,17 @@ func (ts *TCPSniffer) processPacket(ctx context.Context, p gopacket.Packet) {
 			SeqAck{Seq: sa.Ack, Ack: sa.Seq + 1},
 		)
 	}
+
+	// The ports tie the line to a connection: to is the local address of
+	// the socket spoofdpi dialed, which its "new remote conn" log shows.
+	event := logger.Trace().
+		Str("src", joinAddrPort(sa.Src, sa.SrcPort)).
+		Str("dst", joinAddrPort(sa.Dst, sa.DstPort)).
+		Uint8("nhops", nhops).
+		Uint8("ttlLeft", sa.TTLLeft)
 	if !prev.Learned || nhops != prev.Hops {
-		logger.Trace().
-			Str("from", netutil.NewIPKey(sa.Src).String()).
-			Uint8("nhops", nhops).
-			Uint8("ttlLeft", sa.TTLLeft).
-			Msgf("ttl(tcp) update")
+		event.Msgf("ttl(tcp) update")
+		return
 	}
+	event.Msgf("ttl(tcp) unchanged")
 }
