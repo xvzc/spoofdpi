@@ -270,7 +270,10 @@ func TestWriteReport_DPI(t *testing.T) {
 		"      type      RST\n"+
 		"      chunks    reassembled, passes at 8 bytes or less\n"+
 		"      disorder  ok\n"+
-		"      position  7\n",
+		"      position  7\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:8\n"+
+		"    --desync-tls-split-mode chunk:11 --desync-tls-disorder\n",
 		block(DPIResult{
 			Measured: true,
 			Block:    BlockResult{State: StepDone, Kind: BlockRST},
@@ -300,7 +303,9 @@ func TestWriteReport_DPI(t *testing.T) {
 		"      type      other (TLS alert 40)\n"+
 		"      chunks    not reassembled\n"+
 		"      disorder  x (blocked on out-of-order segments)\n"+
-		"      position  unknown (block is neither RST nor silent)\n",
+		"      position  unknown (block is neither RST nor silent)\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk\n",
 		block(DPIResult{
 			Measured: true,
 			Block:    BlockResult{State: StepDone, Kind: BlockOther, Reason: "TLS alert 40"},
@@ -414,7 +419,12 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      bad_sni      answers\n"+
 		"      seq_offset   drops at -1024 or below; breaks (closed) at -512\n"+
 		"      ack_offset   drops at every offset\n"+
-		"      bad_md5      breaks (bad sni)\n",
+		"      bad_md5      breaks (bad sni)\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
+		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0\n"+
+		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-2048 --desync-fake-ttl-offset=0\n"+
+		"    --desync-tls-fake-preflight 2 --desync-tls-fake-ack-offset=-32768 --desync-fake-ttl-offset=0\n",
 		block(withFake, ServerResult{
 			Measured: true,
 			State:    StepDone,
@@ -444,7 +454,10 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      bad_sni      answers\n"+
 		"      seq_offset   breaks at every offset (reset)\n"+
 		"      ack_offset   unknown (seq not verified)\n"+
-		"      bad_md5      unknown (seq not learned)\n",
+		"      bad_md5      unknown (seq not learned)\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
+		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0\n",
 		block(noOffset, ServerResult{
 			Measured: true,
 			State:    StepDone,
@@ -460,14 +473,18 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 	needsRoot.Fake = FakeResult{State: StepDone, Reason: "needs root"}
 	assert.Equal(t, head+""+
 		"      fake      unknown (needs root)\n"+
-		"    server      unknown (needs root)\n",
+		"    server      unknown (needs root)\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n",
 		block(needsRoot, ServerResult{
 			Measured: true, State: StepDone, Reason: "needs root",
 		}), "without root")
 
 	assert.Equal(t, head+""+
 		"      fake      unknown (needs root)\n"+
-		"    server      unknown (server rejects unknown SNI)\n",
+		"    server      unknown (server rejects unknown SNI)\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n",
 		block(needsRoot, ServerResult{
 			Measured: true, State: StepDone,
 			BadSNI: "alert 112 (unrecognized_name)", Reason: "server rejects unknown SNI",
@@ -480,7 +497,9 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      fake\n"+
 		"        ttl          x\n"+
 		"      note      residual block after the server check\n"+
-		"    server      ?\n",
+		"    server      ?\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n",
 		block(ttlFails, ServerResult{Measured: true, State: StepSkipped}),
 		"ttl x leaves out the other fakes; a residual block after the server check")
 
@@ -496,7 +515,10 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"        seq_offset   ok at every offset\n"+
 		"    server\n"+
 		"      bad_sni      answers\n"+
-		"      seq_offset   UNSTABLE\n",
+		"      seq_offset   UNSTABLE\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
+		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0\n",
 		block(partial, ServerResult{
 			Measured:  true,
 			State:     StepDone,
@@ -518,7 +540,9 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      disorder  ok\n"+
 		"      position  ?\n"+
 		"      fake      ?\n"+
-		"    server      ?\n",
+		"    server      ?\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n",
 		block(skipped, ServerResult{Measured: true, State: StepSkipped}),
 		"residual block before the fake check")
 
@@ -693,7 +717,9 @@ func TestWriteReport_QUICFakeAndServer(t *testing.T) {
 			want: section("censored",
 				"    dpi\n",
 				"      fake      ok\n",
-				"    server      ok\n"),
+				"    server      ok\n",
+				"  recommended\n",
+				"    --desync-quic-fake-preflight 2\n"),
 		},
 		{
 			name: "fake blocked, server breaks",
@@ -783,8 +809,95 @@ func TestWriteReport_BothSections(t *testing.T) {
 		"      bad_sni      answers\n"+
 		"  quic\n"+
 		"    status      censored\n"+
-		"    hops(udp)   11 actual / 11 learned\n",
+		"    hops(udp)   11 actual / 11 learned\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
+		"    --desync-tls-fake-preflight 2\n",
 		got)
+}
+
+// TestWriteReport_Recommended reports example.org of the user guide.
+func TestWriteReport_Recommended(t *testing.T) {
+	var buf bytes.Buffer
+	require.NoError(t, WriteReport(&buf, []Result{{
+		Target:     target(t, "example.org"),
+		Addr:       netip.MustParseAddr("203.0.113.20"),
+		TCP:        TCPResult{Status: TCPMeasured, Hops: 10},
+		TCPLearned: LearnedResult{Status: Learned, Hops: 9},
+		UDP:        UDPResult{Status: UDPMeasured, Hops: 10},
+		UDPLearned: LearnedResult{Status: Learned, Hops: 9},
+		DPI: DPIResult{
+			Measured: true,
+			Block:    BlockResult{State: StepDone, Kind: BlockRST},
+			Chunks: ChunksResult{
+				State: StepDone, Reassembled: true, PassAt: 8, SmallestBlocked: 11,
+			},
+			Disorder: DisorderResult{State: StepDone, Pass: true, Size: 11},
+			Position: PositionResult{State: StepDone, Hop: 4},
+			Fake: FakeResult{
+				State: StepDone,
+				TTL:   FakeVariantResult{State: StepDone, Pass: true},
+				SeqOffset: FakeOffsetResult{
+					State: StepDone, MaxPass: 8192, MinFail: 16384,
+				},
+				AckOffset: FakeOffsetResult{
+					State: StepDone, MaxPass: 65536, MinFail: 131072,
+				},
+				BadMD5: FakeVariantResult{State: StepDone},
+			},
+		},
+		Server: ServerResult{
+			Measured:  true,
+			State:     StepDone,
+			BadSNI:    "answers",
+			SeqOffset: ServerOffsetResult{State: StepDone, DropsFrom: 1},
+			AckOffset: ServerOffsetResult{
+				State: StepDone, DropsFrom: 131072, LastBreak: 65536, Break: "reset",
+			},
+			BadMD5: ServerVariantResult{State: StepDone, Drops: true},
+		},
+		QUIC: QUICResult{
+			Status: QUICCensored,
+			DPI: QUICDPIResult{
+				Fake: FakeVariantResult{State: StepDone, Pass: true},
+			},
+			Server: QUICServerResult{State: StepDone, OK: true},
+		},
+	}}))
+	assert.Equal(t, ""+
+		"example.org (203.0.113.20)\n"+
+		"  https\n"+
+		"    status      censored\n"+
+		"    hops(tcp)   10 actual / 9 learned (gap -1)\n"+
+		"    dpi\n"+
+		"      type      RST\n"+
+		"      chunks    reassembled, passes at 8 bytes or less\n"+
+		"      disorder  ok\n"+
+		"      position  4\n"+
+		"      fake\n"+
+		"        ttl          ok\n"+
+		"        seq_offset   ok up to -8192 (x at -16384)\n"+
+		"        ack_offset   ok up to -65536 (x at -131072)\n"+
+		"        bad_md5      x\n"+
+		"    server\n"+
+		"      bad_sni      answers\n"+
+		"      seq_offset   drops at every offset\n"+
+		"      ack_offset   drops at -131072 or below; breaks (reset) at -65536\n"+
+		"      bad_md5      drops\n"+
+		"  quic\n"+
+		"    status      censored\n"+
+		"    hops(udp)   10 actual / 9 learned (gap -1)\n"+
+		"    dpi\n"+
+		"      fake      ok\n"+
+		"    server      ok\n"+
+		"  recommended\n"+
+		"    --desync-tls-split-mode chunk:8\n"+
+		"    --desync-tls-split-mode chunk:11 --desync-tls-disorder\n"+
+		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0\n"+
+		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 "+
+		"--desync-fake-ttl-offset=0\n"+
+		"    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=0\n",
+		buf.String())
 }
 
 func TestWriteReport_NoResults(t *testing.T) {

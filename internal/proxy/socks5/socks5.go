@@ -147,7 +147,11 @@ func (p *Proxy) handleConnection(ctx context.Context, conn net.Conn) {
 	switch req.Cmd {
 	case proto.SOCKS5CmdConnect:
 		if err = p.connectHandler.Handle(ctx, conn, req); err != nil {
-			return // Handler logs error
+			// The handler logs its errors, but for a blocked connection.
+			if errors.Is(err, netutil.ErrBlocked) {
+				logger.Warn().Err(err).Msg("error handling request")
+			}
+			return
 		}
 
 	case proto.SOCKS5CmdBind:

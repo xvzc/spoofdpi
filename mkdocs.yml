@@ -71,9 +71,9 @@ nav:
             - 'QUIC': user-guide/quic.md
           - 'Rules': user-guide/rules.md
         - 'Examples': user-guide/examples.md
-      - 'Try':
-        - 'Overview': user-guide/try.md
-        - 'Options': user-guide/try-options.md
+      - 'Live Test':
+        - 'Overview': user-guide/livetest.md
+        - 'Options': user-guide/livetest-options.md
       - 'Probe':
         - 'Overview': user-guide/probe.md
         - 'Options': user-guide/probe-options.md

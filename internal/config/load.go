@@ -92,8 +92,6 @@ func loadTOML(cmd *cli.Command, cfg *Config) (string, any, []map[string]any, err
 		return "", nil, nil, err
 	}
 	if configPath == "" {
-		// the try command reads this message to report that spoofdpi found no
-		// config file (internal/cmd/try/case.go).
 		AddWarnMsg(configNotFoundMsg)
 		AddWarnMsg(
 			" please try 'sudo -E spoofdpi' if you expect a configuration to be loaded",
@@ -107,35 +105,6 @@ func loadTOML(cmd *cli.Command, cfg *Config) (string, any, []map[string]any, err
 	}
 
 	return configPath, m["desync"], rulesFromMap(m), nil
-}
-
-// LoadDNS builds DNSOptions from the defaults overlaid with the [dns]
-// section of the TOML config, found the same way as by Load: explicitPath
-// if not empty, otherwise the first of the default locations that exists.
-// All other sections, including [[rules]], are ignored and not validated.
-// Returns the options and the path of the file used ("" if none).
-func LoadDNS(explicitPath string) (DNSOptions, string, error) {
-	opts := DefaultConfig().DNS
-
-	configPath, err := findConfigFile(explicitPath)
-	if err != nil {
-		return DNSOptions{}, "", err
-	}
-	if configPath == "" {
-		return opts, "", nil
-	}
-
-	m, err := decodeTomlFile(configPath)
-	if err == nil {
-		if v, ok := m["dns"]; ok {
-			err = opts.UnmarshalTOML(v)
-		}
-	}
-	if err != nil {
-		return DNSOptions{}, "", fmt.Errorf("error parsing '%s': %w", configPath, err)
-	}
-
-	return opts, configPath, nil
 }
 
 // findConfigFile returns explicitPath if it is not empty (an error if it

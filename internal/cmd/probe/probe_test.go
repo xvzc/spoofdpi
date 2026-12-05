@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,8 @@ import (
 	"github.com/google/gopacket/layers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
+	"github.com/xvzc/spoofdpi/internal/config"
 )
 
 // hosts resolves the host names of a test to fixed addresses.
@@ -75,11 +78,14 @@ func testDeps(resolve resolveFunc, dialTCP, dialUDP dialFunc) deps {
 	}
 }
 
-func testOptions(urls ...string) Options {
+func testOptions(targets ...string) Options {
 	return Options{
-		URLs:      urls,
-		Config:    Config{MaxTTL: 16, Timeout: time.Second},
-		DNSSource: "udp (192.0.2.53:53), no config file",
+		Hosts:  targets,
+		Config: Config{MaxTTL: 16, Timeout: time.Second},
+		DNS: config.DNSOptions{
+			Mode: config.DNSModeUDP,
+			Addr: net.TCPAddr{IP: net.IPv4(192, 0, 2, 53), Port: 53},
+		},
 	}
 }
 
@@ -119,24 +125,24 @@ func TestRun(t *testing.T) {
 		stdout.String())
 
 	lines := strings.Split(strings.TrimSpace(stderr.String()), "\n")
-	assert.Equal(t, "probe: dns: udp (192.0.2.53:53), no config file", lines[0])
+	assert.Equal(t, "probe: dns: udp (192.0.2.53:53)", lines[0])
 	assert.Equal(t, captureWarning, lines[1])
 	assert.Len(t, lines, 2, "no per-target lines on stderr")
 }
 
 func TestRun_CaptureKinds(t *testing.T) {
 	tcs := []struct {
-		urls []string
-		want []captureKind
+		targets []string
+		want    []captureKind
 	}{
 		{
-			urls: []string{"a.test"},
-			want: []captureKind{captureSynAcks, captureUDP, captureTCPFlows},
+			targets: []string{"a.test"},
+			want:    []captureKind{captureSynAcks, captureUDP, captureTCPFlows},
 		},
-		{urls: []string{"missing.test"}},
+		{targets: []string{"missing.test"}},
 	}
 	for _, tc := range tcs {
-		t.Run(strings.Join(tc.urls, ","), func(t *testing.T) {
+		t.Run(strings.Join(tc.targets, ","), func(t *testing.T) {
 			d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}),
 				fakeTCP(1, nil), refusedUDP)
 			var (
@@ -149,7 +155,7 @@ func TestRun_CaptureKinds(t *testing.T) {
 				sources = append(sources, src)
 				return src, nil
 			}
-			opts := testOptions(tc.urls...)
+			opts := testOptions(tc.targets...)
 			opts.MaxTTL = 2
 			var stdout, stderr bytes.Buffer
 			require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
@@ -308,11 +314,11 @@ func TestRun_AtMostFourTargetsAtOnce(t *testing.T) {
 	)
 	tcp := fakeTCP(1, nil)
 	addrs := map[string]string{}
-	var urls []string
+	var targets []string
 	for i := range 8 {
 		host := fmt.Sprintf("t%d.test", i)
 		addrs[host] = fmt.Sprintf("203.0.113.%d", i+1)
-		urls = append(urls, host)
+		targets = append(targets, host)
 	}
 	d := testDeps(
 		hosts(addrs),
@@ -335,7 +341,7 @@ func TestRun_AtMostFourTargetsAtOnce(t *testing.T) {
 		nil,
 	)
 
-	opts := testOptions(urls...)
+	opts := testOptions(targets...)
 	opts.MaxTTL = 2
 	var stdout, stderr bytes.Buffer
 	require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
@@ -343,9 +349,13 @@ func TestRun_AtMostFourTargetsAtOnce(t *testing.T) {
 	assert.LessOrEqual(t, maxTargets, maxConcurrentTargets)
 	assert.Greater(t, maxTargets, 1, "targets run concurrently")
 	out := stdout.String()
-	for i := 1; i < len(urls); i++ {
-		assert.Less(t, strings.Index(out, urls[i-1]+" "), strings.Index(out, urls[i]+" "),
-			"blocks stay in input order")
+	for i := 1; i < len(targets); i++ {
+		assert.Less(
+			t,
+			strings.Index(out, targets[i-1]+" "),
+			strings.Index(out, targets[i]+" "),
+			"blocks stay in input order",
+		)
 	}
 }
 
@@ -402,9 +412,9 @@ func TestOptions_Targets(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:    "no url",
-			modify:  func(o *Options) { o.URLs = nil },
-			wantErr: "at least one --url is required",
+			name:    "no host",
+			modify:  func(o *Options) { o.Hosts = nil },
+			wantErr: "at least one --host is required",
 		},
 		{
 			name:    "max-ttl 0",
@@ -422,9 +432,19 @@ func TestOptions_Targets(t *testing.T) {
 			wantErr: "--timeout must be positive",
 		},
 		{
-			name:    "bad url",
-			modify:  func(o *Options) { o.URLs = []string{"https://a.test"} },
-			wantErr: `--url: "https://a.test": give the host only, without a scheme`,
+			name:    "bad host",
+			modify:  func(o *Options) { o.Hosts = []string{"https://a.test"} },
+			wantErr: `--host: "https://a.test": give host[:port], without a scheme`,
+		},
+		{
+			name:    "same host twice",
+			modify:  func(o *Options) { o.Hosts = []string{"a.test", "B.test", "A.test:443"} },
+			wantErr: `--host: "A.test:443" is given twice`,
+		},
+		{
+			name:    "try-recommended without livetest",
+			modify:  func(o *Options) { o.TryRecommended = true },
+			wantErr: "--try-recommended: no livetest to run",
 		},
 	}
 	for _, tc := range tcs {
@@ -547,7 +567,7 @@ func TestRun_CheckPhases(t *testing.T) {
 		t,
 		tl.index("dpi a.test", true),
 		tl.index("quic "+a+" a-alias.test", false),
-		"the checks of targets at one address run in --url order",
+		"the checks of targets at one address run in --host order",
 	)
 	assert.Less(
 		t,
@@ -655,16 +675,16 @@ func TestRun_InterruptedDuringQUIC(t *testing.T) {
 // recordedStatus records what run reports to the status line.
 type recordedStatus struct {
 	mu      sync.Mutex
-	urls    []string
+	targets []string
 	events  []progressEvent
 	stopped int
 }
 
 func (r *recordedStatus) start(
 	stderr io.Writer,
-	urls []string,
+	targets []string,
 ) (progressFunc, io.Writer, func()) {
-	r.urls = urls
+	r.targets = targets
 	return func(e progressEvent) {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -693,7 +713,7 @@ func TestRun_StatusGetsStderr(t *testing.T) {
 	d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}), fakeTCP(1, nil), nil)
 	var given io.Writer
 	var lines bytes.Buffer
-	d.status = func(stderr io.Writer, urls []string) (progressFunc, io.Writer, func()) {
+	d.status = func(stderr io.Writer, targets []string) (progressFunc, io.Writer, func()) {
 		given = stderr
 		return nil, &lines, func() {}
 	}
@@ -725,7 +745,7 @@ func TestRun_Progress(t *testing.T) {
 	opts.MaxTTL = 3
 	require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
 
-	assert.Equal(t, []string{"a.test", "missing.test"}, rec.urls)
+	assert.Equal(t, []string{"a.test", "missing.test"}, rec.targets)
 	assert.Positive(t, rec.stopped, "the status line is cleared")
 	done := map[int]int{}
 	phases := map[int][]string{}
@@ -842,6 +862,7 @@ func TestRun_FakeAndServer(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	opts := testOptions("blocked.test", "clear.test")
 	opts.MaxTTL = 8
+	opts.DNSArgs = []string{"--dns-mode=https"}
 	require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
 	assert.Equal(t, ""+
 		"blocked.test (203.0.113.1)\n"+
@@ -867,6 +888,14 @@ func TestRun_FakeAndServer(t *testing.T) {
 		"    status      clear\n"+
 		"    hops(udp)   0 actual / - (not learned)\n"+
 		"    server      ok\n"+
+		"  recommended\n"+
+		"    --desync-tls-fake-preflight 2\n"+
+		"    --desync-tls-fake-preflight 2 "+
+		"--desync-tls-fake-seq-offset=-2048\n"+
+		"    --desync-tls-fake-preflight 2 "+
+		"--desync-tls-fake-ack-offset=-256\n"+
+		"    --desync-tls-fake-preflight 2 "+
+		"--desync-tls-fake-bad-md5sig\n"+
 		"\n"+
 		"clear.test (203.0.113.2)\n"+
 		"  https\n"+
@@ -881,7 +910,7 @@ func TestRun_FakeAndServer(t *testing.T) {
 		"    status      clear\n"+
 		"    hops(udp)   0 actual / - (not learned)\n"+
 		"    server      ok\n",
-		stdout.String())
+		stdout.String(), "the report has no livetest command")
 	assert.NotContains(t, stderr.String(), "warning")
 	assert.Equal(t, int32(1), opened.Load(), "the fake stack is opened once")
 	assert.ElementsMatch(
@@ -1087,6 +1116,53 @@ func TestRun_QUICResidual(t *testing.T) {
 	}
 }
 
+// TestRun_QUICResidualPastUncheckedTarget checks that a target whose QUIC
+// --quic-host leaves out does not clear the residual block of the target
+// before it at the same address for the target after it.
+func TestRun_QUICResidualPastUncheckedTarget(t *testing.T) {
+	d := testDeps(hosts(map[string]string{
+		"a.test": "203.0.113.1", "b.test": "203.0.113.1", "c.test": "203.0.113.1",
+	}), fakeTCP(1, nil), nil)
+	var mu sync.Mutex
+	var sent []string
+	blocked := false
+	unanswered := 0
+	d.quicAttempts = func(netip.AddrPort) quicAttemptFunc {
+		return func(_ context.Context, s quicSend) quicAttemptResult {
+			mu.Lock()
+			defer mu.Unlock()
+			sent = append(sent, s.sni)
+			switch {
+			case s.fakeTTL > 0:
+				// The server check of a.test leaves a residual block.
+				blocked = true
+				return quicAttemptResult{outcome: quicReply}
+			case s.sni == "a.test":
+				// The Initial for a.test is blocked.
+				return quicAttemptResult{outcome: quicNoReply}
+			case blocked && unanswered < 1:
+				// The first benign Initial after it goes unanswered.
+				unanswered++
+				return quicAttemptResult{outcome: quicNoReply}
+			}
+			return quicAttemptResult{outcome: quicReply}
+		}
+	}
+	opts := testOptions("a.test", "b.test", "c.test")
+	opts.QUICHosts = []string{"a.test", "c.test"}
+	opts.MaxTTL = 2
+
+	var stdout bytes.Buffer
+	require.NoError(t, run(context.Background(), opts, d, &stdout, &bytes.Buffer{}))
+	out := stdout.String()
+	assert.NotContains(t, sent, "b.test", "b.test's QUIC is not checked")
+	assert.Equal(t, 1, unanswered, "c.test waits for the residual block")
+	assert.Contains(t, out[strings.Index(out, "c.test ("):], ""+
+		"  quic\n"+
+		"    status      clear\n"+
+		"    note        waited 0s for residual block from a.test\n")
+}
+
 func TestRun_QUICServerResidual(t *testing.T) {
 	d := testDeps(hosts(map[string]string{
 		"a.test": "203.0.113.1", "a-alias.test": "203.0.113.1",
@@ -1128,6 +1204,302 @@ func TestRun_QUICServerResidual(t *testing.T) {
 		"a clear target whose server check was spoiled leaves its block to the next")
 }
 
+// livetestCall records the calls of a livetest.RunFunc.
+type livetestCall struct {
+	mu    sync.Mutex
+	calls int
+	// commonArgs, hosts, quicHosts and cases are those of the last call.
+	commonArgs []string
+	hosts      []string
+	quicHosts  []string
+	cases      []livetest.Case
+	// ctxErr is the error of the context of the last call.
+	ctxErr error
+	// atCall runs in each call, before it returns.
+	atCall func()
+	// err is the error each call returns.
+	err error
+}
+
+func (l *livetestCall) run(
+	ctx context.Context,
+	commonArgs, hosts, quicHosts []string,
+	cases []livetest.Case,
+	stdout, _ io.Writer,
+) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.calls++
+	l.commonArgs = commonArgs
+	l.hosts = hosts
+	l.quicHosts = quicHosts
+	l.cases = cases
+	l.ctxErr = ctx.Err()
+	if l.atCall != nil {
+		l.atCall()
+	}
+	_, _ = io.WriteString(stdout, "livetest report\n")
+	return l.err
+}
+
+// chunkDPI returns the attempts of a DPI that resets the ClientHello of
+// every host, unless sent in chunks of up to passChunk[host] bytes. Once
+// the checks of every target are done, the benign ClientHello to the
+// hosts of stuck goes unanswered: they keep a residual block. It sets
+// d.status to tell when the checks are done.
+func chunkDPI(
+	d *deps,
+	passChunk map[string]int,
+	stuck ...string,
+) func(netip.AddrPort, string) attemptFunc {
+	var checked atomic.Bool
+	d.status = func(stderr io.Writer, _ []string) (progressFunc, io.Writer, func()) {
+		return nil, stderr, func() { checked.Store(true) }
+	}
+	return func(_ netip.AddrPort, host string) attemptFunc {
+		f := &fakeDPI{blocked: outRST, passChunk: passChunk[host]}
+		return func(ctx context.Context, a attempt) outcome {
+			if a.step == stepBenign && checked.Load() && slices.Contains(stuck, host) {
+				return outcome{kind: outDrop}
+			}
+			return f.attempt(ctx, a)
+		}
+	}
+}
+
+func TestRun_TryRecommended(t *testing.T) {
+	d := testDeps(hosts(map[string]string{
+		"a.test": "203.0.113.1", "b.test": "203.0.113.2", "c.test": "203.0.113.3",
+		"clear.test": "203.0.113.4",
+	}), fakeTCP(3, nil), nil)
+	var sources []*fakeSource
+	var sourcesMu sync.Mutex
+	d.openCapture = func(captureKind, []netip.Addr) (packetSource, error) {
+		sourcesMu.Lock()
+		defer sourcesMu.Unlock()
+		src := newFakeSource(t)
+		sources = append(sources, src)
+		return src, nil
+	}
+	blocked := chunkDPI(
+		&d,
+		map[string]int{"a.test": 8, "b.test": 8, "c.test": 5},
+		"c.test",
+	)
+	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
+		if host == "clear.test" {
+			return clearPath(server, host)
+		}
+		return blocked(server, host)
+	}
+
+	lt := &livetestCall{}
+	lt.atCall = func() {
+		sourcesMu.Lock()
+		defer sourcesMu.Unlock()
+		require.Len(t, sources, 3)
+		for _, src := range sources {
+			assert.True(t, src.closed.Load(), "the captures are closed before livetest runs")
+		}
+	}
+	opts := testOptions("a.test", "b.test:8443", "c.test", "clear.test")
+	opts.MaxTTL = 4
+	opts.DNSArgs = []string{"--dns-mode=https"}
+	opts.TryRecommended = true
+	opts.Livetest = lt.run
+
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
+
+	assert.Equal(t, 1, lt.calls)
+	assert.NoError(t, lt.ctxErr, "livetest runs on a live context")
+	assert.Equal(t, []string{"a.test", "b.test:8443", "clear.test"}, lt.hosts,
+		"every host, with its port, except c.test, whose residual block did not clear")
+	assert.Equal(t, []livetest.Case{{
+		Args:  []string{"--desync-tls-split-mode", "chunk:8"},
+		Hosts: []string{"a.test", "b.test:8443"},
+	}}, lt.cases, "each recommended set of options once, against the hosts left that "+
+		"recommend it; c.test's case has none left")
+	assert.Equal(t, []string{"a.test", "b.test:8443", "clear.test"}, lt.quicHosts,
+		"the hosts left whose QUIC is clear")
+	assert.Equal(t, []string{"--dns-mode=https"}, lt.commonArgs,
+		"the --dns-* options go to livetest once, as common options")
+
+	out := stdout.String()
+	assert.True(t, strings.HasSuffix(out, "livetest report\n"), out)
+	assert.NotContains(t, out, "spoofdpi livetest", "the report has no livetest command")
+	assert.Contains(
+		t,
+		stderr.String(),
+		"probe: waiting up to 0s for the residual block at 203.0.113.3:443 (c.test) to clear\n",
+	)
+	assert.Contains(t, stderr.String(),
+		"probe: warning: the residual block at 203.0.113.3:443 did not clear within 0s; "+
+			"not trying c.test\n")
+	assert.NotContains(t, stderr.String(), "203.0.113.1")
+	assert.NotContains(t, stderr.String(), "203.0.113.4",
+		"no wait at a target without recommended cases")
+}
+
+func TestRun_TryRecommendedReturnsLivetestError(t *testing.T) {
+	d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}), fakeTCP(3, nil), nil)
+	d.attempts = chunkDPI(&d, map[string]int{"a.test": 8})
+	errLivetest := errors.New("livetest failed")
+	lt := &livetestCall{err: errLivetest}
+	opts := testOptions("a.test")
+	opts.MaxTTL = 4
+	opts.TryRecommended = true
+	opts.Livetest = lt.run
+
+	err := run(context.Background(), opts, d, &bytes.Buffer{}, &bytes.Buffer{})
+	assert.Same(t, errLivetest, err, "livetest's error is returned as is")
+	assert.Equal(t, 1, lt.calls)
+}
+
+func TestRun_TryRecommendedUnansweredBaseline(t *testing.T) {
+	d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}), fakeTCP(3, nil), nil)
+	d.residual.limit = time.Minute
+	chunks := chunkDPI(&d, map[string]int{"a.test": 8})
+	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
+		dpi := chunks(server, host)
+		return func(ctx context.Context, a attempt) outcome {
+			// The DPI resets the benign ClientHello too, with or without
+			// a residual block.
+			if a.step == stepBenign {
+				return outcome{kind: outRST}
+			}
+			return dpi(ctx, a)
+		}
+	}
+	lt := &livetestCall{}
+	opts := testOptions("a.test")
+	opts.MaxTTL = 4
+	opts.TryRecommended = true
+	opts.Livetest = lt.run
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
+	assert.Less(t, time.Since(start), 10*time.Second, "no wait for the residual block")
+	assert.Contains(t, stdout.String(), "benign baseline: RST")
+	assert.Equal(t, 1, lt.calls, "the site is still tried")
+	assert.NotContains(t, stderr.String(), "residual block")
+}
+
+func TestRun_TryRecommendedRunsNoLivetest(t *testing.T) {
+	tcs := []struct {
+		name string
+		// targets are the --host values: a.test is clear, blocked.test and
+		// stuck.test are blocked, and stuck.test keeps a residual block.
+		targets        []string
+		tryRecommended bool
+		wantNote       string
+	}{
+		{
+			name:    "not asked for",
+			targets: []string{"blocked.test"},
+		},
+		{
+			name:           "no recommended cases",
+			targets:        []string{"a.test"},
+			tryRecommended: true,
+			wantNote:       "probe: note: no recommended cases to try\n",
+		},
+		{
+			name:           "no host left",
+			targets:        []string{"stuck.test"},
+			tryRecommended: true,
+			wantNote:       "probe: note: no hosts left to try\n",
+		},
+		{
+			name:           "no recommended case left",
+			targets:        []string{"a.test", "stuck.test"},
+			tryRecommended: true,
+			wantNote:       "probe: note: no recommended cases to try\n",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDeps(hosts(map[string]string{
+				"a.test": "203.0.113.1", "blocked.test": "203.0.113.2",
+				"stuck.test": "203.0.113.3",
+			}), fakeTCP(3, nil), nil)
+			blocked := chunkDPI(&d,
+				map[string]int{"blocked.test": 8, "stuck.test": 8}, "stuck.test")
+			d.attempts = func(server netip.AddrPort, host string) attemptFunc {
+				if host == "a.test" {
+					return clearPath(server, host)
+				}
+				return blocked(server, host)
+			}
+			lt := &livetestCall{}
+			opts := testOptions(tc.targets...)
+			opts.MaxTTL = 4
+			opts.TryRecommended = tc.tryRecommended
+			opts.Livetest = lt.run
+
+			var stdout, stderr bytes.Buffer
+			require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
+			assert.Zero(t, lt.calls)
+			if tc.wantNote != "" {
+				assert.True(t, strings.HasSuffix(stderr.String(), tc.wantNote), stderr.String())
+			}
+			assert.NotContains(t, stdout.String(), "spoofdpi livetest")
+		})
+	}
+}
+
+// cancelOnWrite is a writer that cancels a context once a write contains
+// text.
+type cancelOnWrite struct {
+	w      io.Writer
+	text   string
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnWrite) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), c.text) {
+		c.cancel()
+	}
+	return c.w.Write(p)
+}
+
+func TestRun_TryRecommendedInterrupted(t *testing.T) {
+	tcs := []struct {
+		name string
+		// at is the stderr output that interrupts the probe.
+		at string
+	}{
+		{name: "during the probe", at: "probe: dns: "},
+		{name: "while waiting for a residual block", at: "probe: waiting up to "},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			d := testDeps(hosts(map[string]string{"stuck.test": "203.0.113.3"}),
+				fakeTCP(3, nil), nil)
+			d.attempts = chunkDPI(&d, map[string]int{"stuck.test": 8}, "stuck.test")
+			d.residual.limit = time.Minute
+			lt := &livetestCall{}
+			opts := testOptions("stuck.test")
+			opts.MaxTTL = 4
+			opts.TryRecommended = true
+			opts.Livetest = lt.run
+
+			var stdout, stderr bytes.Buffer
+			start := time.Now()
+			err := run(ctx, opts, d, &stdout,
+				&cancelOnWrite{w: &stderr, text: tc.at, cancel: cancel})
+			assert.Less(t, time.Since(start), 10*time.Second)
+			var interrupted *InterruptedError
+			require.ErrorAs(t, err, &interrupted, stderr.String())
+			assert.Contains(t, stderr.String(), tc.at)
+			assert.Zero(t, lt.calls)
+		})
+	}
+}
+
 // TestImportIsolation keeps probe independent of the server: it measures
 // with its own sockets and its own capture, and sends ClientHellos with
 // spoofdpi's desyncer, not through a running server.
@@ -1141,7 +1513,7 @@ func TestImportIsolation(t *testing.T) {
 
 	deps := strings.Fields(string(out))
 	for _, pkg := range []string{
-		"internal/proxy", "internal/cmd/try",
+		"internal/proxy",
 	} {
 		for _, dep := range deps {
 			assert.False(t,
@@ -1682,28 +2054,106 @@ func TestProbe_TCPAndUDPRunConcurrently(t *testing.T) {
 }
 
 func TestProbe_Ports(t *testing.T) {
+	for host, want := range map[string]uint16{"a.test": 443, "a.test:8443": 8443} {
+		t.Run(host, func(t *testing.T) {
+			var (
+				mu    sync.Mutex
+				ports = map[string][]uint16{}
+			)
+			record := func(proto string, inner dialFunc) dialFunc {
+				return func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
+					mu.Lock()
+					ports[proto] = append(ports[proto], addr.Port())
+					mu.Unlock()
+					return inner(ctx, ttl, addr)
+				}
+			}
+			got := testProber(
+				record("tcp", fakeTCP(3, nil)),
+				record("udp", refusedUDP),
+			).Probe(
+				context.Background(), target(t, host), testServer.Addr())
+			assert.Equal(t, TCPResult{Status: TCPMeasured, Hops: 2}, got.TCP)
+			assert.Equal(t, UDPResult{Status: UDPMeasured, Hops: 0}, got.UDP)
+			for _, proto := range []string{"tcp", "udp"} {
+				assert.NotEmpty(t, ports[proto], proto)
+				for _, port := range ports[proto] {
+					assert.Equal(t, want, port, proto)
+				}
+			}
+		})
+	}
+}
+
+// TestRun_TargetPort checks that every check of a target goes to its port:
+// the hop counts, the DPI and server checks, and the QUIC checks.
+func TestRun_TargetPort(t *testing.T) {
 	var (
 		mu    sync.Mutex
 		ports = map[string][]uint16{}
 	)
-	record := func(proto string, inner dialFunc) dialFunc {
+	recordPort := func(check string, port uint16) {
+		mu.Lock()
+		defer mu.Unlock()
+		ports[check] = append(ports[check], port)
+	}
+	recordDial := func(check string, inner dialFunc) dialFunc {
 		return func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
-			mu.Lock()
-			ports[proto] = append(ports[proto], addr.Port())
-			mu.Unlock()
+			recordPort(check, addr.Port())
 			return inner(ctx, ttl, addr)
 		}
 	}
-	got := testProber(record("tcp", fakeTCP(3, nil)), record("udp", refusedUDP)).Probe(
-		context.Background(), target(t, "a.test"), testServer.Addr())
-	assert.Equal(t, TCPResult{Status: TCPMeasured, Hops: 2}, got.TCP)
-	assert.Equal(t, UDPResult{Status: UDPMeasured, Hops: 0}, got.UDP)
-	for _, proto := range []string{"tcp", "udp"} {
-		assert.NotEmpty(t, ports[proto], proto)
-		for _, port := range ports[proto] {
-			assert.Equal(t, uint16(443), port, proto)
+	d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}),
+		recordDial("tcp", fakeTCP(3, nil)), recordDial("udp", refusedUDP))
+	d.attempts = func(server netip.AddrPort, host string) attemptFunc {
+		recordPort("dpi", server.Port())
+		return clearPath(server, host)
+	}
+	d.quicAttempts = func(server netip.AddrPort) quicAttemptFunc {
+		recordPort("quic", server.Port())
+		return clearQUIC(server)
+	}
+
+	var stdout bytes.Buffer
+	require.NoError(t, run(context.Background(), testOptions("a.test:8443"), d,
+		&stdout, &bytes.Buffer{}))
+	assert.True(t, strings.HasPrefix(stdout.String(), "a.test:8443 (203.0.113.1)\n"),
+		"the report shows the port: %s", stdout.String())
+	for _, check := range []string{"tcp", "udp", "dpi", "quic"} {
+		assert.NotEmpty(t, ports[check], check)
+		for _, port := range ports[check] {
+			assert.Equal(t, uint16(8443), port, check)
 		}
 	}
+}
+
+func TestRun_QUICHosts(t *testing.T) {
+	d := testDeps(
+		hosts(map[string]string{"a.test": "203.0.113.1", "b.test": "203.0.113.2"}),
+		fakeTCP(3, nil),
+		refusedUDP,
+	)
+	var mu sync.Mutex
+	var checked []netip.AddrPort
+	d.quicAttempts = func(server netip.AddrPort) quicAttemptFunc {
+		mu.Lock()
+		defer mu.Unlock()
+		checked = append(checked, server)
+		return clearQUIC(server)
+	}
+	opts := testOptions("a.test", "b.test")
+	opts.QUICHosts = []string{"B.test:443"}
+
+	var stdout bytes.Buffer
+	require.NoError(t, run(context.Background(), opts, d, &stdout, &bytes.Buffer{}))
+	assert.Equal(t, []netip.AddrPort{netip.MustParseAddrPort("203.0.113.2:443")}, checked,
+		"only the QUIC of the listed target is checked")
+	blocks := strings.Split(stdout.String(), "\n\n")
+	require.Len(t, blocks, 2, stdout.String())
+	_, quicA, _ := strings.Cut(blocks[0], "  quic\n")
+	assert.NotContains(t, quicA, "status", "a.test has no QUIC verdict")
+	assert.Contains(t, quicA, "hops(udp)", "the UDP hop counts are still measured")
+	assert.Contains(t, blocks[1], "  quic\n    status      clear\n")
 }
 
 func TestDPIHops(t *testing.T) {

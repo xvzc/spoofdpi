@@ -3,8 +3,8 @@
 `spoofdpi probe` measures hop counts to sites, checks how a DPI blocks them over TLS and QUIC and whether fake packets fool it, and checks how the servers handle fake packets that reach them:
 
 ```console
-$ sudo spoofdpi probe --url www.example.com --url example.org --url blocked.example
-probe: dns: udp (8.8.8.8:53), config /home/user/.config/spoofdpi/spoofdpi.toml
+$ sudo spoofdpi probe --host www.example.com --host example.org --host blocked.example
+probe: dns: udp (8.8.8.8:53)
 www.example.com (203.0.113.10)
   https
     status      clear
@@ -44,6 +44,12 @@ example.org (203.0.113.20)
     dpi
       fake      ok
     server      ok
+  recommended
+    --desync-tls-split-mode chunk:8
+    --desync-tls-split-mode chunk:11 --desync-tls-disorder
+    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0
+    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 --desync-fake-ttl-offset=0
+    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=0
 
 blocked.example (198.51.100.40)
   https
@@ -72,7 +78,7 @@ The `status` line of the `quic` section tells whether a DPI on the path blocks t
 | `censored` | The server answered the `example.com` Initial, but not the site's: no answer came back, or an ICMP error did. |
 | `unreachable` | Both Initials got an ICMP host or network unreachable. |
 | `unknown (no QUIC v1)` | The server does not speak QUIC v1. |
-| `unknown (no QUIC)` | Nothing listens on UDP port 443 of the server. |
+| `unknown (no QUIC)` | Nothing listens on the target's UDP port on the server. |
 | `unknown (no reply)` | The server answered neither Initial. |
 | `unknown (local error <ERRNO>)` | Sending an Initial failed on this host, for example `local error EMFILE`. |
 | `?` | A [residual block](#residual-block) from an earlier target at the same address did not clear. The `note` line says why. |
@@ -101,7 +107,7 @@ Where `www.google.com` is itself blocked, the DPI may block the flow because of 
 
 ## DPI Checks
 
-probe checks how a DPI on the path treats the site's TLS ClientHello on TCP port 443. The checks run in this order, and stop when there is nothing more to learn:
+probe checks how a DPI on the path treats the site's TLS ClientHello on the target's TCP port. The checks run in this order, and stop when there is nothing more to learn:
 
 1. block: whether the ClientHello in one piece gets through. If it does, the site is `clear` and the other DPI checks do not run.
 2. `chunks`: the largest `split-mode = "chunk"` size that gets through.
@@ -186,14 +192,14 @@ The fake is spoofdpi's default fake ClientHello for `www.google.com`.
 ### Caveats
 
 - The ClientHello is Go's own, with ALPN `h2` and `http/1.1` and a post-quantum key share, about 1.3 to 1.8 KB. A DPI that tells clients apart by their ClientHello fingerprint may treat a browser's differently.
-- An IP address in `--url` sends a ClientHello with no SNI, as browsers do.
+- An IP address in `--host` sends a ClientHello with no SNI, as browsers do.
 - On macOS, the disordered chunks may be retransmitted only after a retransmission timeout of a second or more. With a short `--timeout`, `disorder` may show `x` for a DPI that lets them through.
 - The TTL of the `fake` check comes from the actual TCP hop count, not from the learned one: `ok` says that spoofdpi gets through with a fake TTL like it, which needs a learned hop count without a gap.
 - Probing a blocked site sends many connections and is visible to the network operator.
 
 ## Report
 
-One block per `--url`, with an `https` and a `quic` section.
+One block per `--host`, headed by the host, with its port when that is not `443`, and its address, with an `https` and a `quic` section, and a [`recommended`](#recommended-cases) section for a censored site.
 
 A hop line is `ACTUAL / LEARNED`, followed by notes in parentheses:
 
@@ -210,6 +216,12 @@ A hop line is `ACTUAL / LEARNED`, followed by notes in parentheses:
 | `path varies` | Some TTL above the actual hop count did not get through. The path probably differs between connections, for example under load balancing, so spoofdpi's own connections may take a longer path. |
 | `learned varies 11,12` | The server's replies give different learned values. |
 
+## Recommended Cases
+
+The `recommended` section lists, one per line, the options of the [`spoofdpi livetest`](livetest.md) cases built from the results of a site that is `censored` over TLS or QUIC: candidates to confirm with livetest, not settings known to work. The fake cases send `2` fakes, and add `fake-ttl-offset` to make up for a gap in the hop counts. The section is left out when no result suggests a setting. For how each result maps to a setting, see [Finding Settings That Work](finding-settings.md).
+
+With `--try-recommended`, probe runs the recommended cases with livetest itself: `default` runs against every `--host`, with its port, and each set of options runs once, only against the hosts it was recommended for. The `--dns-*` options given to probe go to livetest as [server options](livetest-options.md#server-options). probe passes the hosts whose QUIC `status` is `clear` or `censored` as [`--quic-host`](livetest-options.md), so livetest skips its own QUIC check. probe runs the cases after waiting up to 60 seconds for any [residual block](#residual-block) at the censored sites to clear; a host whose block does not clear is left out.
+
 ## Root and Packet Capture
 
 The learned hop counts, the `position` of a silent DPI, and the `fake` and server checks need packet capture, usually root. Without it, they show `-` or `unknown (needs root)` and the rest still runs. Capture uses the default-route interface, so servers reached through another interface, such as a split VPN, are not learned.
@@ -220,4 +232,4 @@ With the defaults, the hop counts of a site take about 10 seconds on macOS and F
 
 ## Exit Status
 
-probe exits with `1` on an invalid option, and with `0` once it has run, whatever the results. Ctrl+C stops it and prints the results so far.
+probe exits with `1` on an invalid option, and with `0` once it has run, whatever the results. Ctrl+C stops it and prints the results so far. Once `--try-recommended` has started livetest, probe exits as [livetest](livetest.md) does.

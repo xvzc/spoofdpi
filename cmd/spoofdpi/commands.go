@@ -8,13 +8,13 @@ import (
 	"strings"
 
 	"github.com/urfave/cli/v3"
+	livetestcmd "github.com/xvzc/spoofdpi/internal/cmd/livetest"
 	"github.com/xvzc/spoofdpi/internal/cmd/probe"
-	trycmd "github.com/xvzc/spoofdpi/internal/cmd/try"
 )
 
 // subcommand is a command run as "spoofdpi <name> ...". Only the selected
 // command is built, so that the server command's writes to cli's help
-// globals do not happen for other commands. The try command builds a server
+// globals do not happen for other commands. The livetest command builds a server
 // command too, only to read its flags, and restores those globals.
 type subcommand struct {
 	name  string
@@ -33,7 +33,8 @@ type commandRegistry struct {
 }
 
 // newCommandRegistry returns the registry whose server command newServer
-// builds. serverFlags returns the server's flags, which the try command reads.
+// builds. serverFlags returns the server's flags, which the livetest command,
+// and the probe command when it runs livetest, read.
 func newCommandRegistry(
 	newServer func() *cli.Command,
 	serverFlags func() []cli.Flag,
@@ -49,16 +50,18 @@ func newCommandRegistry(
 				runsServer: true,
 			},
 			{
-				name:  "try",
+				name:  "livetest",
 				usage: "Test DPI-bypass options against real sites",
 				build: func() *cli.Command {
-					return trycmd.NewCommand(executable, serverFlags())
+					return livetestcmd.NewCommand(executable, serverFlags())
 				},
 			},
 			{
 				name:  "probe",
 				usage: "Measure hop counts and DPI behavior of sites",
-				build: probe.NewCommand,
+				build: func() *cli.Command {
+					return probe.NewCommand(livetestcmd.NewRunFunc(executable, serverFlags))
+				},
 			},
 		},
 	}

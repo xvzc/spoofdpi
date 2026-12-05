@@ -118,17 +118,17 @@ func TestSelectCommand(t *testing.T) {
 			server:   true,
 		},
 		{
-			name:     "try",
-			args:     []string{"spoofdpi", "try", "--url", "x"},
-			wantName: "spoofdpi try",
-			wantArgs: []string{"try", "--url", "x"},
+			name:     "livetest",
+			args:     []string{"spoofdpi", "livetest", "--host", "x"},
+			wantName: "spoofdpi livetest",
+			wantArgs: []string{"livetest", "--host", "x"},
 			server:   false,
 		},
 		{
 			name:     "probe",
-			args:     []string{"spoofdpi", "probe", "--url", "x"},
+			args:     []string{"spoofdpi", "probe", "--host", "x"},
 			wantName: "spoofdpi probe",
-			wantArgs: []string{"probe", "--url", "x"},
+			wantArgs: []string{"probe", "--host", "x"},
 			server:   false,
 		},
 	}
@@ -390,9 +390,9 @@ func TestRootHelp(t *testing.T) {
 		"USAGE:\n" +
 		"  spoofdpi [command] [options]\n" +
 		"COMMANDS:\n" +
-		"  serve  Run the server\n" +
-		"  try    Test DPI-bypass options against real sites\n" +
-		"  probe  Measure hop counts and DPI behavior of sites\n" +
+		"  serve     Run the server\n" +
+		"  livetest  Test DPI-bypass options against real sites\n" +
+		"  probe     Measure hop counts and DPI behavior of sites\n" +
 		"\n" +
 		"Without a command, spoofdpi runs 'serve'.\n" +
 		"Run 'spoofdpi <command> --help' for the options of a command.\n"
@@ -435,28 +435,37 @@ func TestServerHelp(t *testing.T) {
 	assert.Equal(t, bareFlags, serveFlags, "serve lists the same flags")
 }
 
-func TestTryHelp(t *testing.T) {
-	out := helpOutput(t, "spoofdpi", "try", "--help")
-	assert.Contains(t, out, "USAGE:\n  spoofdpi try [options]\n")
-	assert.Contains(t, out, "--url ")
-	assert.NotContains(t, out, "--desync-tls-fake-stutter")
+func TestLivetestHelp(t *testing.T) {
+	out := helpOutput(t, "spoofdpi", "livetest", "--help")
+	assert.Contains(t, out, "USAGE:\n  spoofdpi livetest [options]\n")
+	assert.Contains(t, out, "--host ")
+	assert.Contains(t, out, "--add ")
+	assert.NotContains(t, out, "--url ")
+	_, server, ok := strings.Cut(out, "SERVER OPTIONS:\n")
+	require.True(t, ok)
+	assert.Contains(t, server, "--desync-tls-fake-stutter,",
+		"the server options are listed by name")
+	assert.NotContains(t, out, "--desync-tls-fake-stutter int",
+		"without the server's usage")
+	assert.NotContains(t, out, "--app-mode", "options livetest sets are left out")
 }
 
 func TestProbeHelp(t *testing.T) {
 	out := helpOutput(t, "spoofdpi", "probe", "--help")
 	assert.Contains(t, out, "USAGE:\n  spoofdpi probe [options]\n")
-	assert.Contains(t, out, "--url ")
+	assert.Contains(t, out, "--host ")
+	assert.NotContains(t, out, "--url ")
 	assert.Contains(t, out, "--dns-mode ")
 	assert.NotContains(t, out, "--desync-tls-fake-stutter")
 }
 
-func TestSelectCommand_ServerFlagsOnlyForTry(t *testing.T) {
+func TestSelectCommand_ServerFlagsOnlyForLivetest(t *testing.T) {
 	for _, args := range [][]string{
 		{"spoofdpi"},
 		{"spoofdpi", "serve"},
 		{"spoofdpi", "probe"},
 		{"spoofdpi", "--help"},
-		{"spoofdpi", "try"},
+		{"spoofdpi", "livetest"},
 	} {
 		called := false
 		registry := newCommandRegistry(
@@ -465,6 +474,23 @@ func TestSelectCommand_ServerFlagsOnlyForTry(t *testing.T) {
 			testExecutable,
 		)
 		registry.selectCommand(args)
-		assert.Equal(t, args[len(args)-1] == "try", called, args)
+		assert.Equal(t, args[len(args)-1] == "livetest", called, args)
 	}
+}
+
+func TestSelectCommand_ProbeReadsServerFlagsOnlyForLivetest(t *testing.T) {
+	called := false
+	registry := newCommandRegistry(
+		func() *cli.Command { return config.CreateCommand(failServer(t), version, commit, build) },
+		func() []cli.Flag { called = true; return servecmd.Flags() },
+		testExecutable,
+	)
+	selected := registry.selectCommand(
+		[]string{"spoofdpi", "probe", "--try-recommended", "--help"},
+	)
+	var out bytes.Buffer
+	selected.cmd.Writer = &out
+	require.NoError(t, selected.cmd.Run(context.Background(), selected.args))
+	assert.Contains(t, out.String(), "--try-recommended")
+	assert.False(t, called, "the probe's livetest reads them only when it runs")
 }

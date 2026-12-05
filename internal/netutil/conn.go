@@ -140,6 +140,14 @@ func relayOneWay(
 
 	n, err := cp(dst, src)
 
+	// A reset is passed on: both conns are closed with an RST, so that the
+	// peer of the other side sees the reset too, not a clean close. The
+	// reset may have come from reading src or from writing to dst.
+	if IsConnectionResetByPeer(err) {
+		abortOnClose(src)
+		abortOnClose(dst)
+	}
+
 	// Filter benign errors.
 	// os.IsTimeout is checked to handle UDP idle timeouts gracefully.
 	if err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) &&
@@ -149,6 +157,17 @@ func relayOneWay(
 	}
 
 	resCh <- relayResult{Written: n, Dir: dir, Err: nil}
+}
+
+// abortOnClose makes the close of conn send an RST, not a FIN, when conn
+// is a TCP socket, or a BufferedConn of one.
+func abortOnClose(conn net.Conn) {
+	if b, ok := conn.(*BufferedConn); ok {
+		conn = b.Conn
+	}
+	if c, ok := conn.(*net.TCPConn); ok {
+		_ = c.SetLinger(0)
+	}
 }
 
 // copyAfterFirstRead does the first read from src itself, so that onFirst
@@ -242,7 +261,9 @@ type RelayOptions struct {
 // directions until either side ends, then waits for both directions, logs a
 // summary at trace level and returns the error opts.HandleErrs makes of the
 // directions' errors, or the first one. Each direction closes both conns
-// when it ends, and so does the cancellation of ctx.
+// when it ends, and so does the cancellation of ctx. When a direction fails
+// with a connection reset, both conns that are TCP sockets are closed with
+// an RST, so that the peer of the other side sees the reset too.
 func RelayBidirectional(
 	ctx context.Context,
 	logger zerolog.Logger,

@@ -14,6 +14,7 @@ func TestDPI_Clear(t *testing.T) {
 	got := testRunner(f.attempt).run(context.Background(), "")
 	assert.Equal(t, DPIResult{
 		Measured: true,
+		Baseline: answered,
 		Block:    BlockResult{State: StepDone, Kind: BlockClear},
 	}, got)
 	assert.Len(t, f.steps(stepUnsplit), 1)
@@ -74,6 +75,7 @@ func TestDPI_RSTSite(t *testing.T) {
 	got := testRunner(f.attempt).run(context.Background(), "")
 	assert.Equal(t, DPIResult{
 		Measured: true,
+		Baseline: answered,
 		Block:    BlockResult{State: StepDone, Kind: BlockRST},
 		Chunks: ChunksResult{
 			State: StepDone, Reassembled: true, PassAt: 8, SmallestBlocked: 11,
@@ -104,6 +106,7 @@ func TestDPI_SilentSite(t *testing.T) {
 	got := r.run(context.Background(), "")
 	assert.Equal(t, DPIResult{
 		Measured: true,
+		Baseline: answered,
 		Block:    BlockResult{State: StepDone, Kind: BlockSilent},
 		Chunks:   ChunksResult{State: StepDone, Reassembled: true, SmallestBlocked: 2},
 		Disorder: DisorderResult{State: StepDone, Size: 2},
@@ -168,6 +171,7 @@ func TestDPI_ResidualBlockAfterSteps(t *testing.T) {
 			benignBlockedFrom: 2,
 			want: DPIResult{
 				Measured: true,
+				Baseline: answered,
 				Block:    BlockResult{State: StepDone, Kind: BlockRST},
 				Chunks:   ChunksResult{State: StepSkipped},
 				Disorder: DisorderResult{State: StepSkipped},
@@ -181,6 +185,7 @@ func TestDPI_ResidualBlockAfterSteps(t *testing.T) {
 			benignBlockedFrom: 3,
 			want: DPIResult{
 				Measured: true,
+				Baseline: answered,
 				Block:    BlockResult{State: StepDone, Kind: BlockRST},
 				Chunks:   ChunksResult{State: StepSkipped},
 				Disorder: DisorderResult{State: StepSkipped},
@@ -194,6 +199,7 @@ func TestDPI_ResidualBlockAfterSteps(t *testing.T) {
 			benignBlockedFrom: 4,
 			want: DPIResult{
 				Measured: true,
+				Baseline: answered,
 				Block:    BlockResult{State: StepDone, Kind: BlockRST},
 				Chunks: ChunksResult{
 					State: StepDone, Reassembled: true, PassAt: 8, SmallestBlocked: 11,
@@ -209,6 +215,7 @@ func TestDPI_ResidualBlockAfterSteps(t *testing.T) {
 			benignBlockedFrom: 5,
 			want: DPIResult{
 				Measured: true,
+				Baseline: answered,
 				Block:    BlockResult{State: StepDone, Kind: BlockRST},
 				Chunks: ChunksResult{
 					State: StepDone, Reassembled: true, PassAt: 8, SmallestBlocked: 11,
@@ -519,6 +526,7 @@ func TestDPI_Baseline(t *testing.T) {
 	assert.Equal(t, BlockResult{State: StepDone, Kind: BlockRST}, got.Block,
 		"the block line keeps its value")
 	assert.Equal(t, StepSkipped, got.Chunks.State)
+	assert.Equal(t, "closed", got.Baseline)
 	assert.Equal(t,
 		[]string{"benign baseline: closed", "residual block after the block check"},
 		got.Notes)
@@ -549,6 +557,7 @@ func TestDPI_LocalFailures(t *testing.T) {
 		got := r.run(context.Background(), "")
 		assert.Equal(t, DPIResult{
 			Measured: true,
+			Baseline: answered,
 			Block: BlockResult{
 				State: StepDone, Kind: BlockUnknown, Reason: "build ClientHello: boom",
 			},

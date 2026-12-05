@@ -198,6 +198,7 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 		c.rConn,
 		netutil.RelayOptions{
 			OnFirstReply: c.inspectReply,
+			HandleErrs:   netutil.BlockedIfReset,
 		},
 	)
 }

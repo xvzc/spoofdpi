@@ -1,6 +1,7 @@
-package try
+package livetest
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -14,8 +15,9 @@ type ServerFlag struct {
 	TakesValue bool
 }
 
-// CaseFlags are the server flags a case may set (Allowed) and the ones
-// the try command controls itself (Reserved).
+// CaseFlags are the server flags a case, or the livetest command as a
+// common option, may set (Allowed) and the ones the livetest command
+// controls itself (Reserved).
 type CaseFlags struct {
 	Allowed  []ServerFlag
 	Reserved []ServerFlag
@@ -23,19 +25,20 @@ type CaseFlags struct {
 
 // controlledFlags are the server flags a case cannot set, with why.
 var controlledFlags = map[string]string{
-	"no-tui":                 "set by try",
-	"app-mode":               "set by try",
-	"listen-addr":            "set by try",
-	"log-level":              "set by try",
-	"clean":                  "set by try",
-	"config":                 "set by try",
-	"auto-configure-network": "set by try",
+	"no-tui":                 "set by livetest",
+	"app-mode":               "set by livetest",
+	"listen-addr":            "set by livetest",
+	"log-level":              "set by livetest",
+	"clean":                  "set by livetest",
+	"config":                 "set by livetest",
+	"auto-configure-network": "set by livetest",
+	"freebsd-fib":            "set by livetest",
 	"help":                   "a case runs the server",
 	"version":                "a case runs the server",
 }
 
 // SplitServerFlags sorts the server's flags into those a case may set and
-// those that the try command controls. A flag is controlled when any of its names is,
+// those that the livetest command controls. A flag is controlled when any of its names is,
 // so its aliases are controlled too.
 func SplitServerFlags(flags []ServerFlag) CaseFlags {
 	var split CaseFlags
@@ -65,6 +68,8 @@ type argFilter struct {
 }
 
 type filteredFlag struct {
+	// canonical is the flag's first name, the same for all its names.
+	canonical  string
 	takesValue bool
 	// reason is why a case cannot set the flag; empty if it can.
 	reason string
@@ -74,16 +79,18 @@ func newArgFilter(flags CaseFlags) argFilter {
 	f := argFilter{flags: map[string]filteredFlag{}}
 	for _, sf := range flags.Allowed {
 		for _, name := range sf.Names {
-			f.flags[name] = filteredFlag{takesValue: sf.TakesValue}
+			f.flags[name] = filteredFlag{canonical: sf.Names[0], takesValue: sf.TakesValue}
 		}
 	}
 	for _, sf := range flags.Reserved {
 		reason := controlReason(sf)
 		if reason == "" {
-			reason = "set by try"
+			reason = "set by livetest"
 		}
 		for _, name := range sf.Names {
-			f.flags[name] = filteredFlag{takesValue: sf.TakesValue, reason: reason}
+			f.flags[name] = filteredFlag{
+				canonical: sf.Names[0], takesValue: sf.TakesValue, reason: reason,
+			}
 		}
 	}
 	return f
@@ -122,6 +129,45 @@ func (f argFilter) filter(args []string) (kept, ignored []string) {
 		ignored = append(ignored, strings.Join(tokens, " ")+" ("+flag.reason+")")
 	}
 	return kept, ignored
+}
+
+// flagTokens splits args into the tokens of each argument: a known flag
+// that takes a value and has no "=v" part takes the next argument too. It
+// returns, per group, the flag's canonical name, or "" for an argument
+// that is not a known flag.
+func (f argFilter) flagTokens(args []string) (groups [][]string, names []string) {
+	for i := 0; i < len(args); i++ {
+		tokens := []string{args[i]}
+		canonical := ""
+		if name, hasValue, isFlag := parseFlagArg(args[i]); isFlag {
+			if flag, known := f.flags[name]; known {
+				canonical = flag.canonical
+				if flag.takesValue && !hasValue && i+1 < len(args) {
+					i++
+					tokens = append(tokens, args[i])
+				}
+			}
+		}
+		groups = append(groups, tokens)
+		names = append(names, canonical)
+	}
+	return groups, names
+}
+
+// without returns args without the flags that others set, each with its
+// value, whatever name either uses for it. spoofdpi takes most flags only
+// once, so a flag both give must be given once.
+func (f argFilter) without(args, others []string) []string {
+	_, otherNames := f.flagTokens(others)
+	groups, names := f.flagTokens(args)
+	var kept []string
+	for i, tokens := range groups {
+		if names[i] != "" && slices.Contains(otherNames, names[i]) {
+			continue
+		}
+		kept = append(kept, tokens...)
+	}
+	return kept
 }
 
 // parseFlagArg reports whether arg is a flag the way the server's flag

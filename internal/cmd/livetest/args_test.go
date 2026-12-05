@@ -1,4 +1,4 @@
-package try
+package livetest
 
 import (
 	"testing"
@@ -154,7 +154,7 @@ func TestArgFilter(t *testing.T) {
 			name:        "a reserved flag at the end has no value to drop",
 			args:        []string{"--desync-tls-disorder", "--config"},
 			wantKept:    []string{"--desync-tls-disorder"},
-			wantIgnored: []string{"--config (set by try)"},
+			wantIgnored: []string{"--config (set by livetest)"},
 		},
 	}
 	filter := newArgFilter(testCaseFlags)
@@ -172,27 +172,27 @@ func TestArgFilter_ReservedFlags(t *testing.T) {
 		args        []string
 		wantIgnored string
 	}{
-		{[]string{"--config", "F"}, "--config F (set by try)"},
-		{[]string{"-c", "F"}, "-c F (set by try)"},
-		{[]string{"--config=F"}, "--config=F (set by try)"},
-		{[]string{"-config", "F"}, "-config F (set by try)"},
-		{[]string{"-c=F"}, "-c=F (set by try)"},
-		{[]string{"--log-level", "debug"}, "--log-level debug (set by try)"},
-		{[]string{"--log-level=info"}, "--log-level=info (set by try)"},
-		{[]string{"--app-mode", "socks5"}, "--app-mode socks5 (set by try)"},
-		{[]string{"-app-mode=socks5"}, "-app-mode=socks5 (set by try)"},
+		{[]string{"--config", "F"}, "--config F (set by livetest)"},
+		{[]string{"-c", "F"}, "-c F (set by livetest)"},
+		{[]string{"--config=F"}, "--config=F (set by livetest)"},
+		{[]string{"-config", "F"}, "-config F (set by livetest)"},
+		{[]string{"-c=F"}, "-c=F (set by livetest)"},
+		{[]string{"--log-level", "debug"}, "--log-level debug (set by livetest)"},
+		{[]string{"--log-level=info"}, "--log-level=info (set by livetest)"},
+		{[]string{"--app-mode", "socks5"}, "--app-mode socks5 (set by livetest)"},
+		{[]string{"-app-mode=socks5"}, "-app-mode=socks5 (set by livetest)"},
 		{
 			[]string{"--listen-addr", "127.0.0.1:1"},
-			"--listen-addr 127.0.0.1:1 (set by try)",
+			"--listen-addr 127.0.0.1:1 (set by livetest)",
 		},
-		{[]string{"--no-tui"}, "--no-tui (set by try)"},
-		{[]string{"-no-tui=false"}, "-no-tui=false (set by try)"},
-		{[]string{"--clean"}, "--clean (set by try)"},
+		{[]string{"--no-tui"}, "--no-tui (set by livetest)"},
+		{[]string{"-no-tui=false"}, "-no-tui=false (set by livetest)"},
+		{[]string{"--clean"}, "--clean (set by livetest)"},
 		{
 			[]string{"--auto-configure-network=true"},
-			"--auto-configure-network=true (set by try)",
+			"--auto-configure-network=true (set by livetest)",
 		},
-		{[]string{"-auto-configure-network"}, "-auto-configure-network (set by try)"},
+		{[]string{"-auto-configure-network"}, "-auto-configure-network (set by livetest)"},
 		{[]string{"-v"}, "-v (a case runs the server)"},
 		{[]string{"--version"}, "--version (a case runs the server)"},
 		{[]string{"--help"}, "--help (a case runs the server)"},
