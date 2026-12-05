@@ -221,7 +221,7 @@ func (l *learner) await(
 	defer timer.Stop()
 	for {
 		l.mu.Lock()
-		// The latest one wins, as in spoofdpi.
+		// The latest one is the one this connection learned.
 		for _, o := range slices.Backward(l.seen) {
 			if o.src == server && o.dstPort == localPort {
 				l.mu.Unlock()

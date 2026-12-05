@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cache"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
@@ -25,7 +26,7 @@ func TestHopStore_LookupPerProtocol(t *testing.T) {
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoUDP, server),
 		"not learned over either protocol")
 
-	prev, registered := s.Learn(ProtoTCP, server, 12)
+	prev, _, registered := s.Learn(ProtoTCP, server, 12)
 	assert.True(t, registered)
 	assert.Equal(t, HopEntry{}, prev)
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
@@ -35,9 +36,41 @@ func TestHopStore_LookupPerProtocol(t *testing.T) {
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
 		s.Lookup(ProtoTCP, server), "registering again keeps the learned value")
 
-	prev, registered = s.Learn(ProtoTCP, server, 13)
+	prev, _, registered = s.Learn(ProtoTCP, server, 13)
 	assert.True(t, registered)
-	assert.Equal(t, HopEntry{Hops: 12, Learned: true}, prev)
+	assert.True(t, prev.Learned)
+	assert.Equal(t, uint8(12), prev.Hops)
+}
+
+func TestHopStore_LearnKeepsMinOfWindow(t *testing.T) {
+	server := net.ParseIP("203.0.113.1")
+
+	s := newTestHopStore()
+	s.Register(ProtoTCP, addrsOf(server))
+
+	learn := func(hops uint8) uint8 {
+		t.Helper()
+		_, cur, registered := s.Learn(ProtoTCP, server, hops)
+		require.True(t, registered)
+		got := s.Lookup(ProtoTCP, server)
+		assert.Equal(t, HopSourceLearned, got.Source)
+		assert.Equal(t, cur.Hops, got.Hops, "Lookup returns the entry Learn stored")
+		return got.Hops
+	}
+
+	assert.Equal(t, uint8(10), learn(10))
+	assert.Equal(t, uint8(10), learn(12), "a larger sample does not raise it")
+	assert.Equal(t, uint8(8), learn(8), "a smaller sample lowers it")
+	for range hopWindowSize - 1 {
+		assert.Equal(t, uint8(8), learn(11), "8 is still in the window")
+	}
+	assert.Equal(
+		t,
+		uint8(11),
+		learn(11),
+		"8 is pushed out after hopWindowSize newer samples",
+	)
+	assert.Equal(t, uint8(9), learn(9))
 }
 
 func TestHopStore_ProtocolsDoNotOverwriteEachOther(t *testing.T) {
@@ -46,9 +79,9 @@ func TestHopStore_ProtocolsDoNotOverwriteEachOther(t *testing.T) {
 	s := newTestHopStore()
 	s.Register(ProtoTCP, addrsOf(server))
 	s.Register(ProtoUDP, addrsOf(server))
-	_, registered := s.Learn(ProtoTCP, server, 12)
+	_, _, registered := s.Learn(ProtoTCP, server, 12)
 	assert.True(t, registered)
-	_, registered = s.Learn(ProtoUDP, server, 5)
+	_, _, registered = s.Learn(ProtoUDP, server, 5)
 	assert.True(t, registered)
 
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
@@ -90,12 +123,12 @@ func TestHopStore_LearnIgnoresUnregistered(t *testing.T) {
 	server := net.ParseIP("203.0.113.1")
 
 	s := newTestHopStore()
-	_, registered := s.Learn(ProtoTCP, server, 12)
+	_, _, registered := s.Learn(ProtoTCP, server, 12)
 	assert.False(t, registered)
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoTCP, server))
 
 	s.Register(ProtoUDP, addrsOf(server))
-	_, registered = s.Learn(ProtoTCP, server, 12)
+	_, _, registered = s.Learn(ProtoTCP, server, 12)
 	assert.False(t, registered, "registered over the other protocol only")
 	assert.False(t, s.entries.Has(HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(server)}))
 	assert.Equal(t, HopEstimate{Source: HopSourceDefault}, s.Lookup(ProtoUDP, server))
@@ -109,7 +142,7 @@ func TestHopStore_LearnDoesNotReinsertEvicted(t *testing.T) {
 	s := newHopStore(entries)
 	s.Register(ProtoTCP, addrsOf(server))
 
-	_, registered := s.Learn(ProtoTCP, server, 12)
+	_, _, registered := s.Learn(ProtoTCP, server, 12)
 	assert.False(t, registered)
 	assert.False(t, entries.Has(key))
 }
@@ -190,7 +223,7 @@ func TestHopStore_RegisterAddrKeyMatchesLearnedIP(t *testing.T) {
 			s := newTestHopStore()
 			s.Register(ProtoTCP, []netip.Addr{netip.MustParseAddr("203.0.113.1")})
 
-			_, registered := s.Learn(ProtoTCP, ip, 9)
+			_, _, registered := s.Learn(ProtoTCP, ip, 9)
 
 			assert.True(t, registered)
 			assert.Equal(t, HopEstimate{Hops: 9, Source: HopSourceLearned},

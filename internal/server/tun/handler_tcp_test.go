@@ -579,7 +579,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 
 			rConn, err := h.Dial(context.Background(), dst, plainSysNet{})
 			require.NoError(t, err)
-			_, registered := hops.Learn(desync.ProtoTCP, remote.IP, 12)
+			_, _, registered := hops.Learn(desync.ProtoTCP, remote.IP, 12)
 			require.True(t, registered, "Dial registers the server for hop learning")
 
 			clientHello := []byte(config.FakeClientHello)
