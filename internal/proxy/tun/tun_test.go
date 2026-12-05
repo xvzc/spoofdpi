@@ -83,8 +83,8 @@ func TestProxy_StopsAndReleasesStack(t *testing.T) {
 	go func() { served <- s.Wait() }()
 
 	select {
-	case <-served:
-		t.Fatal("Wait returned before ctx was cancelled")
+	case err := <-served:
+		t.Fatalf("Wait returned %v before ctx was cancelled", err)
 	case <-time.After(20 * time.Millisecond):
 	}
 

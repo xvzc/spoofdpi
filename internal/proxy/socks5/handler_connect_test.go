@@ -256,7 +256,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "ping", string(buf))
 			_ = client.Close()
-			<-done
+			assert.NoError(t, <-done)
 
 			assert.Equal(t, acceptedBefore+1, accepted.Load())
 			var wantRules []string
@@ -310,7 +310,7 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 
 	require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
 	_ = client.Close()
-	<-done
+	assert.NoError(t, <-done)
 
 	assert.Equal(t, int32(1), ruleDNS.queries.Load())
 	assert.Equal(t, int32(0), baseDNS.queries.Load())
@@ -378,7 +378,7 @@ func TestConnectHandler_Handle_SingleCharName(t *testing.T) {
 
 	require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
 	_ = client.Close()
-	<-done
+	assert.NoError(t, <-done)
 
 	assert.Equal(t, int32(1), resolver.lookups.Load())
 }
@@ -421,7 +421,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 
 	require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
 	_ = client.Close()
-	<-done
+	assert.NoError(t, <-done)
 
 	assert.Empty(t, matchedRules(t, logs.String()))
 	assert.Equal(t, int32(0), baseDNS.queries.Load())
@@ -528,7 +528,7 @@ func TestConnectHandler_Handle_LinkLocalNameWithZone(t *testing.T) {
 
 	require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
 	_ = client.Close()
-	<-done
+	assert.NoError(t, <-done)
 
 	assert.Equal(t, int32(1), accepted.Load())
 	assert.Equal(t, int32(0), resolver.lookups.Load())
@@ -710,7 +710,7 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, alert, reply, "the client gets the alert unchanged")
 	assert.Equal(t, clientHello, <-gotHello)
-	<-done
+	assert.NoError(t, <-done)
 
 	var warned map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -771,7 +771,7 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 	reply, err := io.ReadAll(client)
 	require.NoError(t, err)
 	assert.Equal(t, alert, reply)
-	<-done
+	assert.NoError(t, <-done)
 	assert.NotContains(t, logs.String(), "TLS alert")
 }
 
@@ -867,7 +867,7 @@ func TestConnectHandler_Handle_RelayDirections(t *testing.T) {
 	reply, err := io.ReadAll(client)
 	require.NoError(t, err)
 	assert.Equal(t, response, reply)
-	<-done
+	assert.NoError(t, <-done)
 
 	out, in := sizes(logs.String())
 	assert.Equal(t, float64(len(request)), out, "client to remote is out")
@@ -1045,7 +1045,7 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "ping", string(buf))
 				_ = client.Close()
-				<-done
+				assert.NoError(t, <-done)
 			}
 
 			assert.Equal(t, tc.wantV4, v4.Load()-v4Before, "IPv4 connections")
