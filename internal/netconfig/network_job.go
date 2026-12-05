@@ -2,10 +2,10 @@ package netconfig
 
 import (
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/executil"
 )
 
 // NetworkAction is one change to the network configuration, such as adding a
@@ -26,7 +26,7 @@ func (a CommandAction) Run() error {
 	if len(a) == 0 {
 		return fmt.Errorf("empty command")
 	}
-	out, err := executil.Run(a[0], a[1:]...)
+	out, err := runCommand(a[0], a[1:]...)
 	if err != nil {
 		if out = strings.TrimSpace(out); out != "" {
 			return fmt.Errorf("%w: %s", err, out)
@@ -157,4 +157,11 @@ func ResetJobs(logger zerolog.Logger, applied []NetworkJob) {
 	logger.Info().
 		Int("jobs", len(applied)).
 		Msg("network configuration restored")
+}
+
+// runCommand runs name with args, without a shell, and returns its combined
+// output.
+func runCommand(name string, args ...string) (string, error) {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	return string(out), err
 }

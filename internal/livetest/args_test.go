@@ -27,8 +27,6 @@ var testServerFlags = []ServerFlag{
 	{Names: []string{"help", "h"}},
 }
 
-var testCaseFlags = SplitServerFlags(testServerFlags)
-
 func TestSplitServerFlags(t *testing.T) {
 	names := func(flags []ServerFlag) []string {
 		var out []string

@@ -338,10 +338,10 @@ func createProxy(
 	var (
 		tcpStack *desync.TCPStack
 		udpStack *desync.UDPStack
-		hops     *desync.HopStore
+		fakesV4  error
 		fakesV6  error
 	)
-	tcpStack, udpStack, hops, fakesV6, err = setupNetworkStack(
+	tcpStack, udpStack, fakesV4, fakesV6, err = setupNetworkStack(
 		appctx,
 		logger,
 		startup,
@@ -351,38 +351,37 @@ func createProxy(
 	if err != nil {
 		return nil, nil, err
 	}
-	fakesV4 := fakesOffV4(startup)
 	if cfg.NeedsNetworkStack() {
 		logFakePackets(logger, runtime.GOOS, cfg, defaultRoute, egress6, fakesV4, fakesV6)
 	}
 
-	// A nil stack must leave the interfaces nil: a nil *HopStore stored in
-	// a desync.HopReader would be non-nil and defeat the desyncers' nil
+	// A nil stack must leave the interfaces nil: a nil *HopEstimator stored in
+	// a desync.HopRegistry would be non-nil and defeat the desyncers' nil
 	// checks.
 	var (
-		tcpHops   desync.HopReader
-		tcpWriter desync.TCPSeqWriter
-		seqs      desync.SeqSource
+		tcpHops   desync.HopRegistry
+		tcpWriter desync.TCPFakeWriter
+		cursors   desync.TCPFlowCursorSource
 		tcpCaps   desync.FakeCapability
-		udpHops   desync.HopReader
-		udpWriter desync.Writer
+		udpHops   desync.HopRegistry
+		udpWriter desync.UDPFakeWriter
 		udpCaps   desync.FakeCapability
 	)
-	fakeGate := desync.NewStaticGate(fakesV4, fakesV6)
+	fakeCaps := newRawPacketCapability(fakesV4, fakesV6)
 	if tcpStack != nil {
-		tcpHops, tcpWriter, seqs = hops, tcpStack.Writer, tcpStack
-		tcpCaps = fakeGate
+		tcpHops, tcpWriter, cursors = tcpStack.Hops, tcpStack.Writer, tcpStack
+		tcpCaps = fakeCaps
 	}
 	if udpStack != nil {
-		udpHops, udpWriter = hops, udpStack.Writer
-		udpCaps = fakeGate
+		udpHops, udpWriter = udpStack.Hops, udpStack.Writer
+		udpCaps = fakeCaps
 	}
 
 	tlsDesyncer := desync.NewTLSDesyncer(
 		logger,
 		tcpWriter,
 		tcpHops,
-		seqs,
+		cursors,
 		tcpCaps,
 	)
 	tlsAlerts := proxy.NewTLSAlertWatcher()

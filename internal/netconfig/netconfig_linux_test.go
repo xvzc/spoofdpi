@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
@@ -693,26 +695,6 @@ func TestIPv6FromPrefixes(t *testing.T) {
 	}
 }
 
-func TestCaptureRunOf(t *testing.T) {
-	info := linuxTestInfo(t, []netip.Prefix{
-		netip.MustParsePrefix("2001:db8:1::/64"),
-		netip.MustParsePrefix("2001:db8:2::/64"),
-	})
-	assert.Equal(t, captureRun{
-		table: 0x53504400,
-		prefs: map[netutil.Family][]uint32{
-			netutil.FamilyV4: {32763, 32764, 32765},
-			netutil.FamilyV6: {32762, 32763, 32764, 32765},
-		},
-	}, captureRunOf(info))
-
-	info.IPv6MainRulePref, info.IPv6FromRulePrefs, info.IPv6CaptureRulePref = 0, nil, 0
-	assert.Equal(t, captureRun{
-		table: 0x53504400,
-		prefs: map[netutil.Family][]uint32{netutil.FamilyV4: {32763, 32764, 32765}},
-	}, captureRunOf(info))
-}
-
 // assertJobsTagged checks that every rule and route the jobs add carries
 // TUN mode's tag, and that every rule the capture table goes with is in
 // it, so the leftover search can find them.
@@ -866,19 +848,6 @@ func TestCheckRuleProtocol(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTUNFlagsPersistent(t *testing.T) {
-	persistent, err := tunFlagsPersistent("0x1002\n")
-	require.NoError(t, err)
-	assert.False(t, persistent)
-
-	persistent, err = tunFlagsPersistent("0x1802\n")
-	require.NoError(t, err)
-	assert.True(t, persistent)
-
-	_, err = tunFlagsPersistent("garbage")
-	assert.Error(t, err)
 }
 
 func TestIPv6Disabled(t *testing.T) {
@@ -1058,17 +1027,6 @@ func TestBuildJobs_Linux_IPv6OnlyApplyPolicy(t *testing.T) {
 	}
 }
 
-func TestCaptureRunOf_IPv6Only(t *testing.T) {
-	info := linuxTestInfoIPv6Only(
-		t,
-		[]netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")},
-	)
-	assert.Equal(t, captureRun{
-		table: 0x53504400,
-		prefs: map[netutil.Family][]uint32{netutil.FamilyV6: {32763, 32764, 32765}},
-	}, captureRunOf(info))
-}
-
 // TestBuildJobs_Linux_IPv6OnlyCrashLeftovers checks that the leftover
 // search removes what an IPv6-only run leaves after a crash after each of
 // its jobs: its rules, and its routes when something restored them without
@@ -1177,4 +1135,38 @@ func TestIPv6RulePrefs(t *testing.T) {
 			assert.Contains(t, logs.String(), tc.what+"; IPv6 is not routed into the TUN")
 		})
 	}
+}
+
+func TestEgressControl_Linux(t *testing.T) {
+	assert.Nil(t, EgressControl(nil, 0))
+	assert.Nil(t, EgressControl(&route.Egress{}, 0))
+	rt := &route.Egress{Iface: net.Interface{Index: 2, Name: "eth0"}}
+	assert.NotNil(t, EgressControl(rt, 0))
+}
+
+func TestBindDialer_Linux(t *testing.T) {
+	egress4 := &route.Egress{
+		Family: netutil.FamilyV4,
+		Iface:  net.Interface{Index: 999, Name: "eth999"},
+	}
+	egress6 := &route.Egress{
+		Family: netutil.FamilyV6,
+		Iface:  net.Interface{Index: 998, Name: "eth998"},
+	}
+
+	t.Run("ipv6", func(t *testing.T) {
+		n := &EgressBinder{egress4: egress4, egress6: egress6}
+		var d net.Dialer
+		require.NoError(t, n.BindDialer(&d, "tcp", net.ParseIP("2001:db8::1")))
+		assert.Nil(t, d.LocalAddr, "the kernel picks the source address")
+		assert.NotNil(t, d.Control)
+	})
+
+	t.Run("no ipv6 egress", func(t *testing.T) {
+		n := &EgressBinder{egress4: egress4}
+		var d net.Dialer
+		err := n.BindDialer(&d, "tcp", net.ParseIP("2001:db8::1"))
+		require.EqualError(t, err, "no ipv6 egress for target 2001:db8::1")
+		assert.Nil(t, d.Control)
+	})
 }

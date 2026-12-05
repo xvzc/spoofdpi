@@ -3,20 +3,18 @@ package desync
 import (
 	"context"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 )
 
-// seqEntryTTL is how long the sequence numbers learned from a SYN/ACK are
-// kept when no connection asks for them.
-const seqEntryTTL = 5 * time.Second
-
-// newCaptureHandle opens the capture handles of the stacks; tests replace
-// it.
-var newCaptureHandle = capture.NewHandle
+// cursorEntryTTL is how long a learned cursor is kept when no connection
+// asks for it.
+const cursorEntryTTL = 5 * time.Second
 
 // EgressIface is an interface that the traffic of the address families in
 // Fams leaves the host through.
@@ -25,18 +23,14 @@ type EgressIface struct {
 	Fams  netutil.FamilySet
 }
 
-// SeqSource gives the sequence numbers learned from the SYN/ACKs of TCP
-// connections.
-type SeqSource interface {
-	// LearnsSeq reports whether sequence numbers are learned for the
-	// connections to remote. Waiting for any other would always time out.
-	LearnsSeq(remote net.IP) bool
-	// Wait returns the sequence numbers learned for key, as
-	// SeqTracker.Wait does.
-	Wait(ctx context.Context, key netutil.NATKey, timeout time.Duration) (SeqAck, bool)
-}
+var _ TCPFlowCursorSource = (*TCPStack)(nil)
 
-var _ SeqSource = (*TCPStack)(nil)
+// SynAckCapture is a capture handle that runs one capture of SYN/ACKs in
+// the background, as capture.Live does.
+type SynAckCapture interface {
+	StartSynAcks(fams netutil.FamilySet, fn func(capture.SynAck)) error
+	Close()
+}
 
 // TCPStack is what fake TCP packets are sent with: SYN/ACK sniffers that
 // learn hop counts and sequence numbers, and a writer that sends crafted
@@ -45,99 +39,73 @@ type TCPStack struct {
 	// Sniffers are the sniffers of the interfaces whose capture handles
 	// work, one per interface.
 	Sniffers []*TCPSniffer
-	Writer   *TCPWriter
-	// Seqs holds the sequence numbers the sniffers learn, or is nil when
-	// no sniffer runs.
-	Seqs *SeqTracker
+	Writer   inject.Senders
+	// Hops is the hop estimator the sniffers learn into. spoofdpi gives
+	// both stacks the same one, so that each protocol can fall back on the
+	// hop counts the other learned.
+	Hops *HopEstimator
+	// Cursors holds the cursors the sniffers learn from the SYN/ACKs they
+	// capture.
+	Cursors *TCPFlowCursorStore
 
-	// learns is the set of the address families the sniffers capture.
-	learns netutil.FamilySet
+	runID  string
+	logger zerolog.Logger
 }
 
-// OpenTCPStack opens a capture handle on each of ifaces for a SYN/ACK
-// sniffer of the families of that interface, which records hop counts in
-// hops and sequence numbers in Seqs, starts the sniffers, which log under
-// the trace ID runID, and makes a writer that sends packets through
-// senders. Each interface must appear once in ifaces. The handles stay
-// open for the life of the process: the sniffers read them until then.
-//
-// A family whose packets cannot be captured is not learned: its fake
-// packets use the default hop count and random sequence numbers. Only
-// required, the family of the network's own egress (IPv4, or IPv6 on an
-// IPv6-only network), must be captured:
-//
-//   - On a link type the capture filter does not support, the handle is
-//     closed with a warning, whatever its families.
-//   - Any other failure to open or start the handle of an interface
-//     without required is a warning; a handle that opened is closed.
-//   - If the sniffer of an interface of both families does not start
-//     while IPv4 is required, the sniffer of IPv4 alone is started on it,
-//     with a warning.
-//
-// The other handles are kept. OpenTCPStack fails if the handle of required
-// cannot be opened or its sniffer cannot start, with an error that names
-// the interface; the sniffers already started keep their handles, as the
-// error is meant to end the process.
-func OpenTCPStack(
+// NewTCPStack returns a stack without sniffers, whose writer sends packets
+// through senders. The sniffers that Capture starts log under the trace ID
+// runID, and record hop counts in hops and cursors in Cursors.
+func NewTCPStack(
 	runID string,
 	logger zerolog.Logger,
-	ifaces []EgressIface,
+	senders inject.Senders,
+	hops *HopEstimator,
+) *TCPStack {
+	return &TCPStack{
+		Writer:  senders,
+		Hops:    hops,
+		Cursors: NewTCPFlowCursorStore(cursorEntryTTL),
+		runID:   runID,
+		logger:  logger,
+	}
+}
+
+// Capture starts on live, the capture handle opened on e, the SYN/ACK
+// sniffer of e's families, as startCapture does, and returns the families
+// it captures, with why the others are not, if any. Each interface must be
+// captured once. A handle that starts stays open for the life of the
+// process: its sniffer reads it until then.
+func (s *TCPStack) Capture(
+	e EgressIface,
 	required netutil.Family,
-	senders Senders,
-	hops *HopStore,
-) (*TCPStack, error) {
-	seqs := NewSeqTracker(seqEntryTTL)
-	stack := &TCPStack{Writer: NewTCPWriter(logger, senders)}
-	newSniffer := func(h capture.Handle, fams netutil.FamilySet) *TCPSniffer {
-		return NewTCPSniffer(runID, logger, h, fams, hops, seqs)
+	live SynAckCapture,
+) (captured netutil.FamilySet, err error) {
+	var sniffer *TCPSniffer
+	captured, err = startCapture(e, required, live, func(fams netutil.FamilySet) error {
+		sniffer = NewTCPSniffer(s.runID, s.logger, fams, s.Hops, s.Cursors)
+		return sniffer.StartCapturing(live)
+	})
+	if captured != 0 {
+		s.Sniffers = append(s.Sniffers, sniffer)
 	}
-	for _, e := range ifaces {
-		sniffer, learns, err := startSniffer(
-			logger,
-			e,
-			required,
-			newSniffer,
-			tcpCaptureWarnings,
-		)
-		if err != nil {
-			return nil, err
-		}
-		if sniffer != nil {
-			stack.Sniffers = append(stack.Sniffers, sniffer)
-			stack.learns |= learns
-		}
-	}
-	if len(stack.Sniffers) > 0 {
-		stack.Seqs = seqs
-	}
-	return stack, nil
+	return captured, err
 }
 
-// tcpCaptureWarnings are the warnings of the families that a TCP stack
-// does not capture.
-var tcpCaptureWarnings = captureWarnings{
-	none: "hop counts and sequence numbers are not learned on this interface; " +
-		"fake packets use hop-count-default and random sequence numbers",
-	ipv6: "hop counts and sequence numbers are not learned for IPv6 on this " +
-		"interface; IPv6 fake packets use hop-count-default and random " +
-		"sequence numbers",
-}
-
-// LearnsSeq reports whether a sniffer of s captures the SYN/ACKs of
-// remote's address family. An IPv4-mapped IPv6 address is IPv4.
-func (s *TCPStack) LearnsSeq(remote net.IP) bool {
-	return s.learns.Has(netutil.FamilyOfIP(remote))
-}
-
-// Wait returns the sequence numbers the sniffers learned for key, as
-// SeqTracker.Wait does. ok is false at once when no sniffer runs.
+// Wait returns the cursor the sniffers learned for key, as
+// TCPFlowCursorStore.Wait does. ok is false at once when no sniffer captures the
+// SYN/ACKs of the address family of key's destination, as waiting would
+// always time out.
 func (s *TCPStack) Wait(
 	ctx context.Context,
 	key netutil.NATKey,
 	timeout time.Duration,
-) (seq SeqAck, ok bool) {
-	if s.Seqs == nil {
-		return SeqAck{}, false
+) (TCPFlowCursor, bool) {
+	dst := net.IP(key.DstIP[:])
+	captured := slices.ContainsFunc(s.Sniffers, func(sn *TCPSniffer) bool {
+		return sn.Captures(dst)
+	})
+	if !captured {
+		return TCPFlowCursor{}, false
 	}
-	return s.Seqs.Wait(ctx, key, timeout)
+	return s.Cursors.Wait(ctx, key, timeout)
 }

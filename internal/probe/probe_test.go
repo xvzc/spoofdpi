@@ -3,17 +3,23 @@ package probe
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1064,4 +1070,417 @@ func TestRun_QUICResidual(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestImportIsolation keeps probe independent of the server: it measures
+// with its own sockets and its own capture, and sends ClientHellos with
+// spoofdpi's desyncer, not through a running server.
+func TestImportIsolation(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go command not found")
+	}
+	out, err := exec.Command(goBin, "list", "-deps", ".").Output()
+	require.NoError(t, err)
+
+	deps := strings.Fields(string(out))
+	for _, pkg := range []string{
+		"internal/proxy", "internal/livetest",
+	} {
+		for _, dep := range deps {
+			assert.False(t,
+				strings.HasPrefix(dep, "github.com/xvzc/spoofdpi/"+pkg),
+				"probe imports %s", dep)
+		}
+	}
+	assert.Contains(t, deps, "github.com/xvzc/spoofdpi/internal/probe")
+}
+
+var localIP = net.IPv4(192, 0, 2, 1)
+
+// fakeSource is a packet source fed through frames. A read with nothing to
+// return fails with errReadTimeout after a short wait, as a capture handle
+// with a read timeout does.
+type fakeSource struct {
+	t       *testing.T
+	frames  chan []byte
+	readErr chan error
+	closed  atomic.Bool
+}
+
+func newFakeSource(t *testing.T) *fakeSource {
+	return &fakeSource{t: t, frames: make(chan []byte, 64), readErr: make(chan error, 1)}
+}
+
+func (s *fakeSource) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+	if s.closed.Load() {
+		s.t.Error("read after close")
+	}
+	select {
+	case f := <-s.frames:
+		return f, gopacket.CaptureInfo{}, nil
+	case err := <-s.readErr:
+		return nil, gopacket.CaptureInfo{}, err
+	case <-time.After(10 * time.Millisecond):
+		return nil, gopacket.CaptureInfo{}, errReadTimeout
+	}
+}
+
+func (s *fakeSource) LinkType() layers.LinkType { return layers.LinkTypeEthernet }
+
+func (s *fakeSource) Close() { s.closed.Store(true) }
+
+// frame builds an Ethernet/IP/TCP frame from src to dst:dstPort.
+func frame(
+	t *testing.T,
+	src netip.AddrPort,
+	dst net.IP,
+	dstPort uint16,
+	ttl uint8,
+	syn, ack bool,
+) []byte {
+	t.Helper()
+	tcp := &layers.TCP{
+		SrcPort: layers.TCPPort(src.Port()),
+		DstPort: layers.TCPPort(dstPort),
+		SYN:     syn,
+		ACK:     ack,
+		Window:  65535,
+	}
+	eth := &layers.Ethernet{
+		SrcMAC: net.HardwareAddr{0, 1, 2, 3, 4, 5},
+		DstMAC: net.HardwareAddr{6, 7, 8, 9, 10, 11},
+	}
+	var ip gopacket.SerializableLayer
+	if src.Addr().Is4() {
+		eth.EthernetType = layers.EthernetTypeIPv4
+		ip4 := &layers.IPv4{
+			Version: 4, TTL: ttl, Protocol: layers.IPProtocolTCP,
+			SrcIP: src.Addr().AsSlice(), DstIP: dst.To4(),
+		}
+		require.NoError(t, tcp.SetNetworkLayerForChecksum(ip4))
+		ip = ip4
+	} else {
+		eth.EthernetType = layers.EthernetTypeIPv6
+		ip6 := &layers.IPv6{
+			Version: 6, HopLimit: ttl, NextHeader: layers.IPProtocolTCP,
+			SrcIP: src.Addr().AsSlice(), DstIP: dst,
+		}
+		require.NoError(t, tcp.SetNetworkLayerForChecksum(ip6))
+		ip = ip6
+	}
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{ComputeChecksums: true, FixLengths: true}
+	require.NoError(t, gopacket.SerializeLayers(buf, opts, eth, ip, tcp))
+	return buf.Bytes()
+}
+
+// synAck builds a SYN/ACK frame from src to the local port dstPort.
+func synAck(t *testing.T, src netip.AddrPort, dstPort uint16, ttl uint8) []byte {
+	return frame(t, src, localIP, dstPort, ttl, true, true)
+}
+
+// udpFrame builds an Ethernet/IPv4/UDP frame from src to the local port
+// dstPort.
+func udpFrame(t *testing.T, src netip.AddrPort, dstPort uint16, ttl uint8) []byte {
+	t.Helper()
+	udp := &layers.UDP{
+		SrcPort: layers.UDPPort(src.Port()),
+		DstPort: layers.UDPPort(dstPort),
+	}
+	ip := &layers.IPv4{
+		Version: 4, TTL: ttl, Protocol: layers.IPProtocolUDP,
+		SrcIP: src.Addr().AsSlice(), DstIP: localIP.To4(),
+	}
+	require.NoError(t, udp.SetNetworkLayerForChecksum(ip))
+	eth := &layers.Ethernet{
+		SrcMAC:       net.HardwareAddr{0, 1, 2, 3, 4, 5},
+		DstMAC:       net.HardwareAddr{6, 7, 8, 9, 10, 11},
+		EthernetType: layers.EthernetTypeIPv4,
+	}
+	buf := gopacket.NewSerializeBuffer()
+	opts := gopacket.SerializeOptions{ComputeChecksums: true, FixLengths: true}
+	require.NoError(
+		t,
+		gopacket.SerializeLayers(buf, opts, eth, ip, udp, gopacket.Payload("x")),
+	)
+	return buf.Bytes()
+}
+
+// synAckLearner starts a SYN/ACK learner on src for servers.
+func synAckLearner(src *fakeSource, servers ...netip.Addr) *learner {
+	return newLearner(src, parseSynAck, servers)
+}
+
+// feed feeds f to src and waits until l has read it, as a SYN/ACK is
+// captured before the connect that got it returns.
+func feed(l *learner, src *fakeSource, f []byte) {
+	before := l.mark()
+	src.frames <- f
+	for deadline := time.Now().Add(5 * time.Second); l.mark() == before && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// stopCapture makes the next read of src fail, and waits until l has
+// stopped.
+func stopCapture(t *testing.T, l *learner, src *fakeSource) {
+	t.Helper()
+	src.readErr <- errors.New("device gone")
+	require.Eventually(
+		t,
+		func() bool { return l.err() != nil },
+		5*time.Second,
+		5*time.Millisecond,
+	)
+}
+
+// learnedCase is a learned hop count measurement.
+type learnedCase struct {
+	name string
+	// ttlLeft are the TTLs of the baseline reply, then of a later one.
+	ttlLeft []uint8
+	// delay delays the baseline reply after the attempt returns.
+	delay bool
+	// stopped stops the capture before the measurement.
+	stopped bool
+	want    LearnedResult
+}
+
+var learnedCases = []learnedCase{
+	{
+		name:    "learned",
+		ttlLeft: []uint8{56},
+		want:    LearnedResult{Status: Learned, Hops: 8, TTLLeft: 56, Seen: []uint8{8}},
+	},
+	{
+		name:    "reply after the attempt returns",
+		ttlLeft: []uint8{56},
+		delay:   true,
+		want:    LearnedResult{Status: Learned, Hops: 8, TTLLeft: 56, Seen: []uint8{8}},
+	},
+	{
+		name:    "replies vary",
+		ttlLeft: []uint8{56, 55},
+		want: LearnedResult{
+			Status:  Learned,
+			Hops:    8,
+			TTLLeft: 56,
+			Seen:    []uint8{8, 9},
+		},
+	},
+	{
+		name: "not captured",
+		want: LearnedResult{Status: LearnedNotCaptured},
+	},
+	{
+		name:    "capture stopped",
+		stopped: true,
+		want: LearnedResult{
+			Status: LearnedNotCaptured,
+			Reason: "capture stopped: device gone",
+		},
+	},
+}
+
+// reply sends the reply of tc for an attempt with the given TTL, from
+// server to localPort, to src.
+func (tc learnedCase) reply(
+	l *learner,
+	src *fakeSource,
+	ttl int,
+	baseline bool,
+	frame func(ttlLeft uint8) []byte,
+) {
+	switch {
+	case baseline && len(tc.ttlLeft) > 0 && tc.delay:
+		// Within the learn wait, but after the attempt returns.
+		time.AfterFunc(50*time.Millisecond, func() { src.frames <- frame(tc.ttlLeft[0]) })
+	case baseline && len(tc.ttlLeft) > 0:
+		feed(l, src, frame(tc.ttlLeft[0]))
+	case !baseline && ttl == 9 && len(tc.ttlLeft) > 1:
+		feed(l, src, frame(tc.ttlLeft[1]))
+	}
+}
+
+// fakeDPI answers the attempts of the DPI checks as a DPI on the path
+// would. Its zero value is a clear path.
+type fakeDPI struct {
+	// blocked is the outcome of a blocked ClientHello; outPass means none
+	// is blocked.
+	blocked outcomeKind
+	// passChunk is the largest chunk size that gets through, 0 for none.
+	passChunk int
+	// disorderPasses is set when disordered chunks get through.
+	disorderPasses bool
+	// hop is the hop the DPI is at, 0 for none.
+	hop int
+	// unreachable fails every connection.
+	unreachable bool
+	// residual blocks the benign ClientHello, and every connection once
+	// the position check reaches the DPI.
+	residual bool
+	// fakePass says whether the fake of a variant fools the DPI; nil
+	// fools it with none.
+	fakePass func(v fakeVariant) bool
+	// serverAnswer is the answer to the ClientHello after the fake of a
+	// variant in the server check; nil, or a false ok, means the server
+	// drops the fake.
+	serverAnswer func(v fakeVariant) (o outcome, ok bool)
+
+	mu       sync.Mutex
+	attempts []attempt
+}
+
+func (f *fakeDPI) attempt(_ context.Context, a attempt) outcome {
+	f.mu.Lock()
+	f.attempts = append(f.attempts, a)
+	f.mu.Unlock()
+
+	pass := outcome{kind: outPass}
+	block := outcome{kind: f.blocked}
+	if f.blocked == outPass {
+		block = pass
+	}
+	switch a.step {
+	case stepConnect:
+		if f.unreachable {
+			return outcome{kind: outDrop, connectFailed: true}
+		}
+		return outcome{kind: outPass, rtt: 10 * time.Millisecond}
+	case stepUnsplit:
+		return block
+	case stepChunks:
+		if a.size <= f.passChunk {
+			return pass
+		}
+		return block
+	case stepDisorder:
+		if f.disorderPasses {
+			return pass
+		}
+		return block
+	case stepBenign:
+		if f.residual {
+			return outcome{kind: outDrop}
+		}
+		return pass
+	case stepPositionRST:
+		if f.hop > 0 && a.ttl >= f.hop {
+			return outcome{kind: outRST}
+		}
+		return outcome{kind: outDrop}
+	case stepPositionSilent:
+		if f.hop > 0 && a.ttl >= f.hop {
+			return outcome{kind: outDrop}
+		}
+		return outcome{kind: outPass}
+	case stepFake:
+		if f.fakePass != nil && f.fakePass(a.variant) {
+			return pass
+		}
+		return block
+	case stepServerFake, stepServerFakeHost:
+		if f.serverAnswer == nil {
+			return pass
+		}
+		if o, ok := f.serverAnswer(a.variant); ok {
+			return o
+		}
+		return pass
+	}
+	panic("unknown step")
+}
+
+// steps returns the attempts made with step.
+func (f *fakeDPI) steps(step dpiStep) []attempt {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []attempt
+	for _, a := range f.attempts {
+		if a.step == step {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func testRunner(attempt attemptFunc) *dpiRunner {
+	return &dpiRunner{
+		timeout:      time.Second,
+		hops:         12,
+		hopsMeasured: true,
+		attempt:      attempt,
+		residual: residualWait{
+			recheck: 10 * time.Millisecond,
+			limit:   50 * time.Millisecond,
+		},
+	}
+}
+
+var testServer = netip.MustParseAddrPort("203.0.113.10:443")
+
+// fakeTCP returns a dialFunc whose connections complete at the default TTL
+// unless baselineErr is set, and at TTL minTTL and above. Lower TTLs fail
+// with EHOSTUNREACH, as on Linux.
+func fakeTCP(minTTL int, baselineErr error) dialFunc {
+	return func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
+		if ttl == 0 && baselineErr != nil {
+			return nil, baselineErr
+		}
+		if ttl != 0 && ttl < minTTL {
+			return nil, &net.OpError{
+				Op:  "dial",
+				Net: "tcp4",
+				Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH),
+			}
+		}
+		return newFakeConn(), nil
+	}
+}
+
+func testProber(dialTCP, dialUDP dialFunc) *Prober {
+	return &Prober{
+		cfg:       Config{MaxTTL: 16, Timeout: time.Second},
+		dialTCP:   dialTCP,
+		dialUDP:   dialUDP,
+		learnWait: 200 * time.Millisecond,
+	}
+}
+
+// versionNegotiation builds a Version Negotiation packet with the given
+// connection IDs and versions.
+func versionNegotiation(dcid, scid []byte, versions ...uint32) []byte {
+	b := []byte{0x80 | 0x40, 0, 0, 0, 0}
+	b = append(b, byte(len(dcid)))
+	b = append(b, dcid...)
+	b = append(b, byte(len(scid)))
+	b = append(b, scid...)
+	for _, v := range versions {
+		b = binary.BigEndian.AppendUint32(b, v)
+	}
+	return b
+}
+
+// loopbackPair returns the two ends of a TCP connection on 127.0.0.1.
+func loopbackPair(t *testing.T) (client *net.TCPConn, server net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		c, _ := ln.Accept()
+		accepted <- c
+	}()
+	c, err := net.Dial("tcp4", ln.Addr().String())
+	require.NoError(t, err)
+	server = <-accepted
+	require.NotNil(t, server)
+	t.Cleanup(func() {
+		_ = c.Close()
+		_ = server.Close()
+	})
+	return c.(*net.TCPConn), server
 }

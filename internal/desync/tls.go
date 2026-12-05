@@ -10,13 +10,13 @@ import (
 	"net"
 	"net/netip"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
@@ -25,14 +25,30 @@ type Segment struct {
 	Lazy   bool
 }
 
+// TCPFlowCursorSource gives the cursors learned for TCP connections.
+// *TCPStack implements it in production. The interface exists so that tests
+// outside desync, which cannot make a TCPStack learn without opening a
+// capture handle, can give the desyncer a *TCPFlowCursorStore that they fill
+// themselves, or a stub.
+type TCPFlowCursorSource interface {
+	// Wait returns the cursor learned for key, as TCPFlowCursorStore.Wait
+	// does. ok is false when none is learned; a source that does not capture
+	// the SYN/ACKs of the destination of key returns at once.
+	Wait(
+		ctx context.Context,
+		key netutil.NATKey,
+		timeout time.Duration,
+	) (TCPFlowCursor, bool)
+}
+
 // TLSDesyncer splits the data into chunks and optionally
 // disorders packets by manipulating TTL.
 type TLSDesyncer struct {
-	logger zerolog.Logger
-	writer TCPSeqWriter
-	hops   HopReader
-	seqs   SeqSource
-	caps   FakeCapability
+	logger  zerolog.Logger
+	writer  TCPFakeWriter
+	hops    HopRegistry
+	cursors TCPFlowCursorSource
+	caps    FakeCapability
 
 	// realPosition returns where, among the n sends of a stuttered
 	// segment, the real one goes: a number in [0, n).
@@ -43,36 +59,29 @@ type TLSDesyncer struct {
 // to the destinations caps allows; a nil caps allows every destination.
 func NewTLSDesyncer(
 	logger zerolog.Logger,
-	writer TCPSeqWriter,
-	hops HopReader,
-	seqs SeqSource,
+	writer TCPFakeWriter,
+	hops HopRegistry,
+	cursors TCPFlowCursorSource,
 	caps FakeCapability,
 ) *TLSDesyncer {
 	return &TLSDesyncer{
-		logger: logger,
-		writer: writer,
-		hops:   hops,
-		seqs:   seqs,
-		caps:   caps,
+		logger:  logger,
+		writer:  writer,
+		hops:    hops,
+		cursors: cursors,
+		caps:    caps,
 
 		realPosition: rand.IntN,
 	}
 }
 
-// PrepareHopTrack registers addrs for TCP hop-count learning, guarded by
-// the config so the LRU isn't touched when fakes won't be sent. It does
-// nothing when d or its hop store is nil.
-func (d *TLSDesyncer) PrepareHopTrack(addrs []netip.Addr, cfg *config.HTTPSOptions) {
-	if d == nil || d.hops == nil || cfg.Skip || !cfg.UsesFakes() {
-		return
-	}
-	d.hops.Register(ProtoTCP, addrs)
-}
-
-// RegisterHopTrack registers addrs for TCP hop-count and sequence-number
-// learning whatever the config, for a caller that dials before it knows
-// the config that applies. It does nothing when d or its hop store is nil.
-func (d *TLSDesyncer) RegisterHopTrack(addrs []netip.Addr) {
+// PreparePassiveLearning registers addrs, the addresses a connection is
+// about to dial, so that the sniffers learn the hop count and the sequence
+// numbers of the connection from its SYN/ACK; they learn nothing for an
+// address that is not registered. The caller decides whether the
+// connection may send fakes. It does nothing when d or its hop registry is
+// nil.
+func (d *TLSDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 	if d == nil || d.hops == nil {
 		return
 	}
@@ -96,7 +105,15 @@ func (d *TLSDesyncer) Desync(
 
 	if httpsOpts.Skip {
 		logger.Trace().Msg("skip desync for this request")
-		return d.sendSegments(ctx, conn, logger, []Segment{{Packet: msg.Raw()}}, nil, nil)
+		return d.sendSegments(
+			ctx,
+			conn,
+			logger,
+			[]Segment{{Packet: msg.Raw()}},
+			nil,
+			nil,
+			httpsOpts,
+		)
 	}
 
 	// Every desync log of this connection carries the SNI it is sent with.
@@ -104,50 +121,73 @@ func (d *TLSDesyncer) Desync(
 		logger = logger.With().Str("sni", string(msg.Raw()[start:end])).Logger()
 	}
 
-	// The fakes sent before the Client Hello are cut where it is, so it is
-	// split once, before them.
-	segments := split(logger, msg.Raw(), httpsOpts)
+	// The fakes sent before the Client Hello are cut where it is, so its
+	// cuts are planned once, before them.
+	cuts, segments := split(logger, msg.Raw(), httpsOpts)
 
-	// seq tracks the connection's next sequence number while segments are
-	// sent; fakes sends the fake packets. Both are nil when no fake packets
-	// are sent.
-	var seq *SeqAck
+	// cursor tracks the connection's next sequence numbers while segments
+	// are sent; fakes sends the fake packets. Both are nil when no fake
+	// packets are sent.
+	var cursor *TCPFlowCursor
 	var fakes *fakeSender
 	if httpsOpts.UsesFakes() && d.hops != nil && d.writer != nil {
 		dstIP := conn.RemoteAddr().(*net.TCPAddr).IP
-		if linkScoped(dstIP) {
-			logLinkScoped(logger, dstIP)
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
+		// A link-scoped destination is reached without a router, so no
+		// DPI can sit before it and fakes are pointless.
+		if netutil.IsLinkScoped(dstIP) {
+			logger.Debug().
+				Str("dst", dstIP.String()).
+				Msg("link-local or multicast destination, skipping fake packets")
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
-		if err := checkFake(d.caps, dstIP); err != nil {
-			logCannotFake(logger, dstIP, err)
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
+		if d.caps != nil {
+			if err := d.caps.Check(dstIP); err != nil {
+				logger.Debug().
+					Str("dst", dstIP.String()).
+					Err(err).
+					Msg("skipping fake packets")
+				return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
+			}
 		}
 
 		// Wait for the SYN/ACK first: the sniffer learns the hop count from
 		// it too, so the TTL read after it is fresher.
-		real := d.learnSeqAck(ctx, logger, conn, httpsOpts)
+		real := d.learnCursor(ctx, logger, conn, httpsOpts)
 		est := d.hops.Lookup(ProtoTCP, dstIP)
-		if onLocalLink(est) {
-			if d.hops.MarkWarned(ProtoTCP, dstIP) {
-				warnLocalLink(logger, dstIP)
-			} else {
-				logger.Debug().Msg("server is on the local link, skipping fake packets")
-			}
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil)
+		// No TTL can stop a fake packet before a server on the local link,
+		// and no DPI can sit in between, so fakes are pointless and only
+		// risk the connection. It also reveals a wrong hop count when the
+		// server is not meant to be local.
+		if est.OnLocalLink() {
+			logger.Debug().
+				Str("dst", dstIP.String()).
+				Msg("server is on the local link, skipping fake packets")
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
 		}
-		seq = &real
-		policy := hopPolicy(connOpts)
+		cursor = &real
+		policy := HopPolicy{ //exhaustruct:enforce
+			Default: connOpts.HopCountDefault,
+			Min:     connOpts.HopCountMin,
+			Max:     connOpts.HopCountMax,
+			Offset:  connOpts.HopCountOffset,
+		}
 		oTTL := policy.TTL(est)
-		fakes = newFakeSender(d.writer, conn, oTTL, httpsOpts, real)
+		fakes = newFakeSender(
+			d.writer,
+			conn,
+			oTTL,
+			fakeMSS(conn, httpsOpts.FakeBadMD5Sig),
+			httpsOpts.FakeBadMD5Sig,
+		)
+		fakeStart := real.Offset(httpsOpts.FakeSeqOffset, httpsOpts.FakeAckOffset)
 		logger.Trace().
-			Uint32("seq", fakes.fakeStart.Seq).
-			Uint32("ack", fakes.fakeStart.Ack).
+			Uint32("seq", fakeStart.Seq).
+			Uint32("ack", fakeStart.Ack).
 			Int64("seq_offset", httpsOpts.FakeSeqOffset).
 			Int64("ack_offset", httpsOpts.FakeAckOffset).
 			Msg("fake sequence numbers")
 		if httpsOpts.FakePreflight > 0 {
-			n, err := fakes.preflight(ctx, segments)
+			n, err := d.sendPreflight(ctx, fakes, cuts, fakeStart, httpsOpts)
 			if err != nil {
 				logger.Warn().Err(err).Msg("failed to send fake packets")
 			} else {
@@ -161,156 +201,53 @@ func (d *TLSDesyncer) Desync(
 		}
 	}
 
-	return d.sendSegments(ctx, conn, logger, segments, seq, fakes)
+	return d.sendSegments(ctx, conn, logger, segments, cursor, fakes, httpsOpts)
 }
 
-// learnSeqAck returns the connection's next sequence numbers, learned
-// from its SYN/ACK. If they are not learned, it returns random ones chosen
+// learnCursor returns the connection's next cursor, learned from its
+// SYN/ACK. If it is not learned, it returns a random one chosen
 // once for the connection, so that the segments of each fake still line up.
 //
-// For a server whose sequence numbers the seq source learns, it waits up
-// to opts.SynAckTimeout for the sniffer to process the SYN/ACK. For any
-// other, it does not wait.
-func (d *TLSDesyncer) learnSeqAck(
+// It waits up to opts.SynAckTimeout for the sniffer to process the
+// SYN/ACK, or not at all when the TCPFlowCursorSource does not capture the
+// SYN/ACKs of the server.
+func (d *TLSDesyncer) learnCursor(
 	ctx context.Context,
 	logger zerolog.Logger,
 	conn net.Conn,
 	opts *config.HTTPSOptions,
-) SeqAck {
-	random := SeqAck{Seq: rand.Uint32(), Ack: rand.Uint32()}
-
+) TCPFlowCursor {
 	local, lok := conn.LocalAddr().(*net.TCPAddr)
 	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
-	if d.seqs == nil || !lok || !rok || !d.seqs.LearnsSeq(remote.IP) {
-		return random
+	if d.cursors == nil || !lok || !rok {
+		return randomCursor()
 	}
 
 	start := time.Now()
-	sa, ok := d.seqs.Wait(ctx, SeqKey(local, remote), opts.SynAckTimeout)
+	cursor, ok := d.cursors.Wait(ctx, TCPFlowCursorKey(local, remote), opts.SynAckTimeout)
 	logger.Trace().
 		Bool("learned", ok).
 		Dur("waited", time.Since(start)).
 		Msg("waited for syn/ack")
 	if !ok {
-		return random
+		return randomCursor()
 	}
-
-	return sa
+	return cursor
 }
 
-// onLocalLink reports whether est puts the server on the local link (a
-// learned 0 hops). No TTL can stop a fake packet before such a server, and
-// no DPI can sit in between, so fakes are pointless and only risk the
-// connection.
-func onLocalLink(est HopEstimate) bool {
-	return est.Learned() && est.Hops == 0
-}
-
-// linkScoped reports whether ip is a link-local unicast or a multicast
-// address, of either family. Such a destination is on the local link, or
-// reached without a router in between, so no DPI can sit before it and
-// fakes are pointless, whatever hop count is learned.
-func linkScoped(ip net.IP) bool {
-	return ip.IsLinkLocalUnicast() || ip.IsMulticast()
-}
-
-// logLinkScoped logs, at debug level only as such destinations are
-// expected, that the fake packets to ip are skipped because it is
-// link-scoped.
-func logLinkScoped(logger zerolog.Logger, ip net.IP) {
-	logger.Debug().
-		Str("dst", ip.String()).
-		Msg("link-local or multicast destination, skipping fake packets")
-}
-
-// warnLocalLink warns that the fake packets to the server at ip are
-// skipped because it is on the local link, which also reveals a wrong hop
-// count when the server is not meant to be local. Desyncers warn once per
-// destination.
-func warnLocalLink(logger zerolog.Logger, ip net.IP) {
-	logger.Warn().
-		Str("dst", ip.String()).
-		Msg("server is on the local link, skipping fake packets")
-}
-
-// cannotFakeWarned holds the keys of the causes desyncers have already
-// warned about when skipping fake packets. See cannotFakeKey.
-var cannotFakeWarned sync.Map
-
-// checkFake returns why fake packets cannot be sent to dst, or nil when
-// they can. A nil caps lets them be sent anywhere.
-func checkFake(caps FakeCapability, dst net.IP) error {
-	if caps == nil {
-		return nil
-	}
-	return caps.CanFake(dst)
-}
-
-// logCannotFake logs that the fake packets to the server at ip are skipped
-// for the reason in err. Desyncers warn the first time per cause in the
-// process, and log at debug level after that.
-func logCannotFake(logger zerolog.Logger, ip net.IP, err error) {
-	event := logger.Debug()
-	if _, seen := cannotFakeWarned.LoadOrStore(cannotFakeKey(err), struct{}{}); !seen {
-		event = logger.Warn()
-	}
-	event = event.Str("dst", ip.String())
-
-	reason := err.Error()
-	var off *FakesOffError
-	if errors.As(err, &off) {
-		reason = off.Reason
-		event = event.Str("family", off.Family.String())
-	}
-	event.Str("reason", reason).Msg("skipping fake packets")
-}
-
-// cannotFakeKey returns the key of the cause of err for warning once per
-// cause. The reason of a FakesOffError may name the destination, so its
-// key is its family and kind instead, and the keys stay few. Other errors
-// are fixed texts.
-func cannotFakeKey(err error) string {
-	var off *FakesOffError
-	if errors.As(err, &off) {
-		return off.Family.String() + "/" + off.Kind
-	}
-	return err.Error()
-}
-
-// hopPolicy returns the policy that turns a hop count estimate into the
-// TTL of fake packets, from the hop-count options of the connection, which
-// a matched rule may override.
-func hopPolicy(o *config.ConnOptions) HopPolicy {
-	return HopPolicy{
-		Default: o.HopCountDefault,
-		Min:     o.HopCountMin,
-		Max:     o.HopCountMax,
-		Offset:  o.HopCountOffset,
-	}
-}
-
-// fakeSeqAck adds opts.FakeSeqOffset and opts.FakeAckOffset to the
-// connection's real sequence numbers. The uint32 conversion of a negative
-// offset wraps, which is what we want (mod 2^32).
-func fakeSeqAck(real SeqAck, opts *config.HTTPSOptions) SeqAck {
-	return SeqAck{
-		Seq: real.Seq + uint32(opts.FakeSeqOffset),
-		Ack: real.Ack + uint32(opts.FakeAckOffset),
-	}
-}
-
-// sendSegments sends the segmented Client Hello sequentially. If seq is not
-// nil, it is advanced by every byte written so that it always holds the
-// connection's next sequence number. If fakes is not nil and stutter is
-// enabled, each segment goes out with opts.FakeStutter fake copies of it,
-// at a random position among them.
+// sendSegments sends the segmented Client Hello sequentially. If cursor is
+// not nil, it is advanced by every byte written so that it always holds the
+// connection's next sequence numbers. If fakes is not nil and stutter is
+// enabled in opts, each segment goes out with opts.FakeStutter fake copies
+// of it, at a random position among them.
 func (d *TLSDesyncer) sendSegments(
 	ctx context.Context,
 	conn net.Conn,
 	logger zerolog.Logger,
 	segments []Segment,
-	seq *SeqAck,
+	cursor *TCPFlowCursor,
 	fakes *fakeSender,
+	opts *config.HTTPSOptions,
 ) (int, error) {
 	var isIPv4 bool
 	if tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
@@ -326,30 +263,37 @@ func (d *TLSDesyncer) sendSegments(
 	}
 
 	defaultTTL := getDefaultTTL()
-	stuttering := fakes != nil && seq != nil && fakes.opts.FakeStutter > 0
+	stuttering := fakes != nil && cursor != nil && opts.FakeStutter > 0
 
 	total, stuttered := 0, 0
 	var stutterErr error
-	// stutter sends count copies of chunk, which starts at real, until a
+	// stutter sends count copies of chunk, which starts at real, at its
+	// sequence numbers plus fake-seq-offset and fake-ack-offset, until a
 	// copy fails; after that, no more copies are sent.
-	stutter := func(chunk []byte, real SeqAck, count int) {
+	stutter := func(chunk []byte, real TCPFlowCursor, count int) {
 		if stutterErr != nil || count == 0 {
 			return
 		}
-		n, err := fakes.stutter(ctx, chunk, real, count)
-		stuttered += n
-		stutterErr = err
+		fakeSeq := real.Offset(opts.FakeSeqOffset, opts.FakeAckOffset)
+		for range count {
+			n, err := fakes.write(chunk, fakeSeq)
+			if err != nil {
+				stutterErr = err
+				return
+			}
+			stuttered += n
+		}
 	}
 	for _, chunk := range segments {
 		var before, after int
 		if stuttering {
-			copies := int(fakes.opts.FakeStutter)
+			copies := int(opts.FakeStutter)
 			before = d.realPosition(copies + 1)
 			after = copies - before
 		}
-		var start SeqAck
-		if seq != nil {
-			start = *seq
+		var start TCPFlowCursor
+		if cursor != nil {
+			start = *cursor
 		}
 		stutter(chunk.Packet, start, before)
 
@@ -359,8 +303,8 @@ func (d *TLSDesyncer) sendSegments(
 
 		n, err := conn.Write(chunk.Packet)
 		total += n
-		if seq != nil {
-			seq.Seq += uint32(n)
+		if cursor != nil {
+			*cursor = cursor.Advance(n)
 		}
 		if err != nil {
 			return total, err
@@ -385,37 +329,68 @@ func (d *TLSDesyncer) sendSegments(
 	return total, nil
 }
 
-// split cuts the real Client Hello raw as opts.SplitMode says.
+// sendPreflight sends opts.FakePreflight copies of the fake Client Hello
+// with fakes, each from cursor and cut by cuts, the cuts of the real one.
+// The pieces go out in order, whatever opts.Disorder says. Fakes do not
+// consume the connection's sequence space.
+func (d *TLSDesyncer) sendPreflight(
+	ctx context.Context,
+	fakes *fakeSender,
+	cuts []cut,
+	cursor TCPFlowCursor,
+	opts *config.HTTPSOptions,
+) (int, error) {
+	segments := applyCuts(opts.FakePacket, cuts)
+	pieces := make([][]byte, 0, len(segments))
+	for _, s := range segments {
+		pieces = append(pieces, s.Packet)
+	}
+
+	var total int
+	for range opts.FakePreflight {
+		n, err := fakes.writeChunks(pieces, cursor)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+
+	return total, nil
+}
+
+// cut is where a segment starts in the data a plan of cuts applies to, and
+// whether that segment is lazy. The data before the first cut is a segment
+// that is not lazy. A plan lists its cuts in increasing order of at.
+//
+// A cut flags the segment it starts, not the one it ends, so that the last
+// segment of the data can be lazy too.
+type cut struct {
+	at   int
+	lazy bool
+}
+
+// errUnsupportedSplitMode is returned by planCuts for a split mode it does
+// not know.
+var errUnsupportedSplitMode = errors.New("unsupported split mode")
+
+// split plans the cuts of the real Client Hello raw as opts.SplitMode says,
+// and returns them with the segments they cut raw into. If the cuts cannot
+// be planned, raw is one segment and there are no cuts.
 func split(
 	logger zerolog.Logger,
 	raw []byte,
 	opts *config.HTTPSOptions,
-) []Segment {
+) ([]cut, []Segment) {
 	mode := opts.SplitMode
-	var segments []Segment
-	var err error
-	switch mode {
-	case config.HTTPSSplitModeSNI:
-		var start, end int
-		start, end, err = proto.SNIOffset(raw)
-		if err != nil {
-			break
-		}
-		segments, err = splitSNI(raw, start, end, opts.Disorder)
-	case config.HTTPSSplitModeRandom:
-		mask := genPatternMask()
-		segments, err = splitMask(raw, mask, opts.Disorder)
-	case config.HTTPSSplitModeChunk:
-		segments, err = splitChunks(raw, int(opts.ChunkSize), opts.Disorder)
-	case config.HTTPSSplitModeFirstByte:
-		segments, err = splitFirstByte(raw, opts.Disorder)
-	case config.HTTPSSplitModeCustom:
-		segments, err = applySegmentPlans(raw, opts.CustomSplit)
-	case config.HTTPSSplitModeNone:
-		segments = []Segment{{Packet: raw}}
-	default:
+	cuts, err := planCuts(raw, opts)
+	if errors.Is(err, errUnsupportedSplitMode) {
 		logger.Debug().Msgf("unsupprted split mode '%s'. proceed without split", mode)
-		segments = []Segment{{Packet: raw}}
+		err = nil
+	}
+
+	var segments []Segment
+	if err == nil {
+		segments = applyCuts(raw, cuts)
 	}
 
 	logger.Debug().
@@ -429,16 +404,62 @@ func split(
 		logger.Debug().Err(err).
 			Str("kind", "real").
 			Msgf("error processing split mode '%s', fallback to 'none'", mode)
-		segments = []Segment{{Packet: raw}}
+		return nil, []Segment{{Packet: raw}}
+	}
+
+	return cuts, segments
+}
+
+// planCuts returns where the real Client Hello raw is cut as opts.SplitMode
+// says. The cuts depend on raw only: random choices, such as the mask of
+// the random mode and the noise of the custom one, are drawn here, once.
+func planCuts(raw []byte, opts *config.HTTPSOptions) ([]cut, error) {
+	switch opts.SplitMode {
+	case config.HTTPSSplitModeSNI:
+		start, end, err := proto.SNIOffset(raw)
+		if err != nil {
+			return nil, err
+		}
+		return sniCuts(len(raw), start, end, opts.Disorder)
+	case config.HTTPSSplitModeRandom:
+		return maskCuts(len(raw), genPatternMask(), opts.Disorder)
+	case config.HTTPSSplitModeChunk:
+		return chunkCuts(len(raw), int(opts.ChunkSize), opts.Disorder)
+	case config.HTTPSSplitModeFirstByte:
+		return firstByteCuts(len(raw), opts.Disorder)
+	case config.HTTPSSplitModeCustom:
+		return customCuts(raw, opts.CustomSplit)
+	case config.HTTPSSplitModeNone:
+		return nil, nil
+	default:
+		return nil, errUnsupportedSplitMode
+	}
+}
+
+// applyCuts cuts data into segments at cuts. Cuts at or beyond the end of
+// data are dropped, and empty segments are skipped; data without cuts is
+// one segment, and empty data has none.
+func applyCuts(data []byte, cuts []cut) []Segment {
+	var segments []Segment
+	start, lazy := 0, false
+	for _, c := range cuts {
+		if c.at >= len(data) {
+			break
+		}
+		if c.at > start {
+			segments = append(segments, Segment{Packet: data[start:c.at], Lazy: lazy})
+		}
+		start, lazy = c.at, c.lazy
+	}
+	if start < len(data) {
+		segments = append(segments, Segment{Packet: data[start:], Lazy: lazy})
 	}
 
 	return segments
 }
 
-func splitChunks(raw []byte, size int, disorder bool) ([]Segment, error) {
-	lenRaw := len(raw)
-
-	if lenRaw == 0 {
+func chunkCuts(n, size int, disorder bool) ([]cut, error) {
+	if n == 0 {
 		return nil, fmt.Errorf("empty data")
 	}
 
@@ -446,35 +467,30 @@ func splitChunks(raw []byte, size int, disorder bool) ([]Segment, error) {
 		return nil, fmt.Errorf("size == 0")
 	}
 
-	capacity := (lenRaw + size - 1) / size
-	chunks := make([]Segment, 0, capacity)
+	cuts := make([]cut, 0, (n+size-1)/size)
 
 	curDisorder := true
-	for len(raw) > 0 {
-		n := min(len(raw), size)
-		chunks = append(chunks, Segment{Packet: raw[:n], Lazy: curDisorder && disorder})
-		raw = raw[n:]
+	for at := 0; at < n; at += size {
+		cuts = append(cuts, cut{at: at, lazy: curDisorder && disorder})
 		curDisorder = !curDisorder
 	}
 
-	return chunks, nil
+	return cuts, nil
 }
 
-func splitFirstByte(raw []byte, disorder bool) ([]Segment, error) {
-	if len(raw) < 2 {
+func firstByteCuts(n int, disorder bool) ([]cut, error) {
+	if n < 2 {
 		return nil, fmt.Errorf("len(raw) is less than 2")
 	}
 
-	return []Segment{
-		{Packet: raw[:1], Lazy: disorder && true},
-		{Packet: raw[1:], Lazy: false},
+	return []cut{
+		{at: 0, lazy: disorder && true},
+		{at: 1, lazy: false},
 	}, nil
 }
 
-func splitSNI(raw []byte, start, end int, disorder bool) ([]Segment, error) {
-	lenRaw := len(raw)
-
-	if lenRaw == 0 {
+func sniCuts(n, start, end int, disorder bool) ([]cut, error) {
+	if n == 0 {
 		return nil, fmt.Errorf("empty data")
 	}
 
@@ -482,54 +498,40 @@ func splitSNI(raw []byte, start, end int, disorder bool) ([]Segment, error) {
 		return nil, fmt.Errorf("invalid start, end pos (start > end)")
 	}
 
-	if start < 0 || lenRaw <= start || end < 0 || lenRaw <= end {
+	if start < 0 || n <= start || end < 0 || n <= end {
 		return nil, fmt.Errorf("invalid start, end pos (out of range)")
 	}
 
+	// The data before start is the first segment, which is not lazy.
 	curDisorder := true
-	segments := make([]Segment, 0, lenRaw)
-	segments = append(segments, Segment{Packet: raw[:start]})
+	cuts := make([]cut, 0, end-start+1)
 	for i := range end - start {
-		segments = append(segments, Segment{
-			Packet: []byte{raw[start+i]},
-			Lazy:   curDisorder && disorder,
-		})
+		cuts = append(cuts, cut{at: start + i, lazy: curDisorder && disorder})
 		curDisorder = !curDisorder
 	}
 
-	segments = append(segments, Segment{
-		Packet: raw[end:],
-		Lazy:   curDisorder && disorder,
-	})
+	cuts = append(cuts, cut{at: end, lazy: curDisorder && disorder})
 
-	return segments, nil
+	return cuts, nil
 }
 
-func splitMask(raw []byte, mask uint64, disorder bool) ([]Segment, error) {
-	lenRaw := len(raw)
-
-	if lenRaw == 0 {
+func maskCuts(n int, mask uint64, disorder bool) ([]cut, error) {
+	if n == 0 {
 		return nil, fmt.Errorf("empty data")
 	}
 
 	curDisorder := true
-	segments := make([]Segment, 0, lenRaw)
+	cuts := make([]cut, 0, n)
 	start := 0
 	curBit := uint64(1)
-	for i := range lenRaw {
+	for i := range n {
 		if mask&curBit == curBit {
 			if i > start {
-				segments = append(segments, Segment{
-					Packet: raw[start:i],
-					Lazy:   curDisorder && disorder,
-				})
+				cuts = append(cuts, cut{at: start, lazy: curDisorder && disorder})
 				curDisorder = !curDisorder
 			}
 
-			segments = append(segments, Segment{
-				Packet: raw[i : i+1],
-				Lazy:   curDisorder && disorder,
-			})
+			cuts = append(cuts, cut{at: i, lazy: curDisorder && disorder})
 
 			start = i + 1
 			curDisorder = !curDisorder
@@ -538,24 +540,21 @@ func splitMask(raw []byte, mask uint64, disorder bool) ([]Segment, error) {
 		curBit = bits.RotateLeft64(curBit, 1)
 	}
 
-	if lenRaw > start {
-		segments = append(segments, Segment{
-			Packet: raw[start:lenRaw],
-			Lazy:   curDisorder && disorder,
-		})
+	if n > start {
+		cuts = append(cuts, cut{at: start, lazy: curDisorder && disorder})
 	}
 
-	return segments, nil
+	return cuts, nil
 }
 
 func (d *TLSDesyncer) String() string {
 	return "split"
 }
 
-func applySegmentPlans(
+func customCuts(
 	raw []byte,
 	plans []config.SegmentPlan,
-) ([]Segment, error) {
+) ([]cut, error) {
 	sniStart, _, err := proto.SNIOffset(raw)
 	if err != nil {
 		return nil, err
@@ -586,24 +585,23 @@ func applySegmentPlans(
 		return cmp.Compare(a.at, b.at)
 	})
 
-	var segments []Segment
+	// A split point ends a segment and says whether it is lazy; the
+	// segment after the last point is not.
+	var cuts []cut
 	prvAt := 0
 	for _, p := range points {
 		if p.at == prvAt {
 			continue
 		}
-		segments = append(segments, Segment{
-			Packet: raw[prvAt:p.at],
-			Lazy:   p.lazy,
-		})
+		cuts = append(cuts, cut{at: prvAt, lazy: p.lazy})
 		prvAt = p.at
 	}
 
 	if prvAt < len(raw) {
-		segments = append(segments, Segment{Packet: raw[prvAt:]})
+		cuts = append(cuts, cut{at: prvAt})
 	}
 
-	return segments, nil
+	return cuts, nil
 }
 
 func getDefaultTTL() uint8 {
@@ -669,4 +667,148 @@ func genPatternMask() uint64 {
 	ret |= uint64(bits.RotateLeft8(0b00000001, int(seed))) << 56
 
 	return ret
+}
+
+// TCPFakeWriter sends the fake TCP segments desyncers build. inject.Senders
+// implements it in production. The interface exists so that a caller can
+// wrap the senders: the probe replaces the TTL the desyncer picks with the
+// one it tries, and records the fakes sent. Tests record the segments
+// instead of sending them.
+type TCPFakeWriter interface {
+	WriteTCP(seg inject.TCPSegment) error
+}
+
+var _ TCPFakeWriter = inject.Senders{}
+
+// fakeSender writes the fake packets of one connection, at the sequence
+// numbers it is given: with the fake TTL, split to fit the path MTU, and
+// with a bad MD5 signature if asked for.
+type fakeSender struct {
+	writer TCPFakeWriter
+	conn   net.Conn
+	ttl    uint8
+
+	// mss is the largest payload of one fake packet: the connection's MSS,
+	// less the room for the options fakes carry, so that no fake exceeds
+	// the path MTU. Without options, fakes are split where the kernel
+	// splits the real data. See fakeMSS.
+	mss int
+
+	// badMD5Sig adds a TCP MD5 signature option with a random digest to
+	// every fake.
+	badMD5Sig bool
+}
+
+// fallbackMSS is used when the connection's MSS cannot be read. It is low
+// enough for paths with a reduced MTU, such as VPNs and PPPoE.
+const fallbackMSS = 1200
+
+// minFakeMSS is the smallest payload of one fake packet.
+const minFakeMSS = 64
+
+// fakeMSS returns the largest payload of one fake packet on conn: its MSS,
+// less the room for the MD5 signature option if fakes carry one.
+func fakeMSS(conn net.Conn, badMD5Sig bool) int {
+	mss := connMSS(conn)
+	if badMD5Sig {
+		mss -= inject.MD5SigOptionLen
+	}
+	// Real kernels report MSS values far above this, but write must always
+	// make progress.
+	return max(mss, minFakeMSS)
+}
+
+// connMSS returns conn's MSS, or fallbackMSS if it cannot be read.
+func connMSS(conn net.Conn) int {
+	mss, err := netutil.MSS(conn)
+	if err != nil || mss <= 0 {
+		return fallbackMSS
+	}
+	return mss
+}
+
+// md5Digest returns a random digest for the MD5 signature option of one
+// fake packet.
+func md5Digest() *[inject.MD5SigDigestLen]byte {
+	var digest [inject.MD5SigDigestLen]byte
+	for i := range digest {
+		digest[i] = byte(rand.Uint32())
+	}
+	return &digest
+}
+
+func newFakeSender(
+	writer TCPFakeWriter,
+	conn net.Conn,
+	ttl uint8,
+	mss int,
+	badMD5Sig bool,
+) *fakeSender {
+	return &fakeSender{
+		writer:    writer,
+		conn:      conn,
+		ttl:       ttl,
+		mss:       mss,
+		badMD5Sig: badMD5Sig,
+	}
+}
+
+// write sends payload as fake packets starting at cursor, split into pieces
+// of at most f.mss bytes with consecutive sequence numbers.
+func (f *fakeSender) write(
+	payload []byte,
+	cursor TCPFlowCursor,
+) (int, error) {
+	var total int
+	for len(payload) > 0 {
+		piece := payload[:min(len(payload), f.mss)]
+		if err := f.writePiece(piece, cursor); err != nil {
+			return total, err
+		}
+		total += len(piece)
+		cursor = cursor.Advance(len(piece))
+		payload = payload[len(piece):]
+	}
+
+	return total, nil
+}
+
+// writePiece sends piece as one fake packet at cursor.
+func (f *fakeSender) writePiece(piece []byte, cursor TCPFlowCursor) error {
+	src, dst, err := tcpEndpoints(f.conn.LocalAddr(), f.conn.RemoteAddr())
+	if err != nil {
+		return err
+	}
+	seg := inject.TCPSegment{
+		Src:      src,
+		Dst:      dst,
+		Seq:      cursor.Seq,
+		Ack:      cursor.Ack,
+		HopLimit: f.ttl,
+		Payload:  piece,
+	}
+	if f.badMD5Sig {
+		seg.MD5Sig = md5Digest()
+	}
+	return f.writer.WriteTCP(seg)
+}
+
+// writeChunks writes chunks one after another from cursor, advancing it by
+// the length of each chunk. It stops at the first chunk that fails, and
+// returns the bytes written until then.
+func (f *fakeSender) writeChunks(
+	chunks [][]byte,
+	cursor TCPFlowCursor,
+) (int, error) {
+	var total int
+	for _, chunk := range chunks {
+		n, err := f.write(chunk, cursor)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		cursor = cursor.Advance(len(chunk))
+	}
+
+	return total, nil
 }

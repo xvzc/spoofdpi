@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/rule"
@@ -114,9 +115,9 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(
 					zerolog.Nop(),
-					desync.NewUDPWriter(zerolog.Nop(), desync.Senders{V4: v4, V6: v6}),
-					desync.NewHopStore(),
-					desync.NewStaticGate(nil, nil),
+					inject.Senders{V4: v4, V6: v6},
+					desync.NewHopEstimator(),
+					nil,
 				),
 				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
 				noBind,
@@ -164,4 +165,42 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The UDP handler dials an IPv6 destination with the automatic flow label
+// off, set after the control of Bind. flowLabelBinder is declared in
+// handler_tcp_test.go.
+func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
+	pc, err := net.ListenPacket("udp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("listen udp6 [::1]: %v", err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+
+	binder := &flowLabelBinder{}
+	h := NewUDPHandler(
+		zerolog.Nop(),
+		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
+		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		binder.BindDialer,
+	)
+	lConn, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	addr := pc.LocalAddr().(*net.UDPAddr)
+	dst := netip.AddrPortFrom(addr.AddrPort().Addr().Unmap(), uint16(addr.Port))
+
+	done := make(chan struct{})
+	go func() {
+		h.Handle(context.Background(), lConn, dst)
+		close(done)
+	}()
+	go func() { _, _ = peer.Write([]byte("ping")) }()
+
+	require.NoError(t, pc.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, _, err = pc.ReadFrom(make([]byte, 16))
+	require.NoError(t, err, "the handler must relay the datagram")
+	assert.Equal(t, 0, binder.autoFlowLabel(t))
+
+	_ = peer.Close()
+	<-done
 }

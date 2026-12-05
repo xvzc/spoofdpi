@@ -69,8 +69,9 @@ type startupNet struct {
 	IPv6Off ipv6OffCause
 }
 
-// requiredFamily returns the family whose fake packet sender and capture
-// must work: IPv4, or IPv6 on an IPv6-only network.
+// requiredFamily returns the family whose fake packet sender must open:
+// IPv4, or IPv6 on an IPv6-only network. When it is IPv4, a capture of both
+// families that fails to start falls back to IPv4 alone.
 func (n startupNet) requiredFamily() netutil.Family {
 	if n.Kind == netIPv6Only {
 		return netutil.FamilyV6

@@ -92,9 +92,15 @@ func TestCheckPacket(t *testing.T) {
 	icmp.Proto = 1
 	assert.Error(t, checkPacket(icmp, netutil.FamilyV4))
 
-	zeroHops := v6
-	zeroHops.HopLimit = 0
-	assert.Error(t, checkPacket(zeroHops, netutil.FamilyV6))
+	for _, p := range []Packet{v4, v6} {
+		zeroHops := p
+		zeroHops.HopLimit = 0
+		fam := netutil.FamilyV4
+		if p.Dst.Is6() {
+			fam = netutil.FamilyV6
+		}
+		assert.ErrorContains(t, checkPacket(zeroHops, fam), "hop limit 0")
+	}
 }
 
 func TestOpen_NeedsRoot(t *testing.T) {

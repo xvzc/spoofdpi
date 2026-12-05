@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/urfave/cli/v3"
 )
 
 func writeTOML(t *testing.T, dir, content string) string {
@@ -162,57 +161,6 @@ func TestResolveRules_connTimeoutRange(t *testing.T) {
 	}
 }
 
-func TestDNSFlags(t *testing.T) {
-	run := func(args ...string) (DNSOptions, error) {
-		opts := DefaultConfig().DNS
-		var overrides []func(*DNSOptions)
-		cmd := &cli.Command{
-			Name: "test",
-			Flags: DNSFlags(func(apply func(*DNSOptions)) {
-				overrides = append(overrides, apply)
-			}),
-		}
-		err := cmd.Run(context.Background(), append([]string{"test"}, args...))
-		for _, apply := range overrides {
-			apply(&opts)
-		}
-		return opts, err
-	}
-
-	t.Run("unset flags leave the options alone", func(t *testing.T) {
-		opts, err := run()
-		require.NoError(t, err)
-		assert.Equal(t, DefaultConfig().DNS, opts)
-	})
-
-	t.Run("set flags override", func(t *testing.T) {
-		opts, err := run(
-			"--dns-addr", "1.1.1.1:53",
-			"--dns-mode", "https",
-			"--dns-https-url", "https://1.1.1.1/dns-query",
-			"--dns-timeout", "1",
-		)
-		require.NoError(t, err)
-		assert.Equal(t, "1.1.1.1:53", opts.Addr.String())
-		assert.Equal(t, DNSModeHTTPS, opts.Mode)
-		assert.Equal(t, "https://1.1.1.1/dns-query", opts.HTTPSURL)
-		assert.Equal(t, time.Millisecond, opts.Timeout)
-	})
-
-	for _, args := range [][]string{
-		{"--dns-addr", "nope"},
-		{"--dns-mode", "tcp"},
-		{"--dns-https-url", "ftp://x"},
-		{"--dns-timeout", "70000"},
-		{"--dns-timeout", "0"},
-	} {
-		t.Run("rejects "+args[0]+" "+args[1], func(t *testing.T) {
-			_, err := run(args...)
-			assert.Error(t, err)
-		})
-	}
-}
-
 func TestLoad_configNotFoundWarning(t *testing.T) {
 	t.Setenv("SPOOFDPI_CONFIG", "")
 	// determineRealHome takes the home from the user database, not $HOME,
@@ -244,4 +192,233 @@ func TestLoad_configNotFoundWarning(t *testing.T) {
 	t.Run("--clean does not search and does not warn", func(t *testing.T) {
 		assert.NotContains(t, run(t, "--clean"), configNotFoundMsg)
 	})
+}
+
+func TestResolveRules_inheritsFromBase(t *testing.T) {
+	base := DefaultConfig().RuntimeConfig
+	base.HTTPS.FakePreflight = 5
+	base.HTTPS.SplitMode = HTTPSSplitModeChunk
+	base.HTTPS.ChunkSize = 99
+
+	raw := []map[string]any{
+		{
+			"name": "rule1",
+			"match": map[string]any{
+				"domains": []any{"example.com"},
+			},
+			"tls": map[string]any{
+				// Only override fake-preflight; other TLS fields should
+				// inherit from the base RuntimeConfig (eager-resolve at load).
+				"fake-preflight": int64(2),
+			},
+		},
+	}
+
+	rules, err := resolveRules(raw, base)
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+	rule := rules[0]
+	assert.Equal(t, "rule1", rule.Name)
+	assert.Equal(
+		t,
+		uint8(2),
+		rule.Config.HTTPS.FakePreflight,
+		"rule overrides fake-preflight",
+	)
+	assert.Equal(
+		t, HTTPSSplitModeChunk, rule.Config.HTTPS.SplitMode,
+		"rule inherits split-mode from base",
+	)
+	assert.Equal(
+		t,
+		uint8(99),
+		rule.Config.HTTPS.ChunkSize,
+		"rule inherits chunk-size from base",
+	)
+}
+
+// TestResolveRules_skipNotInheritedFromBase pins the rule that
+// tls.skip is NEVER inherited from base into a rule:
+// the override starts at skip=false regardless of what the static
+// config or CLI set, and only the rule's own TOML can flip it back
+// on. This keeps a global tls.skip=true from silently turning
+// otherwise-tuned override rules into no-ops.
+func TestResolveRules_skipNotInheritedFromBase(t *testing.T) {
+	tcs := []struct {
+		name      string
+		baseSkip  bool
+		ruleHTTPS map[string]any
+		wantSkip  bool
+	}{
+		{
+			name:      "base true, rule omits skip → false",
+			baseSkip:  true,
+			ruleHTTPS: map[string]any{"disorder": true},
+			wantSkip:  false,
+		},
+		{
+			name:      "base true, rule has no https section → false",
+			baseSkip:  true,
+			ruleHTTPS: nil,
+			wantSkip:  false,
+		},
+		{
+			name:      "base true, rule explicitly skip=true → true",
+			baseSkip:  true,
+			ruleHTTPS: map[string]any{"skip": true},
+			wantSkip:  true,
+		},
+		{
+			name:      "base true, rule explicitly skip=false → false",
+			baseSkip:  true,
+			ruleHTTPS: map[string]any{"skip": false},
+			wantSkip:  false,
+		},
+		{
+			name:      "base false, rule omits skip → false",
+			baseSkip:  false,
+			ruleHTTPS: map[string]any{"disorder": true},
+			wantSkip:  false,
+		},
+		{
+			name:      "base false, rule explicitly skip=true → true",
+			baseSkip:  false,
+			ruleHTTPS: map[string]any{"skip": true},
+			wantSkip:  true,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			base := DefaultConfig().RuntimeConfig
+			base.HTTPS.Skip = tc.baseSkip
+
+			item := map[string]any{
+				"name":  "r",
+				"match": map[string]any{"domains": []any{"example.com"}},
+			}
+			if tc.ruleHTTPS != nil {
+				item["https"] = tc.ruleHTTPS
+			}
+
+			rules, err := resolveRules([]map[string]any{item}, base)
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+			assert.Equal(t, tc.wantSkip, rules[0].Config.HTTPS.Skip)
+		})
+	}
+}
+
+// TestRulesFromMap pins that only [[rules]] is read: the removed [policy]
+// table (including [[policy.overrides]]) is ignored without a warning.
+func TestRulesFromMap(t *testing.T) {
+	rule := map[string]any{
+		"name":  "r",
+		"match": map[string]any{"domains": []any{"a.com"}},
+	}
+	override := map[string]any{
+		"name":  "old",
+		"match": map[string]any{"domains": []any{"b.com"}},
+	}
+
+	tcs := []struct {
+		name  string
+		input map[string]any
+		want  []map[string]any
+	}{
+		{"no rules", map[string]any{}, nil},
+		{"rules", map[string]any{"rules": []map[string]any{rule}}, []map[string]any{rule}},
+		{
+			"policy overrides are ignored",
+			map[string]any{"policy": map[string]any{"overrides": []map[string]any{override}}},
+			nil,
+		},
+		{
+			"only rules are kept alongside policy",
+			map[string]any{
+				"rules":  []map[string]any{rule},
+				"policy": map[string]any{"overrides": []map[string]any{override}},
+			},
+			[]map[string]any{rule},
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			warnMu.Lock()
+			WarnMsgs = nil
+			warnMu.Unlock()
+
+			assert.Equal(t, tc.want, rulesFromMap(tc.input))
+
+			warnMu.Lock()
+			assert.Empty(t, WarnMsgs)
+			warnMu.Unlock()
+		})
+	}
+}
+
+// TestLoad_RuleInheritsFromCLIAndTOML pins the end-to-end precedence
+// for fields a rule leaves unset:
+// rule-set > CLI > TOML > package default. The two halves of the
+// pipeline (CLI-over-TOML at base, rule-over-base) are covered
+// individually by TestCreateCommand_OverrideTOML and
+// TestResolveRules_inheritsFromBase, but their composition wasn't —
+// so a regression that broke base→rule plumbing could slip through.
+func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
+	tomlContent := `
+[tls]
+    split-mode = "chunk:20"
+    syn-ack-timeout = 50
+
+[[rules]]
+    name = "partial-rule"
+    match = { domains = ["example.com"] }
+    tls = { split-mode = "chunk:50", skip = true }
+`
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "spoofdpi.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(tomlContent), 0o644))
+
+	var capturedCfg *Config
+	cmd := CreateCommand(
+		func(_ context.Context, _ string, cfg *Config) error {
+			capturedCfg = cfg
+			return nil
+		},
+		"v0.0.0", "commit", "build",
+	)
+
+	args := []string{
+		"spoofdpi",
+		"--config", configPath,
+		// CLI sets a key the TOML and the rule both leave alone:
+		"--tls-fake-preflight", "10",
+	}
+	require.NoError(t, cmd.Run(context.Background(), args))
+	require.NotNil(t, capturedCfg)
+	require.Len(t, capturedCfg.Rules, 1)
+
+	rule := capturedCfg.Rules[0]
+
+	// Override-set wins
+	assert.Equal(
+		t,
+		uint8(50),
+		rule.Config.HTTPS.ChunkSize,
+		"rule overrides the chunk size",
+	)
+	assert.True(t, rule.Config.HTTPS.Skip, "rule sets skip explicitly")
+
+	// TOML inherited (rule didn't set, CLI didn't touch)
+	assert.Equal(t, 50*time.Millisecond, rule.Config.HTTPS.SynAckTimeout,
+		"rule inherits syn-ack-timeout from static TOML")
+
+	// CLI inherited (rule didn't set, TOML didn't set) — the key claim
+	assert.Equal(t, uint8(10), rule.Config.HTTPS.FakePreflight,
+		"rule inherits fake-preflight from CLI override")
+
+	// Package default inherited (no one set it)
+	assert.False(t, rule.Config.HTTPS.Disorder,
+		"rule inherits disorder=false from package default")
 }
