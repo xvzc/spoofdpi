@@ -2,8 +2,7 @@
   "bump-minor-pre-major": true,
   "packages": {
     ".": {
-      "release-type": "go",
-      "release-as": "1.7.0"
+      "release-type": "go"
     }
   }
 }
