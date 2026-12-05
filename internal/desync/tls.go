@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"slices"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -26,16 +27,18 @@ type Segment struct {
 // disorders packets by manipulating TTL.
 type TLSDesyncer struct {
 	logger  zerolog.Logger
-	writer  packet.Writer
+	writer  packet.TCPSeqWriter
 	sniffer packet.Sniffer
+	seqs    *packet.SeqTracker
 }
 
 func NewTLSDesyncer(
 	logger zerolog.Logger,
-	writer packet.Writer,
+	writer packet.TCPSeqWriter,
 	sniffer packet.Sniffer,
+	seqs *packet.SeqTracker,
 ) *TLSDesyncer {
-	return &TLSDesyncer{logger: logger, writer: writer, sniffer: sniffer}
+	return &TLSDesyncer{logger: logger, writer: writer, sniffer: sniffer, seqs: seqs}
 }
 
 // PrepareHopTrack registers addrs with the sniffer for hop-count learning,
@@ -57,14 +60,28 @@ func (d *TLSDesyncer) Desync(
 
 	if httpsOpts.Skip {
 		logger.Trace().Msg("skip desync for this request")
-		return d.sendSegments(conn, logger, []Segment{{Packet: msg.Raw()}})
+		return d.sendSegments(conn, logger, []Segment{{Packet: msg.Raw()}}, nil)
 	}
 
+	// seq tracks the connection's next sequence number while segments are
+	// sent. It is nil when fake packets are not sent.
+	var seq *packet.SeqAck
 	if httpsOpts.FakeCount > 0 && d.sniffer != nil && d.writer != nil {
+		// Wait for the SYN/ACK first: the sniffer learns the hop count from
+		// it too, so the TTL read after it is fresher.
+		real := d.learnSeqAck(ctx, logger, conn, httpsOpts)
+		seq = &real
 		oTTL := d.sniffer.GetOptimalTTL(
 			netutil.NewIPKey(conn.RemoteAddr().(*net.TCPAddr).IP),
 		)
-		n, err := d.sendFakePackets(ctx, logger, conn, oTTL, httpsOpts)
+		fake := fakeSeqAck(real, httpsOpts)
+		logger.Trace().
+			Uint32("seq", fake.Seq).
+			Uint32("ack", fake.Ack).
+			Str("fake_seq", httpsOpts.FakeSeq.String()).
+			Str("fake_ack", httpsOpts.FakeAck.String()).
+			Msg("fake sequence numbers")
+		n, err := d.sendFakePackets(ctx, logger, conn, oTTL, httpsOpts, fake)
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to send fake packets")
 		} else {
@@ -74,14 +91,74 @@ func (d *TLSDesyncer) Desync(
 
 	segments := split(logger, msg, httpsOpts)
 
-	return d.sendSegments(conn, logger, segments)
+	return d.sendSegments(conn, logger, segments, seq)
 }
 
-// sendSegments sends the segmented Client Hello sequentially.
+// learnSeqAck returns the connection's next sequence numbers, learned
+// from its SYN/ACK. If they are not learned, it returns random ones chosen
+// once for the connection, so that the segments of each fake still line up.
+//
+// It waits up to opts.SynAckTimeout for the sniffer to process the SYN/ACK
+// when that is useful: when a fake number is based on the real one, or when
+// the hop count for the server has not been learned yet.
+func (d *TLSDesyncer) learnSeqAck(
+	ctx context.Context,
+	logger zerolog.Logger,
+	conn net.Conn,
+	opts *config.HTTPSOptions,
+) packet.SeqAck {
+	random := packet.SeqAck{Seq: rand.Uint32(), Ack: rand.Uint32()}
+
+	local, lok := conn.LocalAddr().(*net.TCPAddr)
+	remote, rok := conn.RemoteAddr().(*net.TCPAddr)
+	if d.seqs == nil || !lok || !rok || !packet.CanLearnSeq(remote.IP) {
+		return random
+	}
+
+	needSeqAck := !opts.FakeSeq.Random || !opts.FakeAck.Random
+	needHop := !d.sniffer.HopLearned(netutil.NewIPKey(remote.IP))
+	if !needSeqAck && !needHop {
+		return random
+	}
+
+	start := time.Now()
+	sa, ok := d.seqs.Wait(ctx, packet.SeqKey(local, remote), opts.SynAckTimeout)
+	logger.Trace().
+		Bool("learned", ok).
+		Dur("waited", time.Since(start)).
+		Msg("waited for syn/ack")
+	if !ok {
+		return random
+	}
+
+	return sa
+}
+
+// fakeSeqAck applies opts.FakeSeq and opts.FakeAck to the connection's real
+// sequence numbers.
+func fakeSeqAck(real packet.SeqAck, opts *config.HTTPSOptions) packet.SeqAck {
+	return packet.SeqAck{
+		Seq: applySeqMode(opts.FakeSeq, real.Seq),
+		Ack: applySeqMode(opts.FakeAck, real.Ack),
+	}
+}
+
+func applySeqMode(m config.SeqMode, real uint32) uint32 {
+	if m.Random {
+		return rand.Uint32()
+	}
+	// uint32 conversion of a negative offset wraps, which is what we want.
+	return real + uint32(m.Offset)
+}
+
+// sendSegments sends the segmented Client Hello sequentially. If seq is not
+// nil, it is advanced by every byte written so that it always holds the
+// connection's next sequence number.
 func (d *TLSDesyncer) sendSegments(
 	conn net.Conn,
 	logger zerolog.Logger,
 	segments []Segment,
+	seq *packet.SeqAck,
 ) (int, error) {
 	var isIPv4 bool
 	if tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
@@ -106,6 +183,9 @@ func (d *TLSDesyncer) sendSegments(
 
 		n, err := conn.Write(chunk.Packet)
 		total += n
+		if seq != nil {
+			seq.Seq += uint32(n)
+		}
 		if err != nil {
 			return total, err
 		}
@@ -292,23 +372,30 @@ func (d *TLSDesyncer) sendFakePackets(
 	conn net.Conn,
 	oTTL uint8,
 	opts *config.HTTPSOptions,
+	fake packet.SeqAck,
 ) (int, error) {
 	var totalSent int
 	segments := split(logger, opts.FakePacket, opts)
 
 	for range opts.FakeCount {
+		// Every copy starts at fake, so with the default offset of 0 it
+		// overlaps the real Client Hello. Fakes do not consume the
+		// connection's sequence space.
+		cur := fake
 		for _, v := range segments {
-			n, err := d.writer.WriteCraftedPacket(
+			n, err := d.writer.WriteCraftedPacketWithSeq(
 				ctx,
 				conn.LocalAddr(),
 				conn.RemoteAddr(),
 				oTTL,
 				v.Packet,
+				cur,
 			)
 			if err != nil {
 				return totalSent, err
 			}
 
+			cur.Seq += uint32(len(v.Packet))
 			totalSent += n
 		}
 	}

@@ -143,7 +143,7 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		return fmt.Errorf("create server: %w", err)
 	}
 
-	logger.Info().Msg("https info")
+	logger.Info().Msg("tls info")
 	logger.Info().
 		Str("split-mode", cfg.HTTPS.SplitMode.String()).
 		Uint8("chunk-size", uint8(cfg.HTTPS.ChunkSize)).
@@ -152,6 +152,9 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 
 	logger.Info().
 		Uint8("count", uint8(cfg.HTTPS.FakeCount)).
+		Str("seq", cfg.HTTPS.FakeSeq.String()).
+		Str("ack", cfg.HTTPS.FakeAck.String()).
+		Str("syn-ack-timeout", fmt.Sprintf("%dms", cfg.HTTPS.SynAckTimeout.Milliseconds())).
 		Msg(" fake")
 
 	if cfg.Conn.DNSTimeout > 0 {
@@ -199,7 +202,13 @@ func setupPcapIO(
 	logger zerolog.Logger,
 	route *netutil.Route,
 	cfg *config.Config,
-) (tcpSniffer, udpSniffer packet.Sniffer, tcpWriter, udpWriter packet.Writer, err error) {
+) (
+	tcpSniffer, udpSniffer packet.Sniffer,
+	tcpWriter packet.TCPSeqWriter,
+	udpWriter packet.Writer,
+	seqs *packet.SeqTracker,
+	err error,
+) {
 	if !cfg.NeedsPcap() {
 		return
 	}
@@ -218,7 +227,7 @@ func setupPcapIO(
 	}
 
 	pktLogger := logging.WithScope(logger, "pkt")
-	hopCache := cache.NewLRUCache[netutil.IPKey, uint8](16, 8192, nil)
+	hopCache := cache.NewLRUCache[netutil.IPKey, packet.HopEntry](16, 8192, nil)
 
 	logger.Info().Msg("network info")
 	logger.Info().
@@ -235,10 +244,12 @@ func setupPcapIO(
 			err = fmt.Errorf("tcp pcap handle on %s: %w", route.Iface.Name, hErr)
 			return
 		}
+		seqs = packet.NewSeqTracker(5 * time.Second)
 		tcpSniffer = packet.NewTCPSniffer(
 			pktLogger,
 			tcpHandle,
 			hopCache,
+			seqs,
 			&cfg.RuntimeConfig,
 		)
 		tcpWriter = packet.NewTCPWriter(pktLogger, tcpHandle, &route.Iface, gatewayMAC)
@@ -303,7 +314,7 @@ func createServer(
 			Msg("gateway is ignored; only fake packets and tun mode use it")
 	}
 
-	tcpSniffer, udpSniffer, tcpWriter, udpWriter, err := setupPcapIO(
+	tcpSniffer, udpSniffer, tcpWriter, udpWriter, seqs, err := setupPcapIO(
 		appctx,
 		logger,
 		defaultRoute,
@@ -317,6 +328,7 @@ func createServer(
 		logging.WithScope(logger, "dsn"),
 		tcpWriter,
 		tcpSniffer,
+		seqs,
 	)
 	udpDesyncer := desync.NewUDPDesyncer(
 		logging.WithScope(logger, "dsn"),
