@@ -2,25 +2,16 @@ package route
 
 import "golang.org/x/sys/unix"
 
-// bsdLinkKind returns the kind of a darwin interface of type ifType. utun
-// and ipsec are IFT_OTHER and point-to-point.
-func bsdLinkKind(ifType int, p2p bool) LinkKind {
+// bsdLinkKind returns the kind of a darwin interface of type ifType.
+func bsdLinkKind(ifType int) LinkKind {
 	switch ifType {
 	case unix.IFT_ETHER, unix.IFT_CELLULAR, unix.IFT_BRIDGE, unix.IFT_L2VLAN,
 		unix.IFT_IEEE8023ADLAG:
 		return LinkPhysical
-	case unix.IFT_OTHER:
-		if p2p {
-			return LinkVPN
-		}
-	case unix.IFT_PPP:
-		return LinkPPP
-	case unix.IFT_GIF, unix.IFT_STF:
-		return LinkIPTunnel
 	case unix.IFT_LOOP:
 		return LinkLoopback
 	}
-	return LinkUnknown
+	return LinkOther
 }
 
 // bsdLinkTypeNames names the interface types of bsdLinkKind for logs.

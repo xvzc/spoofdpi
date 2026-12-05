@@ -12,6 +12,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/cache"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 )
 
 // internalResolver is the interface implemented by the three DNS backends.
@@ -90,13 +91,17 @@ type Client struct {
 }
 
 // NewClient creates a Client. opts is only used for the startup log; each
-// lookup uses the options passed to Resolve.
+// lookup uses the options passed to Resolve. translator, nil on a network
+// with IPv4, makes the DNS servers reachable through NAT64 on an IPv6-only
+// network. The answers are returned as the servers give them; the callers
+// turn them into the addresses to dial (server.NAT64Answer).
 func NewClient(
 	logger zerolog.Logger,
 	opts *config.DNSOptions,
+	translator *nat64.Translator,
 ) *Client {
-	https := newHTTPSResolver(logger)
-	udp := newUDPResolver(logger)
+	https := newHTTPSResolver(logger, translator)
+	udp := newUDPResolver(logger, translator)
 	system := newSystemResolver(logger)
 
 	logger.Info().Msg("dns info")

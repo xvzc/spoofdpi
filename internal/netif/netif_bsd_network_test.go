@@ -5,6 +5,8 @@ package netif
 import (
 	"net"
 	"net/netip"
+	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,6 +16,30 @@ import (
 
 // testLocal is in TEST-NET-2 (RFC 5737), which no host routes.
 var testLocal = netip.MustParsePrefix("198.51.100.1/30")
+
+// testLocal6 is the unique local address that TUN mode puts on its
+// interface.
+var testLocal6 = netip.MustParsePrefix("fd53:7064::1/128")
+
+// ifconfigInet6 returns the line of `ifconfig name` that shows the IPv6
+// address addr with its flags, such as tentative, or "" when there is none.
+func ifconfigInet6(t *testing.T, name string, addr netip.Addr) string {
+	t.Helper()
+	out, err := exec.Command("/sbin/ifconfig", name).Output()
+	require.NoError(t, err)
+
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "inet6" {
+			continue
+		}
+		shown, _, _ := strings.Cut(fields[1], "%")
+		if shown == addr.String() {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
 
 // interfacePrefixes returns the IPv4 addresses of the interface name with
 // their netmasks, as the standard library reads them.

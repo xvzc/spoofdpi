@@ -18,20 +18,20 @@ type FakeCapability interface {
 // Kinds of FakesOffError. Each names one cause, whatever destination or
 // interface it is reported for.
 const (
-	// FakesOffIPv6Unsupported: the app mode sends no fake packets over
-	// IPv6.
-	FakesOffIPv6Unsupported = "ipv6-unsupported"
 	// FakesOffIPv6Disabled: IPv6 is off for the run, so it has no egress.
 	FakesOffIPv6Disabled = "ipv6-disabled"
 	// FakesOffIPv6NoSender: the sender of IPv6 fake packets did not open.
 	FakesOffIPv6NoSender = "ipv6-no-sender"
+	// FakesOffIPv4Unavailable: the network is IPv6-only, so IPv4 has no
+	// egress.
+	FakesOffIPv4Unavailable = "ipv4-unavailable"
 )
 
 // FakesOffError says that fake packets are off for an address family, or
 // for a destination of it, and why.
 type FakesOffError struct {
 	Family netutil.Family
-	// Kind names the cause, such as FakesOffIPv6Unsupported. Unlike
+	// Kind names the cause, such as FakesOffIPv6Disabled. Unlike
 	// Reason, it does not depend on the destination, so it is, with
 	// Family, a key for logging each cause once.
 	Kind   string

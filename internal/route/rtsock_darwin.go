@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -58,6 +59,17 @@ func linkGatewayOf(iface *net.Interface) *xroute.LinkAddr {
 		Name:  iface.Name,
 		Addr:  iface.HardwareAddr,
 	}
+}
+
+// linkLocalGatewayAddrs refuses the IPv6 link-local gateway gw: macOS
+// adds no interface-scoped IPv6 default route that a copy would need, so
+// the darwin form of its scope is not written.
+func linkLocalGatewayAddrs(gw netip.Addr, _ int) (gateway, ifp xroute.Addr, _ error) {
+	return nil, nil, fmt.Errorf(
+		"link-local gateway %s: not supported on darwin, "+
+			"which adds no scoped IPv6 default route to copy",
+		gw,
+	)
 }
 
 // marshalRouteMessage returns the wire form of m, an RTM_ADD or RTM_DELETE

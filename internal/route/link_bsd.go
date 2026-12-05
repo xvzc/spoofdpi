@@ -42,7 +42,7 @@ func linkInfo(index int) (LinkInfo, error) {
 // and its type (if_data.ifi_type), or -1 when the type is unknown.
 func bsdLinkInfo(index int, name string, flags, ifType int) LinkInfo {
 	p2p := flags&unix.IFF_POINTOPOINT != 0
-	kind := bsdLinkKind(ifType, p2p)
+	kind := bsdLinkKind(ifType)
 	if flags&unix.IFF_LOOPBACK != 0 {
 		kind = LinkLoopback
 	}

@@ -53,11 +53,11 @@ dns = { cache = false, mode = "https" }
 // effect: the record types follow the ipv6 option.
 func TestDNSQTypeDeprecated(t *testing.T) {
 	const warnTOML = "'dns.qtype' is deprecated and ignored; " +
-		"set 'ipv6 = true' in [app], or in the rule, to resolve IPv6 addresses"
+		"set 'ipv6 = false' in [app], or in the rule, to resolve IPv4 addresses only"
 
 	t.Run("dns section", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[dns]\nqtype = \"ipv6\"\n")
-		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
+		assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
 		assert.Contains(t, warns, warnTOML)
 	})
 
@@ -69,17 +69,17 @@ match = { domains = ["example.com"] }
 dns = { qtype = "all" }
 `)
 		require.Len(t, cfg.Rules, 1)
-		assert.Equal(t, DNSQueryIPv4, cfg.Rules[0].Config.DNS.QType)
+		assert.Equal(t, DNSQueryAll, cfg.Rules[0].Config.DNS.QType)
 		assert.Contains(t, warns, "rule 0: "+warnTOML)
 	})
 
 	t.Run("flag", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "", "--dns-qtype", "all")
-		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
+		assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
 		assert.Contains(
 			t,
 			warns,
-			"'--dns-qtype' is deprecated and ignored; use '--ipv6' to resolve IPv6 addresses",
+			"'--dns-qtype' is deprecated and ignored; use '--ipv6=false' to resolve IPv4 addresses only",
 		)
 	})
 

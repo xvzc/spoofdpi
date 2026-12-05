@@ -20,8 +20,14 @@ type TableRoute struct {
 	// Dst is the destination; 0.0.0.0/0 or ::/0 for a default route.
 	Dst netip.Prefix
 	// Gateway is the IP gateway, or the zero Addr for an interface route.
-	// It has no zone.
+	// It has no zone: a write that sends the gateway refuses one with a
+	// zone.
 	Gateway netip.Addr
+	// GatewayScope is the interface index of the scope of an IPv6
+	// link-local Gateway (its sin6_scope_id), and 0 otherwise. A dump
+	// fills it in; FreeBSD needs it to write such a gateway, which darwin
+	// refuses.
+	GatewayScope int
 	// GatewayLink is the interface index of a link-layer gateway, as
 	// `route add -interface` sets it, or 0.
 	GatewayLink int
@@ -45,11 +51,15 @@ type TableRoute struct {
 }
 
 // String describes r for logs and errors, such as
-// "192.0.2.0/24 gateway 192.0.2.1 index 4 flags 0x40803".
+// "192.0.2.0/24 gateway 192.0.2.1 index 4 flags 0x40803" or
+// "::/0 gateway fe80::1%3 flags 0x40803", where 3 is GatewayScope.
 func (r TableRoute) String() string {
 	s := r.Dst.String()
 	if r.Gateway.IsValid() {
 		s += " gateway " + r.Gateway.String()
+		if r.GatewayScope != 0 {
+			s += fmt.Sprintf("%%%d", r.GatewayScope)
+		}
 	}
 	if r.GatewayLink > 0 {
 		s += fmt.Sprintf(" gateway link#%d", r.GatewayLink)
@@ -67,8 +77,9 @@ func (r TableRoute) String() string {
 // `route add` does. It sets RTF_UP and RTF_STATIC, RTF_GATEWAY for an IP
 // gateway, and RTF_HOST for a destination of full length, which is sent
 // without netmask. r needs a gateway: an IP or a link. darwin has no FIBs
-// and accepts fib 0 only. A failure of the kernel wraps its errno, such as
-// unix.EEXIST for a route that exists.
+// and accepts fib 0 only. An IPv6 link-local gateway needs its
+// GatewayScope, and only FreeBSD takes one. A failure of the kernel wraps
+// its errno, such as unix.EEXIST for a route that exists.
 func AddRoute(fib int, r TableRoute) error {
 	if !r.Gateway.IsValid() && r.GatewayLink <= 0 {
 		return fmt.Errorf("add route %s: no gateway", r)
@@ -87,7 +98,8 @@ func AddRoute(fib int, r TableRoute) error {
 //     leaves it out of the message, and the tag marks nothing either.
 //   - FreeBSD finds it by destination and netmask. A gateway, IP or link,
 //     narrows the delete to the route through it; without one, the route
-//     goes whatever its gateway.
+//     goes whatever its gateway. An IPv6 link-local gateway goes as AddRoute
+//     sends it, with its GatewayScope.
 //
 // Neither kernel checks the flags, such as the tag RTF_PROTO2. darwin drops
 // RTF_PROTO3 from RTM_ADD, so it cannot be a tag there. A caller
@@ -155,8 +167,9 @@ func writeRouteMessage(typ, fib int, r TableRoute) error {
 
 // routeMessage returns the routing message of type typ for r, with the
 // flags and addresses of `route add` and `route delete`. link returns the
-// sockaddr_dl of a link gateway from its interface index. A delete on
-// darwin, which does not check the gateway, carries none.
+// sockaddr_dl of a link gateway from its interface index, and
+// linkLocalGatewayAddrs the addresses of an IPv6 link-local gateway. A
+// delete on darwin, which does not check the gateway, carries none.
 func routeMessage(
 	typ int,
 	r TableRoute,
@@ -175,20 +188,28 @@ func routeMessage(
 		}
 	}
 	withGateway := typ != unix.RTM_DELETE || deleteMatchesGateway
+	linkLocal6 := r.Gateway.Is6() && r.Gateway.IsLinkLocalUnicast()
 
 	flags := unix.RTF_UP | unix.RTF_STATIC | r.Flags&callerRouteFlags
 	addrs := make([]xroute.Addr, unix.RTAX_NETMASK+1)
 	addrs[unix.RTAX_DST] = routeAddr(dst.Addr())
 	switch {
 	case !withGateway:
-	case r.Gateway.IsValid():
-		// The kernel expects the scope of an IPv6 link-local gateway in a
-		// form that differs between darwin and FreeBSD; no caller needs
-		// one. An IPv4 link-local gateway has no scope and goes as is.
-		if r.Gateway.Is6() &&
-			(r.Gateway.Zone() != "" || r.Gateway.IsLinkLocalUnicast()) {
-			return nil, errors.New("link-local gateway is not supported")
+	case r.Gateway.Zone() != "":
+		return nil, errors.New("gateway with a zone: set GatewayScope instead")
+	case r.GatewayScope != 0 && !linkLocal6:
+		return nil, errors.New("gateway scope without an IPv6 link-local gateway")
+	case linkLocal6:
+		gw, ifp, err := linkLocalGatewayAddrs(r.Gateway, r.GatewayScope)
+		if err != nil {
+			return nil, err
 		}
+		flags |= unix.RTF_GATEWAY
+		addrs = append(addrs, make([]xroute.Addr, unix.RTAX_IFP+1-len(addrs))...)
+		addrs[unix.RTAX_GATEWAY] = gw
+		addrs[unix.RTAX_IFP] = ifp
+	case r.Gateway.IsValid():
+		// An IPv4 link-local gateway has no scope and goes as is.
 		flags |= unix.RTF_GATEWAY
 		addrs[unix.RTAX_GATEWAY] = routeAddr(r.Gateway)
 	case r.GatewayLink > 0:
@@ -273,8 +294,13 @@ func tableRouteFromMessage(
 	switch gw := ribAddr(m.Addrs, unix.RTAX_GATEWAY).(type) {
 	case *xroute.LinkAddr:
 		r.GatewayLink = gw.Index
-	case *xroute.Inet4Addr, *xroute.Inet6Addr:
+	case *xroute.Inet4Addr:
 		r.Gateway = addrIP(gw)
+	case *xroute.Inet6Addr:
+		r.Gateway = addrIP(gw)
+		if r.Gateway.IsLinkLocalUnicast() {
+			r.GatewayScope = gw.ZoneID
+		}
 	}
 	r.IfName = names[m.Index]
 	ifp, ok := ribAddr(m.Addrs, unix.RTAX_IFP).(*xroute.LinkAddr)

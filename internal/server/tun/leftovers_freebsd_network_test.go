@@ -74,6 +74,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		RouteTargets:      mainFIBTargetsV4,
 		IPv6Enabled:       false,
 		HasIPv6Egress:     false,
+		IPv6FIBDefault:    route.TableRoute{},
 	}
 	// Each route added is deleted at the end whatever happens; one that the
 	// cleanup removed fails to delete harmlessly. A route that failed to add
@@ -83,7 +84,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		t.Cleanup(func() { _ = route.DeleteRoute(fib, r) })
 	}
 	var added []route.TableRoute
-	for _, job := range buildJobs(info) {
+	for _, job := range buildJobs(info, &ipv6Switch{}, zerolog.Nop()) {
 		add, ok := job.Apply.(routeAddAction)
 		if !ok || add.FIB != fib {
 			continue

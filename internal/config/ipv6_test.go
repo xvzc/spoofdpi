@@ -11,10 +11,50 @@ import (
 func TestIPv6Option(t *testing.T) {
 	const warnExperimental = "'ipv6' is an experimental feature"
 
-	t.Run("off by default", func(t *testing.T) {
+	t.Run("default config has ipv6 on", func(t *testing.T) {
+		cfg := DefaultConfig()
+		assert.True(t, cfg.App.IPv6)
+		assert.True(t, cfg.IPv6)
+	})
+
+	t.Run("on by default", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "")
+		assert.True(t, cfg.App.IPv6)
+		assert.True(t, cfg.IPv6)
+		assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("on by default in every mode", func(t *testing.T) {
+		for _, mode := range []string{"http", "socks5", "tun"} {
+			// tun mode needs a FIB on FreeBSD.
+			cfg, _ := runWithTOML(t, "", "--app-mode", mode, "--freebsd-fib", "2")
+			assert.True(t, cfg.App.IPv6, mode)
+			assert.True(t, cfg.IPv6Enabled(), mode)
+		}
+	})
+
+	t.Run("app section off", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[app]\nipv6 = false\n")
 		assert.False(t, cfg.App.IPv6)
 		assert.False(t, cfg.IPv6)
+		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
+		assert.False(t, cfg.IPv6Enabled())
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("flag off", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--ipv6=false")
+		assert.False(t, cfg.App.IPv6)
+		assert.False(t, cfg.IPv6)
+		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
+		assert.False(t, cfg.IPv6Enabled())
+		assert.NotContains(t, warns, warnExperimental)
+	})
+
+	t.Run("flag on wins over the app section off", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "[app]\nipv6 = false\n", "--ipv6")
+		assert.True(t, cfg.App.IPv6)
 		assert.NotContains(t, warns, warnExperimental)
 	})
 
@@ -22,14 +62,14 @@ func TestIPv6Option(t *testing.T) {
 		cfg, warns := runWithTOML(t, "", "--ipv6")
 		assert.True(t, cfg.App.IPv6)
 		assert.True(t, cfg.IPv6)
-		assert.Contains(t, warns, warnExperimental)
+		assert.NotContains(t, warns, warnExperimental)
 	})
 
 	t.Run("app section", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, "[app]\nipv6 = true\n")
 		assert.True(t, cfg.App.IPv6)
 		assert.True(t, cfg.IPv6)
-		assert.Contains(t, warns, warnExperimental)
+		assert.NotContains(t, warns, warnExperimental)
 	})
 
 	t.Run("flag wins over the app section", func(t *testing.T) {
@@ -67,8 +107,8 @@ ipv6 = false
 		global string
 		want   []bool // per rule: unset, on, off
 	}{
-		{"global off", "", []bool{false, true, false}},
-		{"global on", "[app]\nipv6 = true\n", []bool{true, true, false}},
+		{"global off", "[app]\nipv6 = false\n", []bool{false, true, false}},
+		{"global on", "", []bool{true, true, false}},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,6 +298,7 @@ ipv6 = false
 	}{
 		{
 			name:      "ipv6 off",
+			args:      []string{"--ipv6=false"},
 			wantBase:  DNSQueryIPv4,
 			wantRules: []DNSQueryType{DNSQueryIPv4, DNSQueryAll, DNSQueryIPv4},
 		},

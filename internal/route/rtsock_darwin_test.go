@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -186,6 +187,16 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 			},
 		},
 		{
+			name: "dumped link-local gateway with its scope",
+			r: TableRoute{
+				Dst:          netip.MustParsePrefix("::/0"),
+				Gateway:      netip.MustParseAddr("fe80::1"),
+				GatewayScope: 11,
+				Index:        11,
+				Flags:        unix.RTF_IFSCOPE | unix.RTF_PROTO2,
+			},
+		},
+		{
 			name: "link gateway",
 			r: TableRoute{
 				Dst:         netip.MustParsePrefix("2000::/3"),
@@ -207,4 +218,60 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 			assert.Equal(t, tc.r.Index, m.Index)
 		})
 	}
+}
+
+// TestRouteMessage_DarwinRefusesLinkLocalGateway checks that darwin
+// refuses to add a route via an IPv6 link-local gateway, with or without
+// its scope.
+func TestRouteMessage_DarwinRefusesLinkLocalGateway(t *testing.T) {
+	for _, scope := range []int{0, 4} {
+		_, err := routeMessage(unix.RTM_ADD, TableRoute{
+			Dst:          netip.MustParsePrefix("::/0"),
+			Gateway:      netip.MustParseAddr("fe80::1"),
+			GatewayScope: scope,
+		}, indexOnlyLink)
+		require.Error(t, err, "scope %d", scope)
+		assert.Contains(t, err.Error(), "not supported on darwin", "scope %d", scope)
+	}
+}
+
+// TestTableRoutes_DarwinLinkLocalGateway reads IPv6 defaults via a
+// link-local gateway in the darwin kernel form, with the scope in
+// sin6_scope_id and embedded in the address, the KAME form.
+func TestTableRoutes_DarwinLinkLocalGateway(t *testing.T) {
+	addrs := unix.RTA_DST | unix.RTA_GATEWAY | unix.RTA_NETMASK
+	flags := unix.RTF_UP | unix.RTF_GATEWAY | unix.RTF_STATIC
+	dst := []byte{
+		// RTAX_DST: ::
+		0x1c, 0x1e, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 0,
+	}
+	// RTAX_NETMASK: zero-length sockaddr in 4 bytes
+	mask := []byte{0, 0, 0, 0}
+	scopeID := rtmKernelMessage(0x5c, flags, 11, addrs, slices.Concat(dst, []byte{
+		// RTAX_GATEWAY: fe80::1 with sin6_scope_id 11
+		0x1c, 0x1e, 0, 0, 0, 0, 0, 0,
+		0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
+		11, 0, 0, 0,
+	}, mask))
+	kame := rtmKernelMessage(0x5c, flags, 11, addrs, slices.Concat(dst, []byte{
+		// RTAX_GATEWAY: fe80:b::1, scope 11 embedded in bytes 2 and 3
+		0x1c, 0x1e, 0, 0, 0, 0, 0, 0,
+		0xfe, 0x80, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
+		0, 0, 0, 0,
+	}, mask))
+
+	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(scopeID, kame...))
+	require.NoError(t, err)
+	want := TableRoute{
+		Dst:          netip.MustParsePrefix("::/0"),
+		Gateway:      netip.MustParseAddr("fe80::1"),
+		GatewayScope: 11,
+		Index:        11,
+		IfName:       "en0",
+		Flags:        flags,
+	}
+	assert.Equal(t, []TableRoute{want, want},
+		tableRoutes(msgs, netutil.FamilyV6, map[int]string{11: "en0"}))
 }

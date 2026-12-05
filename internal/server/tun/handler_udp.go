@@ -60,7 +60,10 @@ func (h *UDPHandler) Handle(
 
 	// Dial remote connection
 	rawConn, err := netutil.DialFastest(
-		ctx, dst, "udp", netutil.DialOptions{Bind: sysNet.BindDialer},
+		ctx, dst, "udp", netutil.DialOptions{
+			Bind:    sysNet.BindDialer,
+			Control: netutil.NoAutoFlowLabelControl(logger),
+		},
 	)
 	if err != nil {
 		logger.Error().Msgf("error dialing to %s", dst.String())

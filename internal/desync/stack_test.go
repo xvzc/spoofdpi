@@ -20,6 +20,10 @@ var (
 	bothFams = netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6)
 )
 
+// ipv4Required is the family the stacks must capture on a network with an
+// IPv4 egress.
+const ipv4Required = netutil.FamilyV4
+
 // linkHandle is a filterHandle on the link type lt.
 type linkHandle struct {
 	*filterHandle
@@ -114,7 +118,7 @@ func TestOpenTCPStack(t *testing.T) {
 		var logs bytes.Buffer
 
 		stack, err := OpenTCPStack(
-			"", zerolog.New(&logs), iface, Senders{}, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, Senders{}, NewHopStore(),
 		)
 
 		require.NoError(t, err)
@@ -134,7 +138,7 @@ func TestOpenTCPStack(t *testing.T) {
 		var logs bytes.Buffer
 
 		stack, err := OpenTCPStack(
-			"", zerolog.New(&logs), iface, Senders{}, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, Senders{}, NewHopStore(),
 		)
 
 		require.NoError(t, err)
@@ -157,7 +161,14 @@ func TestOpenTCPStack(t *testing.T) {
 		h := &linkHandle{&filterHandle{setErr: rejected}, layers.LinkTypeEthernet}
 		useCaptureHandle(t, h, nil)
 
-		stack, err := OpenTCPStack("", zerolog.Nop(), iface, Senders{}, NewHopStore())
+		stack, err := OpenTCPStack(
+			"",
+			zerolog.Nop(),
+			iface,
+			ipv4Required,
+			Senders{},
+			NewHopStore(),
+		)
 
 		require.ErrorIs(t, err, rejected)
 		assert.EqualError(t, err,
@@ -169,7 +180,14 @@ func TestOpenTCPStack(t *testing.T) {
 	t.Run("an open error is fatal", func(t *testing.T) {
 		useCaptureHandle(t, nil, rejected)
 
-		stack, err := OpenTCPStack("", zerolog.Nop(), iface, Senders{}, NewHopStore())
+		stack, err := OpenTCPStack(
+			"",
+			zerolog.Nop(),
+			iface,
+			ipv4Required,
+			Senders{},
+			NewHopStore(),
+		)
 
 		require.ErrorIs(t, err, rejected)
 		assert.EqualError(t, err, "on test0: program rejected")
@@ -194,7 +212,7 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 			"",
 			zerolog.Nop(),
 			append(egress("en0", ipv4Only), egress("gif0", ipv6Only)...),
-			Senders{},
+			ipv4Required, Senders{},
 			NewHopStore(),
 		)
 
@@ -216,7 +234,12 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 		opened := useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
 
 		stack, err := OpenTCPStack(
-			"", zerolog.Nop(), egress("en0", bothFams), Senders{}, NewHopStore(),
+			"",
+			zerolog.Nop(),
+			egress("en0", bothFams),
+			ipv4Required,
+			Senders{},
+			NewHopStore(),
 		)
 
 		require.NoError(t, err)
@@ -239,7 +262,7 @@ func TestOpenTCPStack_Interfaces(t *testing.T) {
 			"",
 			zerolog.New(&logs),
 			append(egress("en0", ipv4Only), egress("sll0", ipv6Only)...),
-			Senders{},
+			ipv4Required, Senders{},
 			NewHopStore(),
 		)
 
@@ -290,7 +313,7 @@ func TestOpenUDPStack(t *testing.T) {
 		var logs bytes.Buffer
 
 		stack, err := OpenUDPStack(
-			"", zerolog.New(&logs), iface, Senders{}, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, Senders{}, NewHopStore(),
 		)
 
 		require.NoError(t, err)
@@ -309,7 +332,7 @@ func TestOpenUDPStack(t *testing.T) {
 		var logs bytes.Buffer
 
 		stack, err := OpenUDPStack(
-			"", zerolog.New(&logs), iface, Senders{}, NewHopStore(),
+			"", zerolog.New(&logs), iface, ipv4Required, Senders{}, NewHopStore(),
 		)
 
 		require.NoError(t, err)
@@ -330,7 +353,14 @@ func TestOpenUDPStack(t *testing.T) {
 		h := &linkHandle{&filterHandle{setErr: rejected}, layers.LinkTypeEthernet}
 		useCaptureHandle(t, h, nil)
 
-		stack, err := OpenUDPStack("", zerolog.Nop(), iface, Senders{}, NewHopStore())
+		stack, err := OpenUDPStack(
+			"",
+			zerolog.Nop(),
+			iface,
+			ipv4Required,
+			Senders{},
+			NewHopStore(),
+		)
 
 		require.ErrorIs(t, err, rejected)
 		assert.EqualError(t, err,
@@ -342,7 +372,14 @@ func TestOpenUDPStack(t *testing.T) {
 	t.Run("an open error is fatal", func(t *testing.T) {
 		useCaptureHandle(t, nil, rejected)
 
-		stack, err := OpenUDPStack("", zerolog.Nop(), iface, Senders{}, NewHopStore())
+		stack, err := OpenUDPStack(
+			"",
+			zerolog.Nop(),
+			iface,
+			ipv4Required,
+			Senders{},
+			NewHopStore(),
+		)
 
 		require.ErrorIs(t, err, rejected)
 		assert.EqualError(t, err, "on test0: program rejected")
@@ -364,7 +401,7 @@ func TestOpenUDPStack_Interfaces(t *testing.T) {
 			"",
 			zerolog.Nop(),
 			append(egress("en0", ipv4Only), egress("gif0", ipv6Only)...),
-			Senders{},
+			ipv4Required, Senders{},
 			NewHopStore(),
 		)
 
@@ -384,7 +421,12 @@ func TestOpenUDPStack_Interfaces(t *testing.T) {
 		opened := useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
 
 		stack, err := OpenUDPStack(
-			"", zerolog.Nop(), egress("en0", bothFams), Senders{}, NewHopStore(),
+			"",
+			zerolog.Nop(),
+			egress("en0", bothFams),
+			ipv4Required,
+			Senders{},
+			NewHopStore(),
 		)
 
 		require.NoError(t, err)
@@ -405,7 +447,7 @@ func TestOpenUDPStack_Interfaces(t *testing.T) {
 			"",
 			zerolog.New(&logs),
 			append(egress("en0", ipv4Only), egress("sll0", ipv6Only)...),
-			Senders{},
+			ipv4Required, Senders{},
 			NewHopStore(),
 		)
 
@@ -426,11 +468,13 @@ type stackCase struct {
 	// setErr is the error the stack reports for a rejected filter.
 	setErr string
 	warn   captureWarnings
-	// open opens the stack and returns its number of sniffers, and a
-	// LearnsSeq of it, nil for a stack that learns no sequence numbers.
+	// open opens the stack, which must capture required, and returns its
+	// number of sniffers, and a LearnsSeq of it, nil for a stack that
+	// learns no sequence numbers.
 	open func(
 		logger zerolog.Logger,
 		ifaces []EgressIface,
+		required netutil.Family,
 	) (int, func(net.IP) bool, error)
 }
 
@@ -440,8 +484,12 @@ var stackCases = []stackCase{
 		filter: capture.SynAckFilter,
 		setErr: "set SYN/ACK capture filter: program rejected",
 		warn:   tcpCaptureWarnings,
-		open: func(logger zerolog.Logger, ifaces []EgressIface) (int, func(net.IP) bool, error) {
-			s, err := OpenTCPStack("", logger, ifaces, Senders{}, NewHopStore())
+		open: func(
+			logger zerolog.Logger,
+			ifaces []EgressIface,
+			required netutil.Family,
+		) (int, func(net.IP) bool, error) {
+			s, err := OpenTCPStack("", logger, ifaces, required, Senders{}, NewHopStore())
 			if err != nil {
 				return 0, nil, err
 			}
@@ -453,8 +501,12 @@ var stackCases = []stackCase{
 		filter: capture.UDPFilter,
 		setErr: "set UDP capture filter: program rejected",
 		warn:   udpCaptureWarnings,
-		open: func(logger zerolog.Logger, ifaces []EgressIface) (int, func(net.IP) bool, error) {
-			s, err := OpenUDPStack("", logger, ifaces, Senders{}, NewHopStore())
+		open: func(
+			logger zerolog.Logger,
+			ifaces []EgressIface,
+			required netutil.Family,
+		) (int, func(net.IP) bool, error) {
+			s, err := OpenUDPStack("", logger, ifaces, required, Senders{}, NewHopStore())
 			if err != nil {
 				return 0, nil, err
 			}
@@ -478,7 +530,7 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 				map[string]error{"gif0": errRejected})
 			var logs bytes.Buffer
 
-			n, learns, err := sc.open(zerolog.New(&logs), twoIfaces)
+			n, learns, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
@@ -499,7 +551,7 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			useCaptureHandles(t, map[string]capture.Handle{"en0": eth, "gif0": gif}, nil)
 			var logs bytes.Buffer
 
-			n, learns, err := sc.open(zerolog.New(&logs), twoIfaces)
+			n, learns, err := sc.open(zerolog.New(&logs), twoIfaces, ipv4Required)
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
@@ -519,7 +571,11 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
 			var logs bytes.Buffer
 
-			n, learns, err := sc.open(zerolog.New(&logs), egress("en0", bothFams))
+			n, learns, err := sc.open(
+				zerolog.New(&logs),
+				egress("en0", bothFams),
+				ipv4Required,
+			)
 
 			require.NoError(t, err)
 			assert.Equal(t, 1, n)
@@ -541,7 +597,7 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			eth := &rejectFirstHandle{&filterHandle{}, 2}
 			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
 
-			_, _, err := sc.open(zerolog.Nop(), egress("en0", bothFams))
+			_, _, err := sc.open(zerolog.Nop(), egress("en0", bothFams), ipv4Required)
 
 			require.ErrorIs(t, err, errRejected)
 			assert.EqualError(t, err, "on en0: "+sc.setErr)
@@ -557,6 +613,7 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			_, _, err := sc.open(
 				zerolog.Nop(),
 				append(egress("gif0", ipv6Only), egress("en0", ipv4Only)...),
+				ipv4Required,
 			)
 
 			require.ErrorIs(t, err, errRejected)
@@ -564,6 +621,99 @@ func TestOpenStacks_CaptureFailures(t *testing.T) {
 			assert.Equal(t, []string{"gif0", "en0"}, *opened)
 			assert.True(t, eth.closed, "the failed handle is closed")
 			assert.False(t, gif.closed, "the started sniffer keeps its handle")
+		})
+	}
+}
+
+// TestOpenStacks_IPv6Required checks that on an IPv6-only network, where
+// IPv6 is the family that must be captured, the failures that cost IPv6
+// capture are fatal, and the other failures stay warnings.
+func TestOpenStacks_IPv6Required(t *testing.T) {
+	v6 := net.ParseIP("2001:db8::1")
+
+	for _, sc := range stackCases {
+		t.Run(sc.name+"/ipv6 interface starts", func(t *testing.T) {
+			eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
+			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+			var logs bytes.Buffer
+
+			n, learns, err := sc.open(
+				zerolog.New(&logs), egress("en0", ipv6Only), netutil.FamilyV6,
+			)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, n)
+			assert.Equal(t,
+				filterOf(t, sc.filter, layers.LinkTypeEthernet, ipv6Only),
+				eth.filter)
+			assert.Empty(t, logs.String())
+			if learns != nil {
+				assert.True(t, learns(v6))
+			}
+		})
+
+		t.Run(sc.name+"/ipv6 interface that does not open is fatal", func(t *testing.T) {
+			useCaptureHandles(t, nil, map[string]error{"en0": errRejected})
+
+			_, _, err := sc.open(zerolog.Nop(), egress("en0", ipv6Only), netutil.FamilyV6)
+
+			require.ErrorIs(t, err, errRejected)
+			assert.EqualError(t, err, "on en0: program rejected")
+		})
+
+		t.Run(sc.name+"/ipv6 filter rejected is fatal", func(t *testing.T) {
+			eth := &linkHandle{&filterHandle{setErr: errRejected}, layers.LinkTypeEthernet}
+			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+
+			_, _, err := sc.open(zerolog.Nop(), egress("en0", ipv6Only), netutil.FamilyV6)
+
+			require.ErrorIs(t, err, errRejected)
+			assert.EqualError(t, err, "on en0: "+sc.setErr)
+			assert.True(t, eth.closed, "the handle is closed")
+		})
+
+		t.Run(sc.name+"/shared interface does not fall back to ipv4", func(t *testing.T) {
+			eth := &rejectFirstHandle{&filterHandle{}, 1}
+			useCaptureHandles(t, map[string]capture.Handle{"en0": eth}, nil)
+
+			_, _, err := sc.open(zerolog.Nop(), egress("en0", bothFams), netutil.FamilyV6)
+
+			require.ErrorIs(t, err, errRejected)
+			assert.True(t, eth.closed, "the handle is closed")
+		})
+
+		t.Run(sc.name+"/ipv4 interface failure is a warning", func(t *testing.T) {
+			eth := &linkHandle{&filterHandle{}, layers.LinkTypeEthernet}
+			useCaptureHandles(t,
+				map[string]capture.Handle{"en0": eth},
+				map[string]error{"tun0": errRejected})
+			var logs bytes.Buffer
+
+			n, _, err := sc.open(
+				zerolog.New(&logs),
+				append(egress("tun0", ipv4Only), egress("en0", ipv6Only)...),
+				netutil.FamilyV6,
+			)
+
+			require.NoError(t, err)
+			assert.Equal(t, 1, n)
+			assert.Contains(t, logs.String(), `"interface":"tun0"`)
+			assert.Contains(t, logs.String(), sc.warn.none)
+		})
+
+		t.Run(sc.name+"/unsupported link type stays a warning", func(t *testing.T) {
+			sll := &linkHandle{&filterHandle{}, layers.LinkTypeLinuxSLL}
+			useCaptureHandles(t, map[string]capture.Handle{"en0": sll}, nil)
+			var logs bytes.Buffer
+
+			n, _, err := sc.open(
+				zerolog.New(&logs), egress("en0", ipv6Only), netutil.FamilyV6,
+			)
+
+			require.NoError(t, err)
+			assert.Zero(t, n)
+			assert.True(t, sll.closed)
+			assert.Contains(t, logs.String(), sc.warn.none)
 		})
 	}
 }

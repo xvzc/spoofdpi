@@ -23,6 +23,14 @@ const (
 	ifaLocal     = 2
 
 	iffUp = 0x1
+
+	// IFLA_AF_SPEC and its IFLA_INET6_ADDR_GEN_MODE (<linux/if_link.h>);
+	// IN6_ADDR_GEN_MODE_NONE is 1 in <linux/if_link.h>, and x/sys/unix has
+	// no constant for it.
+	nlaFNested           = 0x8000
+	iflaAfSpec           = 26
+	iflaInet6AddrGenMode = 8
+	in6AddrGenModeNone   = 1
 )
 
 // InterfaceAddr is an address of a Linux link, as `ip addr add Local/PrefixLen
@@ -103,4 +111,20 @@ func encodeLinkSetUp(seq uint32, index int, up bool) []byte {
 	b = binary.NativeEndian.AppendUint32(b, uint32(int32(index)))
 	b = binary.NativeEndian.AppendUint32(b, flags)
 	return binary.NativeEndian.AppendUint32(b, iffUp) // ifi_change
+}
+
+// encodeLinkAddrGenModeNone returns an RTM_NEWLINK request that sets the
+// IPv6 address generation mode of the link with index to none, as
+// IFLA_AF_SPEC { AF_INET6 { IFLA_INET6_ADDR_GEN_MODE } } does.
+func encodeLinkAddrGenModeNone(seq uint32, index int) []byte {
+	inet6 := appendAttr(nil, iflaInet6AddrGenMode, []byte{in6AddrGenModeNone})
+	afSpec := appendAttr(nil, linuxAFInet6|nlaFNested, inet6)
+	attrs := appendAttr(nil, iflaAfSpec|nlaFNested, afSpec)
+
+	b := appendModifyHeader(nil, ifinfomsgLen+len(attrs), rtmNewLink, seq, false)
+	b = append(b, 0, 0, 0, 0) // ifi_family, pad, ifi_type
+	b = binary.NativeEndian.AppendUint32(b, uint32(int32(index)))
+	b = binary.NativeEndian.AppendUint32(b, 0) // ifi_flags
+	b = binary.NativeEndian.AppendUint32(b, 0) // ifi_change
+	return append(b, attrs...)
 }

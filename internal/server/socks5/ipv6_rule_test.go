@@ -189,6 +189,7 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 				server.NewTLSAlertWatcher(),
 				&multiAddrResolver{addrs: tc.answer},
 				rs,
+				nil,
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 				base,
 			)
@@ -282,12 +283,13 @@ func TestUdpAssociateHandler_SelectRule_RuleIPv6Off(t *testing.T) {
 				nil,
 				&multiAddrResolver{addrs: tc.answer},
 				rs,
+				nil,
 				&config.RuntimeConfig{},
 			)
 			c := newUdpAssociateConn(h, nil, nil)
 			c.logger = zerolog.Nop()
 
-			dstAddr, _, ok := c.selectRule(context.Background(), tc.dst)
+			dstAddr, _, _, ok := c.selectRule(context.Background(), tc.dst)
 			if tc.want == "" {
 				assert.False(t, ok)
 				return
@@ -298,11 +300,11 @@ func TestUdpAssociateHandler_SelectRule_RuleIPv6Off(t *testing.T) {
 	}
 }
 
-// A datagram that a rule with ipv6 = false sends to an IPv4 address
-// instead selects its rule again by that address, so that a
-// higher-priority rule for it applies: a block drops it, and another rule's
-// settings apply to it.
-func TestUdpAssociateHandler_SelectRule_RuleIPv6OffReselects(t *testing.T) {
+// A datagram to a name selects its rule with all the name's addresses, so
+// that a higher-priority rule for its IPv4 address applies whichever
+// address it goes to: a block drops it, and another rule's settings apply
+// to it. A rule with ipv6 = false sends it to the IPv4 address.
+func TestUdpAssociateHandler_SelectRule_WholeAnswer(t *testing.T) {
 	off := false
 	v4Only := ipv6Rule(config.MatchAttrs{CIDRs: []string{"2001:db8::/32"}}, &off)
 	v4Only.Config.Conn.UDPIdleTimeout = 3 * time.Second
@@ -332,11 +334,13 @@ func TestUdpAssociateHandler_SelectRule_RuleIPv6OffReselects(t *testing.T) {
 			nil,
 			&multiAddrResolver{addrs: dual},
 			rs,
+			nil,
 			&config.RuntimeConfig{},
 		)
 		c := newUdpAssociateConn(h, nil, nil)
 		c.logger = zerolog.Nop()
-		return c.selectRule(context.Background(), "dual.test:443")
+		dstAddr, _, cfg, ok := c.selectRule(context.Background(), "dual.test:443")
+		return dstAddr, cfg, ok
 	}
 
 	t.Run("a block on the IPv4 address drops it", func(t *testing.T) {
@@ -344,15 +348,16 @@ func TestUdpAssociateHandler_SelectRule_RuleIPv6OffReselects(t *testing.T) {
 		assert.False(t, ok)
 	})
 
-	t.Run("the rule for the IPv4 address applies", func(t *testing.T) {
+	t.Run("the higher-priority rule for the IPv4 address applies", func(t *testing.T) {
 		dstAddr, cfg, ok := selectRule(t, v4Only, v4Range(false))
 		require.True(t, ok)
-		assert.Equal(t, "192.0.2.1:443", dstAddr.String())
+		assert.Equal(t, "[2001:db8::1]:443", dstAddr.String(),
+			"the selected rule keeps IPv6, so the first address is used")
 		assert.Equal(t, 7*time.Second, cfg.Conn.UDPIdleTimeout)
 	})
 
 	t.Run(
-		"without a rule for the IPv4 address the first rule applies",
+		"without a rule for the IPv4 address the ipv6 = false rule applies",
 		func(t *testing.T) {
 			dstAddr, cfg, ok := selectRule(t, v4Only)
 			require.True(t, ok)

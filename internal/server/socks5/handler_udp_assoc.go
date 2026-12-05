@@ -18,6 +18,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/rule"
@@ -34,6 +35,9 @@ type UdpAssociateHandler struct {
 	ruleSet  *rule.RuleSet
 	cfg      *config.RuntimeConfig
 
+	// translator is the NAT64 translator of an IPv6-only network, else
+	// nil.
+	translator *nat64.Translator
 	// resolver resolves the destinations that clients send as domain names.
 	resolver dns.Resolver
 	// maxFlows is how many remote flows one association keeps open.
@@ -45,6 +49,7 @@ func NewUdpAssociateHandler(
 	desyncer *desync.UDPDesyncer,
 	resolver dns.Resolver,
 	ruleSet *rule.RuleSet,
+	translator *nat64.Translator,
 	cfg *config.RuntimeConfig,
 ) *UdpAssociateHandler {
 	return &UdpAssociateHandler{
@@ -53,8 +58,9 @@ func NewUdpAssociateHandler(
 		ruleSet:  ruleSet,
 		cfg:      cfg,
 
-		resolver: resolver,
-		maxFlows: maxUDPFlows,
+		translator: translator,
+		resolver:   resolver,
+		maxFlows:   maxUDPFlows,
 	}
 }
 
@@ -238,7 +244,7 @@ func (c *udpAssociateConn) handleDatagram(
 		return
 	}
 
-	dstAddr, cfg, ok := c.selectRule(ctx, dstAddrStr)
+	dstAddr, peerAddr, cfg, ok := c.selectRule(ctx, dstAddrStr)
 	if !ok {
 		return
 	}
@@ -246,11 +252,11 @@ func (c *udpAssociateConn) handleDatagram(
 	// Key: Client Addr -> Target Addr (Zero Allocation Struct). Names
 	// that resolve to the same address share the flow, whichever rule
 	// each selects.
-	key := netutil.NewNATKey(srcAddr.IP, srcAddr.Port, dstAddr.IP, dstAddr.Port)
+	key := netutil.NewNATKey(srcAddr.IP, srcAddr.Port, peerAddr.IP, peerAddr.Port)
 
 	if f, ok := c.fetchFlow(key); ok {
 		c.logger.Debug().
-			Str("key", fmt.Sprintf("%s > %s", srcAddr.String(), dstAddr.String())).
+			Str("key", fmt.Sprintf("%s > %s", srcAddr.String(), peerAddr.String())).
 			Msg("session cache hit")
 
 		// The flow idles out after the timeout of the rule its latest
@@ -265,10 +271,10 @@ func (c *udpAssociateConn) handleDatagram(
 	}
 
 	c.logger.Debug().
-		Str("key", fmt.Sprintf("%s > %s", srcAddr.String(), dstAddr.String())).
+		Str("key", fmt.Sprintf("%s > %s", srcAddr.String(), peerAddr.String())).
 		Msg("session cache miss")
 
-	f, err := c.openFlow(ctx, key, srcAddr, dstAddr, cfg)
+	f, err := c.openFlow(ctx, key, srcAddr, dstAddr, peerAddr, cfg)
 	if err != nil {
 		c.logger.Warn().Err(err).Str("addr", dstAddrStr).Msg("failed to dial udp target")
 		return
@@ -281,16 +287,20 @@ func (c *udpAssociateConn) handleDatagram(
 }
 
 // selectRule resolves a datagram's destination and selects its rule. It
-// reports false when the datagram is to be dropped.
+// returns the address to send the datagram to and the address the client
+// knows it by, which keys the flow and heads the replies: the IP literal
+// the client sent, when it did, as an IPv4 literal is sent to its NAT64
+// address on an IPv6-only network, else the address sent to. It reports
+// false when the datagram is to be dropped.
 func (c *udpAssociateConn) selectRule(
 	ctx context.Context,
 	dstAddrStr string,
-) (*net.UDPAddr, *config.RuntimeConfig, bool) {
+) (dstAddr, peerAddr *net.UDPAddr, cfg *config.RuntimeConfig, ok bool) {
 	// parseUDPHeader writes the host and a numeric port.
 	dstHost, dstPortStr, _ := net.SplitHostPort(dstAddrStr)
 	if dstHost == "" {
 		c.logger.Debug().Msg("dropped udp packet with an empty domain name")
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 	dstPort, _ := strconv.Atoi(dstPortStr)
 
@@ -302,84 +312,66 @@ func (c *udpAssociateConn) selectRule(
 		c.logger.Debug().
 			Str("addr", dstAddrStr).
 			Msg("dropped udp packet to a link-local or zoned address")
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
 
-	// A domain name is resolved first, then matched together with the
-	// address it resolves to. The rule is selected the way it is for
-	// CONNECT, but only the first resolved address is used: the resolver
-	// returns them in the order of RFC 6724, and a datagram goes to one
-	// address.
-	dstIPs, dstRule, err := c.h.resolveUDPTarget(ctx, dstHost)
+	// A domain name is resolved first, then the rule is selected the way
+	// it is for CONNECT: with the whole answer and the rule the name
+	// matches. A datagram goes to one address: the first one that the rule
+	// lets it be sent to, from the answer in the order of RFC 6724, or
+	// from its NAT64 form on an IPv6-only network.
+	answer, dstRule, err := c.h.resolveUDPTarget(ctx, c.logger, dstHost)
 	if err != nil {
 		c.logger.Warn().
 			Err(err).
 			Str("addr", dstAddrStr).
 			Msg("failed to resolve udp target")
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	if len(dstIPs) == 0 || dstIPs[0].IsUnspecified() {
+	literal := net.ParseIP(dstHost)
+
+	matched, cfg := server.SelectRule(c.h.ruleSet, c.h.cfg, "", answer, dstRule)
+	if matched != nil {
+		c.logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
+	}
+	if matched != nil && matched.Block {
+		// Drop only this datagram; the association stays up for the
+		// client's other destinations.
+		c.logger.Debug().Str("addr", dstAddrStr).Msg("request is blocked by policy")
+		return nil, nil, nil, false
+	}
+
+	dstIPs := answer
+	if literal == nil {
+		dstIPs, err = server.NAT64Answer(
+			c.logger, matched, dstHost, answer, c.h.translator,
+		)
+		if err != nil {
+			c.logger.Warn().
+				Err(err).
+				Str("addr", dstAddrStr).
+				Msg("failed to resolve udp target")
+			return nil, nil, nil, false
+		}
+	}
+	allowed, err := server.AllowedAddrs(matched, dstIPs, c.h.translator)
+	if err != nil {
+		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
+		return nil, nil, nil, false
+	}
+	if len(allowed) == 0 || allowed[0].IsUnspecified() {
 		c.logger.Debug().
 			Str("addr", dstAddrStr).
 			Msg("dropped udp packet to an unspecified address")
-		return nil, nil, false
+		return nil, nil, nil, false
 	}
-	dstAddr := &net.UDPAddr{IP: dstIPs[0], Port: dstPort}
+	dstAddr = &net.UDPAddr{IP: allowed[0], Port: dstPort}
 
-	// selectFor selects the rule for addr, with candidates, and reports
-	// false when that rule blocks the datagram.
-	selectFor := func(
-		addr net.IP,
-		candidates ...*config.Rule,
-	) (*config.Rule, *config.RuntimeConfig, bool) {
-		matched, cfg := server.SelectRule(
-			c.h.ruleSet,
-			c.h.cfg,
-			"",
-			[]net.IP{addr},
-			candidates...,
-		)
-		if matched != nil {
-			c.logger.Trace().RawJSON("summary", matched.JSON()).Msg("match")
-		}
-		if matched != nil && matched.Block {
-			// Drop only this datagram; the association stays up for the
-			// client's other destinations.
-			c.logger.Debug().Str("addr", dstAddrStr).Msg("request is blocked by policy")
-			return nil, nil, false
-		}
-		return matched, cfg, true
+	peerAddr = dstAddr
+	if literal != nil {
+		peerAddr = &net.UDPAddr{IP: literal, Port: dstPort}
 	}
-
-	matched, cfg, ok := selectFor(dstAddr.IP, dstRule)
-	if !ok {
-		return nil, nil, false
-	}
-
-	// Under a rule that sets ipv6 = false, the datagram goes to the first
-	// IPv4 address instead. That address is matched too, with the rule
-	// selected so far as a candidate, so that a rule for it, such as a
-	// block, still applies. As the address is IPv4, the rule then selected
-	// cannot drop it.
-	allowed, err := server.AllowedAddrs(matched, dstIPs)
-	if err != nil {
-		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
-		return nil, nil, false
-	}
-	if !allowed[0].Equal(dstAddr.IP) {
-		if allowed[0].IsUnspecified() {
-			c.logger.Debug().
-				Str("addr", dstAddrStr).
-				Msg("dropped udp packet to an unspecified address")
-			return nil, nil, false
-		}
-		dstAddr = &net.UDPAddr{IP: allowed[0], Port: dstPort}
-		if _, cfg, ok = selectFor(dstAddr.IP, matched); !ok {
-			return nil, nil, false
-		}
-	}
-
-	return dstAddr, cfg, true
+	return dstAddr, peerAddr, cfg, true
 }
 
 // fetchFlow returns the open flow for key and marks it the most recently
@@ -396,13 +388,15 @@ func (c *udpAssociateConn) fetchFlow(key netutil.NATKey) (*udpFlow, bool) {
 }
 
 // openFlow dials dstAddr for the client at srcAddr, sends the fakes of cfg,
-// and starts relaying the replies to the client. When the association
+// and starts relaying the replies to the client, headed with peerAddr,
+// the address the client sent the datagram to. When the association
 // already has its maximum of flows, it closes the least recently used one.
 func (c *udpAssociateConn) openFlow(
 	ctx context.Context,
 	key netutil.NATKey,
 	srcAddr *net.UDPAddr,
 	dstAddr *net.UDPAddr,
+	peerAddr *net.UDPAddr,
 	cfg *config.RuntimeConfig,
 ) (*udpFlow, error) {
 	pktDst := &netutil.Destination{
@@ -442,7 +436,7 @@ func (c *udpAssociateConn) openFlow(
 
 	// f.conn is a connected UDP socket, so all responses come from the
 	// single remote, dstAddr.
-	c.wg.Go(func() { c.relayInbound(f, srcAddr, dstAddr) })
+	c.wg.Go(func() { c.relayInbound(f, srcAddr, peerAddr) })
 
 	return f, nil
 }
@@ -521,16 +515,18 @@ func (c *udpAssociateConn) relayInbound(
 }
 
 // resolveUDPTarget returns the addresses of a datagram's destination host:
-// the host itself when it is an IP literal, else the addresses h.resolver
-// resolves it to, with the DNS options of the domain rule the host matches,
-// else the base ones. It also returns that domain rule, nil for an IP
-// literal or when none matches.
+// the host itself when it is an IP literal, at the address h.translator
+// gives it (server.DialLiteral), else the addresses h.resolver resolves it
+// to, with the DNS options of the domain rule the host matches, else the
+// base ones. It also returns that domain rule, nil for an IP literal or
+// when none matches.
 func (h *UdpAssociateHandler) resolveUDPTarget(
 	ctx context.Context,
+	logger zerolog.Logger,
 	host string,
 ) ([]net.IP, *config.Rule, error) {
 	if ip := net.ParseIP(host); ip != nil {
-		return []net.IP{ip}, nil, nil
+		return []net.IP{server.DialLiteral(logger, h.translator, ip)}, nil, nil
 	}
 
 	nameRule, nameCfg := server.SelectRule(h.ruleSet, h.cfg, host, nil)

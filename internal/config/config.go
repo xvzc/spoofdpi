@@ -142,10 +142,10 @@ func (c *Config) DisableIPv6() {
 	}
 }
 
-// NeedsRoute reports whether the IPv4 egress must be discovered at
-// startup: packet capture runs on its interface and fake packets follow
-// it, and TUN mode routes its own traffic out of the TUN through it. The
-// egress needs no gateway.
+// NeedsRoute reports whether the IPv4 egress, or the IPv6 one on an
+// IPv6-only network, must be discovered at startup: packet capture runs on
+// its interface and fake packets follow it, and TUN mode routes its own
+// traffic out of the TUN through it. The egress needs no gateway.
 func (c *Config) NeedsRoute() bool {
 	return c.NeedsNetworkStack() || c.App.Mode == AppModeTUN
 }
@@ -178,9 +178,6 @@ func (c *Config) Finalize() error {
 	// they inherit the global value unless they set their own.
 	c.IPv6 = c.App.IPv6
 	c.DNS.QType = dnsQueryType(c.IPv6)
-	if c.App.IPv6 {
-		AddWarnMsg("'ipv6' is an experimental feature")
-	}
 
 	return nil
 }

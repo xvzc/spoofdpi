@@ -196,6 +196,7 @@ func newRelayingUdpAssociateHandler(
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
 		&stubResolver{},
 		rs,
+		nil,
 		base,
 	)
 }
@@ -415,11 +416,11 @@ func TestUdpAssociateHandler_SelectRule_FirstResolvedAddress(t *testing.T) {
 		netip.MustParseAddr("2001:db8::1"),
 		netip.MustParseAddr("192.0.2.1"),
 	}}
-	h := NewUdpAssociateHandler(zerolog.Nop(), nil, resolver, rs, base)
+	h := NewUdpAssociateHandler(zerolog.Nop(), nil, resolver, rs, nil, base)
 	c := newUdpAssociateConn(h, nil, nil)
 	c.logger = zerolog.Nop()
 
-	dstAddr, _, ok := c.selectRule(context.Background(), "dual.test:443")
+	dstAddr, _, _, ok := c.selectRule(context.Background(), "dual.test:443")
 	require.True(t, ok)
 	assert.Equal(t, "[2001:db8::1]:443", dstAddr.String())
 	// The qtype of the rule the name matches reaches the resolver.
@@ -437,8 +438,9 @@ func TestUdpAssociateHandler_Handle_NameResolvedOnce(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		dns.NewClient(zerolog.Nop(), &base.DNS),
+		dns.NewClient(zerolog.Nop(), &base.DNS, nil),
 		rule.NewRuleSet(),
+		nil,
 		base,
 	)
 	a := startUdpAssociation(t, h)
@@ -457,6 +459,7 @@ func TestUdpAssociateHandler_SelectRule_LinkLocalDropped(t *testing.T) {
 		nil,
 		resolver,
 		rule.NewRuleSet(),
+		nil,
 		&config.RuntimeConfig{},
 	)
 	c := newUdpAssociateConn(h, nil, nil)
@@ -467,7 +470,7 @@ func TestUdpAssociateHandler_SelectRule_LinkLocalDropped(t *testing.T) {
 		"[fe80::1]:53",     // a link-local address, which needs a zone
 		"[2001:db8::1%en0]:53",
 	} {
-		_, _, ok := c.selectRule(context.Background(), dst)
+		_, _, _, ok := c.selectRule(context.Background(), dst)
 		assert.False(t, ok, dst)
 	}
 	assert.Equal(t, int32(0), resolver.lookups.Load(), "a literal is not looked up")

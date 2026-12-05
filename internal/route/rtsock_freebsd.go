@@ -3,6 +3,7 @@ package route
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 
 	xroute "golang.org/x/net/route"
@@ -31,6 +32,32 @@ const deleteMatchesGateway = true
 // reads only the index of a link gateway.
 func linkGateway(index int) (*xroute.LinkAddr, error) {
 	return &xroute.LinkAddr{Index: index}, nil
+}
+
+// linkLocalGatewayAddrs returns the addresses of the IPv6 link-local
+// gateway gw on the interface with index scope, as FreeBSD takes them: the
+// gateway with the scope in sin6_scope_id and not embedded in the address,
+// and RTAX_IFP, the sockaddr_dl of that interface, without which the
+// kernel refuses the gateway with ENETUNREACH. Without a scope the kernel
+// accepts the route, but it does not work, so it is refused here. So is a
+// gateway with bytes 2 and 3 set, the KAME form that embeds a scope in the
+// address, which the scope would contradict.
+func linkLocalGatewayAddrs(
+	gw netip.Addr,
+	scope int,
+) (gateway, ifp xroute.Addr, _ error) {
+	if scope <= 0 {
+		return nil, nil, fmt.Errorf("link-local gateway %s: no gateway scope", gw)
+	}
+	if ip := gw.As16(); ip[2] != 0 || ip[3] != 0 {
+		return nil, nil, fmt.Errorf(
+			"link-local gateway %s: bytes 2 and 3 set, an embedded scope; "+
+				"pass the address without it and the scope in GatewayScope",
+			gw,
+		)
+	}
+	return &xroute.Inet6Addr{IP: gw.As16(), ZoneID: scope},
+		&xroute.LinkAddr{Index: scope}, nil
 }
 
 // marshalRouteMessage returns the wire form of m.

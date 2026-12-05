@@ -5,6 +5,8 @@ package route
 import (
 	"net"
 	"net/netip"
+	"os"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -47,4 +49,49 @@ func TestAddRoute_OtherFIB_RequireRoot(t *testing.T) {
 	assert.True(t, ok, "%s is not in fib %d", r.Dst, fib)
 	_, ok = findTableRoute(t, netutil.FamilyV4, 0, r.Dst)
 	assert.False(t, ok, "%s is in fib 0", r.Dst)
+}
+
+// TestAddDeleteRoute_LinkLocalGateway_RequireRoot adds ::/0 via an IPv6
+// link-local gateway to a FIB, finds it in the dump with its scope, and
+// deletes it with the same gateway and scope. It is meant for a lab, such
+// as a VNET jail, and is configured by the environment:
+//   - SPOOFDPI_TEST_LL_IFACE: the interface of the gateway, which must have
+//     IPv6 enabled. The test skips without it.
+//   - SPOOFDPI_TEST_LL_GATEWAY: the gateway, fe80::1 by default. It needs
+//     no neighbor: the route is only added, dumped and deleted.
+//   - SPOOFDPI_TEST_LL_FIB: the FIB, the last one by default. The test
+//     skips when that FIB already has ::/0.
+func TestAddDeleteRoute_LinkLocalGateway_RequireRoot(t *testing.T) {
+	testutil.RequireRoot(t)
+	name := os.Getenv("SPOOFDPI_TEST_LL_IFACE")
+	if name == "" {
+		t.Skip("needs SPOOFDPI_TEST_LL_IFACE, an interface with IPv6")
+	}
+	iface, err := net.InterfaceByName(name)
+	require.NoError(t, err)
+	gw := netip.MustParseAddr("fe80::1")
+	if s := os.Getenv("SPOOFDPI_TEST_LL_GATEWAY"); s != "" {
+		gw, err = netip.ParseAddr(s)
+		require.NoError(t, err)
+		require.True(t, gw.Is6() && gw.IsLinkLocalUnicast() && gw.Zone() == "",
+			"SPOOFDPI_TEST_LL_GATEWAY %s is not a zone-less IPv6 link-local address", s)
+	}
+	var fib int
+	if s := os.Getenv("SPOOFDPI_TEST_LL_FIB"); s != "" {
+		fib, err = strconv.Atoi(s)
+		require.NoError(t, err, "SPOOFDPI_TEST_LL_FIB")
+	} else {
+		fib = rtsockTestFIB(t)
+	}
+
+	r := TableRoute{
+		Dst:          netip.MustParsePrefix("::/0"),
+		Gateway:      gw,
+		GatewayScope: iface.Index,
+		Flags:        unix.RTF_PROTO2,
+	}
+	if got, ok := findTableRoute(t, netutil.FamilyV6, fib, r.Dst); ok {
+		t.Skipf("fib %d already has %s", fib, got)
+	}
+	testAddDeleteRoute(t, netutil.FamilyV6, fib, r)
 }

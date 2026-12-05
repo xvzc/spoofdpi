@@ -208,6 +208,7 @@ func TestVerifyDestination_RuleIPv6OffZoned(t *testing.T) {
 		dst,
 		matched,
 		&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+		nil,
 	)
 	assert.Equal(t, destinationIPv4Only, got)
 }

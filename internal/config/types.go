@@ -342,7 +342,7 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	if _, ok := m["qtype"]; ok {
 		AddWarnMsg(
 			"'dns.qtype' is deprecated and ignored; " +
-				"set 'ipv6 = true' in [app], or in the rule, to resolve IPv6 addresses",
+				"set 'ipv6 = false' in [app], or in the rule, to resolve IPv4 addresses only",
 		)
 	}
 	// TODO(deprecated): DNS answers are always cached since the 'cache'

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -636,4 +637,56 @@ func TestRouteDeleteFilter_RequireRoot(t *testing.T) {
 	}
 
 	require.NoError(t, SetLinkDown(link.Index))
+}
+
+// hasLinkLocalAddr reports whether the link with index has an IPv6
+// link-local address.
+func hasLinkLocalAddr(t *testing.T, index int) bool {
+	t.Helper()
+	link, err := net.InterfaceByIndex(index)
+	require.NoError(t, err)
+	addrs, err := link.Addrs()
+	require.NoError(t, err)
+	return slices.ContainsFunc(addrs, func(a net.Addr) bool {
+		ipnet, ok := a.(*net.IPNet)
+		return ok && ipnet.IP.To4() == nil && ipnet.IP.IsLinkLocalUnicast()
+	})
+}
+
+// addrGenMode returns the IPv6 address generation mode of the link named
+// testLinkName, as the kernel's per-link sysctl shows it.
+func addrGenMode(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("/proc/sys/net/ipv6/conf/" + testLinkName + "/addr_gen_mode")
+	require.NoError(t, err)
+	return strings.TrimSpace(string(b))
+}
+
+// The dummy link gets carrier when it is set up, so the kernel makes its
+// link-local address then unless the mode is none.
+func TestSetLinkIPv6AddrGenModeNone_RequireRoot(t *testing.T) {
+	testutil.RequireRoot(t)
+	skipWithoutIPv6(t)
+
+	t.Run("control without the call", func(t *testing.T) {
+		link := addDummyLink(t)
+		require.NoError(t, SetLinkUp(link.Index))
+		assert.Eventually(t, func() bool { return hasLinkLocalAddr(t, link.Index) },
+			3*time.Second, 50*time.Millisecond, "the kernel makes a link-local address")
+	})
+
+	t.Run("with the call", func(t *testing.T) {
+		link := addDummyLink(t)
+		assert.NotEqual(t, "1", addrGenMode(t), "mode before the call")
+
+		require.NoError(t, SetLinkIPv6AddrGenModeNone(link.Index))
+		assert.Equal(t, "1", addrGenMode(t), "mode none after the call")
+
+		require.NoError(t, SetLinkUp(link.Index))
+		assert.NotZero(t, linkFlags(t, link.Index)&net.FlagUp, "up")
+		assert.Never(t, func() bool { return hasLinkLocalAddr(t, link.Index) },
+			time.Second, 50*time.Millisecond, "no link-local address")
+
+		assert.True(t, IsNotExist(SetLinkIPv6AddrGenModeNone(1<<30)), "a missing link")
+	})
 }

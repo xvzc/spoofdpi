@@ -111,7 +111,7 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			name:    "ovpn-dco is vpn",
 			payload: nlLink(arphrdNone, 18, up|iffPointopoint, "tun1", "ovpn-dco"),
 			want: LinkInfo{
-				Index: 18, Name: "tun1", Kind: LinkVPN, Detail: "kind=ovpn-dco p2p",
+				Index: 18, Name: "tun1", Kind: LinkOther, Detail: "kind=ovpn-dco p2p",
 			},
 		},
 		{
@@ -128,13 +128,18 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			name:    "wireguard is vpn",
 			payload: nlLink(arphrdNone, 7, up|iffPointopoint, "wg0", "wireguard"),
 			want: LinkInfo{
-				Index: 7, Name: "wg0", Kind: LinkVPN, Detail: "kind=wireguard p2p",
+				Index: 7, Name: "wg0", Kind: LinkOther, Detail: "kind=wireguard p2p",
 			},
 		},
 		{
 			name:    "tun is vpn",
 			payload: nlLink(arphrdNone, 8, up|iffPointopoint, "tun0", "tun"),
-			want:    LinkInfo{Index: 8, Name: "tun0", Kind: LinkVPN, Detail: "kind=tun p2p"},
+			want: LinkInfo{
+				Index:  8,
+				Name:   "tun0",
+				Kind:   LinkOther,
+				Detail: "kind=tun p2p",
+			},
 		},
 		{
 			name:    "tap is vpn",
@@ -142,14 +147,19 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			want: LinkInfo{
 				Index:  19,
 				Name:   "tap0",
-				Kind:   LinkVPN,
+				Kind:   LinkOther,
 				Detail: "kind=tun (tap)",
 			},
 		},
 		{
 			name:    "ppp kind",
 			payload: nlLink(arphrdPPP, 9, up|iffPointopoint, "ppp0", "ppp"),
-			want:    LinkInfo{Index: 9, Name: "ppp0", Kind: LinkPPP, Detail: "kind=ppp p2p"},
+			want: LinkInfo{
+				Index:  9,
+				Name:   "ppp0",
+				Kind:   LinkOther,
+				Detail: "kind=ppp p2p",
+			},
 		},
 		{
 			name:    "ppp link type without kind",
@@ -157,7 +167,7 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			want: LinkInfo{
 				Index:  10,
 				Name:   "ppp1",
-				Kind:   LinkPPP,
+				Kind:   LinkOther,
 				Detail: "ARPHRD_PPP p2p",
 			},
 		},
@@ -167,7 +177,7 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			want: LinkInfo{
 				Index:  11,
 				Name:   "sit1",
-				Kind:   LinkIPTunnel,
+				Kind:   LinkOther,
 				Detail: "kind=sit",
 			},
 		},
@@ -177,7 +187,7 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			want: LinkInfo{
 				Index:  12,
 				Name:   "gre1",
-				Kind:   LinkIPTunnel,
+				Kind:   LinkOther,
 				Detail: "kind=gre",
 			},
 		},
@@ -187,7 +197,7 @@ func TestLinkInfoFromNetlink(t *testing.T) {
 			want: LinkInfo{
 				Index:  13,
 				Name:   "dummy0",
-				Kind:   LinkUnknown,
+				Kind:   LinkOther,
 				Detail: "kind=dummy",
 			},
 		},

@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -19,6 +21,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/dns"
 	"github.com/xvzc/spoofdpi/internal/logging"
+	"github.com/xvzc/spoofdpi/internal/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/route"
@@ -202,9 +205,6 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 	if err := srv.Listen(appctx); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	// livetest waits for this message to know that spoofdpi is ready
-	// (internal/livetest/case.go).
-	logger.Info().Msgf("server started on %s", srv.Addr())
 	// shutdownCtx ends once the start of shutdown is logged, so the log
 	// comes before the ones of restoring the network and stopping the server.
 	// Shutdown begins on a signal, or when the server stops on its own.
@@ -249,6 +249,10 @@ func runApp(mainctx context.Context, configDir string, cfg *config.Config) (err 
 		}
 	}
 
+	// livetest waits for this message to know that spoofdpi is ready
+	// (internal/livetest/case.go), so it comes after the network jobs: TUN
+	// mode has no traffic before its routes exist.
+	logger.Info().Msgf("server started on %s", srv.Addr())
 	sw.SetWriter(writer)
 
 	// Deferred last, so it runs first: before the network is restored.
@@ -316,6 +320,7 @@ type stackOpeners struct {
 		runID string,
 		logger zerolog.Logger,
 		ifaces []desync.EgressIface,
+		required netutil.Family,
 		senders desync.Senders,
 		hops *desync.HopStore,
 	) (*desync.TCPStack, error)
@@ -323,6 +328,7 @@ type stackOpeners struct {
 		runID string,
 		logger zerolog.Logger,
 		ifaces []desync.EgressIface,
+		required netutil.Family,
 		senders desync.Senders,
 		hops *desync.HopStore,
 	) (*desync.UDPStack, error)
@@ -335,7 +341,8 @@ var osStackOpeners = stackOpeners{
 }
 
 // setupNetworkStack opens, with open, the senders and the stacks of the
-// fake packets that cfg sends, if it sends any. fakesV6 says why fake
+// fake packets that cfg sends, if it sends any. The stacks must capture
+// startup's required family. fakesV6 says why fake
 // packets are off for IPv6, or is nil when they are sent to IPv6 servers;
 // it is meaningful only when a stack is returned.
 func setupNetworkStack(
@@ -358,12 +365,20 @@ func setupNetworkStack(
 	runID, _ := logging.TraceIDFromContext(ctx)
 	hops = desync.NewHopStore()
 
-	senders, fakesV6, err := openFakeSenders(logger, cfg, startup, open.sender)
+	senders, fakesV6, err := openFakeSenders(
+		logger,
+		cfg,
+		startup,
+		open.sender,
+		fakeSenderOptions,
+	)
 	if err != nil {
 		return
 	}
 	closeSenders := func() {
-		_ = senders.V4.Close()
+		if senders.V4 != nil {
+			_ = senders.V4.Close()
+		}
 		if senders.V6 != nil {
 			_ = senders.V6.Close()
 		}
@@ -383,6 +398,7 @@ func setupNetworkStack(
 			runID,
 			logger,
 			ifaces,
+			startup.requiredFamily(),
 			senders,
 			hops,
 		)
@@ -399,6 +415,7 @@ func setupNetworkStack(
 			runID,
 			logger,
 			ifaces,
+			startup.requiredFamily(),
 			senders,
 			hops,
 		)
@@ -457,44 +474,77 @@ func familyNames(fams netutil.FamilySet) []string {
 // desync.OpenSender does.
 type openSenderFunc func(fam netutil.Family, opts inject.Options) (inject.Sender, error)
 
+// senderOptionsFunc returns the options of the sender of the fake packets
+// that leave through rt, as fakeSenderOptions does.
+type senderOptionsFunc func(
+	logger zerolog.Logger,
+	cfg *config.Config,
+	rt *route.Route,
+) inject.Options
+
 // openFakeSenders opens, with open, the senders of the fake packets of
 // the families that startup has an egress for, and returns why fake
-// packets are off for IPv6, as fakesOffV6 does. It fails if the IPv4
-// sender does not open. The IPv6 sender is opened outside TUN mode only,
-// as TUN mode does not carry IPv6 traffic; when it does not open, a
-// warning is logged and IPv6 has no sender.
+// packets are off for IPv6, as fakesOffV6 does. It fails if the sender of
+// startup's required family does not open: IPv4, or IPv6 on an IPv6-only
+// network. When the IPv6 sender of a network with IPv4 does not open, a
+// warning is logged and IPv6 has no sender. Each sender gets the options
+// that options returns for the egress of its family.
 func openFakeSenders(
 	logger zerolog.Logger,
 	cfg *config.Config,
 	startup startupNet,
 	open openSenderFunc,
+	options senderOptionsFunc,
 ) (senders desync.Senders, fakesV6 error, err error) {
-	v4, err := open(netutil.FamilyV4, fakeSenderOptions(logger, cfg, &startup.V4.Route))
-	if err != nil {
-		return desync.Senders{}, nil, fakeSenderError(err)
+	if startup.V4 != nil {
+		v4, openErr := open(netutil.FamilyV4, options(logger, cfg, &startup.V4.Route))
+		if openErr != nil {
+			return desync.Senders{}, nil, fakeSenderError(openErr)
+		}
+		senders.V4 = v4
 	}
-	senders = desync.Senders{V4: v4}
-	if startup.V6 == nil || cfg.App.Mode == config.AppModeTUN {
-		return senders, fakesOffV6(cfg, startup, nil), nil
+	if startup.V6 == nil {
+		return senders, fakesOffV6(startup, nil), nil
 	}
 
-	v6, err := open(netutil.FamilyV6, fakeSenderOptions(logger, cfg, &startup.V6.Route))
+	v6, err := open(netutil.FamilyV6, options(logger, cfg, &startup.V6.Route))
 	if err != nil {
+		if startup.requiredFamily() == netutil.FamilyV6 {
+			return desync.Senders{}, nil, fakeSenderError(err)
+		}
 		logger.Warn().
 			Err(err).
 			Msg("failed to open the IPv6 fake packet sender; " +
 				"fake packets are off for IPv6")
-		return senders, fakesOffV6(cfg, startup, err), nil
+		return senders, fakesOffV6(startup, err), nil
 	}
 	senders.V6 = v6
 	return senders, nil, nil
 }
 
+// fakesOffV4 returns why fake packets are off for IPv4, or nil when they
+// are sent to IPv4 servers: they are off on an IPv6-only network only, as
+// IPv4 has no egress there.
+func fakesOffV4(startup startupNet) error {
+	if startup.Kind != netIPv6Only {
+		return nil
+	}
+	return &desync.FakesOffError{
+		Family: netutil.FamilyV4,
+		Kind:   desync.FakesOffIPv4Unavailable,
+		Reason: "no IPv4 route (IPv6-only network)",
+	}
+}
+
 // fakesOffV6 returns why fake packets are off for IPv6, or nil when they
-// are sent to IPv6 servers: when startup has an IPv6 egress, the mode is
-// not TUN, and the IPv6 sender opened. senderErr is why the IPv6 sender
-// did not open, or nil.
-func fakesOffV6(cfg *config.Config, startup startupNet, senderErr error) error {
+// are sent to IPv6 servers: when startup has an IPv6 egress and the IPv6
+// sender opened. senderErr is why the IPv6 sender did not open, or nil.
+//
+// The answer holds for the whole run, in every mode. In TUN mode the
+// system network may still refuse IPv6 at runtime, when it cannot
+// forward it; no IPv6 connection then reaches the desyncers, so there is
+// nothing for the gate to turn off.
+func fakesOffV6(startup startupNet, senderErr error) error {
 	off := func(kind, reason string) error {
 		return &desync.FakesOffError{Family: netutil.FamilyV6, Kind: kind, Reason: reason}
 	}
@@ -503,11 +553,6 @@ func fakesOffV6(cfg *config.Config, startup startupNet, senderErr error) error {
 		return off(desync.FakesOffIPv6Disabled, "no usable IPv6 route was found")
 	case startup.V6 == nil:
 		return off(desync.FakesOffIPv6Disabled, "IPv6 is not enabled")
-	case cfg.App.Mode == config.AppModeTUN:
-		return off(
-			desync.FakesOffIPv6Unsupported,
-			"IPv6 fakes are not supported in TUN mode yet",
-		)
 	case senderErr != nil:
 		return off(
 			desync.FakesOffIPv6NoSender,
@@ -551,6 +596,54 @@ func fakesPinning(goos string, cfg *config.Config, rt *route.Route) string {
 	return rt.Iface.Name
 }
 
+// fakesPinningV6 describes, as fakesPinning does, where IPv6 fake packets
+// are pinned on goos when they leave through rt6, the IPv6 egress, and rt
+// is the IPv4 one. ok is false when IPv6 fake packets are off, as
+// fakesOffV6 says, or are pinned like the IPv4 ones, so the startup log
+// shows the IPv4 pinning alone.
+func fakesPinningV6(
+	goos string,
+	cfg *config.Config,
+	rt, rt6 *route.Route,
+	fakesOffV6 error,
+) (pinned string, ok bool) {
+	if fakesOffV6 != nil || rt6 == nil {
+		return "", false
+	}
+	pinned = fakesPinning(goos, cfg, rt6)
+	return pinned, pinned != fakesPinning(goos, cfg, rt)
+}
+
+// logFakePackets logs the startup line of fake packets on goos: whether
+// they are on for each family, as fakesOffV4 and fakesOffV6 say, and where
+// they are pinned. rt and rt6 are the IPv4 and IPv6 egresses, nil when the
+// family has none. Without an IPv4 egress, the pinning shown is the IPv6
+// one.
+func logFakePackets(
+	logger zerolog.Logger,
+	goos string,
+	cfg *config.Config,
+	rt, rt6 *route.Route,
+	fakesV4, fakesV6 error,
+) {
+	if rt == nil {
+		logger.Info().
+			Str("v4", fakesState(fakesV4)).
+			Str("v6", fakesState(fakesV6)).
+			Str("pinned", fakesPinning(goos, cfg, rt6)).
+			Msg("fake packets")
+		return
+	}
+	event := logger.Info().
+		Str("v4", fakesState(fakesV4)).
+		Str("v6", fakesState(fakesV6)).
+		Str("pinned", fakesPinning(goos, cfg, rt))
+	if pinnedV6, ok := fakesPinningV6(goos, cfg, rt, rt6, fakesV6); ok {
+		event = event.Str("pinned-v6", pinnedV6)
+	}
+	event.Msg("fake packets")
+}
+
 // fakesState describes fakesOff, the reason fake packets are off for a
 // family, for the startup log: "on" when it is nil.
 func fakesState(fakesOff error) string {
@@ -578,23 +671,6 @@ func fakeSenderError(err error) error {
 	return fmt.Errorf("fake packet sender: %w", err)
 }
 
-// noIPv4RouteError explains err, a failed IPv4 default route discovery,
-// and what the user can do about it. hasIPv6 tells whether the host has an
-// IPv6 route to the internet.
-func noIPv4RouteError(err error, hasIPv6 bool) error {
-	ipv6Route := "absent"
-	if hasIPv6 {
-		ipv6Route = "present"
-	}
-	return fmt.Errorf(
-		"fake packets and TUN mode need an IPv4 default route; none found "+
-			"(IPv6 route: %s). IPv6-only networks are not supported yet; disable "+
-			"fake packets and use HTTP or SOCKS5 mode: %w",
-		ipv6Route,
-		err,
-	)
-}
-
 // logTUNNotes logs how TUN mode treats the IPv6 and DNS settings of cfg.
 // hasIPv6Egress tells whether the host has an IPv6 route to the internet,
 // and ipv6Off why IPv6 was turned off at startup, if it was. IPv6 traffic
@@ -618,12 +694,165 @@ func logTUNNotes(
 	default:
 		logger.Warn().Msg(
 			"IPv6 traffic bypasses spoofdpi in TUN mode; " +
-				"enable --ipv6 or disable IPv6 on the system",
+				"remove `ipv6 = false` or --ipv6=false, or disable IPv6 on the system",
 		)
 	}
 	if tunIgnoresSettings(cfg) {
 		logger.Info().Msg("the rules' ipv6 and the dns settings are ignored in TUN mode")
 	}
+}
+
+// discoverNAT64 returns the usable NAT64 prefixes of the network, found
+// through lookup as nat64.Discover does and checked with
+// nat64.CheckUsable. It returns none when the network has no DNS64, which
+// is common. The prefixes are logged once used (nat64Discovery.logUsed).
+func discoverNAT64(
+	ctx context.Context,
+	logger zerolog.Logger,
+	lookup nat64.LookupFunc,
+) []nat64.Prefix {
+	found, err := nat64.Discover(ctx, lookup)
+	if err != nil {
+		logger.Debug().Err(err).Msg("no nat64 prefix found")
+		return nil
+	}
+	var usable []nat64.Prefix
+	for _, p := range found {
+		if err := nat64.CheckUsable(p); err != nil {
+			logger.Debug().Err(err).Msg("nat64 prefix ignored")
+			continue
+		}
+		usable = append(usable, p)
+	}
+	return usable
+}
+
+// nat64Discovery gives the NAT64 prefixes of the network to the NAT64
+// translator and TUN mode, which createServer sets up one after the
+// other. It looks them up once, at the first call of prefixes, and logs
+// each prefix that a consumer uses once.
+type nat64Discovery struct {
+	logger   zerolog.Logger
+	prefixes func() []nat64.Prefix
+	logged   []netip.Prefix
+}
+
+// newNAT64Discovery returns a nat64Discovery whose prefixes are those that
+// discover returns, called at most once.
+func newNAT64Discovery(
+	logger zerolog.Logger,
+	discover func() []nat64.Prefix,
+) *nat64Discovery {
+	return &nat64Discovery{logger: logger, prefixes: sync.OnceValue(discover)}
+}
+
+// logUsed logs, in a nat64 line each, the prefixes of used that a consumer
+// uses and that are not logged yet.
+func (d *nat64Discovery) logUsed(used []netip.Prefix) {
+	for _, p := range used {
+		if slices.Contains(d.logged, p) {
+			continue
+		}
+		d.logged = append(d.logged, p)
+		d.logger.Info().
+			Stringer("prefix", p).
+			Str("source", nat64.DiscoveryHost).
+			Msg("nat64")
+	}
+}
+
+// newNAT64Translator returns the NAT64 translator of the run, with the
+// prefixes that discovery finds, which it logs, on an IPv6-only network, as kind tells,
+// and nil without discovering anything on any other network. When no
+// prefix is found, it warns that IPv4-only destinations are unreachable,
+// as noNAT64Warning says for cfg, and returns nil. With IPv6 off in cfg,
+// which only the proxy modes without fake packets allow there, it also
+// warns as ipv6OnlyIPv6OffWarning says.
+func newNAT64Translator(
+	logger zerolog.Logger,
+	kind netKind,
+	cfg *config.Config,
+	discovery *nat64Discovery,
+) *nat64.Translator {
+	if kind != netIPv6Only {
+		return nil
+	}
+	prefixes := discovery.prefixes()
+	if !cfg.IPv6Enabled() {
+		logger.Warn().Msg(ipv6OnlyIPv6OffWarning(len(prefixes) > 0))
+	}
+	if len(prefixes) == 0 {
+		logger.Warn().Msg(noNAT64Warning(cfg))
+		return nil
+	}
+	used := make([]netip.Prefix, len(prefixes))
+	for i, p := range prefixes {
+		used[i] = p.Prefix()
+	}
+	discovery.logUsed(used)
+	return nat64.NewTranslator(prefixes)
+}
+
+// noNAT64Warning is the warning of an IPv6-only network without a NAT64
+// prefix. In the proxy modes, which resolve names themselves, it adds a
+// hint when the DNS server of cfg's udp mode is an IPv4 address, which is
+// unreachable too.
+func noNAT64Warning(cfg *config.Config) string {
+	msg := "no NAT64 prefix found (" + nat64.DiscoveryHost + "); " +
+		"IPv4-only destinations are unreachable"
+	dnsOpts := &cfg.DNS
+	if cfg.App.Mode != config.AppModeTUN &&
+		dnsOpts.Mode == config.DNSModeUDP && dnsOpts.Addr.IP.To4() != nil {
+		msg += "; the DNS server " + dnsOpts.Addr.String() + " is IPv4: " +
+			"set --dns-addr [2001:4860:4860::8888]:53 or --dns-mode system"
+	}
+	return msg
+}
+
+// tunNAT64Prefixes returns the NAT64 prefixes of the network that TUN mode
+// routes into the TUN with IPv6, so that IPv4-only sites reached through
+// NAT64 go through spoofdpi too: those that discovery finds, as chosen by
+// tun.SelectNAT64Prefixes, which it logs. It returns none without
+// discovering them unless ipv6Capture tells that TUN mode routes IPv6 into
+// the TUN.
+func tunNAT64Prefixes(
+	logger zerolog.Logger,
+	ipv6Capture bool,
+	discovery *nat64Discovery,
+) []netip.Prefix {
+	if !ipv6Capture {
+		return nil
+	}
+	selected := tun.SelectNAT64Prefixes(logger, discovery.prefixes())
+	discovery.logUsed(selected)
+	return selected
+}
+
+// nat64Lookup returns the lookup that discoverNAT64 is given. It
+// asks the DNS servers of resolv.conf directly, as dig does, before the
+// system resolver, which can miss the AAAA records that DNS64 synthesizes,
+// such as on macOS with CLAT. It logs at debug level which one answered and
+// why the other did not.
+func nat64Lookup(logger zerolog.Logger) nat64.LookupFunc {
+	direct := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		addrs, servers, err := nat64.LookupResolvConf(ctx, nat64.ResolvConfPath, host)
+		if err != nil {
+			logger.Debug().Err(err).Msg("nat64; direct lookup failed")
+			return nil, err
+		}
+		logger.Debug().Strs("servers", servers).Msg("nat64; answered by resolv.conf server")
+		return addrs, nil
+	}
+	system := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		addrs, err := nat64.SystemLookup(ctx, host)
+		if err != nil {
+			logger.Debug().Err(err).Msg("nat64; system resolver lookup failed")
+			return nil, err
+		}
+		logger.Debug().Msg("nat64; answered by the system resolver")
+		return addrs, nil
+	}
+	return nat64.FirstLookup(direct, system)
 }
 
 // tunIgnoresSettings reports whether cfg has settings that the proxy modes
@@ -671,8 +900,16 @@ func createServer(
 		egress6 = &startup.V6.Route
 	}
 
+	// The NAT64 prefixes are looked up at most once, on an IPv6-only
+	// network for the translator, and in TUN mode with IPv6 capture.
+	discoverPrefixes := newNAT64Discovery(logger, func() []nat64.Prefix {
+		return discoverNAT64(appctx, logger, nat64Lookup(logger))
+	})
+	translator := newNAT64Translator(logger, startup.Kind, cfg, discoverPrefixes)
+
 	// --- Rule set ---
 	ruleSet := rule.NewRuleSet()
+	ruleSet.SetTranslator(translator)
 	for _, r := range cfg.Rules {
 		if err := ruleSet.Add(&r); err != nil {
 			return nil, err
@@ -683,6 +920,7 @@ func createServer(
 	resolver := dns.NewClient(
 		logger,
 		&cfg.DNS,
+		translator,
 	)
 
 	var (
@@ -701,12 +939,9 @@ func createServer(
 	if err != nil {
 		return nil, err
 	}
+	fakesV4 := fakesOffV4(startup)
 	if cfg.NeedsNetworkStack() {
-		logger.Info().
-			Str("v4", "on").
-			Str("v6", fakesState(fakesV6)).
-			Str("pinned", fakesPinning(runtime.GOOS, cfg, defaultRoute)).
-			Msg("fake packets")
+		logFakePackets(logger, runtime.GOOS, cfg, defaultRoute, egress6, fakesV4, fakesV6)
 	}
 
 	// A nil stack must leave the interfaces nil: a nil *HopStore stored in
@@ -721,7 +956,7 @@ func createServer(
 		udpWriter desync.Writer
 		udpCaps   desync.FakeCapability
 	)
-	fakeGate := desync.NewStaticGate(nil, fakesV6)
+	fakeGate := desync.NewStaticGate(fakesV4, fakesV6)
 	if tcpStack != nil {
 		tcpHops, tcpWriter, seqs = hops, tcpStack.Writer, tcpStack
 		tcpCaps = fakeGate
@@ -754,6 +989,7 @@ func createServer(
 				logger,
 				resolver,
 				ruleSet,
+				translator,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
@@ -763,6 +999,7 @@ func createServer(
 				tlsAlerts,
 				resolver,
 				ruleSet,
+				translator,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
@@ -779,6 +1016,7 @@ func createServer(
 				tlsAlerts,
 				resolver,
 				ruleSet,
+				translator,
 				cfg.App.ListenAddr,
 				&cfg.RuntimeConfig,
 			),
@@ -788,6 +1026,7 @@ func createServer(
 				udpDesyncer,
 				resolver,
 				ruleSet,
+				translator,
 				&cfg.RuntimeConfig,
 			),
 			cfg.App.ListenAddr,
@@ -797,10 +1036,17 @@ func createServer(
 	case config.AppModeTUN:
 		logTUNNotes(logger, cfg, osRouteFinder.hasIPv6Egress(), startup.IPv6Off)
 		// startup.V6 is there only when IPv6 is enabled and has an egress.
+		// The IPv6 capture is set up only with the network jobs.
+		nat64Prefixes := tunNAT64Prefixes(
+			logger,
+			egress6 != nil && cfg.App.AutoConfigureNetwork,
+			discoverPrefixes,
+		)
 		sysNet, err := tun.NewTUNSystemNetwork(
 			logger,
 			defaultRoute,
 			egress6,
+			nat64Prefixes,
 			cfg.App.FreebsdFIB,
 		)
 		if err != nil {
