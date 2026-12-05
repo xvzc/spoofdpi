@@ -127,8 +127,8 @@ type deps struct {
 
 // Run probes every target and writes the report to stdout. Unless
 // opts.SafeSNI is given, it first looks for the safe-sni, the server name
-// of its fake packets, with measure.FindSafeSNI, and uses
-// measure.FallbackSafeSNI when none verifies. The DNS and the safe-sni
+// of its fake packets, with measure.FindSafeSNI, and uses the server's
+// default safe-sni when none verifies. The DNS and the safe-sni
 // used and warnings go to stderr, and, when stderr is a terminal, a
 // status line rewritten in place that shows the progress. Up to
 // maxConcurrentTargets targets run at a time, except that targets at the
@@ -389,7 +389,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 }
 
 // chooseSafeSNI returns the safe-sni to use: given, if not empty, or else
-// the one find finds, or measure.FallbackSafeSNI when it finds none. It
+// the one find finds, or the server's default safe-sni when it finds none. It
 // says which on stderr, unless ctx ended.
 func chooseSafeSNI(
 	ctx context.Context,
@@ -406,10 +406,10 @@ func chooseSafeSNI(
 	case ctx.Err() != nil:
 		return ""
 	case err != nil:
+		fallback := config.DefaultConfig().Desync.SafeSNI
 		_, _ = fmt.Fprintf(stderr,
-			"probe: warning: no safe-sni candidate verified; using %s\n",
-			measure.FallbackSafeSNI)
-		return measure.FallbackSafeSNI
+			"probe: warning: no safe-sni candidate verified; using %s\n", fallback)
+		return fallback
 	}
 	_, _ = fmt.Fprintf(stderr, "probe: safe-sni: %s\n", name)
 	return name

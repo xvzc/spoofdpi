@@ -247,7 +247,7 @@ func checkFreeBSDFIBSet(goos string, o AppOptions) error {
 func checkFakeTTLRange(o FakeTTLOptions) error {
 	if o.Min > o.Max {
 		return fmt.Errorf(
-			"'fake-ttl-min' (%d) must not be greater than 'fake-ttl-max' (%d)",
+			"fake TTL min (%d) must not be greater than max (%d)",
 			o.Min, o.Max,
 		)
 	}

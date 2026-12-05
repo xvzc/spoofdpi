@@ -182,5 +182,5 @@ func (d *UDPDesyncer) fakeTTL(
 		Min:     fakeTTL.Min,
 		Max:     fakeTTL.Max,
 	}
-	return policy.TTL(est), est, true
+	return policy.CalcFakeTTL(est), est, true
 }

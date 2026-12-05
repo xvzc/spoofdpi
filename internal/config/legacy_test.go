@@ -69,20 +69,79 @@ func TestLegacyDesyncTable(t *testing.T) {
 			wantWarns: []string{"'udp' is deprecated; rename to 'desync.udp'"},
 		},
 		{
-			name: "default-fake-ttl alone",
+			name: "default-fake-ttl alone, top level",
 			in: map[string]any{
 				"connection": map[string]any{
 					"default-fake-ttl": int64(9),
 					"tcp-timeout":      int64(1),
 				},
 			},
-			topLevel:  true,
-			wantOK:    true,
-			wantTable: map[string]any{"fake-ttl-default": int64(8)},
+			topLevel: true,
+			wantOK:   true,
+			wantTable: map[string]any{
+				"fake-ttl": map[string]any{"default": int64(8)},
+			},
 			wantWarns: []string{
 				"'connection.default-fake-ttl' is deprecated; " +
-					"set 'desync.fake-ttl-default = 8', the TTL it gave",
+					"set '[desync.fake-ttl] default = 8', the TTL it gave",
 			},
+		},
+		{
+			name: "default-fake-ttl alone, rule",
+			in: map[string]any{
+				"connection": map[string]any{"default-fake-ttl": int64(9)},
+			},
+			wantOK: true,
+			wantTable: map[string]any{
+				"fake-ttl": map[string]any{"default": int64(8)},
+			},
+			wantWarns: []string{
+				"'connection.default-fake-ttl' is deprecated; " +
+					"set 'desync.fake-ttl.default = 8', the TTL it gave",
+			},
+		},
+		{
+			name: "default-fake-ttl joins the other fake-ttl keys",
+			in: map[string]any{
+				"connection": map[string]any{"default-fake-ttl": int64(9)},
+				"desync": map[string]any{
+					"fake-ttl": map[string]any{"offset": int64(-2)},
+				},
+			},
+			topLevel: true,
+			wantOK:   true,
+			wantTable: map[string]any{
+				"fake-ttl": map[string]any{"default": int64(8), "offset": int64(-2)},
+			},
+			wantWarns: []string{
+				"'connection.default-fake-ttl' is deprecated; " +
+					"set '[desync.fake-ttl] default = 8', the TTL it gave",
+			},
+		},
+		{
+			name: "default-fake-ttl that is not a hop count is renamed as is",
+			in: map[string]any{
+				"connection": map[string]any{"default-fake-ttl": "x"},
+			},
+			topLevel: true,
+			wantOK:   true,
+			wantTable: map[string]any{
+				"fake-ttl": map[string]any{"default": "x"},
+			},
+			wantWarns: []string{
+				"'connection.default-fake-ttl' is deprecated; " +
+					"rename to '[desync.fake-ttl] default'",
+			},
+		},
+		{
+			name: "fake-ttl of the wrong type is passed on",
+			in: map[string]any{
+				"connection": map[string]any{"default-fake-ttl": int64(9)},
+				"desync":     map[string]any{"fake-ttl": int64(1)},
+			},
+			topLevel:  true,
+			wantOK:    true,
+			wantTable: map[string]any{"fake-ttl": int64(1)},
 		},
 		{
 			name: "connection without default-fake-ttl",
@@ -105,34 +164,34 @@ func TestLegacyDesyncTable(t *testing.T) {
 					"default-fake-ttl": int64(9),
 				},
 				"desync": map[string]any{
-					"tls":              tls,
-					"udp":              udp,
-					"fake-ttl-default": int64(5),
+					"tls":      tls,
+					"udp":      udp,
+					"fake-ttl": map[string]any{"default": int64(5)},
 				},
 			},
 			wantOK: true,
 			wantTable: map[string]any{
-				"tls":              tls,
-				"udp":              udp,
-				"fake-ttl-default": int64(5),
+				"tls":      tls,
+				"udp":      udp,
+				"fake-ttl": map[string]any{"default": int64(5)},
 			},
 			wantWarns: []string{
 				"'https' is ignored because 'desync.tls' is set",
 				"'udp' is ignored because 'desync.udp' is set",
-				"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl-default' is set",
+				"'connection.default-fake-ttl' is ignored because 'desync.fake-ttl.default' is set",
 			},
 		},
 		{
 			name: "desync without tls does not hide https",
 			in: map[string]any{
 				"https":  tls,
-				"desync": map[string]any{"fake-ttl-offset": int64(-2)},
+				"desync": map[string]any{"fake-ttl": map[string]any{"offset": int64(-2)}},
 			},
 			topLevel: true,
 			wantOK:   true,
 			wantTable: map[string]any{
-				"tls":             tls,
-				"fake-ttl-offset": int64(-2),
+				"tls":      tls,
+				"fake-ttl": map[string]any{"offset": int64(-2)},
 			},
 			wantWarns: []string{"'[https]' is deprecated; rename to '[desync.tls]'"},
 		},
@@ -163,12 +222,12 @@ func TestLegacyDesyncTable(t *testing.T) {
 		in := map[string]any{
 			"https":      tls,
 			"connection": map[string]any{"default-fake-ttl": int64(9)},
-			"desync":     map[string]any{"fake-ttl-offset": int64(-2)},
+			"desync":     map[string]any{"fake-ttl": map[string]any{"offset": int64(-2)}},
 		}
 		want := map[string]any{
 			"https":      tls,
 			"connection": map[string]any{"default-fake-ttl": int64(9)},
-			"desync":     map[string]any{"fake-ttl-offset": int64(-2)},
+			"desync":     map[string]any{"fake-ttl": map[string]any{"offset": int64(-2)}},
 		}
 
 		legacyDesyncTable(in, true)
@@ -181,4 +240,61 @@ func TestLegacyFakeTTLDefault(t *testing.T) {
 	for n, want := range map[int64]int64{1: 1, 2: 1, 3: 2, 8: 7, 64: 63, 255: 254} {
 		assert.Equal(t, want, legacyFakeTTLDefault(n), "N=%d", n)
 	}
+}
+
+// TestLegacyKeyPaths checks each deprecated TOML key against the key that
+// replaces it: loading 'old = value' gives the same Config as 'new = value',
+// marked paths included, both globally and in a rule. A key that is ignored
+// gives the same Config as no key at all. This keeps legacyKeyPaths in step
+// with the fallbacks that read the old keys.
+func TestLegacyKeyPaths(t *testing.T) {
+	tcs := []struct {
+		old string
+		new string // "" for a key that is ignored
+	}{
+		{"desync.tls.fake-count = 3", "desync.tls.fake-preflight = 3"},
+		{"desync.tls.fake-packet = [0x16]", "desync.tls.fake-preflight-data = [0x16]"},
+		{
+			`desync.tls.custom-segments = [{ from = "head", at = 1 }]`,
+			`desync.tls.custom-split = [{ from = "head", at = 1 }]`,
+		},
+		{"desync.udp.fake-count = 2", "desync.udp.fake-preflight = 2"},
+		{"desync.udp.fake-packet = [0x01]", "desync.udp.fake-preflight-data = [0x01]"},
+		{`https.split-mode = "chunk"`, `desync.tls.split-mode = "chunk"`},
+		{"https.fake-count = 3", "desync.tls.fake-preflight = 3"},
+		{"https.fake-packet = [0x16]", "desync.tls.fake-preflight-data = [0x16]"},
+		{"udp.skip = true", "desync.udp.skip = true"},
+		{"udp.fake-count = 2", "desync.udp.fake-preflight = 2"},
+		// The hop count 5 gives the TTL 4.
+		{"connection.default-fake-ttl = 5", "desync.fake-ttl.default = 4"},
+		{"desync.tls.chunk-size = 10", ""},
+		{"https.chunk-size = 10", ""},
+		{"dns.qtype = \"ipv4\"", ""},
+		{"dns.cache = true", ""},
+	}
+	const rule = "[[rules]]\nmatch = { domains = [\"a.example\"] }\n"
+	for _, tc := range tcs {
+		t.Run(tc.old, func(t *testing.T) {
+			fromOld, _ := runWithTOML(t, tc.old+"\n")
+			fromNew, _ := runWithTOML(t, tc.new+"\n")
+			assert.Equal(t, fromNew, fromOld)
+		})
+		t.Run("rule "+tc.old, func(t *testing.T) {
+			fromOld, _ := runWithTOML(t, rule+tc.old+"\n")
+			fromNew, _ := runWithTOML(t, rule+tc.new+"\n")
+			assert.Equal(t, fromNew, fromOld)
+		})
+	}
+
+	// These keys are read in one scope only.
+	t.Run("app.gateway", func(t *testing.T) {
+		fromOld, _ := runWithTOML(t, "app.gateway = \"192.0.2.1\"\n")
+		fromNone, _ := runWithTOML(t, "\n")
+		assert.Equal(t, fromNone, fromOld)
+	})
+	t.Run("rule block", func(t *testing.T) {
+		fromOld, _ := runWithTOML(t, rule+"block = true\n")
+		fromNone, _ := runWithTOML(t, rule)
+		assert.Equal(t, fromNone, fromOld)
+	})
 }

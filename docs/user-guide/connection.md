@@ -1,6 +1,6 @@
 # Connection Configuration
 
-Settings for network connection timeouts. The TTL of fake packets is set in the [`[desync]` section](desync.md#fake-ttl-default).
+Settings for network connection timeouts. The TTL of fake packets is set in the [`[desync.fake-ttl]` table](desync.md#fake-ttl).
 
 ## `tcp-timeout`
 

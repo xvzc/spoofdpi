@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -131,4 +132,33 @@ func TestUDPSniffer_LogsConnectionAddresses(t *testing.T) {
 	assert.Equal(t, "203.0.113.1:443", entries[0]["src"])
 	assert.Equal(t, "192.168.1.11:50000", entries[0]["dst"])
 	assert.EqualValues(t, 12, entries[0]["nhops"])
+}
+
+// TestUDPSniffer_LogsFirstSampleOnly checks that the first sample is logged
+// as an update even when it is 0 hops, since a registered entry holds
+// hopsUnknown, which no sample equals, and that a later sample that leaves
+// the hop count unchanged is not logged.
+func TestUDPSniffer_LogsFirstSampleOnly(t *testing.T) {
+	server := net.ParseIP("192.168.1.1")
+	var log bytes.Buffer
+	us := &UDPSniffer{
+		logger: zerolog.New(&log).Level(zerolog.TraceLevel),
+		hops:   newTestHopEstimator(),
+	}
+	var clock time.Duration
+	us.hops.now = func() time.Duration { return clock }
+	us.hops.Register(ProtoUDP, addrsOf(server))
+
+	packet := udpPacket(server, net.ParseIP("192.168.1.11"), 64)
+	us.handleUDP(context.Background(), packet)
+	// Past the interval, so that the second packet is a sample too.
+	clock += hopSampleInterval
+	us.handleUDP(context.Background(), packet)
+	e, _ := us.hops.entries.Get(HopKey{Proto: ProtoUDP, IP: netutil.NewIPKey(server)})
+	require.Equal(t, uint8(2), e.count, "both packets are samples")
+
+	entries := decodeLogs(t, &log)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "ttl(udp) update", entries[0]["message"])
+	assert.EqualValues(t, 0, entries[0]["minHops"])
 }

@@ -79,7 +79,7 @@ Specifies the number of fake packets to be sent before the actual Client Hello. 
 !!! note
     This option was previously named `fake-count` (`--https-fake-count`). The old name still works but is deprecated. If both are set in the TOML config, `fake-count` is ignored.
 
-Fake packets are split like the real Client Hello; [`disorder`](#disorder) does not apply to them. Their TTL is set by the [`fake-ttl-*` options](desync.md).
+Fake packets are split like the real Client Hello; [`disorder`](#disorder) does not apply to them. Their TTL is set by the [`[desync.fake-ttl]` options](desync.md#fake-ttl).
 
 Fake packets are not sent to servers on the local link. To turn them off for other nearby servers, such as those behind a LAN router or on a corporate network, use a [rule](rules.md), for example `desync.tls = { fake-preflight = 0, fake-stutter = 0 }` for their CIDRs.
 
@@ -278,7 +278,7 @@ fake-bad-md5sig = true
 
 The maximum time in milliseconds to wait, before sending fake packets, for the server's SYN/ACK to be captured. `(default: 100)`
 
-The SYN/ACK gives the connection's real sequence numbers and the number of hops to the server, which sets the TTL of fake packets. If it is not captured in time, random sequence numbers and [`fake-ttl-default`](desync.md#fake-ttl-default) are used. `0` disables waiting: only numbers already learned are used.
+The SYN/ACK gives the connection's real sequence numbers and the number of hops to the server, which sets the TTL of fake packets. If it is not captured in time, random sequence numbers and [`default`](desync.md#default) are used. `0` disables waiting: only numbers already learned are used.
 
 ### Usage
 

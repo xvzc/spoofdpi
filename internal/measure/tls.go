@@ -196,55 +196,13 @@ func dialForHello(
 	}, nil
 }
 
-// errFirstFlight stops the TLS handshake once the ClientHello is written.
-var errFirstFlight = errors.New("first flight captured")
-
-// helloRecorder is a net.Conn that records what the TLS client writes and
-// fails every call, so that the handshake stops after the ClientHello.
-type helloRecorder struct {
-	buf bytes.Buffer
-}
-
-func (c *helloRecorder) Write(b []byte) (int, error) {
-	c.buf.Write(b)
-	return 0, errFirstFlight
-}
-
-func (c *helloRecorder) Read([]byte) (int, error)         { return 0, errFirstFlight }
-func (c *helloRecorder) Close() error                     { return nil }
-func (c *helloRecorder) LocalAddr() net.Addr              { return &net.TCPAddr{} }
-func (c *helloRecorder) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
-func (c *helloRecorder) SetDeadline(time.Time) error      { return nil }
-func (c *helloRecorder) SetReadDeadline(time.Time) error  { return nil }
-func (c *helloRecorder) SetWriteDeadline(time.Time) error { return nil }
-
 // buildClientHello returns the ClientHello Go's TLS client sends to host,
-// with fresh random values and key shares. An IP literal host gets no SNI,
-// as in browsers. The key exchanges are pinned, so that the size does not
-// change with the Go version.
+// as proto.BuildTLSClientHello builds it. The key exchanges are pinned, so
+// that the size does not change with the Go version.
 func buildClientHello(host string) (*proto.TLSMessage, error) {
-	rec := &helloRecorder{}
-	conn := tls.Client(rec, &tls.Config{
-		ServerName: host,
-		NextProtos: []string{"h2", "http/1.1"},
-		MinVersion: tls.VersionTLS12,
-		MaxVersion: tls.VersionTLS13,
-		CurvePreferences: []tls.CurveID{
-			tls.X25519MLKEM768, tls.X25519, tls.CurveP256,
-		},
+	return proto.BuildTLSClientHello(host, []tls.CurveID{
+		tls.X25519MLKEM768, tls.X25519, tls.CurveP256,
 	})
-	err := conn.HandshakeContext(context.Background())
-	if !errors.Is(err, errFirstFlight) {
-		return nil, fmt.Errorf("build ClientHello: %w", err)
-	}
-	msg, err := proto.ReadTLSMessage(bytes.NewReader(rec.buf.Bytes()))
-	if err != nil {
-		return nil, fmt.Errorf("build ClientHello: %w", err)
-	}
-	if !msg.IsClientHello() {
-		return nil, errors.New("build ClientHello: not a ClientHello")
-	}
-	return msg, nil
 }
 
 // sessionIDOffset is the offset of the session ID length in a record

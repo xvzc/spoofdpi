@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -28,7 +30,8 @@ func TestHopEstimator_LookupPerProtocol(t *testing.T) {
 
 	prev, _, registered := s.Learn(ProtoTCP, server, ttlOf(12))
 	assert.True(t, registered)
-	assert.Equal(t, HopEntry{}, prev)
+	assert.Equal(t, HopEntry{Hops: hopsUnknown}, prev, "registered without samples")
+	assert.False(t, prev.Learned())
 	assert.Equal(t, HopEstimate{Hops: 12, Source: HopSourceLearned},
 		s.Lookup(ProtoTCP, server))
 
@@ -38,7 +41,7 @@ func TestHopEstimator_LookupPerProtocol(t *testing.T) {
 
 	prev, _, registered = s.Learn(ProtoTCP, server, ttlOf(13))
 	assert.True(t, registered)
-	assert.True(t, prev.Learned)
+	assert.True(t, prev.Learned())
 	assert.Equal(t, uint8(12), prev.Hops)
 }
 
@@ -71,6 +74,69 @@ func TestHopEstimator_LearnKeepsMinOfWindow(t *testing.T) {
 		"8 is pushed out after hopWindowSize newer samples",
 	)
 	assert.Equal(t, uint8(9), learn(9))
+}
+
+func TestHopEstimator_LearnSamplesUDPOncePerInterval(t *testing.T) {
+	server := net.ParseIP("203.0.113.1")
+
+	s := newTestHopEstimator()
+	var clock time.Duration
+	s.now = func() time.Duration { return clock }
+	s.Register(ProtoUDP, addrsOf(server))
+
+	learn := func(hops uint8) (prev, cur HopEntry) {
+		t.Helper()
+		prev, cur, registered := s.Learn(ProtoUDP, server, ttlOf(hops))
+		require.True(t, registered)
+		return prev, cur
+	}
+
+	_, cur := learn(10)
+	assert.Equal(t, uint8(10), cur.Hops, "the first sample is added at once")
+
+	clock += hopSampleInterval - time.Millisecond
+	prev, cur := learn(5)
+	assert.Equal(t, prev, cur, "a sample within the interval is not added")
+	assert.Equal(t, uint8(10), s.Lookup(ProtoUDP, server).Hops)
+
+	clock += time.Millisecond
+	_, cur = learn(5)
+	assert.Equal(t, uint8(5), cur.Hops, "a sample once the interval passed is added")
+	assert.Equal(t, uint8(5), s.Lookup(ProtoUDP, server).Hops)
+
+	prev, cur = learn(3)
+	assert.Equal(t, prev, cur, "the interval restarts with each sample")
+}
+
+func TestHopEstimator_LearnSamplesEveryTCPSynAck(t *testing.T) {
+	server := net.ParseIP("203.0.113.1")
+
+	s := newTestHopEstimator()
+	s.now = func() time.Duration { return 0 }
+	s.Register(ProtoTCP, addrsOf(server))
+
+	s.Learn(ProtoTCP, server, ttlOf(10))
+	_, cur, registered := s.Learn(ProtoTCP, server, ttlOf(5))
+	require.True(t, registered)
+	assert.Equal(t, uint8(5), cur.Hops, "a SYN/ACK is a sample however soon it comes")
+}
+
+func TestHopEstimator_LearnConcurrently(t *testing.T) {
+	server := net.ParseIP("203.0.113.1")
+
+	s := newTestHopEstimator()
+	s.Register(ProtoTCP, addrsOf(server))
+
+	var wg sync.WaitGroup
+	for i := range uint8(hopWindowSize) {
+		wg.Go(func() { s.Learn(ProtoTCP, server, ttlOf(10+i)) })
+	}
+	wg.Wait()
+
+	e, ok := s.entries.Get(HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(server)})
+	require.True(t, ok)
+	assert.Equal(t, uint8(hopWindowSize), e.count, "no sample is lost")
+	assert.Equal(t, uint8(10), e.Hops)
 }
 
 func TestHopEstimator_ProtocolsDoNotOverwriteEachOther(t *testing.T) {
@@ -188,8 +254,8 @@ func addrsOf(ips ...net.IP) []netip.Addr {
 	return addrs
 }
 
-func TestFakeTTLPolicyTTL(t *testing.T) {
-	defaults := FakeTTLPolicy{Default: 7, Offset: -1, Min: 1, Max: 255}
+func TestFakeTTLPolicy_CalcFakeTTL(t *testing.T) {
+	defaults := FakeTTLPolicy{Default: 8, Offset: 0, Min: 1, Max: 255}
 	other := func(hops uint8) HopEstimate {
 		return HopEstimate{Hops: hops, Source: HopSourceLearnedOther}
 	}
@@ -200,12 +266,12 @@ func TestFakeTTLPolicyTTL(t *testing.T) {
 		est    HopEstimate
 		want   uint8
 	}{
-		{"learned hop count plus the default offset", defaults, learned(19), 18},
+		{"learned hop count minus 1", defaults, learned(19), 18},
 		{"hop count learned over the other protocol", defaults, other(19), 18},
-		{"unknown hop count uses the default", defaults, HopEstimate{}, 7},
+		{"unknown hop count uses the default", defaults, HopEstimate{}, 8},
 		{
 			"default comes from the policy",
-			FakeTTLPolicy{Default: 11, Offset: -1, Min: 1, Max: 255},
+			FakeTTLPolicy{Default: 11, Min: 1, Max: 255},
 			HopEstimate{},
 			11,
 		},
@@ -219,17 +285,17 @@ func TestFakeTTLPolicyTTL(t *testing.T) {
 			"offset applies to learned counts",
 			FakeTTLPolicy{Default: 7, Offset: -5, Min: 1, Max: 255},
 			learned(16),
-			11,
+			10,
 		},
 		{
 			"offset applies to the other protocol's count",
 			FakeTTLPolicy{Default: 7, Offset: -5, Min: 1, Max: 255},
 			other(16),
-			11,
+			10,
 		},
 		{
-			"zero offset sends fakes with the hop count",
-			FakeTTLPolicy{Default: 7, Min: 1, Max: 255},
+			"offset 1 sends fakes with the hop count",
+			FakeTTLPolicy{Default: 7, Offset: 1, Min: 1, Max: 255},
 			learned(16),
 			16,
 		},
@@ -237,24 +303,24 @@ func TestFakeTTLPolicyTTL(t *testing.T) {
 			"positive offset",
 			FakeTTLPolicy{Default: 7, Offset: 2, Min: 1, Max: 255},
 			learned(16),
-			18,
+			17,
 		},
 		{
 			"max caps an overestimate",
-			FakeTTLPolicy{Default: 7, Offset: -1, Min: 1, Max: 20},
+			FakeTTLPolicy{Default: 7, Min: 1, Max: 20},
 			learned(43),
 			20,
 		},
 		{
 			"min raises a small count",
-			FakeTTLPolicy{Default: 7, Offset: -1, Min: 10, Max: 255},
+			FakeTTLPolicy{Default: 7, Min: 10, Max: 255},
 			learned(5),
 			10,
 		},
 		{
 			"min and max bound the TTL after the offset",
 			FakeTTLPolicy{Default: 7, Offset: -5, Min: 3, Max: 10},
-			learned(16),
+			learned(20),
 			10,
 		},
 		{
@@ -271,17 +337,30 @@ func TestFakeTTLPolicyTTL(t *testing.T) {
 		},
 		{
 			"default is clamped too",
-			FakeTTLPolicy{Default: 7, Offset: -1, Min: 10, Max: 255},
+			FakeTTLPolicy{Default: 7, Min: 10, Max: 255},
 			HopEstimate{},
 			10,
 		},
 		{
 			"default is capped too",
-			FakeTTLPolicy{Default: 50, Offset: -1, Min: 1, Max: 30},
+			FakeTTLPolicy{Default: 50, Min: 1, Max: 30},
 			HopEstimate{},
 			30,
 		},
-		{"never 0 after a large negative offset", defaults, learned(0), 1},
+		{"hop count 1 gives at least 1", defaults, learned(1), 1},
+		{"hop count 0 gives at least 1", defaults, learned(0), 1},
+		{
+			"hop count 0 does not wrap around without bounds",
+			FakeTTLPolicy{Default: 7, Max: 255},
+			learned(0),
+			1,
+		},
+		{
+			"hop count 0 with a positive offset",
+			FakeTTLPolicy{Default: 7, Offset: 3, Max: 255},
+			learned(0),
+			2,
+		},
 		{
 			"never 0 without a lower bound",
 			FakeTTLPolicy{Default: 7, Offset: -100, Max: 255},
@@ -304,32 +383,24 @@ func TestFakeTTLPolicyTTL(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.policy.TTL(tc.est))
+			assert.Equal(t, tc.want, tc.policy.CalcFakeTTL(tc.est))
 		})
 	}
 }
 
-// TestFakeTTLPolicyTTL_DefaultsKeepHopCountTTLs checks that the default
-// policy gives the TTLs the default hop-count options gave (default 8,
-// bounds 0 to 255, offset -1), for every learned hop count and for an
-// unknown one.
-func TestFakeTTLPolicyTTL_DefaultsKeepHopCountTTLs(t *testing.T) {
-	// ttlFromHopCount is the hop-count formula: the hop count, learned or
-	// the default, clamped to [lower, upper], plus offset, within 1 to 255.
-	ttlFromHopCount := func(hops, lower, upper uint8, offset int8) uint8 {
-		clamped := min(max(int(hops), int(lower)), int(upper))
-		return uint8(min(max(clamped+int(offset), 1), 255))
-	}
-	policy := FakeTTLPolicy{Default: 7, Offset: -1, Min: 1, Max: 255}
+// TestFakeTTLPolicy_CalcFakeTTL_DefaultOffsetIsHopCountMinusOne checks that
+// the default offset, 0, gives the learned hop count minus 1, at least 1,
+// for every learned hop count.
+func TestFakeTTLPolicy_CalcFakeTTL_DefaultOffsetIsHopCountMinusOne(t *testing.T) {
+	policy := FakeTTLPolicy{Default: 8, Offset: 0, Min: 1, Max: 255}
 
 	for hops := range 256 {
-		want := ttlFromHopCount(uint8(hops), 0, 255, -1)
-		assert.Equal(t, want, policy.TTL(learned(uint8(hops))), "learned %d", hops)
-		assert.Equal(t, want, policy.TTL(HopEstimate{
+		want := uint8(max(hops-1, 1))
+		assert.Equal(t, want, policy.CalcFakeTTL(learned(uint8(hops))), "learned %d", hops)
+		assert.Equal(t, want, policy.CalcFakeTTL(HopEstimate{
 			Hops: uint8(hops), Source: HopSourceLearnedOther,
 		}), "learned over the other protocol %d", hops)
 	}
-	assert.Equal(t, ttlFromHopCount(8, 0, 255, -1), policy.TTL(HopEstimate{}))
 }
 
 func TestHopEstimateMarshalZerologObject(t *testing.T) {
@@ -372,16 +443,93 @@ func TestEstimateHops(t *testing.T) {
 	}
 }
 
+func TestEstimateHops_NeverHopsUnknown(t *testing.T) {
+	for ttlLeft := range 256 {
+		assert.NotEqual(t, uint8(hopsUnknown), EstimateHops(uint8(ttlLeft)),
+			"ttlLeft=%d", ttlLeft)
+	}
+}
+
 // ttlOf returns the TTL that a packet sent with an initial TTL of 64
 // arrives with after hops hops, for hops below 64.
 func ttlOf(hops uint8) uint8 { return 64 - hops }
+
+func TestHopEntry_Learned(t *testing.T) {
+	assert.False(t, HopEntry{}.Learned(), "zero value")
+	assert.False(t, HopEntry{Hops: hopsUnknown}.Learned(), "registered only")
+	assert.True(t, HopEntry{Hops: hopsUnknown}.withSample(0, 0).Learned(),
+		"a sample of 0 hops is learned")
+}
+
+func TestHopEstimator_RegisterInsertsUnknownHops(t *testing.T) {
+	server := net.ParseIP("203.0.113.1")
+	key := HopKey{Proto: ProtoTCP, IP: netutil.NewIPKey(server)}
+
+	s := newTestHopEstimator()
+	s.Register(ProtoTCP, addrsOf(server))
+
+	e, ok := s.entries.Get(key)
+	require.True(t, ok)
+	assert.Equal(t, uint8(hopsUnknown), e.Hops)
+	assert.False(t, e.Learned())
+
+	_, cur, registered := s.Learn(ProtoTCP, server, ttlOf(0))
+	require.True(t, registered)
+	assert.Equal(t, uint8(0), cur.Hops, "the first sample replaces hopsUnknown")
+}
+
+func TestHopEstimator_LookupMissingEntries(t *testing.T) {
+	server := net.ParseIP("203.0.113.1")
+
+	tcs := []struct {
+		name  string
+		setup func(s *HopEstimator)
+		want  HopEstimate
+	}{
+		{
+			name:  "neither protocol in the store",
+			setup: func(s *HopEstimator) {},
+			want:  HopEstimate{Source: HopSourceDefault},
+		},
+		{
+			name: "own registered without samples, other missing",
+			setup: func(s *HopEstimator) {
+				s.Register(ProtoTCP, addrsOf(server))
+			},
+			want: HopEstimate{Source: HopSourceDefault},
+		},
+		{
+			name: "own missing, other registered without samples",
+			setup: func(s *HopEstimator) {
+				s.Register(ProtoUDP, addrsOf(server))
+			},
+			want: HopEstimate{Source: HopSourceDefault},
+		},
+		{
+			name: "own missing, other learned",
+			setup: func(s *HopEstimator) {
+				s.Register(ProtoUDP, addrsOf(server))
+				s.Learn(ProtoUDP, server, ttlOf(7))
+			},
+			want: HopEstimate{Hops: 7, Source: HopSourceLearnedOther},
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestHopEstimator()
+			tc.setup(s)
+			assert.Equal(t, tc.want, s.Lookup(ProtoTCP, server))
+		})
+	}
+}
 
 func TestHopEntry_Latest(t *testing.T) {
 	var e HopEntry
 	assert.Zero(t, e.Latest(), "no sample")
 
 	for i := range uint8(hopWindowSize + 3) {
-		e = e.withSample(20 + i)
+		e = e.withSample(20+i, 0)
 		assert.Equal(t, 20+i, e.Latest())
 	}
 	assert.Equal(t, uint8(23), e.Hops, "the least sample in the window")

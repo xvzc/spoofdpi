@@ -43,7 +43,7 @@ Specifies the number of fake packets to be sent before actual UDP packets. `(def
 
 Fake packets are not sent to servers on the local link. To turn them off for other nearby servers, such as those behind a LAN router or on a corporate network, use a [rule](rules.md).
 
-The TTL of fake packets is set by the [`fake-ttl-*` options](desync.md). IPv6, VPNs and the supported interfaces work as for [TLS fake packets](tls.md#fake-preflight).
+The TTL of fake packets is set by the [`[desync.fake-ttl]` options](desync.md#fake-ttl). IPv6, VPNs and the supported interfaces work as for [TLS fake packets](tls.md#fake-preflight).
 
 !!! note
     This feature requires root privileges and packet capture capabilities.

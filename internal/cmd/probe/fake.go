@@ -153,9 +153,9 @@ func fakePoint(v FakeVariantResult) searchPoint {
 }
 
 // fakeTTL returns the TTL of the fakes of the fake check: the hop of the
-// DPI, or else the hop count minus 1, at least 1, as spoofdpi's. Both die
-// before the server only when the hop count was measured, since the
-// position check then tries no TTL above it. reason says why there is
+// DPI, or else spoofdpi's fake TTL for the hop count (see defaultFakeTTL).
+// Both die before the server only when the hop count was measured, since
+// the position check then tries no TTL above it. reason says why there is
 // none.
 func (r *dpiRunner) fakeTTL(pos PositionResult) (ttl int, reason string) {
 	switch {
@@ -166,7 +166,22 @@ func (r *dpiRunner) fakeTTL(pos PositionResult) (ttl int, reason string) {
 	case r.hops == 0:
 		return 0, "server on local link"
 	}
-	return max(r.hops-1, 1), ""
+	return defaultFakeTTL(r.hops), ""
+}
+
+// defaultFakeTTL returns the TTL spoofdpi gives its fake packets, with the
+// default fake-ttl options, to a server whose learned hop count is hops,
+// from 0 to 255.
+func defaultFakeTTL(hops int) int {
+	o := config.DefaultConfig().Desync.FakeTTL
+	policy := desync.FakeTTLPolicy{ //exhaustruct:enforce
+		Default: o.Default,
+		Offset:  o.Offset,
+		Min:     o.Min,
+		Max:     o.Max,
+	}
+	est := desync.HopEstimate{Hops: uint8(hops), Source: desync.HopSourceLearned}
+	return int(policy.CalcFakeTTL(est))
 }
 
 // fakeVariantResult classifies the answer of a fake of the fake check. A

@@ -422,9 +422,9 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      bad_md5      breaks (bad sni)\n"+
 		"  recommended\n"+
 		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
-		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0\n"+
-		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-2048 --desync-fake-ttl-offset=0\n"+
-		"    --desync-tls-fake-preflight 2 --desync-tls-fake-ack-offset=-32768 --desync-fake-ttl-offset=0\n",
+		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n"+
+		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-2048 --desync-fake-ttl-offset=1\n"+
+		"    --desync-tls-fake-preflight 2 --desync-tls-fake-ack-offset=-32768 --desync-fake-ttl-offset=1\n",
 		block(withFake, ServerResult{
 			Measured: true,
 			State:    StepDone,
@@ -457,7 +457,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      bad_md5      unknown (seq not learned)\n"+
 		"  recommended\n"+
 		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
-		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0\n",
+		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n",
 		block(noOffset, ServerResult{
 			Measured: true,
 			State:    StepDone,
@@ -518,7 +518,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      seq_offset   UNSTABLE\n"+
 		"  recommended\n"+
 		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
-		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0\n",
+		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n",
 		block(partial, ServerResult{
 			Measured:  true,
 			State:     StepDone,
@@ -893,10 +893,10 @@ func TestWriteReport_Recommended(t *testing.T) {
 		"  recommended\n"+
 		"    --desync-tls-split-mode chunk:8\n"+
 		"    --desync-tls-split-mode chunk:11 --desync-tls-disorder\n"+
-		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0\n"+
+		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n"+
 		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 "+
-		"--desync-fake-ttl-offset=0\n"+
-		"    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=0\n",
+		"--desync-fake-ttl-offset=1\n"+
+		"    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=1\n",
 		buf.String())
 }
 

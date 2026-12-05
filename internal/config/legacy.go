@@ -10,8 +10,8 @@ import "fmt"
 // warning:
 //   - 'https' → 'desync.tls', as a whole table
 //   - 'udp' → 'desync.udp', as a whole table
-//   - 'connection.default-fake-ttl' → 'desync.fake-ttl-default', per key, with
-//     its value converted from a hop count to a TTL
+//   - 'connection.default-fake-ttl' → 'desync.fake-ttl.default', per key,
+//     with its value converted from a hop count to a TTL
 //
 // When both the old and the new name are set, the new one wins and a
 // warning says the old one is ignored. The ok result is false when m has
@@ -65,19 +65,34 @@ func legacyDesyncTable(m map[string]any, topLevel bool) (table any, ok bool) {
 	if conn, isTable := m["connection"].(map[string]any); isTable {
 		if old, has := conn["default-fake-ttl"]; has {
 			hasDesync = true
-			if _, set := merged["fake-ttl-default"]; set {
-				warnLegacyIgnored("connection.default-fake-ttl", "desync.fake-ttl-default")
-			} else if n, isInt := old.(int64); isInt && n >= 1 {
-				ttl := legacyFakeTTLDefault(n)
-				AddWarnMsg(fmt.Sprintf(
-					"'connection.default-fake-ttl' is deprecated; "+
-						"set 'desync.fake-ttl-default = %d', the TTL it gave", ttl))
-				merged["fake-ttl-default"] = ttl
-			} else {
-				// Not a hop count to convert: DesyncOptions.UnmarshalTOML
-				// reports it under its new name.
-				warnLegacyRenamed("connection.default-fake-ttl", "desync.fake-ttl-default")
-				merged["fake-ttl-default"] = old
+			newName := name("[desync.fake-ttl] default", "desync.fake-ttl.default")
+			rawFakeTTL, hasFakeTTL := merged["fake-ttl"]
+			fakeTTL, fakeTTLIsTable := rawFakeTTL.(map[string]any)
+			_, defaultSet := fakeTTL["default"]
+			switch {
+			case hasFakeTTL && !fakeTTLIsTable:
+				// The old key cannot be folded into a 'fake-ttl' that is
+				// not a table; FakeTTLOptions.UnmarshalTOML reports it.
+			case defaultSet:
+				warnLegacyIgnored("connection.default-fake-ttl", newName)
+			default:
+				withDefault := make(map[string]any, len(fakeTTL)+1)
+				for k, v := range fakeTTL {
+					withDefault[k] = v
+				}
+				if n, isInt := old.(int64); isInt && n >= 1 {
+					ttl := legacyFakeTTLDefault(n)
+					AddWarnMsg(fmt.Sprintf(
+						"'connection.default-fake-ttl' is deprecated; "+
+							"set '%s = %d', the TTL it gave", newName, ttl))
+					withDefault["default"] = ttl
+				} else {
+					// Not a hop count to convert: FakeTTLOptions.UnmarshalTOML
+					// reports it under its new name.
+					warnLegacyRenamed("connection.default-fake-ttl", newName)
+					withDefault["default"] = old
+				}
+				merged["fake-ttl"] = withDefault
 			}
 		}
 	}
@@ -85,13 +100,39 @@ func legacyDesyncTable(m map[string]any, topLevel bool) (table any, ok bool) {
 	return merged, hasDesync
 }
 
-// legacyFakeTTLDefault returns the 'fake-ttl-default' that gives the fake
+// legacyFakeTTLDefault returns the 'fake-ttl.default' that gives the fake
 // TTL that 'default-fake-ttl' = n gave in v1.6.1. There n was the hop count
 // assumed until the real one was learned, and the fake TTL was one less than
-// the hop count, at least 1: max(n, 2) - 1. 'fake-ttl-default' is the TTL
+// the hop count, at least 1: max(n, 2) - 1. 'fake-ttl.default' is the TTL
 // itself, with no offset applied.
 func legacyFakeTTLDefault(n int64) int64 {
 	return max(n, 2) - 1
+}
+
+// legacyKeyPaths maps the dotted TOML paths of deprecated keys, as found in
+// a top-level or rule table with its 'desync' table taken from
+// legacyDesyncTable, to their new paths. An empty new path marks a key that
+// sets no option: one that legacyDesyncTable folds into that 'desync'
+// table, where its new path is found, or one that is only warned about and
+// otherwise ignored.
+//
+// TODO(deprecated): remove each entry with the fallback or the warning of
+// its key, in legacyDesyncTable, the UnmarshalTOML methods (types.go) or
+// warnBlockRemoved (load.go).
+var legacyKeyPaths = map[string]string{
+	"https":                       "",
+	"udp":                         "",
+	"connection.default-fake-ttl": "",
+	"desync.tls.fake-count":       "desync.tls.fake-preflight",
+	"desync.tls.fake-packet":      "desync.tls.fake-preflight-data",
+	"desync.tls.custom-segments":  "desync.tls.custom-split",
+	"desync.udp.fake-count":       "desync.udp.fake-preflight",
+	"desync.udp.fake-packet":      "desync.udp.fake-preflight-data",
+	"app.gateway":                 "",
+	"dns.qtype":                   "",
+	"dns.cache":                   "",
+	"desync.tls.chunk-size":       "",
+	"block":                       "",
 }
 
 func warnLegacyRenamed(oldName, newName string) {

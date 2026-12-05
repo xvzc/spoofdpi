@@ -64,7 +64,8 @@ func (o *AppOptions) UnmarshalTOML(data any) (err error) {
 	}
 	// TODO(deprecated): spoofdpi uses the system's route since 'gateway'
 	// was removed after v1.6.0. Remove this warning with --gateway
-	// (cli.go) and the note in docs/user-guide/app.md.
+	// (cli.go), its legacyKeyPaths entry (legacy.go) and the note in
+	// docs/user-guide/app.md.
 	if _, ok := m["gateway"]; ok {
 		AddWarnMsg("'gateway' is deprecated and ignored; spoofdpi uses the system's route")
 	}
@@ -166,11 +167,11 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 // └────────────────┘
 
 // FakeTTLOptions sets the TTL of fake packets. The TTL is Default until the
-// hop count to the server is learned, and the learned hop count plus Offset
-// after. Either way, it is then clamped to [Min, Max].
+// hop count to the server is learned, and the learned hop count minus 1 plus
+// Offset after. Either way, it is then clamped to [Min, Max].
 type FakeTTLOptions struct {
 	Default uint8 // TTL while the hop count is unknown
-	Offset  int8  // added to a learned hop count
+	Offset  int8  // added to a learned hop count minus 1
 	Min     uint8 // lower bound of the TTL
 	Max     uint8 // upper bound of the TTL
 }
@@ -182,22 +183,24 @@ type DesyncOptions struct {
 	UDP     UDPOptions
 	QUIC    QUICOptions
 	// SafeSNI is the server name that fakes carry when they must not name
-	// the real destination, such as the fake QUIC Initials. It is empty
-	// when the user does not set it, and serve then picks one at startup;
-	// see Config.SetSafeSNI.
+	// the real destination, such as the fake QUIC Initials. When the user
+	// does not set it, serve picks one at startup and keeps the default if
+	// none verifies; see Config.SetSafeSNI.
 	SafeSNI string
 }
 
-// UnmarshalTOML reads the [desync] table: the fake-ttl-* and safe-sni keys
-// and the tls, udp and quic sub-tables.
+// UnmarshalTOML reads the [desync] table: the safe-sni key and the
+// fake-ttl, tls, udp and quic sub-tables.
 func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
 		return fmt.Errorf("'desync' must be table type")
 	}
 
-	if err = o.FakeTTL.UnmarshalTOML(m); err != nil {
-		return err
+	if v, ok := m["fake-ttl"]; ok {
+		if err = o.FakeTTL.UnmarshalTOML(v); err != nil {
+			return err
+		}
 	}
 	if v, ok := m["tls"]; ok {
 		if err = o.TLS.UnmarshalTOML(v); err != nil {
@@ -220,40 +223,50 @@ func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 	return err
 }
 
-// MarshalJSON flattens FakeTTL into fake-ttl-* keys and reuses the TLS,
-// UDP and QUIC marshalers.
+// MarshalJSON nests FakeTTL under a fake-ttl key, as in TOML, and reuses
+// the TLS, UDP and QUIC marshalers.
 func (o DesyncOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		FakeTTLDefault uint8        `json:"fake-ttl-default"`
-		FakeTTLMin     uint8        `json:"fake-ttl-min"`
-		FakeTTLMax     uint8        `json:"fake-ttl-max"`
-		FakeTTLOffset  int8         `json:"fake-ttl-offset"`
-		TLS            HTTPSOptions `json:"tls"`
-		UDP            UDPOptions   `json:"udp"`
-		QUIC           QUICOptions  `json:"quic"`
-		SafeSNI        string       `json:"safe-sni"`
+		FakeTTL FakeTTLOptions `json:"fake-ttl"`
+		TLS     HTTPSOptions   `json:"tls"`
+		UDP     UDPOptions     `json:"udp"`
+		QUIC    QUICOptions    `json:"quic"`
+		SafeSNI string         `json:"safe-sni"`
 	}{
-		FakeTTLDefault: o.FakeTTL.Default,
-		FakeTTLMin:     o.FakeTTL.Min,
-		FakeTTLMax:     o.FakeTTL.Max,
-		FakeTTLOffset:  o.FakeTTL.Offset,
-		TLS:            o.TLS,
-		UDP:            o.UDP,
-		QUIC:           o.QUIC,
-		SafeSNI:        o.SafeSNI,
+		FakeTTL: o.FakeTTL,
+		TLS:     o.TLS,
+		UDP:     o.UDP,
+		QUIC:    o.QUIC,
+		SafeSNI: o.SafeSNI,
 	})
 }
 
-// UnmarshalTOML reads the fake-ttl-* keys of the [desync] table.
+// MarshalJSON writes the options under the key names of the
+// [desync.fake-ttl] table.
+func (o FakeTTLOptions) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Default uint8 `json:"default"`
+		Offset  int8  `json:"offset"`
+		Min     uint8 `json:"min"`
+		Max     uint8 `json:"max"`
+	}{
+		Default: o.Default,
+		Offset:  o.Offset,
+		Min:     o.Min,
+		Max:     o.Max,
+	})
+}
+
+// UnmarshalTOML reads the [desync.fake-ttl] table.
 func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	v, ok := data.(map[string]any)
 	if !ok {
-		return fmt.Errorf("non-table type desync config")
+		return fmt.Errorf("'fake-ttl' must be table type")
 	}
 
 	if p := findFrom(
 		v,
-		"fake-ttl-default",
+		"default",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(
@@ -264,7 +277,7 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"fake-ttl-min",
+		"min",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(
@@ -275,7 +288,7 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"fake-ttl-max",
+		"max",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(p, err) {
@@ -283,7 +296,7 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"fake-ttl-offset",
+		"offset",
 		parseIntFn[int8](checkInt8),
 		&err,
 	); isOk(
@@ -409,7 +422,7 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	}
 	// TODO(deprecated): the record types follow the ipv6 option since
 	// 'qtype' was removed after v1.6.0. Remove this warning with
-	// --dns-qtype (cli.go).
+	// --dns-qtype (cli.go) and its legacyKeyPaths entry (legacy.go).
 	if _, ok := m["qtype"]; ok {
 		AddWarnMsg(
 			"'dns.qtype' is deprecated and ignored; " +
@@ -418,7 +431,7 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	}
 	// TODO(deprecated): DNS answers are always cached since the 'cache'
 	// option was removed after v1.6.0. Remove this warning with
-	// --dns-cache (cli.go).
+	// --dns-cache (cli.go) and its legacyKeyPaths entry (legacy.go).
 	if _, ok := m["cache"]; ok {
 		AddWarnMsg("'dns.cache' is deprecated and ignored; DNS answers are always cached")
 	}
@@ -609,7 +622,8 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 	}
 	// TODO(deprecated): fake-count was renamed to fake-preflight after
 	// v1.6.0; remove the fallback with --https-fake-count
-	// (cli.go) and the note in docs/user-guide/tls.md.
+	// (cli.go), its legacyKeyPaths entry (legacy.go) and the note in
+	// docs/user-guide/tls.md.
 	if p := findFrom(
 		m,
 		renamedKey(m, "fake-preflight", "fake-count"),
@@ -633,7 +647,8 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 
 	// TODO(deprecated): fake-packet was renamed to fake-preflight-data after
 	// v1.6.1; remove the fallback with --https-fake-packet and
-	// --udp-fake-packet (cli.go) and the note in docs/user-guide/tls.md.
+	// --udp-fake-packet (cli.go), its legacyKeyPaths entry (legacy.go) and
+	// the note in docs/user-guide/tls.md.
 	if data := findSliceFrom(
 		m,
 		renamedKey(m, "fake-preflight-data", "fake-packet"),
@@ -679,7 +694,8 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 
 	// TODO(deprecated): chunk-size was folded into split-mode ("chunk:N")
 	// after v1.6.0 and is only warned about; remove the warning with
-	// --https-chunk-size (cli.go) and the note in docs/user-guide/tls.md.
+	// --https-chunk-size (cli.go), its legacyKeyPaths entry (legacy.go) and
+	// the note in docs/user-guide/tls.md.
 	if _, ok := m["chunk-size"]; ok {
 		AddWarnMsg(
 			"'chunk-size' is no longer supported and is ignored; " +
@@ -706,7 +722,8 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 	}
 
 	// TODO(deprecated): custom-segments was renamed to custom-split after
-	// v1.6.0; remove the fallback and the note in docs/user-guide/tls.md.
+	// v1.6.0; remove the fallback, its legacyKeyPaths entry (legacy.go) and
+	// the note in docs/user-guide/tls.md.
 	if plans := findStructSliceFrom[SegmentPlan](
 		m,
 		renamedKey(m, "custom-split", "custom-segments"),
@@ -757,8 +774,8 @@ func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
 		o.Skip = *p
 	}
 	// TODO(deprecated): fake-count was renamed to fake-preflight after
-	// v1.6.0; remove the fallback with --udp-fake-count (cli.go) and the
-	// note in docs/user-guide/udp.md.
+	// v1.6.0; remove the fallback with --udp-fake-count (cli.go), its
+	// legacyKeyPaths entry (legacy.go) and the note in docs/user-guide/udp.md.
 	if p := findFrom(
 		m,
 		renamedKey(m, "fake-preflight", "fake-count"),
@@ -768,8 +785,8 @@ func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
 		o.FakePreflight = *p
 	}
 	// TODO(deprecated): fake-packet was renamed to fake-preflight-data after
-	// v1.6.1; remove the fallback with --udp-fake-packet (cli.go) and the
-	// note in docs/user-guide/udp.md.
+	// v1.6.1; remove the fallback with --udp-fake-packet (cli.go), its
+	// legacyKeyPaths entry (legacy.go) and the note in docs/user-guide/udp.md.
 	if data := findSliceFrom(
 		m,
 		renamedKey(m, "fake-preflight-data", "fake-packet"),
@@ -930,6 +947,17 @@ type Rule struct {
 	// Config.IPv6 holds the value the rule applies, inherited when nil.
 	IPv6   *bool         `toml:"ipv6" json:"ipv6,omitempty"`
 	Config RuntimeConfig `toml:"-"    json:"config"`
+	// set holds the dotted path, relative to the rule, of every option that
+	// the rule's own TOML sets; see isSet.
+	set map[string]bool
+}
+
+// isSet reports whether the rule's own TOML sets the option at the dotted
+// path key, relative to the rule (such as "desync.safe-sni"), or any option
+// below it, as Config.IsSet does. An option the rule inherits from the base
+// config is not set by the rule.
+func (r *Rule) isSet(key string) bool {
+	return r != nil && hasKeyPath(r.set, key)
 }
 
 // IPv4Only reports whether r keeps its connections to IPv4 addresses: it

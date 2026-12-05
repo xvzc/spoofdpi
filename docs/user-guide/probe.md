@@ -48,9 +48,9 @@ example.org (203.0.113.20)
   recommended
     --desync-tls-split-mode chunk:8
     --desync-tls-split-mode chunk:11 --desync-tls-disorder
-    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=0
-    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 --desync-fake-ttl-offset=0
-    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=0
+    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1
+    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 --desync-fake-ttl-offset=1
+    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=1
 
 blocked.example (198.51.100.40)
   https
@@ -67,7 +67,7 @@ For its options, see [Probe Options](probe-options.md).
 
 ## What It Measures
 
-`actual` is the measured number of routers to the server. `learned` is the hop count spoofdpi would learn from the server's replies, before [`fake-ttl-offset`, `fake-ttl-min` and `fake-ttl-max`](desync.md) apply. A gap between them means spoofdpi's fake packets get a wrong TTL. A transparent or SYN proxy on the path makes both TCP values, and the DPI checks, refer to the proxy.
+`actual` is the measured number of routers to the server. `learned` is the hop count spoofdpi would learn from the server's replies, before [`offset`, `min` and `max` of `[desync.fake-ttl]`](desync.md#fake-ttl) apply. A gap between them means spoofdpi's fake packets get a wrong TTL. A transparent or SYN proxy on the path makes both TCP values, and the DPI checks, refer to the proxy.
 
 ## QUIC Status
 
@@ -219,7 +219,7 @@ A hop line is `ACTUAL / LEARNED`, followed by notes in parentheses:
 
 ## Recommended Cases
 
-The `recommended` section lists, one per line, the options of the [`spoofdpi livetest`](livetest.md) cases built from the results of a site that is `censored` over TLS or QUIC: candidates to confirm with livetest, not settings known to work. The fake cases send `2` fakes, and add `fake-ttl-offset` to make up for a gap in the hop counts. The section is left out when no result suggests a setting. For how each result maps to a setting, see [Finding Settings That Work](finding-settings.md).
+The `recommended` section lists, one per line, the options of the [`spoofdpi livetest`](livetest.md) cases built from the results of a site that is `censored` over TLS or QUIC: candidates to confirm with livetest, not settings known to work. The fake cases send `2` fakes, and add `--desync-fake-ttl-offset` to make up for a gap in the hop counts. The section is left out when no result suggests a setting. For how each result maps to a setting, see [Finding Settings That Work](finding-settings.md).
 
 With `--try-recommended`, probe runs the recommended cases with livetest itself: `default` runs against every `--host`, with its port, and each set of options runs once, only against the hosts it was recommended for. The `--dns-*` options given to probe go to livetest as [server options](livetest-options.md#server-options), and so does the safe-sni name. probe passes the hosts whose QUIC `status` is `clear` or `censored` as [`--quic-host`](livetest-options.md), so livetest skips its own QUIC check. probe runs the cases after waiting up to 60 seconds for any [residual block](#residual-block) at the censored sites to clear; a host whose block does not clear is left out.
 

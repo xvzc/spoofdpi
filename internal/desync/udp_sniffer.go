@@ -57,7 +57,9 @@ func (us *UDPSniffer) handleUDP(ctx context.Context, u capture.UDPPacket) {
 	if !registered {
 		return
 	}
-	if !prev.Learned || cur.Hops != prev.Hops {
+	// Learned is not checked: a registered entry starts at hopsUnknown (255),
+	// which no sample equals, so the first sample is an update too.
+	if cur.Hops != prev.Hops {
 		logger.Trace().
 			Str("src", joinAddrPort(u.Src, u.SrcPort)).
 			Str("dst", joinAddrPort(u.Dst, u.DstPort)).

@@ -14,10 +14,9 @@ func findSafeSNI(ctx context.Context) (string, error) {
 	return measure.FindSafeSNI(ctx, measure.SafeSNICandidates, measure.SafeSNITimeout)
 }
 
-// pickSafeSNI fills the safe-sni that cfg leaves to startup. A safe-sni the
-// user set is kept. Otherwise, when cfg.NeedsPickedSafeSNI, it is the name
-// that find returns, or measure.FallbackSafeSNI when find fails, and else
-// measure.FallbackSafeSNI with no search, so nothing reads an empty one. It
+// pickSafeSNI sets the safe-sni that the user left unset to the name that
+// find returns, when cfg.NeedsPickedSafeSNI. A safe-sni the user set is
+// kept, and so is the default when no search is needed or find fails. It
 // returns an error, which wraps ctx.Err, only when ctx ends during the
 // search.
 func pickSafeSNI(
@@ -26,7 +25,7 @@ func pickSafeSNI(
 	cfg *config.Config,
 	find func(ctx context.Context) (string, error),
 ) error {
-	if cfg.Desync.SafeSNI != "" {
+	if cfg.IsSet("desync.safe-sni") {
 		logger.Info().
 			Str("name", cfg.Desync.SafeSNI).
 			Str("source", "set").
@@ -36,10 +35,9 @@ func pickSafeSNI(
 
 	if !cfg.NeedsPickedSafeSNI() {
 		logger.Debug().
-			Str("name", measure.FallbackSafeSNI).
-			Str("source", "fallback").
+			Str("name", cfg.Desync.SafeSNI).
+			Str("source", "default").
 			Msg("safe-sni")
-		cfg.SetSafeSNI(measure.FallbackSafeSNI)
 		return nil
 	}
 
@@ -50,9 +48,8 @@ func pickSafeSNI(
 		}
 		logger.Warn().
 			Err(err).
-			Str("name", measure.FallbackSafeSNI).
-			Msg("no safe-sni candidate verified; using the fallback")
-		cfg.SetSafeSNI(measure.FallbackSafeSNI)
+			Str("name", cfg.Desync.SafeSNI).
+			Msg("no safe-sni candidate verified; keeping the default")
 		return nil
 	}
 

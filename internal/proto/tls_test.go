@@ -177,6 +177,39 @@ func parseTLSTestHello(t *testing.T, rec []byte) tlsTestHello {
 	return h
 }
 
+func TestBuildTLSClientHello(t *testing.T) {
+	msg, err := BuildTLSClientHello("www.example.com", []tls.CurveID{tls.X25519})
+	require.NoError(t, err)
+	assert.True(t, msg.IsClientHello())
+
+	raw := msg.Raw()
+	start, end, err := msg.ExtractSNIOffset()
+	require.NoError(t, err)
+	assert.Equal(t, "www.example.com", string(raw[start:end]))
+	assert.True(t, bytes.Contains(raw, []byte("\x02h2\x08http/1.1")), "ALPN is offered")
+
+	again, err := BuildTLSClientHello("www.example.com", []tls.CurveID{tls.X25519})
+	require.NoError(t, err)
+	assert.NotEqual(t, raw, again.Raw(), "each ClientHello has fresh random values")
+}
+
+func TestBuildTLSClientHello_IPLiteralHasNoSNI(t *testing.T) {
+	msg, err := BuildTLSClientHello("192.0.2.1", nil)
+	require.NoError(t, err)
+	assert.True(t, msg.IsClientHello())
+	_, _, err = msg.ExtractSNIOffset()
+	assert.Error(t, err)
+	assert.False(t, bytes.Contains(msg.Raw(), []byte("192.0.2.1")))
+}
+
+func TestBuildTLSClientHello_DefaultCurvesAreLarger(t *testing.T) {
+	small, err := BuildTLSClientHello("www.example.com", []tls.CurveID{tls.X25519})
+	require.NoError(t, err)
+	big, err := BuildTLSClientHello("www.example.com", nil)
+	require.NoError(t, err)
+	assert.Greater(t, big.Len(), small.Len()+1000, "the ML-KEM key share")
+}
+
 func TestNewTLSFakeClientHello(t *testing.T) {
 	const sni = "www.example.com"
 

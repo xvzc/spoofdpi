@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSearchTomlFile(t *testing.T) {
@@ -424,8 +426,8 @@ func TestFromTomlFile(t *testing.T) {
 				tcp-timeout = 1000
 				udp-idle-timeout = 1000
 
-			[desync]
-				fake-ttl-default = 100
+			[desync.fake-ttl]
+				default = 100
 
 			[dns]
 				addr = "8.8.8.8:53"
@@ -531,4 +533,112 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, uint8(10), rule.Config.Desync.TLS.ChunkSize)
 		assert.True(t, rule.Config.Desync.TLS.Skip)
 	})
+}
+
+func TestTomlKeyPaths(t *testing.T) {
+	tcs := []struct {
+		name   string
+		toml   string
+		expect map[string]bool
+	}{
+		{
+			name:   "header tables",
+			toml:   "[desync.quic]\nmode = \"drop\"\n[app]\nno-tui = true\n",
+			expect: map[string]bool{"desync.quic.mode": true, "app.no-tui": true},
+		},
+		{
+			name:   "inline tables",
+			toml:   "desync = { quic = { mode = \"drop\" } }\napp = { no-tui = true }\n",
+			expect: map[string]bool{"desync.quic.mode": true, "app.no-tui": true},
+		},
+		{
+			name:   "dotted keys",
+			toml:   "desync.quic.mode = \"drop\"\napp.no-tui = true\n",
+			expect: map[string]bool{"desync.quic.mode": true, "app.no-tui": true},
+		},
+		{
+			name:   "an empty table sets nothing",
+			toml:   "[desync.quic]\n",
+			expect: map[string]bool{},
+		},
+		{
+			name: "arrays are keys",
+			toml: `
+[desync.tls]
+fake-preflight-data = [0x16]
+custom-split = [{ from = "head", at = 1 }]
+`,
+			expect: map[string]bool{
+				"desync.tls.fake-preflight-data": true,
+				"desync.tls.custom-split":        true,
+			},
+		},
+		{
+			name:   "rules are left out",
+			toml:   "[[rules]]\ndesync.safe-sni = \"a.example\"\n",
+			expect: map[string]bool{},
+		},
+		{
+			name: "deprecated tables give their new paths",
+			toml: `
+[https]
+fake-count = 1
+[udp]
+skip = true
+[connection]
+default-fake-ttl = 5
+tcp-timeout = 100
+`,
+			expect: map[string]bool{
+				"desync.tls.fake-preflight": true,
+				"desync.udp.skip":           true,
+				"desync.fake-ttl.default":   true,
+				"connection.tcp-timeout":    true,
+			},
+		},
+		{
+			name: "ignored deprecated keys give no path",
+			toml: `
+block = true
+[app]
+gateway = "192.0.2.1"
+[dns]
+qtype = "ipv4"
+cache = true
+[desync.tls]
+chunk-size = 10
+`,
+			expect: map[string]bool{},
+		},
+		{
+			name:   "ignored deprecated key in a deprecated table",
+			toml:   "[https]\nchunk-size = 10\n",
+			expect: map[string]bool{},
+		},
+		{
+			name: "renamed keys give their new paths",
+			toml: `
+[desync.tls]
+fake-packet = [0x16]
+custom-segments = [{ from = "head", at = 1 }]
+[desync.udp]
+fake-count = 1
+`,
+			expect: map[string]bool{
+				"desync.tls.fake-preflight-data": true,
+				"desync.tls.custom-split":        true,
+				"desync.udp.fake-preflight":      true,
+			},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var m map[string]any
+			_, err := toml.Decode(tc.toml, &m)
+			require.NoError(t, err)
+			desync, _ := legacyDesyncTable(m, true)
+
+			assert.Equal(t, tc.expect, tomlKeyPaths(m, desync))
+		})
+	}
 }

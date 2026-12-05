@@ -615,7 +615,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 					"the source is the upstream connection's local address")
 				assert.Equal(t, netip.MustParseAddr(addrs[1]), p.Dst)
 				assert.Equal(t, uint8(11), p.HopLimit,
-					"12 hops learned, plus fake-ttl-offset -1")
+					"12 hops learned, minus 1, plus fake-ttl-offset 0")
 			}
 			pkt := gopacket.NewPacket(sent[0].L4, layers.LayerTypeTCP, gopacket.Default)
 			tcp, ok := pkt.Layer(layers.LayerTypeTCP).(*layers.TCP)

@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// FallbackSafeSNI is the safe-sni used when no candidate verifies.
-const FallbackSafeSNI = "www.google.com"
-
 // SafeSNICandidates are well-known names a DPI is unlikely to block.
 var SafeSNICandidates = []string{
 	"www.microsoft.com", "www.apple.com", "www.icloud.com", "www.bing.com",
