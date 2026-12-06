@@ -955,14 +955,17 @@ func (a *MatchAttrs) UnmarshalTOML(data any) (err error) {
 // │ RULE │
 // └──────┘
 
-type Rule struct {
-	Name     string      `toml:"name"     json:"name"`
-	Priority uint16      `toml:"priority" json:"priority"`
-	Match    *MatchAttrs `toml:"match"    json:"match,omitempty"`
+// legacyRule is one [[rules]] entry.
+//
+// TODO(deprecated): '[[rules]]' is read until 2.0.0; see appendLegacyRules.
+type legacyRule struct {
+	Name     string
+	Priority uint16
+	Match    *MatchAttrs
 	// IPv6 is the rule's own ipv6, nil when the rule does not set it.
 	// Config.IPv6 holds the value the rule applies, inherited when nil.
-	IPv6   *bool         `toml:"ipv6" json:"ipv6,omitempty"`
-	Config RuntimeConfig `toml:"-"    json:"config"`
+	IPv6   *bool
+	Config RuntimeConfig
 	// set holds the dotted path, relative to the rule, of every option that
 	// the rule's own TOML sets; see isSet.
 	set map[string]bool
@@ -972,61 +975,15 @@ type Rule struct {
 // path key, relative to the rule (such as "desync.safe-sni"), or any option
 // below it, as Config.IsSet does. An option the rule inherits from the base
 // config is not set by the rule.
-func (r *Rule) isSet(key string) bool {
+func (r *legacyRule) isSet(key string) bool {
 	return r != nil && hasKeyPath(r.set, key)
 }
 
 // IPv4Only reports whether r keeps its connections to IPv4 addresses: it
 // sets ipv6 = false itself. A nil rule, and a rule that inherits ipv6, do
 // not, so they still connect to IPv6 literals.
-func (r *Rule) IPv4Only() bool {
+func (r *legacyRule) IPv4Only() bool {
 	return r != nil && r.IPv6 != nil && !*r.IPv6
-}
-
-// UnmarshalTOML decodes the standalone fields of a Rule. The per-section
-// config overrides (dns/desync/connection) are NOT decoded here —
-// resolveRules in load.go handles them so it can pre-fill from the
-// finalized base RuntimeConfig before overlaying the rule's TOML.
-func (r *Rule) UnmarshalTOML(data any) (err error) {
-	m, ok := data.(map[string]any)
-	if !ok {
-		return fmt.Errorf("'rule' must be table type")
-	}
-
-	if p := findFrom(m, "name", parseStringFn(nil), &err); isOk(p, err) {
-		r.Name = *p
-	}
-	if p := findFrom(m, "priority", parseIntFn[uint16](checkUint16), &err); isOk(p, err) {
-		r.Priority = *p
-	}
-	// Only the rule's own setting: Config.IPv6, like the other config
-	// sections, is resolved by resolveRules.
-	if p := findFrom(m, "ipv6", parseBoolFn(), &err); isOk(p, err) {
-		r.IPv6 = p
-	}
-	r.Match = findStructFrom[MatchAttrs](m, "match", &err)
-
-	return
-}
-
-// Clone returns a shallow copy of r. Matchers use this so callers receive
-// a rule they can't accidentally mutate back into the matcher's state.
-func (r *Rule) Clone() *Rule {
-	if r == nil {
-		return nil
-	}
-	c := *r
-	return &c
-}
-
-// JSON returns the rule serialized for trace logging. Per-section
-// MarshalJSON handles enum-as-string, addr-as-"host:port",
-// duration-as-string, IPNet-as-CIDR, and elides large fake-preflight-data
-// buffers in favor of a length, so the output is compact and
-// human-readable on a single line.
-func (r *Rule) JSON() []byte {
-	b, _ := json.Marshal(r)
-	return b
 }
 
 // MustParseLogLevel keeps the legacy string-to-zerolog conversion exported

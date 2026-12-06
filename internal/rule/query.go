@@ -8,7 +8,7 @@ const (
 	matchTypeAddr
 )
 
-// query is a lookup key passed to RuleSet.search.
+// query is a lookup key passed to Set.search.
 type query struct {
 	Type  matchType
 	Value string

@@ -17,7 +17,7 @@ func tlsRule(
 	name string,
 	priority uint16,
 	domains, cidrs []string,
-) config.KindRule[config.TLSSettings] {
+) config.Rule[config.TLSSettings] {
 	return kindRule(name, priority, domains, cidrs, config.TLSSettings{SafeSNI: name})
 }
 
@@ -39,7 +39,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 
 	tcs := []struct {
 		name     string
-		rules    []config.KindRule[config.TLSSettings]
+		rules    []config.Rule[config.TLSSettings]
 		sni      string
 		hostName string
 		addrs    []netip.Addr
@@ -47,7 +47,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 	}{
 		{
 			name: "name only",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("domain", 0, []string{host}, nil),
 			},
 			hostName: host,
@@ -55,7 +55,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "address only",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("addr", 0, nil, []string{cidr}),
 			},
 			addrs: inCIDR,
@@ -63,7 +63,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "both, the domain has the higher priority",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("domain", 2, []string{host}, nil),
 				tlsRule("addr", 1, nil, []string{cidr}),
 			},
@@ -73,7 +73,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "both, the address has the higher priority",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("domain", 1, []string{host}, nil),
 				tlsRule("addr", 2, nil, []string{cidr}),
 			},
@@ -83,7 +83,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "a tie goes to the address",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("domain", 1, []string{host}, nil),
 				tlsRule("addr", 1, nil, []string{cidr}),
 			},
@@ -93,7 +93,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "no rule matches",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("domain", 0, []string{host}, nil),
 			},
 			hostName: "other.test",
@@ -102,7 +102,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "the sni is matched before the name",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("by-sni", 0, []string{host}, nil),
 				tlsRule("by-name", 0, []string{"requested.test"}, nil),
 			},
@@ -112,7 +112,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an empty sni falls back to the name",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("by-name", 0, []string{host}, nil),
 			},
 			hostName: host,
@@ -120,7 +120,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal sni falls back to the name",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("by-name", 0, []string{host}, nil),
 			},
 			sni:      "192.0.2.7",
@@ -129,7 +129,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal name is the address",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("addr", 0, nil, []string{cidr}),
 			},
 			hostName: "192.0.2.7",
@@ -137,7 +137,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IPv4-mapped IPv6 name is the IPv4 address",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("addr", 0, nil, []string{cidr}),
 			},
 			hostName: "::ffff:192.0.2.7",
@@ -145,15 +145,23 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal name is not a domain",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("domain", 0, []string{"**"}, nil),
 			},
 			hostName: "192.0.2.7",
 			want:     "base",
 		},
 		{
+			name: "a zoned IP-literal name is matched as a domain name",
+			rules: []config.Rule[config.TLSSettings]{
+				tlsRule("zoned", 0, []string{"fe80::1%en0"}, nil),
+			},
+			hostName: "fe80::1%en0",
+			want:     "zoned",
+		},
+		{
 			name: "given addresses win over an IP-literal name",
-			rules: []config.KindRule[config.TLSSettings]{
+			rules: []config.Rule[config.TLSSettings]{
 				tlsRule("addr", 0, nil, []string{cidr}),
 			},
 			hostName: "192.0.2.7",
@@ -188,7 +196,7 @@ func TestPolicy_ConnFor(t *testing.T) {
 	l := zerolog.Nop()
 	cidr, host := []string{"192.0.2.0/24"}, []string{"example.com"}
 	p := newTestPolicy(t, config.RuleSets{
-		Conn: []config.KindRule[config.ConnSettings]{
+		Conn: []config.Rule[config.ConnSettings]{
 			kindRule("conn-domain", 1, host, nil, config.ConnSettings{IPv6: true}),
 			kindRule("conn-addr", 1, nil, cidr, config.ConnSettings{IPv4Only: true}),
 		},
@@ -203,7 +211,7 @@ func TestPolicy_ConnFor(t *testing.T) {
 func TestPolicy_QUICFor(t *testing.T) {
 	l := zerolog.Nop()
 	p := newTestPolicy(t, config.RuleSets{
-		QUIC: []config.KindRule[config.QUICSettings]{
+		QUIC: []config.Rule[config.QUICSettings]{
 			kindRule("quic-domain", 0, []string{"example.com"}, nil,
 				config.QUICSettings{SafeSNI: "quic-domain"}),
 			kindRule("quic-sni", 0, []string{"sni.test"}, nil,
@@ -219,7 +227,7 @@ func TestPolicy_QUICFor(t *testing.T) {
 func TestPolicy_UDPFor(t *testing.T) {
 	l := zerolog.Nop()
 	p := newTestPolicy(t, config.RuleSets{
-		UDP: []config.KindRule[config.UDPSettings]{
+		UDP: []config.Rule[config.UDPSettings]{
 			kindRule("udp-addr", 0, nil, []string{"192.0.2.0/24"},
 				config.UDPSettings{UDP: config.UDPOptions{FakePreflight: 7}}),
 		},
@@ -231,21 +239,21 @@ func TestPolicy_UDPFor(t *testing.T) {
 
 func TestPolicy_DNSFor(t *testing.T) {
 	const host = "example.com"
-	connRule := func(domain string, s config.ConnSettings) []config.KindRule[config.ConnSettings] {
-		return []config.KindRule[config.ConnSettings]{
+	connRule := func(domain string, s config.ConnSettings) []config.Rule[config.ConnSettings] {
+		return []config.Rule[config.ConnSettings]{
 			kindRule("c", 0, []string{domain}, nil, s),
 		}
 	}
 	// dnsRule has the record types opposite to the base's (A and AAAA).
-	dnsRule := func(domain string, qType config.DNSQueryType) config.KindRule[config.DNSOptions] {
+	dnsRule := func(domain string, qType config.DNSQueryType) config.Rule[config.DNSOptions] {
 		return kindRule("dns", 0, []string{domain}, nil,
 			config.DNSOptions{HTTPSURL: "rule-url", QType: qType})
 	}
 
 	tcs := []struct {
 		name      string
-		dns       []config.KindRule[config.DNSOptions]
-		conn      []config.KindRule[config.ConnSettings]
+		dns       []config.Rule[config.DNSOptions]
+		conn      []config.Rule[config.ConnSettings]
 		query     string
 		wantURL   string
 		wantQType config.DNSQueryType
@@ -260,7 +268,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "a dns rule alone gives its own options and types",
-			dns: []config.KindRule[config.DNSOptions]{
+			dns: []config.Rule[config.DNSOptions]{
 				dnsRule(host, config.DNSQueryAll),
 			},
 			query:     host,
@@ -269,7 +277,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal name is not matched as a domain",
-			dns: []config.KindRule[config.DNSOptions]{
+			dns: []config.Rule[config.DNSOptions]{
 				dnsRule("**", config.DNSQueryAll),
 			},
 			query:     "192.0.2.7",
@@ -294,7 +302,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "ipv6 on overrides the types of the dns rule",
-			dns: []config.KindRule[config.DNSOptions]{
+			dns: []config.Rule[config.DNSOptions]{
 				dnsRule(host, config.DNSQueryIPv4),
 			},
 			conn:      connRule(host, config.ConnSettings{IPv6: true}),
@@ -304,7 +312,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "ipv6 off overrides the types of the dns rule",
-			dns: []config.KindRule[config.DNSOptions]{
+			dns: []config.Rule[config.DNSOptions]{
 				dnsRule(host, config.DNSQueryAll),
 			},
 			conn:      connRule(host, config.ConnSettings{IPv4Only: true}),
@@ -314,7 +322,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "an address rule is not matched by name",
-			conn: []config.KindRule[config.ConnSettings]{
+			conn: []config.Rule[config.ConnSettings]{
 				kindRule(
 					"c",
 					0,
@@ -362,7 +370,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 
 func TestNewPolicy_Conflict(t *testing.T) {
 	_, err := NewPolicy(&config.RuntimeConfig{}, config.RuleSets{
-		TLS: []config.KindRule[config.TLSSettings]{
+		TLS: []config.Rule[config.TLSSettings]{
 			tlsRule("a", 1, []string{"example.com"}, nil),
 			tlsRule("b", 1, []string{"example.com"}, nil),
 		},
@@ -374,7 +382,7 @@ func TestNewPolicy_Conflict(t *testing.T) {
 
 func TestNewPolicy_Translator(t *testing.T) {
 	rules := config.RuleSets{
-		TLS: []config.KindRule[config.TLSSettings]{
+		TLS: []config.Rule[config.TLSSettings]{
 			tlsRule("addr", 0, nil, []string{"192.0.2.0/24"}),
 		},
 	}
@@ -387,7 +395,7 @@ func TestNewPolicy_Translator(t *testing.T) {
 
 func TestPolicy_TLSFor_LogsMatch(t *testing.T) {
 	p := newTestPolicy(t, config.RuleSets{
-		TLS: []config.KindRule[config.TLSSettings]{
+		TLS: []config.Rule[config.TLSSettings]{
 			tlsRule("by-sni", 3, []string{"example.com"}, nil),
 			tlsRule("by-addr", 5, nil, []string{"192.0.2.0/24"}),
 		},

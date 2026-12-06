@@ -8,10 +8,10 @@ import (
 	"strings"
 )
 
-// KindRule is one entry of a rule array, such as [[desync.tls.rules]]: the
+// Rule is one entry of a rule array, such as [[desync.tls.rules]]: the
 // settings S that apply, in place of the section's own, to the traffic it
 // matches.
-type KindRule[S any] struct {
+type Rule[S any] struct {
 	Name     string    `json:"name"`
 	Priority uint16    `json:"priority"`
 	Match    RuleMatch `json:"match"`
@@ -27,11 +27,11 @@ type KindRule[S any] struct {
 // IsSet reports whether the rule's own TOML sets the option at the dotted
 // path key, relative to the rule (such as "safe-sni"), or any option below
 // it, as Config.IsSet does.
-func (r *KindRule[S]) IsSet(key string) bool {
+func (r *Rule[S]) IsSet(key string) bool {
 	return r != nil && hasKeyPath(r.set, key)
 }
 
-// RuleMatch is what a KindRule matches: domain patterns, and address prefixes
+// RuleMatch is what a Rule matches: domain patterns, and address prefixes
 // in the canonical form of CanonicalCIDR.
 type RuleMatch struct {
 	Domains []string       `json:"domains,omitempty"`
@@ -71,11 +71,11 @@ type UDPSettings struct {
 // RuleSets holds the rules of each kind, in the order of the TOML. A
 // [[dns.rules]] entry takes the DNSOptions as they are.
 type RuleSets struct {
-	DNS  []KindRule[DNSOptions]
-	Conn []KindRule[ConnSettings]
-	TLS  []KindRule[TLSSettings]
-	QUIC []KindRule[QUICSettings]
-	UDP  []KindRule[UDPSettings]
+	DNS  []Rule[DNSOptions]
+	Conn []Rule[ConnSettings]
+	TLS  []Rule[TLSSettings]
+	QUIC []Rule[QUICSettings]
+	UDP  []Rule[UDPSettings]
 }
 
 // The TOML paths of the rule arrays.
@@ -214,8 +214,8 @@ func kindRuleLabel(path string, i int) string {
 func resolveKindRules[S any](
 	k ruleKind[S],
 	raw []map[string]any,
-) ([]KindRule[S], error) {
-	rules := make([]KindRule[S], 0, len(raw))
+) ([]Rule[S], error) {
+	rules := make([]Rule[S], 0, len(raw))
 	for i, item := range raw {
 		label := kindRuleLabel(k.path, i)
 		r, err := k.resolve(label, item)
@@ -227,8 +227,8 @@ func resolveKindRules[S any](
 	return rules, nil
 }
 
-func (k ruleKind[S]) resolve(label string, item map[string]any) (KindRule[S], error) {
-	r := KindRule[S]{
+func (k ruleKind[S]) resolve(label string, item map[string]any) (Rule[S], error) {
+	r := Rule[S]{
 		Name:     "",
 		Priority: 0,
 		Match:    RuleMatch{},

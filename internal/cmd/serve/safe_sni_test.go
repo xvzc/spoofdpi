@@ -4,14 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/urfave/cli/v3"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/measure"
 )
@@ -19,45 +16,21 @@ import (
 // defaultSafeSNI is the safe-sni that the user leaves unset.
 var defaultSafeSNI = config.DefaultConfig().Desync.SafeSNI
 
-// loadConfig loads the config that the TOML toml and the flags args give,
-// as the server command does. Like config.CreateCommand, it sets cli's help
-// flag and template, so its tests do not run in parallel.
-func loadConfig(t *testing.T, toml string, args ...string) *config.Config {
-	t.Helper()
-	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
-	t.Cleanup(
-		func() { cli.HelpFlag, cli.RootCommandHelpTemplate = helpFlag, helpTemplate },
-	)
-
-	path := filepath.Join(t.TempDir(), "spoofdpi.toml")
-	require.NoError(t, os.WriteFile(path, []byte(toml), 0o644))
-	var cfg *config.Config
-	cmd := config.CreateCommand(
-		func(_ context.Context, _ string, c *config.Config) error {
-			cfg = c
-			return nil
-		},
-		"", "", "",
-	)
-	require.NoError(t,
-		cmd.Run(t.Context(), append([]string{"spoofdpi", "--config", path}, args...)))
-	return cfg
-}
-
 // safeSNITestTOML sends TLS preflight fakes, with a rule that inherits the
 // safe-sni and a rule that sets "rule.test".
 const safeSNITestTOML = `
 [desync.tls]
 fake-preflight = 1
 
-[[rules]]
+[[desync.tls.rules]]
 name = "inherits"
 match = { domains = ["a.test"] }
+disorder = true
 
-[[rules]]
+[[desync.tls.rules]]
 name = "own"
 match = { domains = ["b.test"] }
-desync.safe-sni = "rule.test"
+safe-sni = "rule.test"
 `
 
 // unusedFind fails the test if pickSafeSNI searches.
@@ -80,8 +53,8 @@ func TestPickSafeSNI(t *testing.T) {
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
 
 		assert.Equal(t, "user.test", cfg.Desync.SafeSNI)
-		assert.Equal(t, "user.test", cfg.Rules[0].Config.Desync.SafeSNI)
-		assert.Equal(t, "rule.test", cfg.Rules[1].Config.Desync.SafeSNI)
+		assert.Equal(t, "user.test", cfg.Rules.TLS[0].Settings.SafeSNI)
+		assert.Equal(t, "rule.test", cfg.Rules.TLS[1].Settings.SafeSNI)
 		assert.Contains(t, buf.String(), `"name":"user.test","source":"set"`)
 	})
 
@@ -91,7 +64,7 @@ func TestPickSafeSNI(t *testing.T) {
 
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
 
-		assert.Equal(t, defaultSafeSNI, cfg.Rules[0].Config.Desync.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, cfg.Rules.TLS[0].Settings.SafeSNI)
 		assert.Contains(t, buf.String(), `"source":"set"`)
 	})
 
@@ -103,8 +76,8 @@ func TestPickSafeSNI(t *testing.T) {
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, find))
 
 		assert.Equal(t, "found.test", cfg.Desync.SafeSNI)
-		assert.Equal(t, "found.test", cfg.Rules[0].Config.Desync.SafeSNI)
-		assert.Equal(t, "rule.test", cfg.Rules[1].Config.Desync.SafeSNI)
+		assert.Equal(t, "found.test", cfg.Rules.TLS[0].Settings.SafeSNI)
+		assert.Equal(t, "rule.test", cfg.Rules.TLS[1].Settings.SafeSNI)
 		assert.Contains(t, buf.String(), `"name":"found.test","source":"found"`)
 	})
 
@@ -116,20 +89,22 @@ func TestPickSafeSNI(t *testing.T) {
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, find))
 
 		assert.Equal(t, defaultSafeSNI, cfg.Desync.SafeSNI)
-		assert.Equal(t, defaultSafeSNI, cfg.Rules[0].Config.Desync.SafeSNI)
-		assert.Equal(t, "rule.test", cfg.Rules[1].Config.Desync.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, cfg.Rules.TLS[0].Settings.SafeSNI)
+		assert.Equal(t, "rule.test", cfg.Rules.TLS[1].Settings.SafeSNI)
 		assert.Contains(t, buf.String(), `"level":"warn","error":"none verified"`)
 	})
 
 	t.Run("keeps the default without a search when no fake uses it", func(t *testing.T) {
-		cfg := loadConfig(t, "[[rules]]\nmatch = { domains = [\"a.test\"] }\n")
+		cfg := loadConfig(
+			t, "[[desync.tls.rules]]\nmatch = { domains = [\"a.test\"] }\ndisorder = true\n",
+		)
 		require.False(t, cfg.NeedsPickedSafeSNI())
 		var buf bytes.Buffer
 
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
 
 		assert.Equal(t, defaultSafeSNI, cfg.Desync.SafeSNI)
-		assert.Equal(t, defaultSafeSNI, cfg.Rules[0].Config.Desync.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, cfg.Rules.TLS[0].Settings.SafeSNI)
 		assert.Contains(t, buf.String(),
 			`"level":"debug","name":"`+defaultSafeSNI+`","source":"default"`)
 	})

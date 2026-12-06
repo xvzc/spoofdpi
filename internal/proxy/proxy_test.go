@@ -33,12 +33,12 @@ func kindRule[S any](
 	domains []string,
 	cidrs []string,
 	s S,
-) config.KindRule[S] {
+) config.Rule[S] {
 	match := config.RuleMatch{Domains: domains}
 	for _, c := range cidrs {
 		match.CIDRs = append(match.CIDRs, netip.MustParsePrefix(c))
 	}
-	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+	return config.Rule[S]{Name: name, Priority: priority, Match: match, Settings: s}
 }
 
 // connRule returns a connection rule that tags its settings with timeout,
@@ -48,7 +48,7 @@ func connRule(
 	priority uint16,
 	domains, cidrs []string,
 	ipv4Only bool,
-) config.KindRule[config.ConnSettings] {
+) config.Rule[config.ConnSettings] {
 	return kindRule("conn", priority, domains, cidrs, config.ConnSettings{
 		Conn:     config.ConnOptions{TCPTimeout: timeout},
 		IPv6:     !ipv4Only,
@@ -57,6 +57,6 @@ func connRule(
 }
 
 // connRules returns the rule sets of rules, connection rules alone.
-func connRules(rules ...config.KindRule[config.ConnSettings]) config.RuleSets {
+func connRules(rules ...config.Rule[config.ConnSettings]) config.RuleSets {
 	return config.RuleSets{Conn: rules}
 }

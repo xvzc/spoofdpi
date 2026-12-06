@@ -81,7 +81,7 @@ func NewPolicy(
 // for no rules, which a nil Set matches as an empty one does.
 func buildRuleSet[S any](
 	kind string,
-	rules []config.KindRule[S],
+	rules []config.Rule[S],
 	translator *nat64.Translator,
 ) (*rule.Set[S], error) {
 	if len(rules) == 0 {
@@ -187,7 +187,7 @@ func selectSettings[S any](
 	if r == nil {
 		return base
 	}
-	logKindMatch(logger, kind, by, r)
+	logMatch(logger, kind, by, r)
 	return &r.Settings
 }
 
@@ -202,7 +202,7 @@ func selectRule[S any](
 	set *rule.Set[S],
 	sni, name string,
 	addrs []netip.Addr,
-) (*config.KindRule[S], string) {
+) (*config.Rule[S], string) {
 	if ip, ok := ipLiteral(name); ok {
 		if len(addrs) == 0 {
 			addrs = []netip.Addr{ip.Unmap()}
@@ -217,7 +217,7 @@ func selectRule[S any](
 
 	byAddress := set.MatchAddrs(addrs)
 	byName := set.MatchName(domain)
-	switch matched := rule.HigherKindPriority(byAddress, byName); matched {
+	switch matched := rule.HigherPriority(byAddress, byName); matched {
 	case nil:
 		return nil, ""
 	case byAddress:
@@ -246,11 +246,11 @@ type matchSummary struct {
 	Settings any `json:"settings"`
 }
 
-// logKindMatch logs the matched rule r of a kind at trace level.
-func logKindMatch[S any](
+// logMatch logs the matched rule r of a kind at trace level.
+func logMatch[S any](
 	logger zerolog.Logger,
 	kind, by string,
-	r *config.KindRule[S],
+	r *config.Rule[S],
 ) {
 	if logger.GetLevel() != zerolog.TraceLevel {
 		return

@@ -403,77 +403,6 @@ func TestMatchAttrs_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-// ┌──────┐
-// │ RULE │
-// └──────┘
-func TestRule_UnmarshalTOML(t *testing.T) {
-	tcs := []struct {
-		name    string
-		input   any
-		wantErr bool
-		assert  func(t *testing.T, r Rule)
-	}{
-		{
-			name: "valid rule",
-			input: map[string]any{
-				"name": "rule1",
-				"match": map[string]any{
-					"domains": []any{"example.com"},
-				},
-				"ipv6": false,
-			},
-			wantErr: false,
-			assert: func(t *testing.T, r Rule) {
-				assert.Equal(t, "rule1", r.Name)
-				assert.Equal(t, "example.com", r.Match.Domains[0])
-				assert.Equal(t, lo.ToPtr(false), r.IPv6)
-			},
-		},
-		{
-			name:    "invalid ipv6 type",
-			input:   map[string]any{"ipv6": "no"},
-			wantErr: true,
-		},
-		{
-			name: "ignores runtime sections",
-			input: map[string]any{
-				"name": "rule2",
-				"connection": map[string]any{
-					"tcp-timeout": int64(500),
-				},
-			},
-			wantErr: false,
-			assert: func(t *testing.T, r Rule) {
-				assert.Equal(t, "rule2", r.Name)
-				// Rule.UnmarshalTOML deliberately ignores the config
-				// section keys (dns/desync/connection); resolveRules
-				// in load.go applies them on top of the base RuntimeConfig.
-				assert.Equal(t, time.Duration(0), r.Config.Conn.TCPTimeout)
-			},
-		},
-		{
-			name:    "invalid type",
-			input:   "invalid",
-			wantErr: true,
-		},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			var r Rule
-			err := r.UnmarshalTOML(tc.input)
-			if tc.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-				if tc.assert != nil {
-					tc.assert(t, r)
-				}
-			}
-		})
-	}
-}
-
 func TestSegmentPlan_UnmarshalTOML(t *testing.T) {
 	t.Run("valid segment head", func(t *testing.T) {
 		input := `
@@ -813,33 +742,6 @@ func TestUDPOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
 	assert.Contains(t, got, `"fake-preflight-data-len":64`)
 }
 
-func TestRule_JSON_includesConfig(t *testing.T) {
-	cfg := DefaultConfig()
-	rCfg := cfg.RuntimeConfig
-	rCfg.Desync.TLS.SplitMode = HTTPSSplitModeChunk
-	rCfg.Desync.TLS.ChunkSize = 8
-
-	rule := &Rule{
-		Name:     "rule",
-		Priority: 50,
-		Match: &MatchAttrs{
-			Domains: []string{"example.com"},
-		},
-		Config: rCfg,
-	}
-
-	got := string(rule.JSON())
-	assert.Contains(t, got, `"name":"rule"`)
-	assert.Contains(t, got, `"priority":50`)
-	assert.Contains(t, got, `"match":{"domains":"1 items"}`)
-	assert.Contains(t, got, `"config":`)
-	assert.Contains(t, got, `"split-mode":"chunk"`)
-	assert.Contains(t, got, `"chunk-size":8`)
-	// The previously-broken short tags should be gone.
-	assert.NotContains(t, got, "qt:omitempty")
-	assert.NotContains(t, got, "ca:omitempty")
-}
-
 func TestMatchAttrs_MarshalJSON_countsOnly(t *testing.T) {
 	tcs := []struct {
 		name string
@@ -898,16 +800,16 @@ func TestHTTPSOptions_MarshalJSON_customSegmentsAsCount(t *testing.T) {
 	assert.NotContains(t, got, `"From":`)
 }
 
-func TestRule_IPv4Only(t *testing.T) {
+func TestLegacyRule_IPv4Only(t *testing.T) {
 	tcs := []struct {
 		name   string
-		rule   *Rule
+		rule   *legacyRule
 		expect bool
 	}{
 		{"nil receiver", nil, false},
-		{"inherits", &Rule{Config: RuntimeConfig{IPv6: false}}, false},
-		{"sets on", &Rule{IPv6: lo.ToPtr(true)}, false},
-		{"sets off", &Rule{IPv6: lo.ToPtr(false)}, true},
+		{"inherits", &legacyRule{Config: RuntimeConfig{IPv6: false}}, false},
+		{"sets on", &legacyRule{IPv6: lo.ToPtr(true)}, false},
+		{"sets off", &legacyRule{IPv6: lo.ToPtr(false)}, true},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -916,13 +818,15 @@ func TestRule_IPv4Only(t *testing.T) {
 	}
 }
 
-func TestRule_isSet(t *testing.T) {
+func TestLegacyRule_isSet(t *testing.T) {
 	t.Run("nil receiver", func(t *testing.T) {
-		var r *Rule
+		var r *legacyRule
 		assert.False(t, r.isSet("desync"))
 	})
 
-	cfg, _ := runWithTOML(t, `
+	base := DefaultConfig().RuntimeConfig
+	base.Desync.UDP.Skip = true
+	rules := legacyRulesFromTOML(t, `
 [desync]
 safe-sni = "base.example"
 
@@ -934,8 +838,8 @@ desync.quic = { mode = "drop" }
 match = { domains = ["b.example"] }
 [rules.https]
 fake-count = 1
-`, "--desync-udp-skip")
-	require.Len(t, cfg.Rules, 2)
+`, base)
+	require.Len(t, rules, 2)
 	tcs := []struct {
 		name   string
 		rule   int
@@ -955,55 +859,24 @@ fake-count = 1
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, cfg.Rules[tc.rule].isSet(tc.key))
+			assert.Equal(t, tc.expect, rules[tc.rule].isSet(tc.key))
 		})
 	}
 }
 
 func TestDNSQueryType_followsIPv6(t *testing.T) {
-	const rules = `
-[[rules]]
-name = "unset"
-match = { domains = ["a.example"] }
-
-[[rules]]
-name = "on"
-match = { domains = ["b.example"] }
-ipv6 = true
-
-[[rules]]
-name = "off"
-match = { domains = ["c.example"] }
-ipv6 = false
-`
-
 	tcs := []struct {
-		name      string
-		args      []string
-		wantBase  DNSQueryType
-		wantRules []DNSQueryType // unset, on, off
+		name string
+		args []string
+		want DNSQueryType
 	}{
-		{
-			name:      "ipv6 off",
-			args:      []string{"--ipv6=false"},
-			wantBase:  DNSQueryIPv4,
-			wantRules: []DNSQueryType{DNSQueryIPv4, DNSQueryAll, DNSQueryIPv4},
-		},
-		{
-			name:      "ipv6 on",
-			args:      []string{"--ipv6"},
-			wantBase:  DNSQueryAll,
-			wantRules: []DNSQueryType{DNSQueryAll, DNSQueryAll, DNSQueryIPv4},
-		},
+		{"ipv6 off", []string{"--ipv6=false"}, DNSQueryIPv4},
+		{"ipv6 on", []string{"--ipv6"}, DNSQueryAll},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, _ := runWithTOML(t, rules, tc.args...)
-			assert.Equal(t, tc.wantBase, cfg.DNS.QType)
-			require.Len(t, cfg.Rules, len(tc.wantRules))
-			for i, want := range tc.wantRules {
-				assert.Equal(t, want, cfg.Rules[i].Config.DNS.QType, cfg.Rules[i].Name)
-			}
+			cfg, _ := runWithTOML(t, "", tc.args...)
+			assert.Equal(t, tc.want, cfg.DNS.QType)
 		})
 	}
 }

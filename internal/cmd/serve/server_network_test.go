@@ -46,7 +46,7 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 	}
 
 	// Rules
-	cfg.Rules = nil
+	cfg.Rules = config.RuleSets{}
 
 	// DNS Config
 	cfg.DNS = config.DNSOptions{
@@ -88,22 +88,20 @@ func TestCreateProxy_WithRules(t *testing.T) {
 		FakePreflight: uint8(0),
 	}
 
-	// One rule
-	cfg.Rules = []config.Rule{
-		{
-			Name: "test-rule",
-			Match: &config.MatchAttrs{
-				Domains: []string{"example.com"},
+	// One rule of each kind
+	cfg.Rules = config.RuleSets{
+		DNS: []config.Rule[config.DNSOptions]{
+			{
+				Name:     "test-dns-rule",
+				Match:    config.RuleMatch{Domains: []string{"example.com"}},
+				Settings: config.DNSOptions{Mode: config.DNSModeSystem},
 			},
-			Config: config.RuntimeConfig{
-				DNS: config.DNSOptions{
-					Mode: config.DNSModeSystem,
-				},
-				Desync: config.DesyncOptions{
-					TLS: config.HTTPSOptions{
-						Skip: true,
-					},
-				},
+		},
+		TLS: []config.Rule[config.TLSSettings]{
+			{
+				Name:     "test-tls-rule",
+				Match:    config.RuleMatch{Domains: []string{"example.com"}},
+				Settings: config.TLSSettings{TLS: config.HTTPSOptions{Skip: true}},
 			},
 		},
 	}

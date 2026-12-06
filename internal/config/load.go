@@ -20,8 +20,10 @@ const configNotFoundMsg = "config file not found"
 // runs Finalize (cross-field defaults), resolveRules and resolveRuleSets
 // (eager-resolve rules on top of the finalized base RuntimeConfig),
 // appendLegacyRules (adds each [[rules]] entry to the rules of the kinds it
-// sets), and Validate (semantic checks). Returns the resolved Config and the
-// path of the TOML file that was used (or "" if none).
+// sets), and the semantic checks of Validate, with those of the [[rules]]
+// entries (validateLegacyRules) between its base and rule checks. Returns
+// the resolved Config and the path of the TOML file that was used (or ""
+// if none).
 //
 // cliOverrides is the slice of closures appended by Flag.Action
 // callbacks during cmd.Run — one per flag the user actually set.
@@ -74,17 +76,24 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	cfg.Rules = rules
-	if cfg.RuleSets, err = resolveRuleSets(rawKindRules, &cfg.RuntimeConfig); err != nil {
+	if cfg.Rules, err = resolveRuleSets(rawKindRules, &cfg.RuntimeConfig); err != nil {
 		return nil, "", err
 	}
-	if err := appendLegacyRules(&cfg.RuleSets, rules, &cfg.RuntimeConfig); err != nil {
+	if err := appendLegacyRules(&cfg.Rules, rules, &cfg.RuntimeConfig); err != nil {
 		return nil, "", err
 	}
 
-	warnUDPFakesWithoutQUIC(cfg)
+	warnUDPFakesWithoutQUIC(cfg, rules)
 
-	if err := cfg.Validate(); err != nil {
+	// Validate's checks in order, with the [[rules]] entries between the base
+	// config and the rules of each kind.
+	if err := cfg.validateBase(); err != nil {
+		return nil, "", err
+	}
+	if err := validateLegacyRules(rules); err != nil {
+		return nil, "", err
+	}
+	if err := cfg.validateRules(); err != nil {
 		return nil, "", err
 	}
 
@@ -175,18 +184,18 @@ func kindRulesFromMap(m map[string]any) (map[string][]map[string]any, error) {
 	return raw, nil
 }
 
-// resolveRules expands raw rule tables into a slice of fully-populated
-// Rules. Each rule's Config is pre-filled from the finalized base
-// RuntimeConfig and then overlaid with whatever the rule's own TOML
-// supplies. Because each section's UnmarshalTOML preserves existing
+// resolveRules expands raw legacy [[rules]] tables into a slice of
+// fully-populated legacyRules. Each rule's Config is pre-filled from the
+// finalized base RuntimeConfig and then overlaid with whatever the rule's
+// own TOML supplies. Because each section's UnmarshalTOML preserves existing
 // values for absent keys, sparse rule overrides inherit unset fields
 // from base — that's the point of doing this after Finalize rather
 // than at decode time.
-func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
-	rules := make([]Rule, 0, len(raw))
+func resolveRules(raw []map[string]any, base RuntimeConfig) ([]legacyRule, error) {
+	rules := make([]legacyRule, 0, len(raw))
 	var blockRules []string
 	for i, item := range raw {
-		r := Rule{ //exhaustruct:enforce
+		r := legacyRule{ //exhaustruct:enforce
 			Name:     "",
 			Priority: 0,
 			Match:    nil,
@@ -257,7 +266,6 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 				return nil, fmt.Errorf("rule %d: connection: %w", i, err)
 			}
 		}
-		r.Config.DNS.QType = dnsQueryType(r.Config.IPv6)
 
 		rules = append(rules, r)
 	}
@@ -286,7 +294,7 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 // rules too, as they inherit it. A rule is warned about only when its own
 // desync.udp.fake-preflight differs from the base's, as it would repeat the
 // base warning otherwise.
-func warnUDPFakesWithoutQUIC(cfg *Config) {
+func warnUDPFakesWithoutQUIC(cfg *Config, rules []legacyRule) {
 	const msg = "QUIC flows use [desync.quic] and get no [desync.udp] fakes; " +
 		"set 'desync.quic.fake-preflight' (or 'desync.quic.mode = \"drop\"')"
 
@@ -297,7 +305,7 @@ func warnUDPFakesWithoutQUIC(cfg *Config) {
 	if usesFakes(base) && !baseSet {
 		AddWarnMsg(msg)
 	}
-	for i, rule := range cfg.Rules {
+	for i, rule := range rules {
 		udp := rule.Config.Desync.UDP
 		if !usesFakes(udp) || (usesFakes(base) && udp.FakePreflight == base.FakePreflight) {
 			continue
