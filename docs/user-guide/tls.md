@@ -81,7 +81,15 @@ Specifies the number of fake packets to be sent before the actual Client Hello. 
 
 Fake packets are split like the real Client Hello; [`disorder`](#disorder) does not apply to them. Their TTL is set by the [`[desync.fake-ttl]` options](desync.md#fake-ttl).
 
-Fake packets are not sent to servers on the local link. To turn them off for other nearby servers, such as those behind a LAN router or on a corporate network, use a [rule](rules.md), for example `desync.tls = { fake-preflight = 0, fake-stutter = 0 }` for their CIDRs.
+Fake packets are not sent to servers on the local link. To turn them off for other nearby servers, such as those behind a LAN router or on a corporate network, use a [TLS rule](rules.md#tls-rules) for their CIDRs:
+
+```toml
+[[desync.tls.rules]]
+name = "no fakes on the LAN"
+match = { cidrs = ["10.0.0.0/8"] }
+fake-preflight = 0
+fake-stutter = 0
+```
 
 Fake packets are sent to IPv6 servers too when [`ipv6`](app.md#ipv6) is on. On Linux, do not set `net.ipv6.auto_flowlabels=3`; it breaks IPv6 fakes.
 
@@ -207,13 +215,13 @@ Offsets from `1` to `2147483647`, or from `-1073725441` to `-2147483647`, make a
 
 Some DPI ignores fakes that acknowledge data the server has not sent, so the recommended value is `-1073741824` (-2^30).
 
-Services handle such fakes differently, though: some drop them, while others accept them and the connection breaks. So it is recommended to set this option per service with a [rule](rules.md), rather than globally:
+Services handle such fakes differently, though: some drop them, while others accept them and the connection breaks. So it is recommended to set this option per service with a [TLS rule](rules.md#tls-rules), rather than globally:
 
 ```toml
-[[rules]]
+[[desync.tls.rules]]
 name = "fake-ack-offset for example.com"
 match = { domains = ["example.com", "*.example.com"] }
-desync.tls = { fake-ack-offset = -1073741824 }
+fake-ack-offset = -1073741824
 ```
 
 ### Usage
@@ -242,13 +250,13 @@ If set to `true`, fake packets, both [`fake-preflight`](#fake-preflight) and [`f
 
 It is meant to make fakes that reach the server harmless, while the sequence and acknowledgment numbers stay exactly as DPI expects.
 
-Services handle the MD5 signature option differently, though: some drop such fakes, while others break the connection entirely. So it is recommended to enable this option per service with a [rule](rules.md), rather than globally:
+Services handle the MD5 signature option differently, though: some drop such fakes, while others break the connection entirely. So it is recommended to enable this option per service with a [TLS rule](rules.md#tls-rules), rather than globally:
 
 ```toml
-[[rules]]
+[[desync.tls.rules]]
 name = "md5sig for example.com"
 match = { domains = ["example.com", "*.example.com"] }
-desync.tls = { fake-bad-md5sig = true }
+fake-bad-md5sig = true
 ```
 
 !!! warning
@@ -359,4 +367,19 @@ custom-split = [
     { from = "sni", at = -5, lazy = true },       # Split 5 bytes before SNI, delayed
     { from = "head", at = 100, noise = 10 },      # Split at ~100 bytes with ±10 noise
 ]
+```
+
+---
+
+## Rules
+
+`[[desync.tls.rules]]` entries give domains or IP ranges their own TLS settings, `fake-ttl` and `safe-sni`; see [TLS Rules](rules.md#tls-rules).
+
+```toml
+[[desync.tls.rules]]
+name = "example.com"
+match = { domains = ["example.com", "*.example.com"] }
+split-mode = "chunk"
+disorder = true
+fake-ttl = { offset = -1 }
 ```

@@ -11,6 +11,8 @@ Fake packets use a TTL (IPv6 hop limit) low enough to expire before the server: 
 
 The `[desync.fake-ttl]` table sets the TTL of fake packets. Each option below is a key of the table; the command-line flags are `--desync-fake-ttl-<option>`.
 
+[TLS](rules.md#tls-rules), [QUIC](rules.md#quic-rules) and [UDP](rules.md#udp-rules) rules can set their own `fake-ttl` table, such as `fake-ttl = { offset = -1 }`; an option a rule does not set follows this table.
+
 ### `default`
 
 `type: uint8`
@@ -98,7 +100,7 @@ max = 14
 
 ### Description
 
-A server name that is not blocked. Fake packets that must not name the real destination carry it: the fake QUIC Initials of [`[desync.quic]`](quic.md), and the fake Client Hellos of [TLS `fake-preflight`](tls.md#fake-preflight-data) when `fake-preflight-data` is empty. A [rule](rules.md) without its own `safe-sni` uses this one. `(default: www.google.com)`
+A server name that is not blocked. Fake packets that must not name the real destination carry it: the fake QUIC Initials of [`[desync.quic]`](quic.md), and the fake Client Hellos of [TLS `fake-preflight`](tls.md#fake-preflight-data) when `fake-preflight-data` is empty. [TLS](rules.md#tls-rules) and [QUIC](rules.md#quic-rules) rules can set their own `safe-sni`; a rule that does not set it uses this one. `(default: www.google.com)`
 
 It must be a host name, not an IP address.
 

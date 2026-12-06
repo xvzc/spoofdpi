@@ -23,7 +23,7 @@ Specifies the proxy mode. `(default: "http")`
 
 With `ipv6` on and an IPv6 route to the internet, TUN mode also captures global IPv6 (`2000::/3`) and, on a DNS64/NAT64 network, the NAT64 prefix. Otherwise IPv6 bypasses spoofdpi. When the system has an IPv6 route to the internet, keep `ipv6` on, or disable IPv6 on the system, so that no traffic bypasses spoofdpi.
 
-In TUN mode, the operating system and the applications resolve names and choose the IP version, so the [`ipv6`](rules.md#rule-fields) of rules and all [DNS settings](dns.md), global and in rules, are ignored.
+In TUN mode, the operating system and the applications resolve names and choose the IP version, so the [`ipv6`](rules.md#ipv6) of connection rules and all [DNS settings](dns.md), global and in rules, are ignored.
 
 ### TUN Mode Routing on Linux
 
@@ -91,9 +91,9 @@ Uses IPv6 when the system has an IPv6 route to the internet. `(default: true)`
 
 With IPv6 on, DNS lookups ask for A and AAAA records; without it, for A records only (see [Record Types](dns.md#record-types)). Fake packets are sent to IPv6 servers too.
 
-A [rule](rules.md#rule-fields) can set its own `ipv6`; a rule that does not set it follows this option. TUN mode follows only this global option (see [IPv6 in TUN Mode](#ipv6-in-tun-mode)).
+A [`[[connection.rules]]`](rules.md#ipv6) entry can set its own `ipv6`; a rule that does not set it follows this option. TUN mode follows only this global option (see [IPv6 in TUN Mode](#ipv6-in-tun-mode)).
 
-With this option off, an IPv6 literal requested through the HTTP or SOCKS5 proxy, such as `[2001:db8::1]`, is still connected to. To keep a site on IPv4, set `ipv6 = false` in its rule (see [IPv6](rules.md#ipv6)).
+To keep a site on IPv4, set `ipv6 = false` in its connection rule (see [IPv6](rules.md#ipv6)).
 
 If no IPv6 route to the internet is found at startup, spoofdpi uses IPv4 only.
 

@@ -58,13 +58,19 @@ split-mode = "chunk"
 disorder = true
 ```
 
-If sites need different settings, give each its own [rule](rules.md):
+If sites need different settings, give each its own [rules](rules.md), one for each section:
 
 ```toml
-[[rules]]
+[[desync.tls.rules]]
 name = "example.org"
 match = { domains = ["example.org", "*.example.org"] }
-desync.fake-ttl.offset = 1
-desync.tls = { fake-preflight = 2, fake-seq-offset = -4096 }
-desync.quic = { fake-preflight = 2 }
+fake-ttl = { offset = 1 }
+fake-preflight = 2
+fake-seq-offset = -4096
+
+[[desync.quic.rules]]
+name = "example.org"
+match = { domains = ["example.org", "*.example.org"] }
+fake-ttl = { offset = 1 }
+fake-preflight = 2
 ```
