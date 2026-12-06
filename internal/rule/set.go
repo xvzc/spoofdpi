@@ -7,7 +7,6 @@ import (
 
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
-	"github.com/xvzc/spoofdpi/internal/trie"
 )
 
 // RuleSet stores routing rules and resolves them by domain or CIDR.
@@ -18,8 +17,8 @@ import (
 // a domain and a CIDR rule match the same request.
 type RuleSet struct {
 	mu         sync.RWMutex
-	domain     *trie.DomainTrie[*config.Rule]
-	cidr       *trie.CIDRTrie[*config.Rule]
+	domain     *domainTrie[*config.Rule]
+	cidr       *cidrTrie[*config.Rule]
 	domainKeys map[string]*config.Rule
 	// cidrKeys holds the rule of each prefix, by its canonical form.
 	cidrKeys map[string]*config.Rule
@@ -30,8 +29,8 @@ type RuleSet struct {
 
 func NewRuleSet() *RuleSet {
 	return &RuleSet{
-		domain:     trie.NewDomainTrie[*config.Rule](),
-		cidr:       trie.NewCIDRTrie[*config.Rule](),
+		domain:     newDomainTrie[*config.Rule](),
+		cidr:       newCIDRTrie[*config.Rule](),
 		domainKeys: make(map[string]*config.Rule),
 		cidrKeys:   make(map[string]*config.Rule),
 	}
@@ -81,7 +80,7 @@ func (rs *RuleSet) Add(r *config.Rule) error {
 
 	for _, cidr := range r.Match.CIDRs {
 		// Spellings of the same prefix share one entry of the trie.
-		prefix, err := trie.CanonicalCIDR(cidr)
+		prefix, err := config.CanonicalCIDR(cidr)
 		if err != nil {
 			return fmt.Errorf("invalid cidr %q: %w", cidr, err)
 		}

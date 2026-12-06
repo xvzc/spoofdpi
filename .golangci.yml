@@ -17,7 +17,6 @@ linters:
           list-mode: lax
           files:
             - "**/internal/proto/**"
-            - "**/internal/trie/**"
             - "**/internal/cache/**"
             - "**/internal/logging/**"
             - "**/internal/ipv6/*.go"
@@ -48,27 +47,27 @@ linters:
             - "**/internal/config/**"
           deny:
             - pkg: github.com/xvzc/spoofdpi/internal/sysnet
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/packetio
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/netutil
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/desync
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/dns
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/rule
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/proxy
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/cmd/probe
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/ipv6
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/cache
-              desc: config may import only proto and trie
+              desc: config may import only proto
             - pkg: github.com/xvzc/spoofdpi/internal/logging
-              desc: config may import only proto and trie
+              desc: config may import only proto
         os-adapters:
           list-mode: lax
           files:

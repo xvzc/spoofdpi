@@ -362,3 +362,32 @@ func TestConfig_Validate_acceptsValidRule(t *testing.T) {
 	}
 	assert.NoError(t, c.Validate())
 }
+
+func TestCanonicalCIDR(t *testing.T) {
+	tcs := []struct {
+		cidr    string
+		want    string
+		wantErr bool
+	}{
+		{"10.0.0.0/8", "10.0.0.0/8", false},
+		{"10.0.0.1/8", "10.0.0.0/8", false},
+		{"::ffff:10.0.0.0/104", "10.0.0.0/8", false},
+		{"::ffff:10.1.2.3/104", "10.0.0.0/8", false},
+		{"::ffff:0:0/96", "0.0.0.0/0", false},
+		{"2001:db8::1/32", "2001:db8::/32", false},
+		{"::/64", "::/64", false},
+		{"::ffff:0:0/64", "", true},
+		{"not-a-cidr", "", true},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.cidr, func(t *testing.T) {
+			got, err := CanonicalCIDR(tc.cidr)
+			if tc.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, got.String())
+		})
+	}
+}
