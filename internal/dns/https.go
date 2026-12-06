@@ -144,7 +144,7 @@ func (hr *httpsResolver) exchange(
 	var resp *http.Response
 	var reqErr error
 
-	for i := 0; i < maxRetries; i++ {
+	for range maxRetries {
 		req, err := http.NewRequestWithContext(
 			ctx,
 			http.MethodPost,
@@ -159,12 +159,8 @@ func (hr *httpsResolver) exchange(
 		req.Header.Set("Accept", "application/dns-message")
 
 		resp, reqErr = hr.client.Do(req)
-		if reqErr == nil {
+		if reqErr == nil || !isRetryableError(reqErr) || ctx.Err() != nil {
 			break
-		}
-
-		if i < maxRetries-1 && isRetryableError(reqErr) {
-			continue
 		}
 	}
 
