@@ -14,7 +14,8 @@ import (
 )
 
 // ErrSNINotFound is returned by SNIOffset and ClientHelloSNIOffset for a
-// well-formed Client Hello without a server_name extension.
+// well-formed Client Hello without a server_name extension, including one
+// without any extensions.
 var ErrSNINotFound = errors.New("sni not found")
 
 type TLSMessageType byte
@@ -172,6 +173,11 @@ func ClientHelloSNIOffset(raw []byte) (start int, end int, err error) {
 	}
 	compressionMethodsLen := int(raw[curr])
 	curr += 1 + compressionMethodsLen
+	// TLS 1.0-1.2 allow a Client Hello that ends here, without extensions. Only
+	// a complete message is one; otherwise the rest sits in a later record.
+	if n, ok := ClientHelloLen(raw); curr == len(raw) && ok && n == len(raw) {
+		return 0, 0, ErrSNINotFound
+	}
 	if curr >= len(raw) {
 		return 0, 0, errors.New("packet too short after compression")
 	}

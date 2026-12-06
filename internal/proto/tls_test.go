@@ -88,6 +88,27 @@ func TestClientHelloSNIOffset(t *testing.T) {
 		assert.ErrorIs(t, err, ErrSNINotFound)
 	})
 
+	t.Run("hello without extensions", func(t *testing.T) {
+		body := []byte{0x03, 0x03}
+		body = append(body, make([]byte, 32)...) // random
+		body = append(body, 0)                   // session ID length
+		body = append(body, 0, 2, 0x00, 0x2f)    // cipher suites
+		body = append(body, 1, 0)                // compression methods
+		complete := append([]byte{0x01, 0, 0, byte(len(body))}, body...)
+		truncated := append([]byte{0x01, 0, 0, byte(len(body) + 2)}, body...)
+
+		_, _, err := ClientHelloSNIOffset(complete)
+		assert.ErrorIs(t, err, ErrSNINotFound)
+
+		_, _, err = ClientHelloSNIOffset(truncated)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrSNINotFound)
+
+		_, _, err = ClientHelloSNIOffset(append(complete, 0))
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrSNINotFound)
+	})
+
 	t.Run("errors", func(t *testing.T) {
 		_, _, err := ClientHelloSNIOffset(hello[:20])
 		assert.Error(t, err)
