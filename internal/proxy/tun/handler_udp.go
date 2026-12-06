@@ -101,7 +101,7 @@ func (h *UDPHandler) Handle(
 		sendsFakes = quic.QUIC.UsesFakes()
 	} else {
 		udp = h.policy.UDPFor(logger, "", addrs)
-		sendsFakes = !udp.UDP.Skip && udp.UDP.FakePreflight > 0
+		sendsFakes = udp.UDP.UsesFakes()
 	}
 	// The hop count is learned only for a destination that fakes may be sent
 	// to, so that the others do not evict it from the hop estimator.

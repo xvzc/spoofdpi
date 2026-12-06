@@ -101,6 +101,29 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 			expect: true,
 		},
 		{
+			name: "skipped https fakes",
+			config: Config{
+				RuntimeConfig: RuntimeConfig{
+					Desync: DesyncOptions{
+						TLS: HTTPSOptions{Skip: true, FakePreflight: 1, FakeStutter: 1},
+					},
+				},
+			},
+			expect: false,
+		},
+		{
+			name: "skipped base, rule https fakes",
+			config: Config{
+				RuntimeConfig: RuntimeConfig{
+					Desync: DesyncOptions{TLS: HTTPSOptions{Skip: true}},
+				},
+				Rules: RuleSets{TLS: []Rule[TLSSettings]{
+					{Settings: TLSSettings{TLS: HTTPSOptions{FakeStutter: 1}}},
+				}},
+			},
+			expect: true,
+		},
+		{
 			name: "udp fake count alone is not TCP",
 			config: Config{
 				RuntimeConfig: RuntimeConfig{
@@ -142,6 +165,30 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 			config: Config{
 				Rules: RuleSets{UDP: []Rule[UDPSettings]{
 					{Settings: UDPSettings{UDP: UDPOptions{FakePreflight: uint8(1)}}},
+				}},
+			},
+			expect: true,
+		},
+		{
+			name: "skipped udp fakes",
+			config: Config{
+				RuntimeConfig: RuntimeConfig{
+					Desync: DesyncOptions{UDP: UDPOptions{Skip: true, FakePreflight: 1}},
+				},
+				Rules: RuleSets{UDP: []Rule[UDPSettings]{
+					{Settings: UDPSettings{UDP: UDPOptions{Skip: true, FakePreflight: 1}}},
+				}},
+			},
+			expect: false,
+		},
+		{
+			name: "skipped base, rule udp fakes",
+			config: Config{
+				RuntimeConfig: RuntimeConfig{
+					Desync: DesyncOptions{UDP: UDPOptions{Skip: true}},
+				},
+				Rules: RuleSets{UDP: []Rule[UDPSettings]{
+					{Settings: UDPSettings{UDP: UDPOptions{FakePreflight: 1}}},
 				}},
 			},
 			expect: true,

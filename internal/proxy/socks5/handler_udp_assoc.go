@@ -405,7 +405,7 @@ func (c *udpAssociateConn) serveFlow(
 		}
 	} else {
 		udp = policy.UDPFor(c.logger, resolved.Name, resolved.RuleAddrs)
-		sendsFakes = udp.UDP.FakePreflight > 0
+		sendsFakes = udp.UDP.UsesFakes()
 	}
 
 	// The hop count is learned only for a destination that fakes may be sent
