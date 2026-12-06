@@ -30,7 +30,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"golang.org/x/sys/unix"
 )
 
@@ -139,14 +138,12 @@ func newFakeDialer(t *testing.T) *fakeDialer {
 }
 
 // handleFirstData runs h.Handle on a client that sends firstData and on
-// rConn, with addrSel, the selection Dial returned with rConn, and reports
-// whether anything of it reached upstream, the server end of rConn. It ends
-// the connection and waits for Handle to return.
+// rConn, and reports whether anything of it reached upstream, the server
+// end of rConn. It ends the connection and waits for Handle to return.
 func handleFirstData(
 	t *testing.T,
 	h *TCPHandler,
 	rConn net.Conn,
-	addrSel proxy.RuleSelection,
 	upstream net.Conn,
 	firstData []byte,
 ) (forwarded bool) {
@@ -157,7 +154,7 @@ func handleFirstData(
 
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, rConn, dst, addrSel)
+		h.Handle(context.Background(), lConn, rConn, dst)
 		close(done)
 	}()
 	go func() { _, _ = peer.Write(firstData) }()
@@ -181,38 +178,14 @@ func handleFirstData(
 	return n > 0
 }
 
-// matchedRules returns the names of the rules in the trace "match"
-// summaries of logs, in the order they were logged.
-func matchedRules(t *testing.T, logs string) []string {
-	t.Helper()
-
-	var names []string
-	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
-		if line == "" {
-			continue
-		}
-		var entry struct {
-			Message string `json:"message"`
-			Summary struct {
-				Name string `json:"name"`
-			} `json:"summary"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(line), &entry))
-		if entry.Message == "match" {
-			names = append(names, entry.Summary.Name)
-		}
-	}
-	return names
-}
-
-// Dial selects the rule of the address, and Handle the rule of a TLS
-// connection with its SNI as well; the trace "match" summaries name the
-// rule each selects.
+// Dial selects the connection rule of the address, and Handle the tls rule
+// of a TLS connection with its SNI and the address; the trace "match"
+// summaries name the rule of each kind that matched.
 func TestTCPHandler_RuleSelection(t *testing.T) {
-	const dstCIDR = "203.0.113.0/24"
 	sni := clientHelloSNI(t)
 
 	clientHello := clientHelloRecord(t)
+	noSNIHello := noSNIClientHello(t)
 	plain := []byte("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
 
 	// An IP literal of the same length as the SNI, so that it can replace it
@@ -222,103 +195,117 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 	ipLiteralHello := bytes.Replace(clientHello, []byte(sni), []byte(ipLiteral), 1)
 	require.NotEqual(t, clientHello, ipLiteralHello)
 
-	addrRule := func() *config.Rule {
-		return &config.Rule{
-			Name:     "addr",
-			Priority: 10,
-			Match:    &config.MatchAttrs{CIDRs: []string{dstCIDR}},
-		}
+	connAddr := kindRule("addr", 10, cidrMatch(testDstCIDR), config.ConnSettings{})
+	connDomain := kindRule("domain", 20, domainMatch(sni), config.ConnSettings{})
+	tlsAddr := kindRule("addr", 10, cidrMatch(testDstCIDR), config.TLSSettings{})
+	tlsDomain := func(domain string, priority uint16) config.KindRule[config.TLSSettings] {
+		return kindRule("domain", priority, domainMatch(domain), config.TLSSettings{})
 	}
-	domainRule := func(domain string, priority uint16) *config.Rule {
-		return &config.Rule{
-			Name:     "domain",
-			Priority: priority,
-			Match:    &config.MatchAttrs{Domains: []string{domain}},
-		}
+	tlsRules := func(rules ...config.KindRule[config.TLSSettings]) config.RuleSets {
+		return config.RuleSets{TLS: rules}
 	}
 
 	tcs := []struct {
 		name      string
-		rules     []*config.Rule
+		rules     config.RuleSets
 		firstData []byte
 		// wantRules are the rules selected by Dial, then by Handle for TLS.
 		wantRules []string
 	}{
 		{
-			"plain tcp: the address rule",
-			[]*config.Rule{addrRule()},
+			"tls: the connection rule of the address, then the tls rule",
+			config.RuleSets{
+				Conn: []config.KindRule[config.ConnSettings]{connAddr},
+				TLS:  []config.KindRule[config.TLSSettings]{tlsAddr},
+			},
+			clientHello,
+			[]string{"connection/addr", "tls/addr"},
+		},
+		{
+			"plain tcp: no tls rule is selected",
+			config.RuleSets{
+				Conn: []config.KindRule[config.ConnSettings]{connAddr},
+				TLS:  []config.KindRule[config.TLSSettings]{tlsAddr},
+			},
 			plain,
-			[]string{"addr"},
+			[]string{"connection/addr"},
+		},
+		{
+			"a domain connection rule does not apply, there is no name",
+			config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{connDomain}},
+			clientHello,
+			nil,
 		},
 		{
 			"tls without a domain match: the address rule",
-			[]*config.Rule{addrRule(), domainRule("other.test", 20)},
+			tlsRules(tlsAddr, tlsDomain("other.test", 20)),
 			clientHello,
-			[]string{"addr"},
+			[]string{"tls/addr"},
 		},
 		{
 			"tls: the domain rule by sni",
-			[]*config.Rule{domainRule(sni, 5)},
+			tlsRules(tlsDomain(sni, 5)),
 			clientHello,
-			[]string{"domain"},
+			[]string{"tls/domain"},
 		},
 		{
 			"higher-priority sni domain rule overrides an address rule",
-			[]*config.Rule{addrRule(), domainRule(sni, 20)},
+			tlsRules(tlsAddr, tlsDomain(sni, 20)),
 			clientHello,
-			[]string{"addr", "domain"},
+			[]string{"tls/domain"},
 		},
 		{
 			"lower-priority sni domain rule loses to an address rule",
-			[]*config.Rule{addrRule(), domainRule(sni, 5)},
+			tlsRules(tlsAddr, tlsDomain(sni, 5)),
 			clientHello,
-			[]string{"addr"},
+			[]string{"tls/addr"},
 		},
 		{
 			"address rule wins a priority tie with an sni domain rule",
-			[]*config.Rule{addrRule(), domainRule(sni, 10)},
+			tlsRules(tlsAddr, tlsDomain(sni, 10)),
 			clientHello,
-			[]string{"addr"},
+			[]string{"tls/addr"},
 		},
 		{
 			"tls: an ip literal sni is not matched as a domain",
-			[]*config.Rule{addrRule(), domainRule(ipLiteral, 20)},
+			tlsRules(tlsAddr, tlsDomain(ipLiteral, 20)),
 			ipLiteralHello,
-			[]string{"addr"},
+			[]string{"tls/addr"},
+		},
+		{
+			"tls without sni: the address rule",
+			tlsRules(tlsAddr, tlsDomain(sni, 20)),
+			noSNIHello,
+			[]string{"tls/addr"},
 		},
 		{
 			"tls: no rule",
-			nil,
+			config.RuleSets{},
 			clientHello,
 			nil,
 		},
 		{
 			"plain tcp: a domain rule does not apply, there is no name",
-			[]*config.Rule{domainRule(sni, 20)},
+			tlsRules(tlsDomain(sni, 20)),
 			plain, nil,
 		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			rs := rule.NewRuleSet()
-			for _, r := range tc.rules {
-				require.NoError(t, rs.Add(r))
-			}
-
 			var logs bytes.Buffer
 			h := NewTCPHandler(
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+				newPolicy(t, &config.RuntimeConfig{}, tc.rules),
 				noBind,
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
 			dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 
-			rConn, addrSel, err := h.Dial(context.Background(), dst)
+			rConn, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			require.Len(t, dialer.dials(), 1)
 
@@ -326,7 +313,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 			// complete.
 			assert.True(
 				t,
-				handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), tc.firstData),
+				handleFirstData(t, h, rConn, dialer.upstream(t, 0), tc.firstData),
 			)
 			assert.Equal(t, tc.wantRules, matchedRules(t, logs.String()))
 		})
@@ -352,113 +339,81 @@ func (r *hopRegistrar) registrations() int {
 	return len(r.registered)
 }
 
-// Each selectable config has its own TCP timeout, so the timeout the dial
-// carries identifies the config Dial applied.
+// The dial timeouts of the tests: each identifies the connection settings
+// Dial applied.
 const (
+	baseTCPTimeout       = 50 * time.Second
 	addrRuleTCPTimeout   = 100 * time.Second
 	domainRuleTCPTimeout = 200 * time.Second
 )
 
-// Dial applies the rule of the address, and Handle the rule selected with
-// the SNI: the dial carries the TCP timeout of the address rule only.
-func TestTCPHandler_AppliedConfig(t *testing.T) {
-	const dstIP = "203.0.113.7"
+// Dial takes its timeout from the connection rule of the address, else
+// from the base. A connection rule of a domain never applies, as there is
+// no name, though the SNI matches it.
+func TestTCPHandler_DialTimeout(t *testing.T) {
 	sni := clientHelloSNI(t)
 	clientHello := clientHelloRecord(t)
-
-	// An IP literal of the same length as the SNI, so that it can replace it
-	// in place.
-	const ipLiteral = "203.113.113.177"
-	require.Len(t, ipLiteral, len(sni))
-	ipLiteralHello := bytes.Replace(clientHello, []byte(sni), []byte(ipLiteral), 1)
-	require.NotEqual(t, clientHello, ipLiteralHello)
-
 	plain := []byte("GET / HTTP/1.1\r\nHost: " + sni + "\r\n\r\n")
 
-	addrRule := &config.Rule{
-		Name:     "addr",
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
+	connRule := func(
+		name string,
+		priority uint16,
+		match config.RuleMatch,
+		timeout time.Duration,
+	) config.KindRule[config.ConnSettings] {
+		return kindRule(name, priority, match, config.ConnSettings{
+			Conn: config.ConnOptions{TCPTimeout: timeout},
+		})
 	}
-	addrRule.Config.Conn.TCPTimeout = addrRuleTCPTimeout
-	addrRule.Config.Desync.TLS.FakePreflight = 1
-
-	domainRule := func(domain string, priority uint16) *config.Rule {
-		r := &config.Rule{
-			Name:     "domain",
-			Priority: priority,
-			Match:    &config.MatchAttrs{Domains: []string{domain}},
-		}
-		r.Config.Conn.TCPTimeout = domainRuleTCPTimeout
-		r.Config.Desync.TLS.FakePreflight = 1
-		return r
-	}
+	addrRule := connRule("addr", 10, cidrMatch(testDstCIDR), addrRuleTCPTimeout)
+	domainRule := connRule("domain", 20, domainMatch(sni), domainRuleTCPTimeout)
 
 	tcs := []struct {
 		name      string
-		rules     []*config.Rule
+		rules     []config.KindRule[config.ConnSettings]
 		firstData []byte
-		// wantTimeout is the TCP timeout the dial must carry, 0 for the
-		// base config, which has none.
+		// wantTimeout is the TCP timeout the dial must carry.
 		wantTimeout time.Duration
 	}{
+		{"tls: no rule, the base", nil, clientHello, baseTCPTimeout},
 		{
-			"tls: a domain rule matching the sni does not set the dial timeout",
-			[]*config.Rule{domainRule(sni, 10)},
-			clientHello, 0,
-		},
-		{
-			"tls: the address rule sets the timeout even when a higher domain rule matches the sni",
-			[]*config.Rule{addrRule, domainRule(sni, 20)},
-			clientHello,
-			addrRuleTCPTimeout,
-		},
-		{
-			"tls: a domain rule not matching the sni does not apply",
-			[]*config.Rule{domainRule("other.test", 20)},
-			clientHello, 0,
-		},
-		{
-			"tls: an address rule beats an equal-priority domain rule",
-			[]*config.Rule{addrRule, domainRule(sni, 10)},
+			"tls: the address rule",
+			[]config.KindRule[config.ConnSettings]{addrRule},
 			clientHello, addrRuleTCPTimeout,
 		},
 		{
-			"tls: an ip literal sni is not matched as a domain",
-			[]*config.Rule{domainRule(ipLiteral, 20)},
-			ipLiteralHello, 0,
-		},
-		{
-			"plain tcp: an address rule applies",
-			[]*config.Rule{addrRule},
+			"plain tcp: the address rule",
+			[]config.KindRule[config.ConnSettings]{addrRule},
 			plain, addrRuleTCPTimeout,
 		},
 		{
-			"plain tcp: a domain rule does not apply, there is no name",
-			[]*config.Rule{domainRule(sni, 20)},
-			plain, 0,
+			"tls: the address rule, though a higher domain rule matches the sni",
+			[]config.KindRule[config.ConnSettings]{addrRule, domainRule},
+			clientHello, addrRuleTCPTimeout,
+		},
+		{
+			"tls: a domain rule matching the sni does not apply",
+			[]config.KindRule[config.ConnSettings]{domainRule},
+			clientHello, baseTCPTimeout,
 		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			rs := rule.NewRuleSet()
-			for _, r := range tc.rules {
-				require.NoError(t, rs.Add(r))
-			}
-
+			base := config.RuntimeConfig{}
+			base.Conn.TCPTimeout = baseTCPTimeout
 			h := NewTCPHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+				newPolicy(t, &base, config.RuleSets{Conn: tc.rules}),
 				noBind,
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
-			dst := netip.AddrPortFrom(netip.MustParseAddr(dstIP), 443)
+			dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 
-			rConn, addrSel, err := h.Dial(context.Background(), dst)
+			rConn, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			require.Len(t, dialer.opts, 1)
 			assert.Equal(t, tc.wantTimeout, dialer.opts[0].Timeout)
@@ -466,26 +421,22 @@ func TestTCPHandler_AppliedConfig(t *testing.T) {
 
 			assert.True(
 				t,
-				handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), tc.firstData),
+				handleFirstData(t, h, rConn, dialer.upstream(t, 0), tc.firstData),
 			)
 		})
 	}
 }
 
 // Dial registers the destination for hop-count and sequence learning
-// before it dials, whatever the rule of the address, so the SYN/ACK of the
-// first connection is learned even when only the rule of the SNI, known
+// before it dials, whatever the rules of the address, so the SYN/ACK of the
+// first connection is learned even when only the tls rule of the SNI, known
 // after it, sends fakes. The SNI does not register it again.
 func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	sni := clientHelloSNI(t)
-	domainRule := &config.Rule{
-		Name:     "domain",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{sni}},
-	}
-	domainRule.Config.Desync.TLS.FakePreflight = 1
-	rs := rule.NewRuleSet()
-	require.NoError(t, rs.Add(domainRule))
+	domainRule := kindRule("domain", 10, domainMatch(sni), config.TLSSettings{
+		TLS: config.HTTPSOptions{FakePreflight: 1},
+	})
+	rules := config.RuleSets{TLS: []config.KindRule[config.TLSSettings]{domainRule}}
 
 	hops := &hopRegistrar{}
 	// The global config sends no fakes.
@@ -493,7 +444,7 @@ func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, rules),
 		noBind,
 	)
 	dialer := newFakeDialer(t)
@@ -502,7 +453,7 @@ func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	h.dial = dialer.dial
 	dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 
-	rConn, addrSel, err := h.Dial(context.Background(), dst)
+	rConn, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	assert.Equal(t, 1, registeredAtDial, "dst is registered before the dial")
 	assert.Equal(t, [][]netip.Addr{{dst.Addr()}}, hops.registered)
@@ -510,7 +461,7 @@ func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	clientHello := clientHelloRecord(t)
 	assert.True(
 		t,
-		handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), clientHello),
+		handleFirstData(t, h, rConn, dialer.upstream(t, 0), clientHello),
 	)
 	assert.Equal(t, 1, hops.registrations(), "the sni does not register dst again")
 }
@@ -573,7 +524,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 					nil,
 				),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
+				newPolicy(t, &cfg, config.RuleSets{}),
 				noBind,
 			)
 			dialer := newFakeDialer(t)
@@ -592,7 +543,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			}
 			dst := netip.AddrPortFrom(remote.AddrPort().Addr().Unmap(), uint16(remote.Port))
 
-			rConn, addrSel, err := h.Dial(context.Background(), dst)
+			rConn, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			_, _, registered := hops.Learn(desync.ProtoTCP, remote.IP, 64-12)
 			require.True(t, registered, "Dial registers the server for hop learning")
@@ -600,7 +551,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			clientHello := clientHelloRecord(t)
 			assert.True(
 				t,
-				handleFirstData(t, h, rConn, addrSel, dialer.upstream(t, 0), clientHello),
+				handleFirstData(t, h, rConn, dialer.upstream(t, 0), clientHello),
 			)
 
 			used, unused := v4, v6
@@ -637,7 +588,7 @@ func TestTCPHandler_DialFails(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		noBind,
 	)
 	dialer := newFakeDialer(t)
@@ -645,7 +596,7 @@ func TestTCPHandler_DialFails(t *testing.T) {
 	h.dial = dialer.dial
 	dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
 
-	_, _, err := h.Dial(context.Background(), dst)
+	_, err := h.Dial(context.Background(), dst)
 	assert.ErrorIs(t, err, dialer.err)
 	assert.Equal(t, []string{"tcp 203.0.113.7:443"}, dialer.dials())
 }
@@ -707,7 +658,7 @@ func testServerSpeaksFirst(t *testing.T, wrap func(net.Conn) net.Conn) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		noBind,
 	)
 	h.firstByteWait = 50 * time.Millisecond
@@ -716,12 +667,12 @@ func testServerSpeaksFirst(t *testing.T, wrap func(net.Conn) net.Conn) {
 	require.NoError(t, peer.SetDeadline(time.Now().Add(5*time.Second)))
 	addr := ln.Addr().(*net.TCPAddr)
 	dst := netip.AddrPortFrom(addr.AddrPort().Addr().Unmap(), uint16(addr.Port))
-	rConn, addrSel, err := h.Dial(context.Background(), dst)
+	rConn, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), wrap(lConn), rConn, dst, addrSel)
+		h.Handle(context.Background(), wrap(lConn), rConn, dst)
 		close(done)
 	}()
 
@@ -774,50 +725,42 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 	tcs := []struct {
 		name      string
 		firstData []byte
-		// wantRules are the rules selected by Dial, then by Handle with the
-		// SNI.
+		// wantRules are the tls rules selected by Handle, only for a
+		// ClientHello.
 		wantRules []string
 	}{
-		{"client hello without sni", noSNIHello, []string{"addr"}},
-		{"tls record that is not a client hello", notClientHello, []string{"addr"}},
-		{"not tls", notTLS, []string{"addr"}},
+		{"client hello without sni", noSNIHello, []string{"tls/addr"}},
+		{"tls record that is not a client hello", notClientHello, nil},
+		{"not tls", notTLS, nil},
 		{
 			"client hello with sni",
 			clientHelloRecord(t),
-			[]string{"addr", "domain"},
+			[]string{"tls/domain"},
 		},
 	}
 
+	sniSplit := config.TLSSettings{
+		TLS: config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI},
+	}
+	rules := config.RuleSets{TLS: []config.KindRule[config.TLSSettings]{
+		kindRule("addr", 10, cidrMatch(testDstCIDR), sniSplit),
+		kindRule("domain", 20, domainMatch(sni), sniSplit),
+	}}
+
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			rs := rule.NewRuleSet()
-			addrRule := &config.Rule{
-				Name:     "addr",
-				Priority: 10,
-				Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
-			}
-			addrRule.Config.Desync.TLS.SplitMode = config.HTTPSSplitModeSNI
-			domainRule := &config.Rule{
-				Name:     "domain",
-				Priority: 20,
-				Match:    &config.MatchAttrs{Domains: []string{sni}},
-			}
-			domainRule.Config.Desync.TLS.SplitMode = config.HTTPSSplitModeSNI
-			require.NoError(t, rs.Add(addrRule))
-			require.NoError(t, rs.Add(domainRule))
-
 			var logs bytes.Buffer
 			h := NewTCPHandler(
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+				newPolicy(t, &config.RuntimeConfig{}, rules),
 				noBind,
 			)
 			dialer := newFakeDialer(t)
 			h.dial = dialer.dial
 			dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
-			rConn, addrSel, err := h.Dial(context.Background(), dst)
+			rConn, err := h.Dial(context.Background(), dst)
 			require.NoError(t, err)
 			upstream := dialer.upstream(t, 0)
 			require.NoError(t, upstream.SetDeadline(time.Now().Add(5*time.Second)))
@@ -826,7 +769,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 			require.NoError(t, peer.SetDeadline(time.Now().Add(5*time.Second)))
 			done := make(chan struct{})
 			go func() {
-				h.Handle(context.Background(), lConn, rConn, dst, addrSel)
+				h.Handle(context.Background(), lConn, rConn, dst)
 				close(done)
 			}()
 			go func() { _, _ = peer.Write(tc.firstData) }()
@@ -854,26 +797,27 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 	}
 }
 
-// newHandleHarness returns a handler on rs and base, and starts Handle on a
-// connection that Dial made to a fake upstream. It returns the client end,
-// the upstream, and a channel that closes when Handle returns.
+// newHandleHarness returns a handler on rules over an empty base, and
+// starts Handle on a connection that Dial made to a fake upstream. It
+// returns the client end, the upstream, and a channel that closes when
+// Handle returns.
 func newHandleHarness(
 	t *testing.T,
 	logger zerolog.Logger,
-	rs *rule.RuleSet,
+	rules config.RuleSets,
 ) (peer, upstream net.Conn, done chan struct{}) {
 	t.Helper()
 	h := NewTCPHandler(
 		logger,
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, rules),
 		noBind,
 	)
 	dialer := newFakeDialer(t)
 	h.dial = dialer.dial
 	dst := netip.AddrPortFrom(netip.MustParseAddr("203.0.113.7"), 443)
-	dialed, addrSel, err := h.Dial(context.Background(), dst)
+	dialed, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	// The alert inspector needs the TCP address of the upstream.
 	rConn := addrConn{
@@ -889,7 +833,7 @@ func newHandleHarness(
 	t.Cleanup(func() { _ = peer.Close() })
 	done = make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, rConn, dst, addrSel)
+		h.Handle(context.Background(), lConn, rConn, dst)
 		close(done)
 	}()
 	return peer, upstream, done
@@ -904,42 +848,70 @@ func waitDone(t *testing.T, done chan struct{}) {
 	}
 }
 
-// The address rule applies to a ClientHello without an SNI: its split mode
-// splits the ClientHello, where the base config sends it whole.
-func TestTCPHandler_Handle_NoSNIAppliesAddressRule(t *testing.T) {
-	hello := noSNIClientHello(t)
+// A ClientHello is desynced with the tls rule of its SNI, and one without
+// an SNI with the tls rule of the address: the split mode chunk of the rule
+// sends the ClientHello in chunks, which the base, split mode sni, does not.
+func TestTCPHandler_Handle_AppliesTLSRule(t *testing.T) {
+	sni := clientHelloSNI(t)
+	sniHello := clientHelloRecord(t)
+	noSNIHello := noSNIClientHello(t)
 	const chunkSize = 50
-	require.Greater(t, len(hello), chunkSize)
+	require.Greater(t, len(sniHello), chunkSize)
+	require.Greater(t, len(noSNIHello), chunkSize)
 
-	chunkRule := &config.Rule{
-		Name:     "addr",
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
+	chunk := config.TLSSettings{TLS: config.HTTPSOptions{
+		SplitMode: config.HTTPSSplitModeChunk,
+		ChunkSize: chunkSize,
+	}}
+	tlsRules := func(match config.RuleMatch) config.RuleSets {
+		return config.RuleSets{TLS: []config.KindRule[config.TLSSettings]{
+			kindRule("chunk", 10, match, chunk),
+		}}
 	}
-	chunkRule.Config.Desync.TLS.SplitMode = config.HTTPSSplitModeChunk
-	chunkRule.Config.Desync.TLS.ChunkSize = chunkSize
 
 	tcs := []struct {
-		name      string
-		rules     []*config.Rule
+		name  string
+		rules config.RuleSets
+		hello []byte
+		// wantFirst is the size of the first write the upstream reads, 0
+		// for the base's split at the SNI, which only must not be a chunk.
 		wantFirst int
 	}{
-		{"no rule: sent whole", nil, len(hello)},
-		{"address rule with split mode chunk: split", []*config.Rule{chunkRule}, chunkSize},
+		{"no sni, no rule: sent whole", config.RuleSets{}, noSNIHello, len(noSNIHello)},
+		{
+			"no sni, address rule: chunks",
+			tlsRules(cidrMatch(testDstCIDR)),
+			noSNIHello,
+			chunkSize,
+		},
+		{
+			"no sni, sni rule: sent whole",
+			tlsRules(domainMatch(sni)),
+			noSNIHello,
+			len(noSNIHello),
+		},
+		{"sni rule: chunks", tlsRules(domainMatch(sni)), sniHello, chunkSize},
+		{
+			"sni, rule of another domain: the base",
+			tlsRules(domainMatch("other.test")),
+			sniHello,
+			0,
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			rs := rule.NewRuleSet()
-			for _, r := range tc.rules {
-				require.NoError(t, rs.Add(r))
-			}
-			peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rs)
+			hello := tc.hello
+			peer, upstream, done := newHandleHarness(t, zerolog.Nop(), tc.rules)
 			go func() { _, _ = peer.Write(hello) }()
 
 			first := make([]byte, len(hello))
 			n, err := upstream.Read(first)
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantFirst, n)
+			if tc.wantFirst != 0 {
+				assert.Equal(t, tc.wantFirst, n)
+			} else {
+				assert.NotEqual(t, chunkSize, n, "the base does not send chunks")
+			}
 
 			rest := make([]byte, len(hello)-n)
 			_, err = io.ReadFull(upstream, rest)
@@ -960,7 +932,7 @@ func TestTCPHandler_Handle_FirstRecord(t *testing.T) {
 
 	t.Run("bytes after the first record are not lost", func(t *testing.T) {
 		const extra = "extra-bytes"
-		peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rule.NewRuleSet())
+		peer, upstream, done := newHandleHarness(t, zerolog.Nop(), config.RuleSets{})
 		go func() { _, _ = peer.Write(append(append([]byte{}, hello...), extra...)) }()
 
 		got := make([]byte, len(hello)+len(extra))
@@ -974,7 +946,7 @@ func TestTCPHandler_Handle_FirstRecord(t *testing.T) {
 	})
 
 	t.Run("a truncated first record closes both connections", func(t *testing.T) {
-		peer, upstream, done := newHandleHarness(t, zerolog.Nop(), rule.NewRuleSet())
+		peer, upstream, done := newHandleHarness(t, zerolog.Nop(), config.RuleSets{})
 		go func() {
 			_, _ = peer.Write(hello[:len(hello)/2])
 			_ = peer.Close()
@@ -1007,7 +979,7 @@ func TestTCPHandler_Handle_AlertReportSNI(t *testing.T) {
 			peer, upstream, done := newHandleHarness(
 				t,
 				zerolog.New(zerolog.SyncWriter(&logs)),
-				rule.NewRuleSet(),
+				config.RuleSets{},
 			)
 			go func() { _, _ = peer.Write(tc.hello) }()
 			_, err := io.ReadFull(upstream, make([]byte, len(tc.hello)))
@@ -1048,7 +1020,7 @@ func TestTCPHandler_Handle_ClosedBeforeData(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		noBind,
 	)
 	lConn, peer := net.Pipe()
@@ -1060,7 +1032,7 @@ func TestTCPHandler_Handle_ClosedBeforeData(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		// The client sends nothing, so no rule is applied.
-		h.Handle(context.Background(), lConn, rConn, dst, proxy.RuleSelection{})
+		h.Handle(context.Background(), lConn, rConn, dst)
 		close(done)
 	}()
 	select {
@@ -1183,7 +1155,7 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		binder.BindDialer,
 	)
 	lConn, peer := net.Pipe()
@@ -1191,11 +1163,11 @@ func TestTCPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	addr := ln.Addr().(*net.TCPAddr)
 	dst := netip.AddrPortFrom(addr.AddrPort().Addr().Unmap(), uint16(addr.Port))
 
-	rConn, addrSel, err := h.Dial(context.Background(), dst)
+	rConn, err := h.Dial(context.Background(), dst)
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
-		h.Handle(context.Background(), lConn, rConn, dst, addrSel)
+		h.Handle(context.Background(), lConn, rConn, dst)
 		close(done)
 	}()
 	go func() { _, _ = peer.Write([]byte("ping")) }()

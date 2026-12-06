@@ -23,7 +23,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/proxy/http"
 	"github.com/xvzc/spoofdpi/internal/proxy/socks5"
 	"github.com/xvzc/spoofdpi/internal/proxy/tun"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
@@ -318,14 +317,6 @@ func createProxy(
 	if err != nil {
 		return nil, nil, err
 	}
-	// TUN still selects with the legacy rules.
-	ruleSet := rule.NewRuleSet()
-	ruleSet.SetTranslator(translator)
-	for _, r := range cfg.Rules {
-		if err := ruleSet.Add(&r); err != nil {
-			return nil, nil, err
-		}
-	}
 
 	// --- DNS resolver ---
 	resolver := dns.NewClient(logger, translator)
@@ -388,7 +379,6 @@ func createProxy(
 		udpCaps,
 	)
 
-	selector := &proxy.RuleSelector{Rules: ruleSet, Base: &cfg.RuntimeConfig}
 	hosts := &proxy.HostResolver{
 		Policy:     policy,
 		Names:      resolver,
@@ -456,13 +446,13 @@ func createProxy(
 				logger,
 				tlsDesyncer,
 				tlsAlerts,
-				selector,
+				policy,
 				binder.BindDialer,
 			),
 			tun.NewUDPHandler(
 				logger,
 				udpDesyncer,
-				selector,
+				policy,
 				binder.BindDialer,
 			),
 			nat64Prefixes,

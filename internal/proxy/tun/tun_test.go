@@ -2,11 +2,13 @@ package tun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -21,7 +23,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/proxy"
-	"github.com/xvzc/spoofdpi/internal/rule"
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -392,7 +393,7 @@ func TestProxy_IPv4UDPIsHandled(t *testing.T) {
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		dialer.BindDialer,
 	)
 	s := stackOnlyProxy(t, nil, udpHandler, nil)
@@ -472,7 +473,7 @@ func TestProxy_IPv6ForwardingUDPReachesHandler(t *testing.T) {
 	udpHandler := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		dialer.BindDialer,
 	)
 	s := stackOnlyProxy(t, nil, udpHandler, nil)
@@ -515,7 +516,7 @@ func TestProxy_NAT64UDPReachesHandler(t *testing.T) {
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+				newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 				dialer.BindDialer,
 			)
 			s := stackOnlyProxy(t, nil, udpHandler, tc.nat64)
@@ -649,14 +650,14 @@ func TestProxy_DropsNonGlobalIPv6(t *testing.T) {
 			udpHandler := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+				newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 				dialer.BindDialer,
 			)
 			tcpHandler := NewTCPHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+				newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 				noBind,
 			)
 			tcpDialer := newFakeDialer(t)
@@ -758,14 +759,14 @@ var tcpFamilies = []tcpFamily{
 }
 
 // listenTCPForwarder starts a Proxy that forwards IPv6, with a TCP
-// handler that applies rs and dials with the returned fakeDialer.
-func listenTCPForwarder(t *testing.T, rs *rule.RuleSet) (*Proxy, *fakeDialer) {
+// handler without rules that dials with the returned fakeDialer.
+func listenTCPForwarder(t *testing.T) (*Proxy, *fakeDialer) {
 	t.Helper()
 	h := NewTCPHandler(
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		noBind,
 	)
 	dialer := newFakeDialer(t)
@@ -805,7 +806,7 @@ func readTCP(t *testing.T, s *Proxy, timeout time.Duration) *layers.TCP {
 func TestProxy_TCPDialsBeforeHandshake(t *testing.T) {
 	for _, f := range tcpFamilies {
 		t.Run(f.name, func(t *testing.T) {
-			s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
+			s, dialer := listenTCPForwarder(t)
 			dialer.hold = make(chan struct{})
 
 			injectTCP(t, s, f, clientSYN())
@@ -856,7 +857,7 @@ func TestProxy_TCPDialsBeforeHandshake(t *testing.T) {
 func TestProxy_TCPRefusedWithoutHandshake(t *testing.T) {
 	for _, f := range tcpFamilies {
 		t.Run(f.name, func(t *testing.T) {
-			s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
+			s, dialer := listenTCPForwarder(t)
 			dialer.err = errors.New("connection refused")
 
 			injectTCP(t, s, f, clientSYN())
@@ -876,7 +877,7 @@ func TestProxy_TCPRefusedWithoutHandshake(t *testing.T) {
 // Shutting down while a dial is pending ends the dial and refuses the
 // connection.
 func TestProxy_TCPShutdownDuringDial(t *testing.T) {
-	s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
+	s, dialer := listenTCPForwarder(t)
 	dialer.hold = make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -925,18 +926,15 @@ func (r *traceRecorder) trace(msg string) (string, bool) {
 // The logs of the dial and of the handler of a connection carry the same
 // trace ID.
 func TestProxy_TCPDialSharesTraceID(t *testing.T) {
-	rs := rule.NewRuleSet()
-	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "addr",
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
-	}))
+	rules := config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+		kindRule("addr", 10, cidrMatch(testDstCIDR), config.ConnSettings{}),
+	}}
 	recorder := &traceRecorder{traces: map[string]string{}}
 	h := NewTCPHandler(
 		zerolog.New(io.Discard).Level(zerolog.TraceLevel).Hook(recorder),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, rules),
 		noBind,
 	)
 	dialer := newFakeDialer(t)
@@ -972,7 +970,7 @@ func TestProxy_TCPDialSharesTraceID(t *testing.T) {
 // Shutting down while the handshake waits for the client closes the
 // connection to the server at once.
 func TestProxy_TCPShutdownDuringHandshake(t *testing.T) {
-	s, dialer := listenTCPForwarder(t, rule.NewRuleSet())
+	s, dialer := listenTCPForwarder(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s.serveCtx = ctx
@@ -991,3 +989,67 @@ func TestProxy_TCPShutdownDuringHandshake(t *testing.T) {
 	_, err := upstream.Read(make([]byte, 1))
 	assert.ErrorIs(t, err, io.EOF, "the connection to the server must be closed")
 }
+
+// matchedRules returns the kinds and names of the rules in the trace
+// "match" summaries of logs, as "kind/name", in the order they were logged.
+func matchedRules(t *testing.T, logs string) []string {
+	t.Helper()
+
+	var rules []string
+	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct {
+			Message string `json:"message"`
+			Summary struct {
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"summary"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		if entry.Message == "match" {
+			rules = append(rules, entry.Summary.Kind+"/"+entry.Summary.Name)
+		}
+	}
+	return rules
+}
+
+// newPolicy returns the Policy of rules over base, without NAT64.
+func newPolicy(
+	t *testing.T,
+	base *config.RuntimeConfig,
+	rules config.RuleSets,
+) *proxy.Policy {
+	t.Helper()
+	p, err := proxy.NewPolicy(base, rules, nil)
+	require.NoError(t, err)
+	return p
+}
+
+// kindRule returns a rule of settings s that matches match.
+func kindRule[S any](
+	name string,
+	priority uint16,
+	match config.RuleMatch,
+	s S,
+) config.KindRule[S] {
+	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+}
+
+// domainMatch returns a match of domains.
+func domainMatch(domains ...string) config.RuleMatch {
+	return config.RuleMatch{Domains: domains}
+}
+
+// cidrMatch returns a match of cidrs.
+func cidrMatch(cidrs ...string) config.RuleMatch {
+	var m config.RuleMatch
+	for _, c := range cidrs {
+		m.CIDRs = append(m.CIDRs, netip.MustParsePrefix(c))
+	}
+	return m
+}
+
+// testDstCIDR is a range of the destinations the tests dial.
+const testDstCIDR = "203.0.113.0/24"

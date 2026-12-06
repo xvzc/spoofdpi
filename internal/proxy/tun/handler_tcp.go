@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
@@ -20,7 +19,7 @@ import (
 
 type TCPHandler struct {
 	logger   zerolog.Logger
-	selector *proxy.RuleSelector
+	policy   *proxy.Policy
 	desyncer *desync.TLSDesyncer
 	alerts   *proxy.TLSAlertWatcher
 	// bind pins each dial to the physical egress, so it does not loop
@@ -49,12 +48,12 @@ func NewTCPHandler(
 	logger zerolog.Logger,
 	desyncer *desync.TLSDesyncer,
 	alerts *proxy.TLSAlertWatcher,
-	selector *proxy.RuleSelector,
+	policy *proxy.Policy,
 	bind netutil.BindFunc,
 ) *TCPHandler {
 	return &TCPHandler{
 		logger:   logger,
-		selector: selector,
+		policy:   policy,
 		desyncer: desyncer,
 		alerts:   alerts,
 		bind:     bind,
@@ -66,17 +65,16 @@ func NewTCPHandler(
 
 // Dial connects to dst before the client's connection is accepted, so a
 // destination that cannot be reached is refused to the client. Only the
-// address of dst is known then, so the rule matched by the address alone
-// gives the timeout of the dial. It returns that selection, which Handle
-// is given with the connection.
+// address of dst is known then, and the connection settings of the address
+// give the timeout of the dial.
 func (h *TCPHandler) Dial(
 	ctx context.Context,
 	dst netip.AddrPort,
-) (net.Conn, proxy.RuleSelection, error) {
+) (net.Conn, error) {
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
 
 	addrs := []netip.Addr{dst.Addr()}
-	addrSel := h.selector.Select(logger, "", addrs, proxy.RuleSelection{})
+	conn := h.policy.ConnFor(logger, "", addrs)
 
 	// The sniffer learns the hop count and sequence numbers of a connection
 	// from its SYN/ACK only for a registered destination, and the SNI, whose
@@ -85,16 +83,16 @@ func (h *TCPHandler) Dial(
 	h.desyncer.PreparePassiveLearning(addrs)
 
 	rConn, err := h.dial(ctx, "tcp", addrs, int(dst.Port()), netutil.DialOptions{
-		Timeout: addrSel.Config.Conn.TCPTimeout,
+		Timeout: conn.Conn.TCPTimeout,
 		Bind:    h.bind,
 		Control: netutil.NoAutoFlowLabelControl(logger),
 	})
 	if err != nil {
 		logger.WithLevel(dialFailureLevel(ctx, err)).Msgf("failed to dial %v", err)
-		return nil, proxy.RuleSelection{}, err
+		return nil, err
 	}
 
-	return rConn, addrSel, nil
+	return rConn, nil
 }
 
 // dialFailureLevel returns the log level of the dial failure err: debug
@@ -117,16 +115,14 @@ func dialFailureLevel(ctx context.Context, err error) zerolog.Level {
 }
 
 // Handle relays lConn, the client's connection, to rConn, the connection
-// Dial made to dst, and closes both when it returns. addrSel is the
-// selection Dial returned with rConn. A TLS ClientHello is desynced with
-// the rule selected by its SNI, or with addrSel if it has none. Other data
+// Dial made to dst, and closes both when it returns. A TLS ClientHello is
+// desynced with the tls settings of its SNI and dst's address. Other data
 // is relayed as it is.
 func (h *TCPHandler) Handle(
 	ctx context.Context,
 	lConn net.Conn,
 	rConn net.Conn,
 	dst netip.AddrPort,
-	addrSel proxy.RuleSelection,
 ) {
 	defer netutil.CloseConns(lConn, rConn)
 
@@ -160,7 +156,6 @@ func (h *TCPHandler) Handle(
 			lBufferedConn,
 			rConn,
 			dst,
-			addrSel,
 		); err != nil {
 			logger.Debug().Err(err).Msg("tls handler failed")
 		}
@@ -185,7 +180,6 @@ func (h *TCPHandler) handleTLS(
 	lConn net.Conn,
 	rConn net.Conn,
 	dst netip.AddrPort,
-	addrSel proxy.RuleSelection,
 ) error {
 	// Read ClientHello
 	tlsMsg, err := proto.ReadTLSMessage(lConn)
@@ -205,27 +199,21 @@ func (h *TCPHandler) handleTLS(
 
 	// The SNI is optional, and never an IP literal (RFC 6066 section 3),
 	// so a client that connects to an address sends none.
+	// Without one, only the address matches.
 	sni := proxy.SNI(tlsMsg)
-	var cfg *config.RuntimeConfig
-	if sni != "" {
-		// The SNI is matched as the domain name. The rule of the address
-		// was logged at Dial, so only another rule is logged.
-		cfg = h.selector.Select(logger, sni, []netip.Addr{dst.Addr()}, addrSel).Config
-	} else {
-		// The rule matched by the address was selected and logged at Dial,
-		// and still applies.
+	if sni == "" {
 		logger.Debug().Msg("no sni in client hello")
-		cfg = addrSel.Config
 	}
+	tls := h.policy.TLSFor(logger, sni, "", []netip.Addr{dst.Addr()})
 
 	// Send ClientHello with Desync
 	if _, err := h.desyncer.Desync(
 		ctx,
 		rConn,
 		tlsMsg,
-		&cfg.Desync.TLS,
-		cfg.Desync.SafeSNI,
-		&cfg.Desync.FakeTTL,
+		&tls.TLS,
+		tls.SafeSNI,
+		&tls.FakeTTL,
 	); err != nil {
 		return err
 	}

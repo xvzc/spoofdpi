@@ -23,8 +23,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proto/quictest"
-	"github.com/xvzc/spoofdpi/internal/proxy"
-	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
 // dialCounter counts dial attempts and fails each one, so a flow that
@@ -38,34 +36,44 @@ func (s *dialCounter) BindDialer(*net.Dialer, string, net.IP) error {
 	return errors.New("dial disabled in test")
 }
 
-// Handle selects the rule of the destination's address for a flow that is
-// not QUIC, which the trace "match" summary names, and dials the
-// destination.
+// Handle selects the connection rule and, for a flow that is not QUIC, the
+// udp rule of the destination's address, which the trace "match" summaries
+// name, and dials the destination.
 func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 	tcs := []struct {
 		name      string
 		dstIP     string
 		wantRules []string
 	}{
-		{"destination in the rule's range", "203.0.113.7", []string{"udp"}},
-		{"destination outside the rule's range", "198.51.100.7", nil},
+		{
+			"destination in the rules' range",
+			"203.0.113.7",
+			[]string{"connection/conn", "udp/udp"},
+		},
+		{"destination outside the rules' range", "198.51.100.7", nil},
+	}
+
+	match := cidrMatch(testDstCIDR)
+	rules := config.RuleSets{
+		Conn: []config.KindRule[config.ConnSettings]{
+			kindRule("conn", 10, match, config.ConnSettings{}),
+		},
+		QUIC: []config.KindRule[config.QUICSettings]{
+			kindRule("quic", 10, match, config.QUICSettings{}),
+		},
+		UDP: []config.KindRule[config.UDPSettings]{
+			kindRule("udp", 10, match, config.UDPSettings{}),
+		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			rs := rule.NewRuleSet()
-			require.NoError(t, rs.Add(&config.Rule{
-				Name:     "udp",
-				Priority: 10,
-				Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
-			}))
-
 			var logs bytes.Buffer
 			dialer := &dialCounter{}
 			h := NewUDPHandler(
 				zerolog.New(&logs).Level(zerolog.TraceLevel),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-				&proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
+				newPolicy(t, &config.RuntimeConfig{}, rules),
 				dialer.BindDialer,
 			)
 
@@ -124,7 +132,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 					desync.NewHopEstimator(),
 					nil,
 				),
-				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
+				newPolicy(t, &cfg, config.RuleSets{}),
 				noBind,
 			)
 			lConn, peer := net.Pipe()
@@ -186,7 +194,7 @@ func TestUDPHandler_Handle_NoAutoFlowLabel(t *testing.T) {
 	h := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		binder.BindDialer,
 	)
 	lConn, peer := net.Pipe()
@@ -218,10 +226,10 @@ const quicTestSNI = "quic.example.test"
 const testSafeSNI = "safe.example.test"
 
 // newQUICTestHandler returns a UDP handler whose fakes go to the returned
-// sender, with base as the config of no rule and these rules: "addr", for
-// a range no loopback address is in, and "domain", for quicTestSNI, which
-// sends 2 fake QUIC Initials. Every config carries testSafeSNI. It logs at
-// trace level to logs.
+// sender, with base as the config of no rule and these quic rules: "addr",
+// for a range no loopback address is in, and "domain", for quicTestSNI,
+// which sends 2 fake QUIC Initials. Every config carries testSafeSNI. It
+// logs at trace level to logs.
 func newQUICTestHandler(
 	t *testing.T,
 	logs io.Writer,
@@ -229,25 +237,15 @@ func newQUICTestHandler(
 ) (*UDPHandler, *injecttest.Sender) {
 	t.Helper()
 	base.Desync.SafeSNI = testSafeSNI
-	domainCfg := base
-	domainCfg.Desync.QUIC = config.QUICOptions{
+	domainQUIC := base.BaseQUIC()
+	domainQUIC.QUIC = config.QUICOptions{
 		Mode:          config.QUICModeFake,
 		FakePreflight: 2,
 	}
-
-	rs := rule.NewRuleSet()
-	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "addr",
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: []string{"203.0.113.0/24"}},
-		Config:   base,
-	}))
-	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "domain",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{quicTestSNI}},
-		Config:   domainCfg,
-	}))
+	rules := config.RuleSets{QUIC: []config.KindRule[config.QUICSettings]{
+		kindRule("addr", 10, cidrMatch(testDstCIDR), base.BaseQUIC()),
+		kindRule("domain", 10, domainMatch(quicTestSNI), domainQUIC),
+	}}
 
 	sender := &injecttest.Sender{}
 	h := NewUDPHandler(
@@ -258,7 +256,7 @@ func newQUICTestHandler(
 			desync.NewHopEstimator(),
 			nil,
 		),
-		&proxy.RuleSelector{Rules: rs, Base: &base},
+		newPolicy(t, &base, rules),
 		noBind,
 	)
 	return h, sender
@@ -324,11 +322,11 @@ func fakePayloads(t *testing.T, sender *injecttest.Sender) [][]byte {
 }
 
 // A QUIC flow whose ClientHello spans shuffled datagrams, to an address no
-// CIDR rule matches, is held until the ClientHello is complete and gets the
-// rule of its SNI. The fake Initials of that rule go first, then the held
-// datagrams in arrival order, then the later datagrams; replies reach the
-// client.
-func TestUDPHandler_Handle_QUICReselectBySNI(t *testing.T) {
+// CIDR rule matches, is held until the ClientHello is complete, and only
+// then gets its quic rule, that of its SNI. The fake Initials of that rule
+// go first, then the held datagrams in arrival order, then the later
+// datagrams; replies reach the client.
+func TestUDPHandler_Handle_QUICRuleBySNI(t *testing.T) {
 	for _, n := range []int{2, 3} {
 		t.Run(fmt.Sprintf("%d datagrams", n), func(t *testing.T) {
 			pc, dst := listenUDPUpstream(t)
@@ -373,7 +371,7 @@ func TestUDPHandler_Handle_QUICReselectBySNI(t *testing.T) {
 
 			_ = peer.Close()
 			wait()
-			assert.Equal(t, []string{"domain"}, matchedRules(t, logs.String()))
+			assert.Equal(t, []string{"quic/domain"}, matchedRules(t, logs.String()))
 		})
 	}
 }
@@ -445,7 +443,7 @@ func TestUDPHandler_Handle_QUICDrop(t *testing.T) {
 					desync.NewHopEstimator(),
 					nil,
 				),
-				&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &cfg},
+				newPolicy(t, &cfg, config.RuleSets{}),
 				dialer.BindDialer,
 			)
 			flight := quictest.NewFlight(
@@ -582,7 +580,7 @@ func TestUDPHandler_Handle_NoFirstDatagram(t *testing.T) {
 	h := NewUDPHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
-		&proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: &config.RuntimeConfig{}},
+		newPolicy(t, &config.RuntimeConfig{}, config.RuleSets{}),
 		dialer.BindDialer,
 	)
 	h.helloWait = 50 * time.Millisecond
@@ -593,4 +591,102 @@ func TestUDPHandler_Handle_NoFirstDatagram(t *testing.T) {
 	assert.Equal(t, int32(0), dialer.dials.Load())
 	_, err := peer.Read(make([]byte, 1))
 	assert.ErrorIs(t, err, io.EOF)
+}
+
+// The idle timeout of a flow, and how long a QUIC flow that the quic rule of
+// its SNI drops is discarded for, come from the connection rule of the
+// address, not from the base: Handle returns once the client is idle for
+// it, though the client keeps the flow open.
+func TestUDPHandler_Handle_ConnRuleIdleTimeout(t *testing.T) {
+	quicFlight := func(t *testing.T) [][]byte {
+		return quictest.NewFlight(t, quictest.FlightOptions{
+			SNI: quicTestSNI, Datagrams: 2,
+		}).Datagrams
+	}
+	tcs := []struct {
+		name string
+		// quic are the QUIC options of the quic rule of quicTestSNI.
+		quic      config.QUICOptions
+		datagrams func(t *testing.T) [][]byte
+		// relayed is whether the flow is dialed and relayed, not dropped.
+		relayed bool
+	}{
+		{
+			"not quic: relayed",
+			config.QUICOptions{Mode: config.QUICModeDrop},
+			func(*testing.T) [][]byte { return [][]byte{[]byte("ping")} },
+			true,
+		},
+		{
+			"quic: relayed with the fakes of the sni rule",
+			config.QUICOptions{Mode: config.QUICModeFake, FakePreflight: 1},
+			quicFlight,
+			true,
+		},
+		{
+			"quic: dropped by the sni rule",
+			config.QUICOptions{Mode: config.QUICModeDrop},
+			quicFlight,
+			false,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			pc, dst := listenUDPUpstream(t)
+			// The base keeps a flow far longer than the test waits.
+			base := config.DefaultConfig().RuntimeConfig
+			base.Conn.UDPIdleTimeout = time.Hour
+			rules := config.RuleSets{
+				Conn: []config.KindRule[config.ConnSettings]{
+					kindRule("conn", 10, cidrMatch("127.0.0.0/8"), config.ConnSettings{
+						Conn: config.ConnOptions{UDPIdleTimeout: 100 * time.Millisecond},
+					}),
+				},
+				QUIC: []config.KindRule[config.QUICSettings]{
+					kindRule("domain", 10, domainMatch(quicTestSNI), config.QUICSettings{
+						QUIC:    tc.quic,
+						SafeSNI: testSafeSNI,
+					}),
+				},
+			}
+			var dials atomic.Int32
+			h := NewUDPHandler(
+				zerolog.Nop(),
+				desync.NewUDPDesyncer(
+					zerolog.Nop(),
+					inject.Senders{V4: &injecttest.Sender{}, V6: &injecttest.Sender{}},
+					desync.NewHopEstimator(),
+					nil,
+				),
+				newPolicy(t, &base, rules),
+				func(*net.Dialer, string, net.IP) error {
+					dials.Add(1)
+					return nil
+				},
+			)
+			datagrams := tc.datagrams(t)
+
+			peer, wait := startUDPHandle(t, h, dst)
+			go func() {
+				for _, d := range datagrams {
+					if _, err := peer.Write(d); err != nil {
+						return
+					}
+				}
+			}()
+			if tc.relayed {
+				for range datagrams {
+					readUpstream(t, pc)
+				}
+			}
+
+			wait()
+			wantDials := int32(0)
+			if tc.relayed {
+				wantDials = 1
+			}
+			assert.Equal(t, wantDials, dials.Load())
+		})
+	}
 }
