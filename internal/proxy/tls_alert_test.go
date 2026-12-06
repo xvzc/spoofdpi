@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
 // consoleLogger returns a logger that renders as the app's console logger
@@ -265,16 +264,4 @@ func TestTLSAlertWatcher_Inspector(t *testing.T) {
 		defer func() { _ = a.Close(); _ = b.Close() }()
 		assert.Nil(t, NewTLSAlertWatcher().Inspector(zerolog.Nop(), a, "", ""))
 	})
-}
-
-func TestSNI(t *testing.T) {
-	read := func(raw []byte) *proto.TLSMessage {
-		msg, err := proto.ReadTLSMessage(bytes.NewReader(raw))
-		require.NoError(t, err)
-		return msg
-	}
-	hello, err := proto.NewTLSFakeClientHello("www.google.com", 0)
-	require.NoError(t, err)
-	assert.NotEmpty(t, SNI(read(hello)))
-	assert.Empty(t, SNI(read([]byte{0x16, 0x03, 0x01, 0x00, 0x01, 0x01})))
 }

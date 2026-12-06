@@ -65,7 +65,7 @@ func TestClientHelloSNIOffset(t *testing.T) {
 
 		bareStart, bareEnd, err := ClientHelloSNIOffset(hello)
 		require.NoError(t, err)
-		start, end, err := SNIOffset(record)
+		start, end, err := sniOffset(record)
 		require.NoError(t, err)
 		assert.Equal(t, bareStart+TLSHeaderLen, start)
 		assert.Equal(t, bareEnd+TLSHeaderLen, end)
@@ -84,7 +84,7 @@ func TestClientHelloSNIOffset(t *testing.T) {
 
 		_, _, err := ClientHelloSNIOffset(bare)
 		assert.ErrorIs(t, err, ErrSNINotFound)
-		_, _, err = SNIOffset(record)
+		_, _, err = sniOffset(record)
 		assert.ErrorIs(t, err, ErrSNINotFound)
 	})
 
@@ -117,7 +117,7 @@ func TestClientHelloSNIOffset(t *testing.T) {
 		_, _, err = ClientHelloSNIOffset(notHello)
 		assert.Error(t, err)
 
-		_, _, err = SNIOffset(append([]byte{0x17, 0x03, 0x01, 0x00, 0x00}, hello...))
+		_, _, err = sniOffset(append([]byte{0x17, 0x03, 0x01, 0x00, 0x00}, hello...))
 		assert.Error(t, err)
 	})
 
@@ -198,15 +198,125 @@ func parseTLSTestHello(t *testing.T, rec []byte) tlsTestHello {
 	return h
 }
 
-func TestBuildTLSClientHello(t *testing.T) {
-	msg, err := BuildTLSClientHello("www.example.com", []tls.CurveID{tls.X25519})
-	require.NoError(t, err)
-	assert.True(t, msg.IsClientHello())
+func TestParseTLSClientHello(t *testing.T) {
+	// helloBody returns a handshake message of type 0x01 whose body ends with
+	// exts, the bytes after the compression methods.
+	helloBody := func(exts []byte) []byte {
+		body := []byte{0x03, 0x03}
+		body = append(body, make([]byte, 32)...) // random
+		body = append(body, 0)                   // session ID length
+		body = append(body, 0, 2, 0x13, 0x01)    // cipher suites
+		body = append(body, 1, 0)                // compression methods
+		body = append(body, exts...)
+		return append([]byte{0x01, 0, 0, byte(len(body))}, body...)
+	}
+	record := func(typ byte, payload []byte) []byte {
+		return append([]byte{typ, 0x03, 0x01, byte(len(payload) >> 8), byte(len(payload))},
+			payload...)
+	}
 
-	raw := msg.Raw()
-	start, end, err := msg.ExtractSNIOffset()
+	withSNI, err := BuildTLSClientHello("www.example.com", []tls.CurveID{tls.X25519})
 	require.NoError(t, err)
-	assert.Equal(t, "www.example.com", string(raw[start:end]))
+	byIP, err := BuildTLSClientHello("1.1.1.1", []tls.CurveID{tls.X25519})
+	require.NoError(t, err)
+
+	tcs := []struct {
+		name   string
+		raw    []byte
+		sni    string
+		sniAt  bool // SNIOffset reports an SNI
+		hasErr bool
+		errIs  error
+	}{
+		{name: "sni present", raw: withSNI.Raw(), sni: "www.example.com", sniAt: true},
+		{
+			name: "no sni",
+			raw:  byIP.Raw(),
+		},
+		{
+			name: "no extensions",
+			raw:  record(0x16, helloBody(nil)),
+		},
+		{
+			name: "empty host name",
+			raw: record(0x16, helloBody([]byte{
+				0, 9, 0x00, 0x00, 0, 5, 0, 3, 0, 0, 0, // server_name with host_name of 0 bytes
+			})),
+		},
+		{
+			name: "malformed sni extension",
+			raw: record(0x16, helloBody([]byte{
+				0, 6, 0x00, 0x00, 0, 2, 0, 0, // server_name of 2 bytes
+			})),
+			hasErr: true,
+		},
+		{
+			name:   "client hello split over records",
+			raw:    record(0x16, withSNI.Raw()[TLSHeaderLen:][:100]),
+			hasErr: true,
+		},
+		{
+			name:   "client hello too short",
+			raw:    []byte{0x16, 0x03, 0x01, 0x00, 0x01, 0x01},
+			hasErr: true,
+		},
+		{
+			name:   "not a client hello",
+			raw:    record(0x16, append([]byte{0x02}, withSNI.Raw()[TLSHeaderLen+1:]...)),
+			hasErr: true,
+			errIs:  ErrNotClientHello,
+		},
+		{
+			name:   "not a handshake record",
+			raw:    record(0x17, withSNI.Raw()[TLSHeaderLen:]),
+			hasErr: true,
+			errIs:  ErrNotClientHello,
+		},
+		{
+			name:   "empty record",
+			raw:    record(0x16, nil),
+			hasErr: true,
+			errIs:  ErrNotClientHello,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := ReadTLSMessage(bytes.NewReader(tc.raw))
+			require.NoError(t, err)
+
+			hello, err := ParseTLSClientHello(msg)
+			if tc.hasErr {
+				require.Error(t, err)
+				assert.Nil(t, hello)
+				if tc.errIs != nil {
+					assert.ErrorIs(t, err, tc.errIs)
+				} else {
+					assert.NotErrorIs(t, err, ErrNotClientHello)
+					assert.NotErrorIs(t, err, ErrSNINotFound)
+				}
+				return
+			}
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.sni, hello.SNI())
+			assert.Equal(t, len(tc.raw), hello.Len())
+			assert.Equal(t, tc.raw, hello.Raw())
+			start, end, ok := hello.SNIOffset()
+			assert.Equal(t, tc.sniAt, ok)
+			if ok {
+				assert.Equal(t, tc.sni, string(tc.raw[start:end]))
+			}
+		})
+	}
+}
+
+func TestBuildTLSClientHello(t *testing.T) {
+	hello, err := BuildTLSClientHello("www.example.com", []tls.CurveID{tls.X25519})
+	require.NoError(t, err)
+
+	raw := hello.Raw()
+	assert.Equal(t, "www.example.com", hello.SNI())
 	assert.True(t, bytes.Contains(raw, []byte("\x02h2\x08http/1.1")), "ALPN is offered")
 
 	again, err := BuildTLSClientHello("www.example.com", []tls.CurveID{tls.X25519})
@@ -215,12 +325,10 @@ func TestBuildTLSClientHello(t *testing.T) {
 }
 
 func TestBuildTLSClientHello_IPLiteralHasNoSNI(t *testing.T) {
-	msg, err := BuildTLSClientHello("192.0.2.1", nil)
+	hello, err := BuildTLSClientHello("192.0.2.1", nil)
 	require.NoError(t, err)
-	assert.True(t, msg.IsClientHello())
-	_, _, err = msg.ExtractSNIOffset()
-	assert.Error(t, err)
-	assert.False(t, bytes.Contains(msg.Raw(), []byte("192.0.2.1")))
+	assert.Empty(t, hello.SNI())
+	assert.False(t, bytes.Contains(hello.Raw(), []byte("192.0.2.1")))
 }
 
 func TestBuildTLSClientHello_DefaultCurvesAreLarger(t *testing.T) {
@@ -274,11 +382,10 @@ func TestNewTLSFakeClientHello(t *testing.T) {
 
 			msg, err := ReadTLSMessage(bytes.NewReader(rec))
 			require.NoError(t, err)
-			require.True(t, msg.IsClientHello())
-			require.Equal(t, len(rec), msg.Len())
-			start, end, err := msg.ExtractSNIOffset()
+			hello, err := ParseTLSClientHello(msg)
 			require.NoError(t, err)
-			assert.Equal(t, sni, string(rec[start:end]))
+			require.Equal(t, len(rec), hello.Len())
+			assert.Equal(t, sni, hello.SNI())
 
 			h := parseTLSTestHello(t, rec)
 			assert.Equal(t, len(rec)-TLSHeaderLen, h.recordLen)

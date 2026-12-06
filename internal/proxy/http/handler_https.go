@@ -154,10 +154,15 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
-	if !tlsMsg.IsClientHello() {
-		c.logger.Debug().
+	hello, err := proto.ParseTLSClientHello(tlsMsg)
+	if err != nil {
+		ev := c.logger.Warn()
+		if errors.Is(err, proto.ErrNotClientHello) {
+			ev = c.logger.Debug()
+		}
+		ev.Err(err).
 			Int("len", tlsMsg.Len()).
-			Msg("not a client hello. fallback to pure tcp")
+			Msg("not a usable client hello. fallback to pure tcp")
 		if _, err := c.rConn.Write(tlsMsg.Raw()); err != nil {
 			return false, fmt.Errorf("failed to write initial bytes to remote: %w", err)
 		}
@@ -168,14 +173,14 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
 
-	c.sni = proxy.SNI(tlsMsg)
+	c.sni = hello.SNI()
 	c.inspectReply = c.h.alerts.Inspector(c.logger, c.rConn, c.sni, c.req.ExtractHost())
 	tls := c.h.hosts.Policy.TLSFor(c.logger, c.sni, c.dst.Name, c.dst.RuleAddrs)
 
 	n, err := c.h.desyncer.Desync(
 		ctx,
 		c.rConn,
-		tlsMsg,
+		hello,
 		&tls.TLS,
 		tls.SafeSNI,
 		&tls.FakeTTL,

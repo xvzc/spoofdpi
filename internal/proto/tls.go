@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// ErrSNINotFound is returned by SNIOffset and ClientHelloSNIOffset for a
+// ErrSNINotFound is returned by sniOffset and ClientHelloSNIOffset for a
 // well-formed Client Hello without a server_name extension, including one
 // without any extensions.
 var ErrSNINotFound = errors.New("sni not found")
@@ -33,29 +33,14 @@ const (
 
 // TLSMessage is a TLS record read by ReadTLSMessage.
 type TLSMessage struct {
-	header     TLSHeader
-	raw        []byte // Header + Payload
-	rawHeader  []byte
-	rawPayload []byte
+	header tlsHeader
+	raw    []byte // Header + Payload
 }
 
-type TLSHeader struct {
+type tlsHeader struct {
 	Type         TLSMessageType
 	ProtoVersion uint16 // major | minor
 	PayloadLen   uint16
-}
-
-func (h *TLSHeader) Bytes() []byte {
-	buf := make([]byte, 5)
-
-	// Type (1 byte)
-	buf[0] = byte(h.Type)
-
-	binary.BigEndian.PutUint16(buf[1:3], h.ProtoVersion)
-
-	binary.BigEndian.PutUint16(buf[3:5], h.PayloadLen)
-
-	return buf
 }
 
 func (m *TLSMessage) Len() int {
@@ -66,20 +51,60 @@ func (m *TLSMessage) Raw() []byte {
 	return bytes.Clone(m.raw)
 }
 
-func (m *TLSMessage) IsClientHello() bool {
+// ErrNotClientHello is returned by ParseTLSClientHello for a record
+// that does not hold a Client Hello.
+var ErrNotClientHello = errors.New("not a client hello")
+
+// ParseTLSClientHello parses the record m as a Client Hello. It fails with
+// ErrNotClientHello when m is not one, or with a wrapped parse error when
+// it is malformed; hello is nil then. A Client Hello without an SNI is not
+// an error: its SNI is empty.
+func ParseTLSClientHello(m *TLSMessage) (*TLSClientHello, error) {
 	// According to RFC 8446 section 4,
 	// the first byte (raw[5]) of a handshake message should be 0x1 for a Client Hello.
-	return len(m.raw) > TLSHeaderLen &&
-		m.header.Type == TLSHandshake &&
-		m.raw[5] == 0x01
+	if len(m.raw) <= TLSHeaderLen ||
+		m.header.Type != TLSHandshake ||
+		m.raw[TLSHeaderLen] != 0x01 {
+		return nil, ErrNotClientHello
+	}
+
+	start, end, err := sniOffset(m.raw)
+	if errors.Is(err, ErrSNINotFound) {
+		start, end = 0, 0
+	} else if err != nil {
+		return nil, fmt.Errorf("parse client hello: %w", err)
+	}
+	return &TLSClientHello{raw: m.raw, sniStart: start, sniEnd: end}, nil
 }
 
-// ExtractSNIOffset returns SNIOffset of the record's bytes.
-func (m *TLSMessage) ExtractSNIOffset() (start int, end int, err error) {
-	return SNIOffset(m.raw)
+// TLSClientHello is the Client Hello record of a TLSMessage, with the
+// location of its SNI.
+type TLSClientHello struct {
+	raw      []byte // shared with the TLSMessage, not copied
+	sniStart int    // sniStart == sniEnd when there is no SNI
+	sniEnd   int
 }
 
-// SNIOffset parses the Client Hello record raw and returns the indices of the SNI field.
+func (h *TLSClientHello) Len() int {
+	return len(h.raw)
+}
+
+func (h *TLSClientHello) Raw() []byte {
+	return bytes.Clone(h.raw)
+}
+
+// SNI returns the server name, or an empty string when there is none.
+func (h *TLSClientHello) SNI() string {
+	return string(h.raw[h.sniStart:h.sniEnd])
+}
+
+// SNIOffset returns the indices of the server name in Raw. ok is false when
+// there is none.
+func (h *TLSClientHello) SNIOffset() (start, end int, ok bool) {
+	return h.sniStart, h.sniEnd, h.sniStart != h.sniEnd
+}
+
+// sniOffset parses the Client Hello record raw and returns the indices of the SNI field.
 // The returned `start` and `end` values are absolute offsets into raw.
 // [start:end] covers only the SNI hostname value (i.e., the actual server name string),
 // and does NOT include the SNI extension header, type, or length fields.
@@ -97,11 +122,11 @@ func (m *TLSMessage) ExtractSNIOffset() (start int, end int, err error) {
 //		   65 78 61 6d 70 6c 65 2e 63 6f 6d // SNI value ("example.com")
 //		   ...
 //
-//		SNIOffset will return start=position of '65', end=position after '6d',
+//		sniOffset will return start=position of '65', end=position after '6d',
 //		covering only "example.com".
 //
 // This allows callers to extract the SNI hostname directly via raw[start:end].
-func SNIOffset(raw []byte) (start int, end int, err error) {
+func sniOffset(raw []byte) (start int, end int, err error) {
 	// 1. Basic Length Check
 	if len(raw) < 43 { // Minimal headers size
 		return 0, 0, errors.New("packet too short")
@@ -129,7 +154,7 @@ func ClientHelloLen(hs []byte) (n int, ok bool) {
 	return 4 + (int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])), true
 }
 
-// ClientHelloSNIOffset is SNIOffset for a handshake message without a TLS
+// ClientHelloSNIOffset is sniOffset for a handshake message without a TLS
 // record header, such as the CRYPTO data of a QUIC Initial.
 func ClientHelloSNIOffset(raw []byte) (start int, end int, err error) {
 	if len(raw) < 38 { // Minimal size without the record header
@@ -251,7 +276,7 @@ func ReadTLSMessage(r io.Reader) (*TLSMessage, error) {
 		return nil, err
 	}
 
-	header := TLSHeader{
+	header := tlsHeader{
 		Type:         TLSMessageType(rawHeader[0]),
 		ProtoVersion: binary.BigEndian.Uint16(rawHeader[1:3]),
 		PayloadLen:   binary.BigEndian.Uint16(rawHeader[3:5]),
@@ -272,13 +297,7 @@ func ReadTLSMessage(r io.Reader) (*TLSMessage, error) {
 		return nil, err
 	}
 
-	hello := &TLSMessage{
-		header:     header,
-		raw:        raw,
-		rawHeader:  raw[:TLSHeaderLen],
-		rawPayload: raw[TLSHeaderLen:],
-	}
-	return hello, nil
+	return &TLSMessage{header: header, raw: raw}, nil
 }
 
 // tlsExtPadding and tlsExtPreSharedKey are the TLS extension types of
@@ -309,11 +328,11 @@ func NewTLSFakeClientHello(sni string, size int) ([]byte, error) {
 		return nil, fmt.Errorf("fake TLS ClientHello SNI %q is an IP address", sni)
 	}
 
-	msg, err := BuildTLSClientHello(sni, []tls.CurveID{tls.X25519})
+	hello, err := BuildTLSClientHello(sni, []tls.CurveID{tls.X25519})
 	if err != nil {
 		return nil, err
 	}
-	rec := msg.Raw()
+	rec := hello.Raw()
 	return padTLSClientHello(rec, min(size, TLSHeaderLen+int(TLSMaxPayloadLen))-len(rec))
 }
 
@@ -348,7 +367,7 @@ func (c *tlsHelloRecorder) SetWriteDeadline(time.Time) error { return nil }
 // fresh random values and key shares. An IP literal host gets no SNI, as in
 // browsers. curves selects the key exchanges; nil means the crypto/tls
 // defaults, which change with the Go version.
-func BuildTLSClientHello(host string, curves []tls.CurveID) (*TLSMessage, error) {
+func BuildTLSClientHello(host string, curves []tls.CurveID) (*TLSClientHello, error) {
 	rec := &tlsHelloRecorder{}
 	conn := tls.Client(rec, &tls.Config{
 		ServerName:       host,
@@ -369,10 +388,11 @@ func BuildTLSClientHello(host string, curves []tls.CurveID) (*TLSMessage, error)
 	if err != nil {
 		return nil, fmt.Errorf("build TLS ClientHello: %w", err)
 	}
-	if !msg.IsClientHello() {
-		return nil, errors.New("build TLS ClientHello: not a ClientHello")
+	hello, err := ParseTLSClientHello(msg)
+	if err != nil {
+		return nil, fmt.Errorf("build TLS ClientHello: %w", err)
 	}
-	return msg, nil
+	return hello, nil
 }
 
 // padTLSClientHello returns the ClientHello record rec made pad bytes longer

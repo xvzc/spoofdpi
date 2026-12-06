@@ -45,10 +45,11 @@ func clientHelloRecord(t *testing.T) []byte {
 // clientHelloSNI returns the server name in clientHelloRecord.
 func clientHelloSNI(t *testing.T) string {
 	t.Helper()
-	raw := clientHelloRecord(t)
-	start, end, err := proto.SNIOffset(raw)
+	msg, err := proto.ReadTLSMessage(bytes.NewReader(clientHelloRecord(t)))
 	require.NoError(t, err)
-	return string(raw[start:end])
+	hello, err := proto.ParseTLSClientHello(msg)
+	require.NoError(t, err)
+	return hello.SNI()
 }
 
 // fakeDialer stands in for netutil.DialFastest. Each dial records its
@@ -704,9 +705,9 @@ func noSNIClientHello(t *testing.T) []byte {
 
 	msg, err := proto.ReadTLSMessage(server)
 	require.NoError(t, err)
-	require.True(t, msg.IsClientHello())
-	_, _, err = msg.ExtractSNIOffset()
-	require.Error(t, err, "the client hello must have no sni")
+	hello, err := proto.ParseTLSClientHello(msg)
+	require.NoError(t, err)
+	require.Empty(t, hello.SNI(), "the client hello must have no sni")
 	return msg.Raw()
 }
 

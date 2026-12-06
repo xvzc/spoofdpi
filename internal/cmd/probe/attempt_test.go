@@ -63,24 +63,28 @@ func stayQuiet(conn net.Conn, _ *proto.TLSMessage) {
 }
 
 // clientHello returns a ClientHello for host, as measure sends it.
-func clientHello(t *testing.T, host string) *proto.TLSMessage {
+func clientHello(t *testing.T, host string) *proto.TLSClientHello {
 	t.Helper()
-	got := make(chan *proto.TLSMessage, 1)
-	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
-		got <- hello
-		serverHello(conn, hello)
+	got := make(chan *proto.TLSClientHello, 1)
+	server := fakeTLSServer(t, func(conn net.Conn, msg *proto.TLSMessage) {
+		hello, err := proto.ParseTLSClientHello(msg)
+		if err == nil {
+			got <- hello
+		}
+		serverHello(conn, msg)
 	})
 	measure.SendTLSHello(context.Background(), measure.Config{Timeout: time.Second},
 		server, measure.TLSHello{SNI: host, Wait: time.Second})
 	return <-got
 }
 
-// sniOf returns the server name of hello.
-func sniOf(t *testing.T, hello *proto.TLSMessage) string {
+// sniOf returns the server name of the record msg.
+func sniOf(t *testing.T, msg *proto.TLSMessage) string {
 	t.Helper()
-	start, end, err := hello.ExtractSNIOffset()
+	hello, err := proto.ParseTLSClientHello(msg)
 	require.NoError(t, err)
-	return string(hello.Raw()[start:end])
+	require.NotEmpty(t, hello.SNI())
+	return hello.SNI()
 }
 
 // sessionIDOffset is the offset of the session ID length in a record
@@ -230,7 +234,7 @@ type scriptedSender struct {
 func (s scriptedSender) Desync(
 	_ context.Context,
 	conn net.Conn,
-	msg *proto.TLSMessage,
+	hello *proto.TLSClientHello,
 	opts *config.HTTPSOptions,
 	safeSNI string,
 	_ *config.FakeTTLOptions,
@@ -238,7 +242,7 @@ func (s scriptedSender) Desync(
 	s.f.mu.Lock()
 	s.f.fakes = append(s.f.fakes, opts.FakePreflightData)
 	s.f.safeSNIs = append(s.f.safeSNIs, safeSNI)
-	s.f.helloLens = append(s.f.helloLens, msg.Len())
+	s.f.helloLens = append(s.f.helloLens, hello.Len())
 	s.f.mu.Unlock()
 	if s.f.desyncErr != nil {
 		return 0, s.f.desyncErr
@@ -267,8 +271,8 @@ func (s scriptedSender) Desync(
 		}
 		s.f.src.frames <- seg(fake, len(opts.FakePreflightData))
 	}
-	n, err := conn.Write(msg.Raw())
-	s.f.src.frames <- seg(s.f.real, len(msg.Raw()))
+	n, err := conn.Write(hello.Raw())
+	s.f.src.frames <- seg(s.f.real, hello.Len())
 	return n, err
 }
 
@@ -416,9 +420,8 @@ func TestFakeAttempt_NotCaptured(t *testing.T) {
 func TestServerFakeAttempt(t *testing.T) {
 	snis := make(chan string, 1)
 	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
-		start, end, err := hello.ExtractSNIOffset()
-		if err == nil {
-			snis <- string(hello.Raw()[start:end])
+		if h, err := proto.ParseTLSClientHello(hello); err == nil && h.SNI() != "" {
+			snis <- h.SNI()
 		}
 		echoServerHello(conn, hello)
 	})
@@ -437,9 +440,8 @@ func TestServerFakeHostAttempt(t *testing.T) {
 	snis := make(chan string, 1)
 	fakes := &scriptedFakes{}
 	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
-		start, end, err := hello.ExtractSNIOffset()
-		if err == nil {
-			snis <- string(hello.Raw()[start:end])
+		if h, err := proto.ParseTLSClientHello(hello); err == nil && h.SNI() != "" {
+			snis <- h.SNI()
 		}
 		_, _ = conn.Write(serverHelloRecord(sessionID(fakes.lastFake())))
 	})
@@ -647,18 +649,18 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := loopbackPair(t)
-			msg := clientHello(t, "www.example.com")
+			hello := clientHello(t, "www.example.com")
 
 			require.NoError(
 				t,
-				sendHello(context.Background(), newHelloSender(), client, msg, tc.opts),
+				sendHello(context.Background(), newHelloSender(), client, hello, tc.opts),
 			)
 
-			got := make([]byte, msg.Len())
+			got := make([]byte, hello.Len())
 			require.NoError(t, server.SetReadDeadline(time.Now().Add(5*time.Second)))
 			_, err := io.ReadFull(server, got)
 			require.NoError(t, err)
-			assert.Equal(t, msg.Raw(), got)
+			assert.Equal(t, hello.Raw(), got)
 			if tc.opts.Disorder {
 				assert.Equal(t, 64, socketTTL(t, client), "the TTL is restored")
 			}
@@ -667,12 +669,12 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 }
 
 func TestSendHello_DisorderNeedsTTL(t *testing.T) {
-	msg := clientHello(t, "www.example.com")
+	hello := clientHello(t, "www.example.com")
 	err := sendHello(
 		context.Background(),
 		newHelloSender(),
 		newFakeConn(),
-		msg,
+		hello,
 		disorderOpts(5),
 	)
 	assert.ErrorIs(t, err, errCannotSetTTL)

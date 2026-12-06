@@ -67,13 +67,13 @@ func echoServerHello(conn net.Conn, hello *proto.TLSMessage) {
 	_, _ = conn.Write(serverHelloRecord(sessionID(hello.Raw())))
 }
 
-// sniOf returns the server name of hello, or "" when it has none.
-func sniOf(hello *proto.TLSMessage) string {
-	start, end, err := hello.ExtractSNIOffset()
+// sniOf returns the server name of the record msg, or "" when it has none.
+func sniOf(msg *proto.TLSMessage) string {
+	hello, err := proto.ParseTLSClientHello(msg)
 	if err != nil {
 		return ""
 	}
-	return string(hello.Raw()[start:end])
+	return hello.SNI()
 }
 
 // sniServer is a TLS server that serves each ClientHello by its server
@@ -173,11 +173,11 @@ func TestSendTLSHello_Send(t *testing.T) {
 		got <- bytes.Clone(hello.Raw())
 		serverHello(conn, hello)
 	})
-	var sent *proto.TLSMessage
+	var sent *proto.TLSClientHello
 	a := SendTLSHello(context.Background(), helloConfig(), server, TLSHello{
 		SNI:  "a.test",
 		Wait: time.Second,
-		Send: func(_ context.Context, conn net.Conn, hello *proto.TLSMessage) (string, error) {
+		Send: func(_ context.Context, conn net.Conn, hello *proto.TLSClientHello) (string, error) {
 			sent = hello
 			// In two writes.
 			if _, err := conn.Write(hello.Raw()[:10]); err != nil {
@@ -189,7 +189,7 @@ func TestSendTLSHello_Send(t *testing.T) {
 	})
 	assert.Equal(t, TLSAnswer{Kind: TLSPass}, a)
 	require.NotNil(t, sent)
-	assert.Equal(t, "a.test", sniOf(sent))
+	assert.Equal(t, "a.test", sent.SNI())
 	assert.Equal(
 		t,
 		sent.Raw(),
@@ -200,7 +200,7 @@ func TestSendTLSHello_Send(t *testing.T) {
 	a = SendTLSHello(context.Background(), helloConfig(), server, TLSHello{
 		SNI:  "a.test",
 		Wait: time.Second,
-		Send: func(context.Context, net.Conn, *proto.TLSMessage) (string, error) {
+		Send: func(context.Context, net.Conn, *proto.TLSClientHello) (string, error) {
 			return "cannot set TTL", nil
 		},
 	})
@@ -209,7 +209,7 @@ func TestSendTLSHello_Send(t *testing.T) {
 	a = SendTLSHello(context.Background(), helloConfig(), server, TLSHello{
 		SNI:  "a.test",
 		Wait: time.Second,
-		Send: func(context.Context, net.Conn, *proto.TLSMessage) (string, error) {
+		Send: func(context.Context, net.Conn, *proto.TLSClientHello) (string, error) {
 			return "", &net.OpError{
 				Op:  "write",
 				Err: os.NewSyscallError("write", syscall.EPIPE),
@@ -583,17 +583,17 @@ func bytes32(b byte) []byte {
 }
 
 func TestBuildClientHello(t *testing.T) {
-	msg, err := buildClientHello("www.example.com")
+	hello, err := buildClientHello("www.example.com")
 	require.NoError(t, err)
-	assert.Equal(t, "www.example.com", sniOf(msg))
+	assert.Equal(t, "www.example.com", hello.SNI())
 	// The pinned X25519MLKEM768 key share alone is over a kilobyte.
-	assert.Greater(t, msg.Len(), 1200)
+	assert.Greater(t, hello.Len(), 1200)
 }
 
 func TestSessionID(t *testing.T) {
-	msg, err := buildClientHello("www.example.com")
+	hello, err := buildClientHello("www.example.com")
 	require.NoError(t, err)
-	raw := msg.Raw()
+	raw := hello.Raw()
 	assert.Equal(t, raw[44:76], sessionID(raw))
 	assert.Len(t, sessionID(raw), 32, "Go sends a session ID for TLS 1.3")
 

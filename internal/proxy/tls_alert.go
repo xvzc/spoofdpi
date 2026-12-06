@@ -106,12 +106,3 @@ func (w *TLSAlertWatcher) report(
 	}
 	event.Msg(hint)
 }
-
-// SNI returns the server name of msg, or an empty string when it has none.
-func SNI(msg *proto.TLSMessage) string {
-	start, end, err := msg.ExtractSNIOffset()
-	if err != nil {
-		return ""
-	}
-	return string(msg.Raw()[start:end])
-}

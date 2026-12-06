@@ -63,9 +63,9 @@ func (p *Prober) dpiAttempts(server netip.AddrPort, host string) attemptFunc {
 // through p's sender.
 func (p *Prober) helloSend(
 	opts *config.HTTPSOptions,
-) func(context.Context, net.Conn, *proto.TLSMessage) (string, error) {
-	return func(ctx context.Context, conn net.Conn, msg *proto.TLSMessage) (string, error) {
-		if err := sendHello(ctx, p.sender, conn, msg, opts); err != nil {
+) func(context.Context, net.Conn, *proto.TLSClientHello) (string, error) {
+	return func(ctx context.Context, conn net.Conn, hello *proto.TLSClientHello) (string, error) {
+		if err := sendHello(ctx, p.sender, conn, hello, opts); err != nil {
 			if errors.Is(err, errCannotSetTTL) {
 				return err.Error(), nil
 			}
@@ -126,10 +126,10 @@ func (p *Prober) fakeSend(
 	v fakeVariant,
 	fake *[]byte,
 	again *bool,
-) func(context.Context, net.Conn, *proto.TLSMessage) (string, error) {
-	return func(ctx context.Context, conn net.Conn, msg *proto.TLSMessage) (string, error) {
+) func(context.Context, net.Conn, *proto.TLSClientHello) (string, error) {
+	return func(ctx context.Context, conn net.Conn, hello *proto.TLSClientHello) (string, error) {
 		var err error
-		if *fake, err = proto.NewTLSFakeClientHello(p.safeSNI, len(msg.Raw())); err != nil {
+		if *fake, err = proto.NewTLSFakeClientHello(p.safeSNI, hello.Len()); err != nil {
 			return err.Error(), nil
 		}
 		local, _ := conn.LocalAddr().(*net.TCPAddr)
@@ -149,7 +149,14 @@ func (p *Prober) fakeSend(
 		// desyncer would build the same kind from p.safeSNI.
 		opts := fakeOpts(v)
 		opts.FakePreflightData = *fake
-		if _, err := sender.Desync(ctx, conn, msg, opts, p.safeSNI, &fakeTTL); err != nil {
+		if _, err := sender.Desync(
+			ctx,
+			conn,
+			hello,
+			opts,
+			p.safeSNI,
+			&fakeTTL,
+		); err != nil {
 			return "", err
 		}
 		// The desyncer sends the real ClientHello even when the fake fails.
@@ -159,7 +166,7 @@ func (p *Prober) fakeSend(
 		var real desync.TCPFlowCursor
 		var sent verdict
 		p.flows.Await(ctx, flow, ttlConfirmWait, func(segs []capture.FlowSegment) bool {
-			real, sent = helloStart(segs, len(msg.Raw()), log.pieces)
+			real, sent = helloStart(segs, hello.Len(), log.pieces)
 			return sent != undecided
 		})
 		switch {
@@ -235,7 +242,7 @@ type helloSender interface {
 	Desync(
 		ctx context.Context,
 		conn net.Conn,
-		msg *proto.TLSMessage,
+		hello *proto.TLSClientHello,
 		opts *config.HTTPSOptions,
 		safeSNI string,
 		fakeTTL *config.FakeTTLOptions,
@@ -267,14 +274,14 @@ func disorderOpts(size int) *config.HTTPSOptions {
 // errCannotSetTTL is returned when the TTL of a connection cannot be set.
 var errCannotSetTTL = errors.New("cannot set TTL")
 
-// sendHello sends msg on conn with opts. For disorder, it first checks
+// sendHello sends hello on conn with opts. For disorder, it first checks
 // that conn's TTL can be set: the desyncer ignores a failure to set it and
 // sends the chunks in order instead.
 func sendHello(
 	ctx context.Context,
 	s helloSender,
 	conn net.Conn,
-	msg *proto.TLSMessage,
+	hello *proto.TLSClientHello,
 	opts *config.HTTPSOptions,
 ) error {
 	if opts.Disorder {
@@ -285,6 +292,6 @@ func sendHello(
 	}
 	// No fake packets are sent, so neither a safe SNI nor fake-ttl options
 	// are needed.
-	_, err := s.Desync(ctx, conn, msg, opts, "", &config.FakeTTLOptions{})
+	_, err := s.Desync(ctx, conn, hello, opts, "", &config.FakeTTLOptions{})
 	return err
 }
