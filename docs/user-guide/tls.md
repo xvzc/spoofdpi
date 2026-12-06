@@ -15,7 +15,7 @@ Specifies the default packet fragmentation strategy to use for the Client Hello 
 
 ### Allowed Values
 
-- `sni`: Splits the packet right after the SNI extension.
+- `sni`: Splits the server name into one packet per byte.
 - `random`: Splits the packet at a random position.
 - `chunk` or `chunk:N`: Splits the packet into chunks of N bytes (1 to 255). `chunk` alone uses 35. Smaller sizes send more packets.
 - `first-byte`: Splits only the first byte of the packet.
@@ -349,7 +349,7 @@ Each segment plan specifies where to split the packet relative to a reference po
 
 | Field   | Type    | Required | Description |
 | :------ | :------ | :------- | :---------- |
-| `from`  | String  | Yes      | Reference point: `"head"` (start of packet) or `"sni"` (start of SNI extension). |
+| `from`  | String  | Yes      | Reference point: `"head"` (start of packet) or `"sni"` (start of the server name). |
 | `at`    | Int     | Yes      | Byte offset from the reference point. Negative values count backwards. |
 | `lazy`  | Boolean | No       | If `true`, delays sending this segment (equivalent to disorder). `(default: false)` |
 | `noise` | Int     | No       | Adds random noise (in bytes) to the split position. `(default: 0)` |
