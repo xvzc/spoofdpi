@@ -143,8 +143,8 @@ desync.udp.fake-preflight = 2
 			toml:  "[[rules]]\n" + match + "desync.safe-sni = \"rule.example\"\n",
 			kinds: []string{"quic", "tls"},
 			assert: func(t *testing.T, sets RuleSets) {
-				assert.True(t, sets.TLS[0].isSet("safe-sni"))
-				assert.True(t, sets.QUIC[0].isSet("safe-sni"))
+				assert.True(t, sets.TLS[0].IsSet("safe-sni"))
+				assert.True(t, sets.QUIC[0].IsSet("safe-sni"))
 				assert.Equal(t, "rule.example", sets.QUIC[0].Settings.SafeSNI)
 			},
 		},

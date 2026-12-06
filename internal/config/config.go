@@ -207,7 +207,7 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 		return true
 	}
 	for _, r := range c.RuleSets.TLS {
-		if !r.isSet(safeSNIRuleKey) && sendsClientHelloFakes(r.Settings.TLS) {
+		if !r.IsSet(safeSNIRuleKey) && sendsClientHelloFakes(r.Settings.TLS) {
 			return true
 		}
 	}
@@ -215,7 +215,7 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 		return false
 	}
 	for _, r := range c.RuleSets.QUIC {
-		if !r.isSet(safeSNIRuleKey) && r.Settings.QUIC.UsesFakes() {
+		if !r.IsSet(safeSNIRuleKey) && r.Settings.QUIC.UsesFakes() {
 			return true
 		}
 	}
@@ -238,12 +238,12 @@ func (c *Config) SetSafeSNI(name string) {
 	}
 	c.Desync.SafeSNI = name
 	for i := range c.RuleSets.TLS {
-		if !c.RuleSets.TLS[i].isSet(safeSNIRuleKey) {
+		if !c.RuleSets.TLS[i].IsSet(safeSNIRuleKey) {
 			c.RuleSets.TLS[i].Settings.SafeSNI = name
 		}
 	}
 	for i := range c.RuleSets.QUIC {
-		if !c.RuleSets.QUIC[i].isSet(safeSNIRuleKey) {
+		if !c.RuleSets.QUIC[i].IsSet(safeSNIRuleKey) {
 			c.RuleSets.QUIC[i].Settings.SafeSNI = name
 		}
 	}

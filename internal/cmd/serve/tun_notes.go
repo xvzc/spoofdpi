@@ -38,15 +38,19 @@ func logTUNNotes(
 
 // tunIgnoresSettings reports whether cfg has settings that the proxy modes
 // apply and TUN mode ignores, as the OS and the applications resolve names
-// and choose the address family there: a rule that sets its own ipv6, or
-// DNS settings other than the defaults.
+// and choose the address family there: a [[connection.rules]] entry that
+// sets its own ipv6, any [[dns.rules]] entry, or DNS settings other than the
+// defaults.
 func tunIgnoresSettings(cfg *config.Config) bool {
 	defaultDNS := config.DefaultConfig().DNS
 	if !sameDNSSettings(cfg.DNS, defaultDNS) {
 		return true
 	}
-	for _, r := range cfg.Rules {
-		if r.IPv6 != nil || !sameDNSSettings(r.Config.DNS, defaultDNS) {
+	if len(cfg.RuleSets.DNS) > 0 {
+		return true
+	}
+	for i := range cfg.RuleSets.Conn {
+		if cfg.RuleSets.Conn[i].IsSet("ipv6") {
 			return true
 		}
 	}

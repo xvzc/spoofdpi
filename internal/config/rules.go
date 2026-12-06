@@ -24,10 +24,10 @@ type KindRule[S any] struct {
 	set map[string]bool
 }
 
-// isSet reports whether the rule's own TOML sets the option at the dotted
+// IsSet reports whether the rule's own TOML sets the option at the dotted
 // path key, relative to the rule (such as "safe-sni"), or any option below
 // it, as Config.IsSet does.
-func (r *KindRule[S]) isSet(key string) bool {
+func (r *KindRule[S]) IsSet(key string) bool {
 	return r != nil && hasKeyPath(r.set, key)
 }
 

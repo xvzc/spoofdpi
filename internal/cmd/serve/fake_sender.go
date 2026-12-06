@@ -400,7 +400,8 @@ func fakeSenderError(err error) error {
 		return fmt.Errorf(
 			"fake packet sender: %w; run as root, or set desync.tls.fake-preflight, "+
 				"desync.tls.fake-stutter, desync.udp.fake-preflight and "+
-				"desync.quic.fake-preflight to 0, globally and in every [[rules]] "+
+				"desync.quic.fake-preflight to 0, globally and in every "+
+				"[[desync.tls.rules]], [[desync.udp.rules]] and [[desync.quic.rules]] "+
 				"entry that sets them",
 			err,
 		)

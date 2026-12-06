@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/xvzc/spoofdpi/internal/config"
 )
@@ -73,18 +72,26 @@ func TestLogTUNNotes(t *testing.T) {
 			notWant:       []string{bypassWarn, ignoredInfo},
 		},
 		{
-			name: "a rule enabling ipv6 does not count",
-			cfg: tunConfig(func(cfg *config.Config) {
-				cfg.DisableIPv6()
-				r := config.Rule{Config: cfg.RuntimeConfig, IPv6: lo.ToPtr(true)}
-				r.Config.IPv6 = true
-				cfg.Rules = []config.Rule{r}
-				cfg.RuleSets.Conn = []config.KindRule[config.ConnSettings]{
-					{Settings: config.ConnSettings{IPv6: true}},
-				}
-			}),
+			name: "a connection rule setting ipv6",
+			cfg: loadConfig(t,
+				"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\nipv6 = true\n"),
 			hasIPv6Egress: true,
-			want:          []string{bypassWarn, ignoredInfo},
+			want:          []string{ignoredInfo},
+			notWant:       []string{bypassWarn},
+		},
+		{
+			name: "a connection rule leaving ipv6 unset",
+			cfg: func() *config.Config {
+				cfg := loadConfig(
+					t,
+					"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\ntcp-timeout = 5000\n",
+				)
+				cfg.DisableIPv6()
+				return cfg
+			}(),
+			hasIPv6Egress: true,
+			want:          []string{bypassWarn},
+			notWant:       []string{ignoredInfo},
 		},
 		{
 			name: "global dns settings",
@@ -109,56 +116,63 @@ func TestLogTUNNotes(t *testing.T) {
 }
 
 func TestTUNIgnoresSettings(t *testing.T) {
-	withRule := func(edit func(r *config.Rule)) *config.Config {
-		cfg := config.DefaultConfig()
-		r := config.Rule{Config: cfg.RuntimeConfig}
-		edit(&r)
-		cfg.Rules = []config.Rule{r}
-		return cfg
-	}
-
 	tcs := []struct {
 		name   string
-		cfg    *config.Config
+		toml   string
 		expect bool
 	}{
-		{"defaults", config.DefaultConfig(), false},
+		{"defaults", "", false},
 		{
-			"rule inheriting everything",
-			withRule(func(r *config.Rule) {}),
+			"dns rule",
+			"[[dns.rules]]\nmatch = { domains = [\"a.test\"] }\nmode = \"system\"\n",
+			true,
+		},
+		{
+			"connection rule with ipv6",
+			"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\nipv6 = false\n",
+			true,
+		},
+		{
+			"connection rule without ipv6",
+			"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\ntcp-timeout = 5000\n",
 			false,
 		},
 		{
-			"rule sets ipv6",
-			withRule(func(r *config.Rule) { r.IPv6 = lo.ToPtr(false) }),
+			"legacy rule with ipv6",
+			"[[rules]]\nmatch = { domains = [\"a.test\"] }\nipv6 = false\n",
 			true,
 		},
 		{
-			"rule inherits ipv6",
-			withRule(func(r *config.Rule) { r.Config.IPv6 = true }),
-			false,
-		},
-		{
-			"rule dns addr",
-			withRule(func(r *config.Rule) {
-				r.Config.DNS.Addr = net.TCPAddr{IP: net.ParseIP("1.1.1.1"), Port: 53}
-			}),
+			"legacy rule with dns",
+			"[[rules]]\nmatch = { domains = [\"a.test\"] }\ndns = { mode = \"system\" }\n",
 			true,
 		},
 		{
-			"rule dns timeout",
-			withRule(func(r *config.Rule) { r.Config.DNS.Timeout = time.Second }),
-			true,
-		},
-		{
-			"query type alone",
-			withRule(func(r *config.Rule) { r.Config.DNS.QType = config.DNSQueryAll }),
+			"legacy rule with desync only",
+			"[[rules]]\nmatch = { domains = [\"a.test\"] }\ndesync = { tls = { skip = true } }\n",
 			false,
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, tunIgnoresSettings(tc.cfg))
+			cfg := loadConfig(t, tc.toml)
+			assert.Equal(t, tc.expect, tunIgnoresSettings(cfg))
 		})
 	}
+
+	t.Run("global dns settings", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.DNS.Timeout = time.Second
+		assert.True(t, tunIgnoresSettings(cfg))
+	})
+	t.Run("query type alone", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.DNS.QType = config.DNSQueryAll
+		assert.False(t, tunIgnoresSettings(cfg))
+	})
+	t.Run("addr", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.DNS.Addr = net.TCPAddr{IP: net.ParseIP("1.1.1.1"), Port: 53}
+		assert.True(t, tunIgnoresSettings(cfg))
+	})
 }
