@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -139,4 +141,209 @@ func TestHTTPSResolver_NAT64Literal(t *testing.T) {
 	require.Len(t, resp.Answer, 1)
 	assert.Equal(t, net.JoinHostPort("0.0.0.1", strconv.Itoa(port)), <-hosts)
 	assert.Empty(t, <-snis)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func dohReplyResponse(t *testing.T, rcode int) *http.Response {
+	t.Helper()
+	msg := new(dns.Msg)
+	msg.SetQuestion("example.test.", dns.TypeA)
+	msg.Response = true
+	msg.Rcode = rcode
+	if rcode == dns.RcodeSuccess {
+		msg.Answer = append(msg.Answer, &dns.A{
+			Hdr: dns.RR_Header{
+				Name:   "example.test.",
+				Rrtype: dns.TypeA,
+				Class:  dns.ClassINET,
+				Ttl:    60,
+			},
+			A: net.IPv4(1, 2, 3, 4),
+		})
+	}
+	body, err := msg.Pack()
+	require.NoError(t, err)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/dns-message"}},
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	}
+}
+
+func TestHTTPSResolver_Exchange(t *testing.T) {
+	tcs := []struct {
+		name         string
+		roundTrip    func(t *testing.T, attempt int, cancel context.CancelFunc) (*http.Response, error)
+		wantAttempts int
+		wantErr      string
+		wantRcode    int
+	}{
+		{
+			name: "succeeds on first attempt",
+			roundTrip: func(t *testing.T, _ int, _ context.CancelFunc) (*http.Response, error) {
+				return dohReplyResponse(t, dns.RcodeSuccess), nil
+			},
+			wantAttempts: 1,
+			wantRcode:    dns.RcodeSuccess,
+		},
+		{
+			name: "retries once on EOF",
+			roundTrip: func(t *testing.T, attempt int, _ context.CancelFunc) (*http.Response, error) {
+				if attempt == 1 {
+					return nil, io.EOF
+				}
+				return dohReplyResponse(t, dns.RcodeSuccess), nil
+			},
+			wantAttempts: 2,
+			wantRcode:    dns.RcodeSuccess,
+		},
+		{
+			name: "retries once on unexpected EOF",
+			roundTrip: func(t *testing.T, attempt int, _ context.CancelFunc) (*http.Response, error) {
+				if attempt == 1 {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return dohReplyResponse(t, dns.RcodeSuccess), nil
+			},
+			wantAttempts: 2,
+			wantRcode:    dns.RcodeSuccess,
+		},
+		{
+			name: "retries once on connection reset",
+			roundTrip: func(t *testing.T, attempt int, _ context.CancelFunc) (*http.Response, error) {
+				if attempt == 1 {
+					return nil, &net.OpError{
+						Op:  "read",
+						Net: "tcp",
+						Err: syscall.ECONNRESET,
+					}
+				}
+				return dohReplyResponse(t, dns.RcodeSuccess), nil
+			},
+			wantAttempts: 2,
+			wantRcode:    dns.RcodeSuccess,
+		},
+		{
+			name: "retries once on broken pipe",
+			roundTrip: func(t *testing.T, attempt int, _ context.CancelFunc) (*http.Response, error) {
+				if attempt == 1 {
+					return nil, &net.OpError{
+						Op:  "write",
+						Net: "tcp",
+						Err: syscall.EPIPE,
+					}
+				}
+				return dohReplyResponse(t, dns.RcodeSuccess), nil
+			},
+			wantAttempts: 2,
+			wantRcode:    dns.RcodeSuccess,
+		},
+		{
+			name: "stops after max retries on persistent retryable error",
+			roundTrip: func(_ *testing.T, _ int, _ context.CancelFunc) (*http.Response, error) {
+				return nil, io.ErrUnexpectedEOF
+			},
+			wantAttempts: 2,
+			wantErr:      "unexpected EOF",
+		},
+		{
+			name: "does not retry on non-retryable error",
+			roundTrip: func(_ *testing.T, _ int, _ context.CancelFunc) (*http.Response, error) {
+				return nil, &net.OpError{
+					Op:  "dial",
+					Net: "tcp",
+					Err: syscall.ECONNREFUSED,
+				}
+			},
+			wantAttempts: 1,
+			wantErr:      syscall.ECONNREFUSED.Error(),
+		},
+		{
+			name: "does not retry on context canceled",
+			roundTrip: func(_ *testing.T, _ int, _ context.CancelFunc) (*http.Response, error) {
+				return nil, context.Canceled
+			},
+			wantAttempts: 1,
+			wantErr:      context.Canceled.Error(),
+		},
+		{
+			name: "does not retry when context is canceled during retryable error",
+			roundTrip: func(_ *testing.T, _ int, cancel context.CancelFunc) (*http.Response, error) {
+				cancel()
+				return nil, io.ErrUnexpectedEOF
+			},
+			wantAttempts: 1,
+			wantErr:      "unexpected EOF",
+		},
+		{
+			name: "returns error on non-200 HTTP status",
+			roundTrip: func(_ *testing.T, _ int, _ context.CancelFunc) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       io.NopCloser(bytes.NewReader(nil)),
+				}, nil
+			},
+			wantAttempts: 1,
+			wantErr:      "status code(503)",
+		},
+		{
+			name: "returns error on failing DNS rcode",
+			roundTrip: func(t *testing.T, _ int, _ context.CancelFunc) (*http.Response, error) {
+				return dohReplyResponse(t, dns.RcodeServerFailure), nil
+			},
+			wantAttempts: 1,
+			wantErr:      "Rcode(2)",
+		},
+		{
+			name: "accepts NXDOMAIN rcode",
+			roundTrip: func(t *testing.T, _ int, _ context.CancelFunc) (*http.Response, error) {
+				return dohReplyResponse(t, dns.RcodeNameError), nil
+			},
+			wantAttempts: 1,
+			wantRcode:    dns.RcodeNameError,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			attempts := 0
+			hr := &httpsResolver{
+				logger: zerolog.Nop(),
+				client: &http.Client{
+					Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						attempts++
+						assert.Equal(t, http.MethodPost, req.Method)
+						assert.Equal(t, "application/dns-message", req.Header.Get("Content-Type"))
+						assert.Equal(t, "application/dns-message", req.Header.Get("Accept"))
+						return tc.roundTrip(t, attempts, cancel)
+					}),
+				},
+			}
+
+			query := new(dns.Msg)
+			query.SetQuestion("example.test.", dns.TypeA)
+
+			resp, err := hr.exchange(ctx, query, "https://dns.test/dns-query")
+			assert.Equal(t, tc.wantAttempts, attempts)
+
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tc.wantErr)
+				assert.Nil(t, resp)
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			assert.Equal(t, tc.wantRcode, resp.Rcode)
+		})
+	}
 }

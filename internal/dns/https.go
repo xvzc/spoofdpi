@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,7 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
-	"strings"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -144,7 +145,7 @@ func (hr *httpsResolver) exchange(
 	var resp *http.Response
 	var reqErr error
 
-	for i := 0; i < maxRetries; i++ {
+	for range maxRetries {
 		req, err := http.NewRequestWithContext(
 			ctx,
 			http.MethodPost,
@@ -159,12 +160,8 @@ func (hr *httpsResolver) exchange(
 		req.Header.Set("Accept", "application/dns-message")
 
 		resp, reqErr = hr.client.Do(req)
-		if reqErr == nil {
+		if reqErr == nil || !isRetryableError(reqErr) || ctx.Err() != nil {
 			break
-		}
-
-		if i < maxRetries-1 && isRetryableError(reqErr) {
-			continue
 		}
 	}
 
@@ -204,8 +201,8 @@ func (hr *httpsResolver) exchange(
 }
 
 func isRetryableError(err error) bool {
-	msg := err.Error()
-	return strings.Contains(msg, "unexpected EOF") ||
-		strings.Contains(msg, "connection reset") ||
-		strings.Contains(msg, "broken pipe")
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE)
 }
