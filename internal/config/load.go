@@ -17,9 +17,9 @@ const configNotFoundMsg = "config file not found"
 
 // Load assembles the effective Config from three sources, in precedence
 // order: defaults → TOML → CLI flags. After all layers are merged it
-// runs Finalize (cross-field defaults), resolveRules (eager-resolve
-// rules on top of the finalized base RuntimeConfig), and Validate
-// (semantic checks). Returns the resolved Config and the path of the
+// runs Finalize (cross-field defaults), resolveRules and resolveRuleSets
+// (eager-resolve rules on top of the finalized base RuntimeConfig), and
+// Validate (semantic checks). Returns the resolved Config and the path of the
 // TOML file that was used (or "" if none).
 //
 // cliOverrides is the slice of closures appended by Flag.Action
@@ -28,9 +28,14 @@ const configNotFoundMsg = "config file not found"
 func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, error) {
 	cfg := DefaultConfig()
 
-	configPath, rawRules, err := loadTOML(cmd, cfg)
+	configPath, m, err := loadTOML(cmd, cfg)
 	if err != nil {
 		return nil, "", err
+	}
+	rawRules := rulesFromMap(m)
+	rawKindRules, err := kindRulesFromMap(m)
+	if err != nil {
+		return nil, "", fmt.Errorf("error parsing '%s': %w", configPath, err)
 	}
 
 	for _, apply := range cliOverrides {
@@ -44,8 +49,22 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 	configDir := filepath.Dir(configPath)
 	for i, rule := range rawRules {
 		if v, ok := rule["match"]; ok {
-			if err := expandFileMatchList(v, i, configDir); err != nil {
+			if err := expandFileMatchList(
+				v,
+				fmt.Sprintf("rule %d", i),
+				configDir,
+			); err != nil {
 				return nil, "", err
+			}
+		}
+	}
+	for _, path := range ruleArrayPaths {
+		for i, rule := range rawKindRules[path] {
+			if v, ok := rule["match"]; ok {
+				label := kindRuleLabel(path, i)
+				if err := expandFileMatchList(v, label, configDir); err != nil {
+					return nil, "", err
+				}
 			}
 		}
 	}
@@ -55,6 +74,9 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 		return nil, "", err
 	}
 	cfg.Rules = rules
+	if cfg.RuleSets, err = resolveRuleSets(rawKindRules, &cfg.RuntimeConfig); err != nil {
+		return nil, "", err
+	}
 
 	warnUDPFakesWithoutQUIC(cfg)
 
@@ -68,12 +90,11 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 // loadTOML resolves the TOML config path (custom --config flag, env var,
 // or one of the default locations), then decodes it onto cfg if found.
 // The decode-into-defaults trick preserves cfg's pre-populated values
-// for any TOML key that's absent. Raw [[rules]] entries are extracted
-// from the same decoded map so no second file read is needed. Returns the
-// path of the decoded file (or "" if none was loaded) and the captured raw
-// rules. A search that finds no file adds a warning; --clean, which skips
-// the search, does not.
-func loadTOML(cmd *cli.Command, cfg *Config) (string, []map[string]any, error) {
+// for any TOML key that's absent. Returns the path of the decoded file (or
+// "" if none was loaded) and the decoded map, from which the raw rules are
+// extracted so no second file read is needed. A search that finds no file
+// adds a warning; --clean, which skips the search, does not.
+func loadTOML(cmd *cli.Command, cfg *Config) (string, map[string]any, error) {
 	if cmd.Bool("clean") {
 		return "", nil, nil
 	}
@@ -95,7 +116,7 @@ func loadTOML(cmd *cli.Command, cfg *Config) (string, []map[string]any, error) {
 		return "", nil, fmt.Errorf("error parsing '%s': %w", configPath, err)
 	}
 
-	return configPath, rulesFromMap(m), nil
+	return configPath, m, nil
 }
 
 // findConfigFile returns explicitPath if it is not empty (an error if it
@@ -117,6 +138,37 @@ func findConfigFile(explicitPath string) (string, error) {
 func rulesFromMap(m map[string]any) []map[string]any {
 	rules, _ := m["rules"].([]map[string]any)
 	return rules
+}
+
+// kindRulesFromMap extracts the raw entries of each rule array, such as
+// [[desync.tls.rules]], from an already-decoded TOML map, keyed by the
+// array's path. An array may be written as [[...]] tables or as an inline
+// array of tables; anything else is an error.
+func kindRulesFromMap(m map[string]any) (map[string][]map[string]any, error) {
+	raw := map[string][]map[string]any{}
+	for _, path := range ruleArrayPaths {
+		var v any = m
+		for key := range strings.SplitSeq(path, ".") {
+			table, _ := v.(map[string]any)
+			v = table[key]
+		}
+		switch rules := v.(type) {
+		case nil:
+		case []map[string]any:
+			raw[path] = rules
+		case []any:
+			for _, item := range rules {
+				table, ok := item.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("'%s' must be an array of tables", path)
+				}
+				raw[path] = append(raw[path], table)
+			}
+		default:
+			return nil, fmt.Errorf("'%s' must be an array of tables", path)
+		}
+	}
+	return raw, nil
 }
 
 // resolveRules expands raw rule tables into a slice of fully-populated
@@ -279,8 +331,9 @@ func ruleLabel(i int, name string) string {
 
 // expandFileMatchList expands any file: entries in the domains/cidrs
 // arrays of a raw match map in-place. Missing files emit a warning via
-// AddWarnMsg; other I/O failures return an error.
-func expandFileMatchList(v any, ruleIdx int, configDir string) error {
+// AddWarnMsg; other I/O failures return an error prefixed with label, which
+// names the rule.
+func expandFileMatchList(v any, label string, configDir string) error {
 	m, ok := v.(map[string]any)
 	if !ok {
 		return nil
@@ -298,7 +351,7 @@ func expandFileMatchList(v any, ruleIdx int, configDir string) error {
 		}
 		expanded, err := resolveEntries(entries, configDir)
 		if err != nil {
-			return fmt.Errorf("rule %d: match.%s: %w", ruleIdx, key, err)
+			return fmt.Errorf("%s: match.%s: %w", label, key, err)
 		}
 		result := make([]any, len(expanded))
 		for j, s := range expanded {

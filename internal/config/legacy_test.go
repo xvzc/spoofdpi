@@ -54,6 +54,47 @@ func TestLegacyDesyncTable(t *testing.T) {
 			wantWarns: []string{"'https' is deprecated; rename to 'desync.tls'"},
 		},
 		{
+			name: "https next to desync.tls rules only",
+			in: map[string]any{
+				"https":  tls,
+				"desync": map[string]any{"tls": map[string]any{"rules": []map[string]any{{}}}},
+			},
+			topLevel: true,
+			wantOK:   true,
+			wantTable: map[string]any{
+				"tls": map[string]any{"disorder": true, "rules": []map[string]any{{}}},
+			},
+			wantWarns: []string{"'[https]' is deprecated; rename to '[desync.tls]'"},
+		},
+		{
+			name: "https next to desync.tls with an option and rules",
+			in: map[string]any{
+				"https": tls,
+				"desync": map[string]any{"tls": map[string]any{
+					"skip": true, "rules": []map[string]any{{}},
+				}},
+			},
+			topLevel: true,
+			wantOK:   true,
+			wantTable: map[string]any{"tls": map[string]any{
+				"skip": true, "rules": []map[string]any{{}},
+			}},
+			wantWarns: []string{"'[https]' is ignored because '[desync.tls]' is set"},
+		},
+		{
+			name: "udp next to desync.udp rules only",
+			in: map[string]any{
+				"udp":    udp,
+				"desync": map[string]any{"udp": map[string]any{"rules": []any{}}},
+			},
+			topLevel: true,
+			wantOK:   true,
+			wantTable: map[string]any{
+				"udp": map[string]any{"skip": true, "rules": []any{}},
+			},
+			wantWarns: []string{"'[udp]' is deprecated; rename to '[desync.udp]'"},
+		},
+		{
 			name:      "udp alone, top level",
 			in:        map[string]any{"udp": udp},
 			topLevel:  true,
@@ -218,16 +259,47 @@ func TestLegacyDesyncTable(t *testing.T) {
 		})
 	}
 
+	t.Run("deprecated tables load next to rule arrays", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, `
+[https]
+fake-preflight = 5
+[udp]
+fake-preflight = 2
+[[desync.tls.rules]]
+match = { domains = ["a.example"] }
+[[desync.udp.rules]]
+match = { domains = ["a.example"] }
+`)
+		assert.Equal(t, uint8(5), cfg.Desync.TLS.FakePreflight)
+		assert.Equal(t, uint8(2), cfg.Desync.UDP.FakePreflight)
+		require.Len(t, cfg.RuleSets.TLS, 1)
+		require.Len(t, cfg.RuleSets.UDP, 1)
+		assert.Equal(t, uint8(5), cfg.RuleSets.TLS[0].Settings.TLS.FakePreflight)
+		assert.Equal(t, uint8(2), cfg.RuleSets.UDP[0].Settings.UDP.FakePreflight)
+		assert.True(t, cfg.IsSet("desync.tls.fake-preflight"))
+		assert.Contains(t, warns, "'[https]' is deprecated; rename to '[desync.tls]'")
+		assert.Contains(t, warns, "'[udp]' is deprecated; rename to '[desync.udp]'")
+		for _, w := range warns {
+			assert.NotContains(t, w, "is ignored because")
+		}
+	})
+
 	t.Run("does not modify its input", func(t *testing.T) {
 		in := map[string]any{
 			"https":      tls,
 			"connection": map[string]any{"default-fake-ttl": int64(9)},
-			"desync":     map[string]any{"fake-ttl": map[string]any{"offset": int64(-2)}},
+			"desync": map[string]any{
+				"fake-ttl": map[string]any{"offset": int64(-2)},
+				"tls":      map[string]any{"rules": []any{}},
+			},
 		}
 		want := map[string]any{
-			"https":      tls,
+			"https":      map[string]any{"disorder": true},
 			"connection": map[string]any{"default-fake-ttl": int64(9)},
-			"desync":     map[string]any{"fake-ttl": map[string]any{"offset": int64(-2)}},
+			"desync": map[string]any{
+				"fake-ttl": map[string]any{"offset": int64(-2)},
+				"tls":      map[string]any{"rules": []any{}},
+			},
 		}
 
 		legacyDesyncTable(in, true)

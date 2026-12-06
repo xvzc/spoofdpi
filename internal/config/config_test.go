@@ -597,6 +597,32 @@ func TestConfig_IsSet(t *testing.T) {
 		assert.False(t, cfg.IsSet("desync"))
 	})
 
+	t.Run("rule arrays are not set", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, `
+[[dns.rules]]
+match = { domains = ["a.example"] }
+mode = "https"
+[[connection.rules]]
+match = { domains = ["a.example"] }
+tcp-timeout = 100
+[[desync.tls.rules]]
+match = { domains = ["a.example"] }
+safe-sni = "rule.example"
+[[desync.quic.rules]]
+match = { domains = ["a.example"] }
+mode = "drop"
+[[desync.udp.rules]]
+match = { domains = ["a.example"] }
+skip = true
+`)
+		for _, key := range []string{
+			"dns", "connection", "desync", "desync.tls", "desync.quic", "desync.udp",
+			"desync.safe-sni",
+		} {
+			assert.False(t, cfg.IsSet(key), key)
+		}
+	})
+
 	cfg, _ := runWithTOML(t, `
 [desync.quic]
 mode = "drop"

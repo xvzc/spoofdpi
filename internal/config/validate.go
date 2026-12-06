@@ -243,6 +243,21 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("rules[%d]: %w", i, err)
 		}
 	}
+	for i, rule := range c.RuleSets.TLS {
+		if err := checkFakeTTLRange(rule.Settings.FakeTTL); err != nil {
+			return fmt.Errorf("%s: %w", kindRuleLabel(tlsRulesPath, i), err)
+		}
+	}
+	for i, rule := range c.RuleSets.QUIC {
+		if err := checkFakeTTLRange(rule.Settings.FakeTTL); err != nil {
+			return fmt.Errorf("%s: %w", kindRuleLabel(quicRulesPath, i), err)
+		}
+	}
+	for i, rule := range c.RuleSets.UDP {
+		if err := checkFakeTTLRange(rule.Settings.FakeTTL); err != nil {
+			return fmt.Errorf("%s: %w", kindRuleLabel(udpRulesPath, i), err)
+		}
+	}
 
 	return nil
 }

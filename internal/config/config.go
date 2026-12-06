@@ -15,11 +15,14 @@ import (
 //     each rule's Config is pre-filled from the base RuntimeConfig and
 //     consumers can use rule.Config.X directly without re-merging at
 //     request time.
+//   - RuleSets holds the rules of each kind, such as [[desync.tls.rules]],
+//     resolved by resolveRuleSets (called by Load) in the same way.
 //   - The embedded RuntimeConfig is the base per-request configuration. Its
 //     sections are promoted, so they are accessed as cfg.Conn, cfg.Desync, etc.
 type Config struct {
-	App   AppOptions
-	Rules []Rule
+	App      AppOptions
+	Rules    []Rule
+	RuleSets RuleSets
 	RuntimeConfig
 	// set holds the dotted TOML path, such as "desync.safe-sni", of every
 	// option that the TOML or a flag set; see IsSet.
