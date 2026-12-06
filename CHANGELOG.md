@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.1](https://github.com/xvzc/spoofdpi/compare/v1.8.0...v1.8.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **dns:** stop retrying non-retryable DoH errors ([#431](https://github.com/xvzc/spoofdpi/issues/431)) ([8f7a0f3](https://github.com/xvzc/spoofdpi/commit/8f7a0f3e242e20e16281d187cc50555cf1355396))
+
 ## [1.8.0](https://github.com/xvzc/spoofdpi/compare/v1.7.0...v1.8.0) (2026-12-06)
 
 
