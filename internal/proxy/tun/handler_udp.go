@@ -77,7 +77,7 @@ func (h *UDPHandler) Handle(
 
 	// Addr-based rule matching; no name is given.
 	addrs := []netip.Addr{dst.Addr()}
-	addrSel := h.selector.Select(logger, "", addrs)
+	addrSel := h.selector.Select(logger, "", addrs, proxy.RuleSelection{})
 
 	// The flow is held before the dial: the rule, which decides whether the
 	// flow is dropped and which fakes go before it, may come from the SNI.
@@ -228,7 +228,7 @@ func (h *UDPHandler) readFlow(
 	default:
 		// The rule of the address was logged by Select, so only another
 		// rule is logged.
-		flow.cfg = h.selector.Reselect(logger, hello.SNI(), addrs, addrSel).Config
+		flow.cfg = h.selector.Select(logger, hello.SNI(), addrs, addrSel).Config
 	}
 	return flow, true
 }

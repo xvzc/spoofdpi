@@ -584,7 +584,7 @@ func (c *udpAssociateConn) awaitQUICHello(
 		// The SNI is matched as a domain name. The rule of the destination
 		// keeps the flow on a tie, so that the rule of a requested name is
 		// not lost. selectRule logged that rule, so only another is logged.
-		sel = c.h.hosts.Selector.Reselect(c.logger, hello.SNI(), addrs, sel)
+		sel = c.h.hosts.Selector.Select(c.logger, hello.SNI(), addrs, sel)
 	}
 	return hello, sel.Config, true
 }

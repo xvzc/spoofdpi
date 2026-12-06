@@ -35,42 +35,27 @@ type RuleSelection struct {
 // A name that is an IP literal without a zone is not matched as a domain
 // name; it is the address when no addresses are given.
 //
-// The selected rule, if any, is logged at trace level.
-func (s *RuleSelector) Select(
-	logger zerolog.Logger,
-	name string,
-	addrs []netip.Addr,
-) RuleSelection {
-	sel := s.pick(name, addrs)
-	logMatch(logger, sel.Rule)
-	return sel
-}
-
-// Reselect selects the rule for a destination given by its name and its
-// addresses, as Select does, and returns it only when its rule has a
-// strictly higher priority than the rule of prev. prev is an earlier
-// selection for the same destination, returned by Select from less
-// information: its address only, or its address and a requested name.
-// The result is whichever of prev and the selection for name has the
-// higher priority, prev on a tie.
+// prev is an earlier selection for the same destination, made from less
+// information, or the zero RuleSelection; it is kept unless the new rule
+// has a strictly higher priority.
 //
-// The selected rule is logged at trace level only when it is not the rule
-// of prev, so that a rule is not logged twice for a destination.
-func (s *RuleSelector) Reselect(
+// The selected rule, if any, is logged at trace level, unless it is the
+// rule of prev, so that a rule is not logged twice for a destination.
+func (s *RuleSelector) Select(
 	logger zerolog.Logger,
 	name string,
 	addrs []netip.Addr,
 	prev RuleSelection,
 ) RuleSelection {
 	sel := s.pick(name, addrs)
-	if rule.HigherPriority(prev.Rule, sel.Rule) == prev.Rule {
+	if prev.Config != nil && rule.HigherPriority(prev.Rule, sel.Rule) == prev.Rule {
 		return prev
 	}
 	logMatch(logger, sel.Rule)
 	return sel
 }
 
-// pick selects the rule as Select does, without logging.
+// pick selects the rule for name and addrs, without logging.
 func (s *RuleSelector) pick(name string, addrs []netip.Addr) RuleSelection {
 	if ip, err := netip.ParseAddr(name); err == nil && ip.Zone() == "" {
 		if len(addrs) == 0 {
