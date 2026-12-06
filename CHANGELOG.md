@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.8.0](https://github.com/xvzc/spoofdpi/compare/v1.7.0...v1.8.0) (2026-12-06)
+
+
+### Features
+
+* **proxy:** apply per-kind rules in the HTTP and SOCKS5 proxies ([b89c2c6](https://github.com/xvzc/spoofdpi/commit/b89c2c6b7149a5c6e1c1108ca1eb695f1338e595))
+* **socks5:** match the server name of QUIC flows sent to a name ([67feca6](https://github.com/xvzc/spoofdpi/commit/67feca644c9f6da481046e997dd4e195a291a128))
+* **tun:** apply per-kind rules in TUN mode ([f13118d](https://github.com/xvzc/spoofdpi/commit/f13118d1cde594955e8cc0fe4ee0cfe5a035a780))
+
+
+### Bug Fixes
+
+* **desync:** let skip turn off fakes in every check that plans for them ([1c67003](https://github.com/xvzc/spoofdpi/commit/1c67003bb59601965e0f37e1e17666418dbb8215))
+
 ## [1.7.0](https://github.com/xvzc/spoofdpi/compare/v1.6.1...v1.7.0) (2026-12-05)
 
 
