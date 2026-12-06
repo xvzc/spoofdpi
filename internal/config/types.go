@@ -420,14 +420,8 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	) {
 		o.HTTPSURL = *p
 	}
-	// TODO(deprecated): the record types follow the ipv6 option since
-	// 'qtype' was removed after v1.6.0. Remove this warning with
-	// --dns-qtype (cli.go) and its legacyKeyPaths entry (legacy.go).
 	if _, ok := m["qtype"]; ok {
-		AddWarnMsg(
-			"'dns.qtype' is deprecated and ignored; " +
-				"set 'ipv6 = false' in [app], or in the rule, to resolve IPv4 addresses only",
-		)
+		warnQTypeDeprecated("the rule")
 	}
 	// TODO(deprecated): DNS answers are always cached since the 'cache'
 	// option was removed after v1.6.0. Remove this warning with
@@ -448,6 +442,22 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	}
 
 	return
+}
+
+// warnQTypeDeprecated warns that 'dns.qtype' is ignored, advising to set
+// 'ipv6 = false' in [app] or in ipv6Scope, where the rule that set it takes
+// ipv6.
+//
+// TODO(deprecated): the record types follow the ipv6 option since 'qtype'
+// was removed after v1.6.0. Remove this warning with --dns-qtype (cli.go),
+// its legacyKeyPaths entry (legacy.go) and its calls in
+// DNSOptions.UnmarshalTOML and applyDNSRule (rules.go).
+func warnQTypeDeprecated(ipv6Scope string) {
+	AddWarnMsg(fmt.Sprintf(
+		"'dns.qtype' is deprecated and ignored; "+
+			"set 'ipv6 = false' in [app], or in %s, to resolve IPv4 addresses only",
+		ipv6Scope,
+	))
 }
 
 // ┌───────────────┐
@@ -846,6 +856,12 @@ type QUICOptions struct {
 // raw packet sender. Skip wins over Mode.
 func (o QUICOptions) UsesFakes() bool {
 	return !o.Skip && o.Mode == QUICModeFake && o.FakePreflight > 0
+}
+
+// Drops reports whether QUIC flows are dropped. Skip wins over Mode: a
+// skipped QUIC flow is relayed as it is.
+func (o QUICOptions) Drops() bool {
+	return !o.Skip && o.Mode == QUICModeDrop
 }
 
 func (o *QUICOptions) UnmarshalTOML(data any) (err error) {

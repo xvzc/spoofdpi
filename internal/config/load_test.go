@@ -3,12 +3,14 @@ package config
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -469,6 +471,12 @@ func TestLoad_warnsUDPFakesWithoutQUIC(t *testing.T) {
 			warns: []string{msg},
 		},
 		{
+			name: "only quic rules",
+			toml: "[desync.udp]\nfake-preflight = 2\n[[desync.quic.rules]]\n" +
+				"match = { domains = [\"a.com\"] }\nmode = \"drop\"\n",
+			warns: []string{msg},
+		},
+		{
 			name:  "rule with an empty quic table",
 			toml:  rule + "desync.udp = { fake-preflight = 2 }\ndesync.quic = {}\n",
 			warns: []string{"rule 0: " + msg},
@@ -557,6 +565,210 @@ func TestLoad_warnsUDPFakesWithoutQUIC(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tc.warns, got)
+		})
+	}
+}
+
+func TestKindRulesFromMap(t *testing.T) {
+	rule := map[string]any{"match": map[string]any{"domains": []any{"a.example"}}}
+
+	tcs := []struct {
+		name    string
+		toml    string
+		want    map[string][]map[string]any
+		wantErr string
+	}{
+		{
+			name: "no rules",
+			toml: "[dns]\nmode = \"udp\"\n",
+			want: map[string][]map[string]any{},
+		},
+		{
+			name: "arrays of tables",
+			toml: `
+[[dns.rules]]
+match = { domains = ["a.example"] }
+[[connection.rules]]
+match = { domains = ["a.example"] }
+[[desync.tls.rules]]
+match = { domains = ["a.example"] }
+[[desync.quic.rules]]
+match = { domains = ["a.example"] }
+[[desync.udp.rules]]
+match = { domains = ["a.example"] }
+`,
+			want: map[string][]map[string]any{
+				dnsRulesPath:  {rule},
+				connRulesPath: {rule},
+				tlsRulesPath:  {rule},
+				quicRulesPath: {rule},
+				udpRulesPath:  {rule},
+			},
+		},
+		{
+			name: "inline array of tables",
+			toml: "[desync.tls]\nrules = [{ match = { domains = [\"a.example\"] } }]\n",
+			want: map[string][]map[string]any{tlsRulesPath: {rule}},
+		},
+		{
+			name: "empty inline array",
+			toml: "[dns]\nrules = []\n",
+			want: map[string][]map[string]any{},
+		},
+		{
+			name: "legacy rules are left out",
+			toml: "[[rules]]\nmatch = { domains = [\"a.example\"] }\n",
+			want: map[string][]map[string]any{},
+		},
+		{
+			name:    "array of values",
+			toml:    "[dns]\nrules = [1]\n",
+			wantErr: "'dns.rules' must be an array of tables",
+		},
+		{
+			name:    "a table",
+			toml:    "[desync.quic.rules]\nmode = \"drop\"\n",
+			wantErr: "'desync.quic.rules' must be an array of tables",
+		},
+		{
+			name:    "a string",
+			toml:    "[connection]\nrules = \"x\"\n",
+			wantErr: "'connection.rules' must be an array of tables",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var m map[string]any
+			_, err := toml.Decode(tc.toml, &m)
+			require.NoError(t, err)
+
+			got, err := kindRulesFromMap(m)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestLoad_kindRules(t *testing.T) {
+	dir := t.TempDir()
+	domainsFile := filepath.Join(dir, "domains.txt")
+	require.NoError(t, os.WriteFile(domainsFile, []byte("a.example\nb.example\n"), 0o644))
+	cidrsFile := filepath.Join(dir, "cidrs.txt")
+	require.NoError(t, os.WriteFile(cidrsFile, []byte("::ffff:10.0.0.0/104\n"), 0o644))
+
+	tcs := []struct {
+		name    string
+		toml    string
+		args    []string
+		assert  func(t *testing.T, cfg *Config)
+		wantErr string
+	}{
+		{
+			name: "rules inherit from TOML and flags",
+			toml: `
+[desync.tls]
+split-mode = "chunk:20"
+skip = true
+[[desync.tls.rules]]
+match = { domains = ["a.example"] }
+disorder = true
+`,
+			args: []string{"--desync-tls-fake-preflight", "4"},
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.RuleSets.TLS, 1)
+				s := cfg.RuleSets.TLS[0].Settings.TLS
+				assert.True(t, s.Disorder)
+				assert.Equal(t, uint8(20), s.ChunkSize)
+				assert.Equal(t, uint8(4), s.FakePreflight)
+				assert.False(t, s.Skip)
+			},
+		},
+		{
+			name: "file lists are expanded",
+			toml: `
+[[desync.udp.rules]]
+match = { domains = ["file:` + domainsFile + `"], cidrs = ["file:` + cidrsFile + `"] }
+`,
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.RuleSets.UDP, 1)
+				m := cfg.RuleSets.UDP[0].Match
+				assert.Equal(t, []string{"a.example", "b.example"}, m.Domains)
+				assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, m.CIDRs)
+			},
+		},
+		{
+			name: "a file read error names the rule",
+			toml: `
+[[connection.rules]]
+match = { domains = ["a.example"] }
+[[connection.rules]]
+match = { domains = ["file:` + dir + `"] }
+`,
+			wantErr: "connection.rules[1]: match.domains: failed to load",
+		},
+		{
+			name: "legacy rules load next to the new ones",
+			toml: `
+[[rules]]
+name = "legacy"
+match = { domains = ["a.example"] }
+connection = { tcp-timeout = 100 }
+[[connection.rules]]
+name = "new"
+match = { domains = ["a.example"] }
+`,
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.Rules, 1)
+				assert.Equal(t, "legacy", cfg.Rules[0].Name)
+				assert.Equal(t, 100*time.Millisecond, cfg.Rules[0].Config.Conn.TCPTimeout)
+				require.Len(t, cfg.RuleSets.Conn, 1)
+				assert.Equal(t, "new", cfg.RuleSets.Conn[0].Name)
+			},
+		},
+		{
+			name: "an empty rule array gives no rules",
+			toml: "dns.rules = []\n",
+			assert: func(t *testing.T, cfg *Config) {
+				assert.Empty(t, cfg.RuleSets.DNS)
+			},
+		},
+		{
+			name:    "a rule array that is not tables",
+			toml:    "[dns]\nrules = [\"a.example\"]\n",
+			wantErr: "'dns.rules' must be an array of tables",
+		},
+		{
+			name: "an invalid rule",
+			toml: `
+[[desync.quic.rules]]
+match = { domains = ["a.example"] }
+ipv6 = false
+`,
+			wantErr: "desync.quic.rules[0]: 'ipv6' is not allowed here",
+		},
+		{
+			name: "fake-ttl range is validated",
+			toml: `
+[[desync.tls.rules]]
+match = { domains = ["a.example"] }
+fake-ttl = { min = 10, max = 5 }
+`,
+			wantErr: "desync.tls.rules[0]: fake TTL min (10) must not be greater than max (5)",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := runCmd(t, tc.toml, tc.args...)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			tc.assert(t, cfg)
 		})
 	}
 }

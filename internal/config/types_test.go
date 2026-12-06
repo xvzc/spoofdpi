@@ -778,6 +778,23 @@ func TestQUICOptions_UsesFakes(t *testing.T) {
 	}
 }
 
+func TestQUICOptions_Drops(t *testing.T) {
+	tcs := []struct {
+		name string
+		o    QUICOptions
+		want bool
+	}{
+		{"drop mode", QUICOptions{Mode: QUICModeDrop}, true},
+		{"fake mode", QUICOptions{FakePreflight: 3}, false},
+		{"skip wins over drop mode", QUICOptions{Skip: true, Mode: QUICModeDrop}, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.o.Drops())
+		})
+	}
+}
+
 func TestQUICOptions_MarshalJSON_modeAsString(t *testing.T) {
 	b, err := json.Marshal(QUICOptions{Mode: QUICModeDrop, FakePreflight: 2})
 	require.NoError(t, err)

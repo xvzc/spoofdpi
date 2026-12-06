@@ -34,7 +34,8 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 			FreebsdFIB:           0,
 			IPv6:                 true,
 		},
-		Rules: nil,
+		Rules:    nil,
+		RuleSets: RuleSets{DNS: nil, Conn: nil, TLS: nil, QUIC: nil, UDP: nil},
 		RuntimeConfig: RuntimeConfig{ //exhaustruct:enforce
 			Conn: ConnOptions{ //exhaustruct:enforce
 				TCPTimeout:     10000 * time.Millisecond,

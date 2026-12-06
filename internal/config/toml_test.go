@@ -579,6 +579,23 @@ custom-split = [{ from = "head", at = 1 }]
 			expect: map[string]bool{},
 		},
 		{
+			name: "rule arrays of the sections are left out",
+			toml: `
+desync.udp.rules = [{ skip = true }]
+[dns]
+mode = "https"
+[[dns.rules]]
+mode = "udp"
+[[connection.rules]]
+tcp-timeout = 100
+[[desync.tls.rules]]
+safe-sni = "a.example"
+[[desync.quic.rules]]
+mode = "drop"
+`,
+			expect: map[string]bool{"dns.mode": true},
+		},
+		{
 			name: "deprecated tables give their new paths",
 			toml: `
 [https]

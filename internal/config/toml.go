@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 
 	"github.com/BurntSushi/toml"
 	"github.com/samber/lo"
@@ -41,13 +42,17 @@ func decodeTomlFile(dir string) (map[string]any, error) {
 // legacyDesyncTable returns it, so that a deprecated key gives its new path,
 // or none when it sets no option (see legacyKeyPaths). Header tables, inline tables and dotted keys give the
 // same paths. Tables are walked down to their keys, while an array, even of
-// tables, is a single key. 'rules' is left out: each rule has its own paths.
+// tables, is a single key. 'rules' and the rule arrays of the sections, such
+// as 'desync.tls.rules', are left out: each rule has its own paths.
 func tomlKeyPaths(m map[string]any, desync any) map[string]bool {
 	paths := map[string]bool{}
 	var walk func(prefix string, table map[string]any)
 	walk = func(prefix string, table map[string]any) {
 		for k, v := range table {
 			path := prefix + k
+			if slices.Contains(ruleArrayPaths, path) {
+				continue
+			}
 			if newPath, renamed := legacyKeyPaths[path]; renamed {
 				if newPath != "" {
 					paths[newPath] = true

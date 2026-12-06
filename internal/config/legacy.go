@@ -14,7 +14,9 @@ import "fmt"
 //     with its value converted from a hop count to a TTL
 //
 // When both the old and the new name are set, the new one wins and a
-// warning says the old one is ignored. The ok result is false when m has
+// warning says the old one is ignored. A new table that holds only its rule
+// array, such as [[desync.tls.rules]], is not set: the old table's keys are
+// folded into it next to the array. The ok result is false when m has
 // no 'desync' table and nothing was folded in.
 //
 // TODO(deprecated): the names above were moved under 'desync' after v1.6.1.
@@ -50,12 +52,27 @@ func legacyDesyncTable(m map[string]any, topLevel bool) (table any, ok bool) {
 			return
 		}
 		hasDesync = true
-		if _, set := merged[newKey]; set {
+		target, set := merged[newKey]
+		rules, onlyRules := onlyRulesTable(target)
+		if set && !onlyRules {
 			warnLegacyIgnored(oldName, newName)
 			return
 		}
 		warnLegacyRenamed(oldName, newName)
-		merged[newKey] = old
+		oldTable, isTable := old.(map[string]any)
+		if !onlyRules || !isTable {
+			// A non-table old value is left to its UnmarshalTOML to report.
+			merged[newKey] = old
+			return
+		}
+		// The new table holds only its rules array, such as
+		// [[desync.tls.rules]], which sets no option of the table itself.
+		withRules := make(map[string]any, len(oldTable)+1)
+		for k, v := range oldTable {
+			withRules[k] = v
+		}
+		withRules["rules"] = rules
+		merged[newKey] = withRules
 	}
 	moveWhole("https", "tls",
 		name("[https]", "https"), name("[desync.tls]", "desync.tls"))
@@ -98,6 +115,17 @@ func legacyDesyncTable(m map[string]any, topLevel bool) (table any, ok bool) {
 	}
 
 	return merged, hasDesync
+}
+
+// onlyRulesTable reports whether v is a table whose only key is 'rules', and
+// returns that key's value.
+func onlyRulesTable(v any) (rules any, ok bool) {
+	table, isTable := v.(map[string]any)
+	if !isTable || len(table) != 1 {
+		return nil, false
+	}
+	rules, ok = table["rules"]
+	return rules, ok
 }
 
 // legacyFakeTTLDefault returns the 'fake-ttl.default' that gives the fake
