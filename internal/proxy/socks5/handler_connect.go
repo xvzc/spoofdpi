@@ -9,7 +9,6 @@ import (
 	"strconv"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/logging"
@@ -59,10 +58,11 @@ type connectConn struct {
 	req    *proto.SOCKS5Request
 	logger zerolog.Logger
 
-	// addrs are the addresses to dial, and cfg the config to apply; both
-	// are set, and cfg is not nil, once resolve has found a destination.
+	// addrs are the addresses to dial, and dst the destination as
+	// resolved; both are set, and dst.Conn is not nil, once resolve has
+	// found a destination.
 	addrs []netip.Addr
-	cfg   *config.RuntimeConfig
+	dst   proxy.ResolvedHost
 	rConn net.Conn
 	// inspectReply checks the server's first reply for a TLS alert. It is
 	// nil unless a Client Hello went to the server.
@@ -72,7 +72,7 @@ type connectConn struct {
 func (c *connectConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "connect")
 
-	if err := c.resolve(ctx); err != nil || c.cfg == nil {
+	if err := c.resolve(ctx); err != nil || c.dst.Conn == nil {
 		return err
 	}
 
@@ -102,16 +102,15 @@ func (c *connectConn) serve(ctx context.Context) error {
 // dial connects to the destination, and writes the failure reply when it
 // can't.
 func (c *connectConn) dial(ctx context.Context) error {
-	// The hop count and sequence numbers are learned only for a destination
-	// that fakes may be sent to, so that the others do not evict it from the
-	// hop estimator.
-	if https := &c.cfg.Desync.TLS; !https.Skip && https.UsesFakes() {
-		c.h.desyncer.PreparePassiveLearning(c.addrs)
-	}
+	// The sniffer learns the hop count and sequence numbers of a connection
+	// from its SYN/ACK only for a registered destination, and the SNI, whose
+	// rule may send fakes, comes after it: the destination is registered
+	// whatever the rule.
+	c.h.desyncer.PreparePassiveLearning(c.addrs)
 
 	rConn, err := netutil.DialFastest(
 		ctx, "tcp", c.addrs, c.req.Port, netutil.DialOptions{
-			Timeout: c.cfg.Conn.TCPTimeout,
+			Timeout: c.dst.Conn.Conn.TCPTimeout,
 			Control: netutil.NoAutoFlowLabelControl(c.logger),
 		},
 	)
@@ -137,7 +136,8 @@ func (c *connectConn) reply() error {
 }
 
 // forwardFirstMessage sends the client's first TLS message to the remote,
-// desynced when it is a ClientHello. It does nothing when the client
+// desynced when it is a ClientHello, as the tls rule of its SNI, else of
+// the requested host, says. It does nothing when the client
 // doesn't start with a TLS handshake. It reports false, without an error,
 // when the client closes before sending a whole message.
 func (c *connectConn) forwardFirstMessage(
@@ -169,19 +169,19 @@ func (c *connectConn) forwardFirstMessage(
 		return true, nil
 	}
 
-	c.inspectReply = c.h.alerts.Inspector(
-		c.logger, c.rConn, proxy.SNI(tlsMsg), c.req.FQDN,
-	)
+	sni := proxy.SNI(tlsMsg)
+	c.inspectReply = c.h.alerts.Inspector(c.logger, c.rConn, sni, c.req.FQDN)
 	c.logger.Debug().
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
+	tls := c.h.hosts.Policy.TLSFor(c.logger, sni, c.dst.Name, c.dst.RuleAddrs)
 	n, err := c.h.desyncer.Desync(
 		ctx,
 		c.rConn,
 		tlsMsg,
-		&c.cfg.Desync.TLS,
-		c.cfg.Desync.SafeSNI,
-		&c.cfg.Desync.FakeTTL,
+		&tls.TLS,
+		tls.SafeSNI,
+		&tls.FakeTTL,
 	)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
@@ -204,14 +204,15 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 	)
 }
 
-// resolve resolves the request's destination, selects its rule and
-// checks the destination. An IP address, sent as such or as a name, is not
-// looked up, and a domain name is. It sets the addresses its rule allows,
-// and the config to apply. A malformed address, such as an empty domain
-// name, gets the failure reply, and the config stays nil without an error.
+// resolve resolves the request's destination, which selects its connection
+// settings, and checks the destination. An IP address, sent as such or as a
+// name, is not looked up, and a domain name is. It sets the addresses its
+// connection settings allow, and the destination as resolved. A malformed
+// address, such as an empty domain name, gets the failure reply, and
+// dst.Conn stays nil without an error.
 //
 // It refuses a destination that is the proxy itself, that has no IPv4
-// address while the selected rule sets ipv6 = false, or that is a
+// address while its connection rule sets ipv6 = false, or that is a
 // link-local address without a zone, and writes the failure reply for it.
 func (c *connectConn) resolve(ctx context.Context) error {
 	h, req, logger := c.h, c.req, c.logger
@@ -272,6 +273,6 @@ func (c *connectConn) resolve(ctx context.Context) error {
 		return fmt.Errorf("link-local address %s has no zone", addrs[0])
 	}
 
-	c.addrs, c.cfg = addrs, resolved.Config
+	c.addrs, c.dst = addrs, resolved
 	return nil
 }

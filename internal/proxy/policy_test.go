@@ -12,21 +12,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 )
 
-// kindRule returns a rule of settings s that matches domains and CIDRs.
-func kindRule[S any](
-	name string,
-	priority uint16,
-	domains []string,
-	cidrs []string,
-	s S,
-) config.KindRule[S] {
-	match := config.RuleMatch{Domains: domains}
-	for _, c := range cidrs {
-		match.CIDRs = append(match.CIDRs, netip.MustParsePrefix(c))
-	}
-	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
-}
-
 // tlsRule returns a tls rule that tags its settings with its name, as SafeSNI.
 func tlsRule(
 	name string,

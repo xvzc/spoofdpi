@@ -334,38 +334,6 @@ func TestRuleSelector_NilRuleSet(t *testing.T) {
 
 	assert.Nil(t, got.Rule)
 	assert.Same(t, base, got.Config)
-	assert.Same(t, &base.DNS, selector.DNSOptions("example.com"))
-}
-
-func TestRuleSelector_DNSOptions(t *testing.T) {
-	rs := newRuleSet(t,
-		selectionRule("domain", 10, []string{"example.com"}, nil),
-		selectionRule("addr", 20, nil, []string{"0.0.0.0/0"}),
-	)
-
-	tcs := []struct {
-		name    string
-		host    string
-		wantDNS string // HTTPSURL tag of the DNS options
-	}{
-		{"domain match gives the domain rule's options", "example.com", "domain"},
-		{"no domain match gives base's", "other.test", "base"},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			base := &config.RuntimeConfig{}
-			base.DNS.HTTPSURL = "base"
-			selector := &RuleSelector{Rules: rs, Base: base}
-
-			got := selector.DNSOptions(tc.host)
-
-			assert.Equal(t, tc.wantDNS, got.HTTPSURL)
-			if tc.wantDNS == "base" {
-				assert.Same(t, &base.DNS, got)
-			}
-		})
-	}
 }
 
 // An IPv4 CIDR rule selects a destination given as an IPv4 literal that is

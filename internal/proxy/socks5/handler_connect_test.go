@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,7 +26,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
-	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
 // fakeDNSServer answers every A query with answer and counts the queries.
@@ -158,19 +159,12 @@ func TestConnectHandler_Handle(t *testing.T) {
 
 	echo, accepted := startTCPEcho(t)
 
-	domainRule := func(priority uint16) *config.Rule {
-		return &config.Rule{
-			Name:     "domain",
-			Priority: priority,
-			Match:    &config.MatchAttrs{Domains: []string{name}},
-		}
+	timeout := config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: 2 * time.Second}}
+	domainRule := func(priority uint16) config.KindRule[config.ConnSettings] {
+		return kindRule("domain", priority, domainMatch(name), timeout)
 	}
-	addrRule := func(priority uint16) *config.Rule {
-		return &config.Rule{
-			Name:     "addr",
-			Priority: priority,
-			Match:    &config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}},
-		}
+	addrRule := func(priority uint16) config.KindRule[config.ConnSettings] {
+		return kindRule("addr", priority, cidrMatch("127.0.0.0/8"), timeout)
 	}
 
 	byName := &proto.SOCKS5Request{
@@ -189,32 +183,44 @@ func TestConnectHandler_Handle(t *testing.T) {
 	tcs := []struct {
 		name        string
 		req         *proto.SOCKS5Request
-		rules       []*config.Rule
+		rules       []config.KindRule[config.ConnSettings]
 		wantRule    string // the name of the selected rule, "" for none
 		wantLookups int32  // through the base DNS options
 	}{
 		{"address, no rule", byAddr, nil, "", 0},
 		{"name, no rule", byName, nil, "", 1},
-		{"address rule", byAddr, []*config.Rule{addrRule(10)}, "addr", 0},
-		{"domain rule", byName, []*config.Rule{domainRule(10)}, "domain", 1},
+		{
+			"address rule",
+			byAddr,
+			[]config.KindRule[config.ConnSettings]{addrRule(10)},
+			"addr",
+			0,
+		},
+		{
+			"domain rule",
+			byName,
+			[]config.KindRule[config.ConnSettings]{domainRule(10)},
+			"domain",
+			1,
+		},
 		{
 			"higher-priority domain rule overrides an address rule",
 			byName,
-			[]*config.Rule{addrRule(10), domainRule(20)},
+			[]config.KindRule[config.ConnSettings]{addrRule(10), domainRule(20)},
 			"domain",
 			1,
 		},
 		{
 			"higher-priority address rule overrides a domain rule",
 			byName,
-			[]*config.Rule{addrRule(20), domainRule(10)},
+			[]config.KindRule[config.ConnSettings]{addrRule(20), domainRule(10)},
 			"addr",
 			1,
 		},
 		{
 			"address rule wins a priority tie with a domain rule",
 			byName,
-			[]*config.Rule{addrRule(10), domainRule(10)},
+			[]config.KindRule[config.ConnSettings]{addrRule(10), domainRule(10)},
 			"addr",
 			1,
 		},
@@ -226,22 +232,14 @@ func TestConnectHandler_Handle(t *testing.T) {
 			base := &config.RuntimeConfig{DNS: dnsOptionsFor(baseDNS)}
 			base.Conn.TCPTimeout = 2 * time.Second
 
-			rs := rule.NewRuleSet()
-			for _, r := range tc.rules {
-				// A rule's DNS options are the base's unless it overrides them.
-				r.Config = *base
-				require.NoError(t, rs.Add(r))
-			}
+			rules := connRules(tc.rules...)
 
 			var logs bytes.Buffer
 			h := NewConnectHandler(
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.HostResolver{
-					Selector: &proxy.RuleSelector{Rules: rs, Base: base},
-					Names:    dns.NewClient(zerolog.Nop(), nil),
-				},
+				newHosts(t, base, rules, dns.NewClient(zerolog.Nop(), nil), nil),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 			acceptedBefore := accepted.Load()
@@ -269,6 +267,154 @@ func TestConnectHandler_Handle(t *testing.T) {
 	}
 }
 
+// A CONNECT request selects its connection rule once, with the requested
+// name, and, for a ClientHello, the tls rule of its SNI, which wins over the
+// rule of the requested name when the two differ. Other traffic selects no
+// tls rule.
+func TestConnectHandler_Handle_TLSRuleBySNI(t *testing.T) {
+	const name = "origin.test"
+	hello, err := proto.NewTLSFakeClientHello("www.google.com", 0)
+	require.NoError(t, err)
+
+	tcs := []struct {
+		name      string
+		first     []byte
+		wantRules []string
+	}{
+		{"ClientHello", hello, []string{"conn", "sni rule"}},
+		{"not TLS", []byte("ping"), []string{"conn"}},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			echo, _ := startTCPEcho(t)
+			rules := config.RuleSets{
+				Conn: []config.KindRule[config.ConnSettings]{
+					kindRule("conn", 10, domainMatch(name), config.ConnSettings{}),
+				},
+				TLS: []config.KindRule[config.TLSSettings]{
+					kindRule("name rule", 10, domainMatch(name), config.TLSSettings{}),
+					kindRule("sni rule", 10, domainMatch("www.google.com"),
+						config.TLSSettings{}),
+				},
+			}
+			var logs bytes.Buffer
+			h := NewConnectHandler(
+				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
+				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
+				proxy.NewTLSAlertWatcher(),
+				newHosts(t, &config.RuntimeConfig{}, rules,
+					&stubResolver{names: map[string]net.IP{name: echo.IP}}, nil),
+				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+			)
+
+			client, done := runConnect(t, h, &proto.SOCKS5Request{
+				Cmd:  proto.SOCKS5CmdConnect,
+				ATYP: proto.SOCKS5AddrTypeFQDN,
+				FQDN: name,
+				Port: echo.Port,
+			})
+
+			require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
+			_, err := client.Write(tc.first)
+			require.NoError(t, err)
+			_, err = io.ReadFull(client, make([]byte, len(tc.first)))
+			require.NoError(t, err)
+			_ = client.Close()
+			assert.NoError(t, <-done)
+
+			assert.Equal(t, tc.wantRules, matchedRules(t, logs.String()))
+		})
+	}
+}
+
+// hopRegistrar records the addresses registered for hop-count learning.
+type hopRegistrar struct {
+	desync.HopRegistry
+	mu         sync.Mutex
+	registered [][]netip.Addr
+}
+
+func (r *hopRegistrar) Register(_ desync.Proto, addrs []netip.Addr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.registered = append(r.registered, addrs)
+}
+
+func (r *hopRegistrar) registrations() [][]netip.Addr {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.registered)
+}
+
+// startRegistrationEcho runs a loopback TCP echo server that sends, for
+// each connection it accepts, the registrations of hops at that time, so a
+// test sees what was registered before the dial.
+func startRegistrationEcho(
+	t *testing.T,
+	hops *hopRegistrar,
+) (*net.TCPAddr, <-chan [][]netip.Addr) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	atAccept := make(chan [][]netip.Addr, 4)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			atAccept <- hops.registrations()
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(conn, conn)
+			}()
+		}
+	}()
+
+	return ln.Addr().(*net.TCPAddr), atAccept
+}
+
+// A CONNECT request registers its destination for hop-count and sequence
+// learning once, before the dial, whatever its tls settings: here they send
+// no fakes.
+func TestConnectHandler_Handle_PreparesPassiveLearning(t *testing.T) {
+	hops := &hopRegistrar{}
+	echo, atAccept := startRegistrationEcho(t, hops)
+	base := &config.RuntimeConfig{}
+	base.Desync.TLS.Skip = true
+	h := NewConnectHandler(
+		zerolog.Nop(),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil),
+		proxy.NewTLSAlertWatcher(),
+		newHosts(t, base, config.RuleSets{}, &stubResolver{}, nil),
+		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+	)
+	hello, err := proto.NewTLSFakeClientHello("www.google.com", 0)
+	require.NoError(t, err)
+
+	client, done := runConnect(t, h, &proto.SOCKS5Request{
+		Cmd:  proto.SOCKS5CmdConnect,
+		ATYP: proto.SOCKS5AddrTypeIPv4,
+		IP:   echo.IP.To4(),
+		Port: echo.Port,
+	})
+
+	require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
+	_, err = client.Write(hello)
+	require.NoError(t, err)
+	_, err = io.ReadFull(client, make([]byte, len(hello)))
+	require.NoError(t, err)
+	_ = client.Close()
+	assert.NoError(t, <-done)
+
+	want := [][]netip.Addr{{netip.MustParseAddr("127.0.0.1")}}
+	assert.Equal(t, want, <-atAccept, "registered before the dial")
+	assert.Equal(t, want, hops.registrations(), "registered once")
+}
+
 func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	const name = "target.test"
 
@@ -279,25 +425,15 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	base := &config.RuntimeConfig{DNS: dnsOptionsFor(baseDNS)}
 	base.Conn.TCPTimeout = 2 * time.Second
 
-	override := &config.Rule{
-		Name:     "override dns",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{name}},
-		Config:   *base,
-	}
-	override.Config.DNS = dnsOptionsFor(ruleDNS)
-
-	rs := rule.NewRuleSet()
-	require.NoError(t, rs.Add(override))
+	rules := config.RuleSets{DNS: []config.KindRule[config.DNSOptions]{
+		kindRule("override dns", 10, domainMatch(name), dnsOptionsFor(ruleDNS)),
+	}}
 
 	h := NewConnectHandler(
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{Rules: rs, Base: base},
-			Names:    dns.NewClient(zerolog.Nop(), nil),
-		},
+		newHosts(t, base, rules, dns.NewClient(zerolog.Nop(), nil), nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -322,13 +458,7 @@ func TestConnectHandler_Handle_EmptyName(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{
-				Rules: rule.NewRuleSet(),
-				Base:  &config.RuntimeConfig{},
-			},
-			Names: resolver,
-		},
+		newHosts(t, &config.RuntimeConfig{}, config.RuleSets{}, resolver, nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -362,10 +492,7 @@ func TestConnectHandler_Handle_SingleCharName(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
-			Names:    resolver,
-		},
+		newHosts(t, base, config.RuleSets{}, resolver, nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -393,22 +520,16 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 
 	// A domain rule for the literal doesn't apply: an address sent as a
 	// name is matched only as an address.
-	rs := rule.NewRuleSet()
-	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "literal as domain",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{literal}},
-	}))
+	rules := connRules(
+		kindRule("literal as domain", 10, domainMatch(literal), config.ConnSettings{}),
+	)
 
 	var logs bytes.Buffer
 	h := NewConnectHandler(
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{Rules: rs, Base: base},
-			Names:    dns.NewClient(zerolog.Nop(), nil),
-		},
+		newHosts(t, base, rules, dns.NewClient(zerolog.Nop(), nil), nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -465,13 +586,7 @@ func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.HostResolver{
-					Selector: &proxy.RuleSelector{
-						Rules: rule.NewRuleSet(),
-						Base:  &config.RuntimeConfig{},
-					},
-					Names: resolver,
-				},
+				newHosts(t, &config.RuntimeConfig{}, config.RuleSets{}, resolver, nil),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 
@@ -512,10 +627,7 @@ func TestConnectHandler_Handle_LinkLocalNameWithZone(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
-			Names:    resolver,
-		},
+		newHosts(t, base, config.RuleSets{}, resolver, nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -567,13 +679,7 @@ func TestConnectHandler_Handle_Unspecified(t *testing.T) {
 					zerolog.Nop(),
 					desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 					proxy.NewTLSAlertWatcher(),
-					&proxy.HostResolver{
-						Selector: &proxy.RuleSelector{
-							Rules: rule.NewRuleSet(),
-							Base:  &config.RuntimeConfig{},
-						},
-						Names: &stubResolver{},
-					},
+					newHosts(t, &config.RuntimeConfig{}, config.RuleSets{}, &stubResolver{}, nil),
 					l.listen,
 				)
 
@@ -596,10 +702,7 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
-			Names:    resolver,
-		},
+		newHosts(t, base, config.RuleSets{}, resolver, nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -612,7 +715,7 @@ func TestConnectHandler_Handle_LookupError(t *testing.T) {
 
 	assert.ErrorIs(t, <-done, errLookup)
 	assert.Equal(t, int32(1), resolver.lookups.Load())
-	assert.Same(t, &base.DNS, resolver.lookupOpts("fail.test"))
+	assert.Equal(t, &base.DNS, resolver.lookupOpts("fail.test"))
 
 	// The client gets a host-unreachable reply instead of the connection
 	// being closed without one.
@@ -689,9 +792,7 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 		zerolog.New(&logs),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
-		},
+		newHosts(t, base, config.RuleSets{}, nil, nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -751,9 +852,7 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 		zerolog.New(&logs),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
-		},
+		newHosts(t, base, config.RuleSets{}, nil, nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -847,9 +946,7 @@ func TestConnectHandler_Handle_RelayDirections(t *testing.T) {
 		zerolog.New(zerolog.SyncWriter(&logs)),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		&proxy.HostResolver{
-			Selector: &proxy.RuleSelector{Rules: rule.NewRuleSet(), Base: base},
-		},
+		newHosts(t, base, config.RuleSets{}, nil, nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -940,7 +1037,7 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name     string
-		rule     *config.Rule
+		rule     config.KindRule[config.ConnSettings]
 		req      *proto.SOCKS5Request
 		answer   []netip.Addr
 		wantFail bool
@@ -985,7 +1082,7 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 		},
 		{
 			"set off refuses a zoned link-local name",
-			ipv6Rule(config.MatchAttrs{CIDRs: []string{"fe80::/10"}}, &off),
+			ipv6Rule(cidrMatch("fe80::/10"), &off),
 			byName("fe80::1%lo0"),
 			nil,
 			true,
@@ -1016,18 +1113,14 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v4Before, v6Before := v4.Load(), v6.Load()
 
-			rs := rule.NewRuleSet()
-			require.NoError(t, rs.Add(tc.rule))
+			rules := connRules(tc.rule)
 			base := &config.RuntimeConfig{}
 			base.Conn.TCPTimeout = 2 * time.Second
 			h := NewConnectHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.HostResolver{
-					Selector: &proxy.RuleSelector{Rules: rs, Base: base},
-					Names:    &multiAddrResolver{addrs: tc.answer},
-				},
+				newHosts(t, base, rules, &multiAddrResolver{addrs: tc.answer}, nil),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 
@@ -1084,7 +1177,7 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name       string
-		rule       *config.Rule
+		rule       config.KindRule[config.ConnSettings]
 		req        *proto.SOCKS5Request
 		answer     []netip.Addr
 		listenPort int
@@ -1130,18 +1223,14 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v4Before, v6Before := v4.Load(), v6.Load()
 
-			rs := rule.NewRuleSet()
-			require.NoError(t, rs.Add(tc.rule))
+			rules := connRules(tc.rule)
 			base := &config.RuntimeConfig{}
 			base.Conn.TCPTimeout = 2 * time.Second
 			h := NewConnectHandler(
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.HostResolver{
-					Selector: &proxy.RuleSelector{Rules: rs, Base: base},
-					Names:    &multiAddrResolver{addrs: tc.answer},
-				},
+				newHosts(t, base, rules, &multiAddrResolver{addrs: tc.answer}, nil),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tc.listenPort},
 			)
 
@@ -1168,7 +1257,7 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 	off := false
 	tcs := []struct {
 		name    string
-		rule    config.MatchAttrs
+		rule    config.RuleMatch
 		req     *proto.SOCKS5Request
 		wantDst string
 	}{
@@ -1192,20 +1281,16 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			rs := rule.NewRuleSet()
-			require.NoError(t, rs.Add(ipv6Rule(tc.rule, &off)))
+			rules := connRules(ipv6Rule(tc.rule, &off))
 			var logs bytes.Buffer
 			logger := zerolog.New(&logs)
 			h := NewConnectHandler(
 				logger,
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				&proxy.HostResolver{
-					Selector: &proxy.RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}},
-					Names: &multiAddrResolver{
-						addrs: []netip.Addr{netip.MustParseAddr("2001:db8::1")},
-					},
-				},
+				newHosts(t, &config.RuntimeConfig{}, rules, &multiAddrResolver{
+					addrs: []netip.Addr{netip.MustParseAddr("2001:db8::1")},
+				}, nil),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 			client, server := net.Pipe()
@@ -1221,11 +1306,12 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 	}
 }
 
-// v4Rule returns the rule "v4" for cidr, whose config differs from the
-// zero config in its split mode, so a test can tell it applies.
-func v4Rule(cidr string) *config.Rule {
+// v4Rule returns the connection rule "v4" for cidr, whose settings differ
+// from the zero settings in their tcp-timeout, so a test can tell it
+// applies.
+func v4Rule(cidr string) config.KindRule[config.ConnSettings] {
 	r := cidrRule("v4", cidr)
-	r.Config.Desync.TLS.SplitMode = config.HTTPSSplitModeChunk
+	r.Settings.Conn.TCPTimeout = time.Minute
 	return r
 }
 
@@ -1284,14 +1370,7 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 				zerolog.Nop(),
 				nil,
 				nil,
-				&proxy.HostResolver{
-					Selector: &proxy.RuleSelector{
-						Rules: nat64RuleSet(t, translator, v4),
-						Base:  base,
-					},
-					Names:      &stubResolver{},
-					Translator: translator,
-				},
+				newHosts(t, base, connRules(v4), &stubResolver{}, translator),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 			c := &connectConn{h: h, req: tc.req, logger: zerolog.Nop()}
@@ -1301,9 +1380,9 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 			require.Len(t, c.addrs, 1)
 			assert.Equal(t, tc.wantAddr, c.addrs[0].String())
 			if tc.wantMatched {
-				assert.Equal(t, v4.Config, *c.cfg, "the v4 rule's config applies")
+				assert.Equal(t, v4.Settings, *c.dst.Conn, "the v4 rule's settings apply")
 			} else {
-				assert.Same(t, base, c.cfg, "the base config applies")
+				assert.Equal(t, base.BaseConn(), *c.dst.Conn, "the base settings apply")
 			}
 		})
 	}
@@ -1325,14 +1404,13 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 			zerolog.Nop(),
 			nil,
 			nil,
-			&proxy.HostResolver{
-				Selector: &proxy.RuleSelector{
-					Rules: nat64RuleSet(t, translator, v4),
-					Base:  &config.RuntimeConfig{},
-				},
-				Names:      &multiAddrResolver{addrs: answer},
-				Translator: translator,
-			},
+			newHosts(
+				t,
+				&config.RuntimeConfig{},
+				connRules(v4),
+				&multiAddrResolver{addrs: answer},
+				translator,
+			),
 			net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 		)
 		c := &connectConn{h: h, logger: zerolog.Nop(), req: &proto.SOCKS5Request{
@@ -1341,36 +1419,33 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 
 		require.NoError(t, c.resolve(context.Background()))
 
-		assert.Equal(t, v4.Config, *c.cfg, "the v4 rule's config applies")
+		assert.Equal(t, v4.Settings, *c.dst.Conn, "the v4 rule's settings apply")
 		assert.Equal(t, answer[:1], c.addrs,
 			"the AAAA record is dialed")
 	})
 
 	t.Run("UDP: ipv6 = false dials the NAT64 form", func(t *testing.T) {
-		off := false
-		v4Only := &config.Rule{
-			Name:     "v4 only",
-			Priority: 10,
-			IPv6:     &off,
-			Match:    &config.MatchAttrs{Domains: []string{"dual.test"}},
-		}
+		v4Only := kindRule("v4 only", 10, domainMatch("dual.test"),
+			config.ConnSettings{IPv4Only: true})
 		translator := wellKnownTranslator(t)
 		h := NewUdpAssociateHandler(
 			zerolog.Nop(),
 			nil,
-			&proxy.HostResolver{
-				Selector: &proxy.RuleSelector{
-					Rules: nat64RuleSet(t, translator, v4Only),
-					Base:  &config.RuntimeConfig{},
-				},
-				Names:      &multiAddrResolver{addrs: answer},
-				Translator: translator,
-			},
+			newHosts(
+				t,
+				&config.RuntimeConfig{},
+				connRules(v4Only),
+				&multiAddrResolver{addrs: answer},
+				translator,
+			),
 		)
 		c := newUdpAssociateConn(h, nil, nil)
 		c.logger = zerolog.Nop()
 
-		dstAddr, peerAddr, _, ok := c.selectRule(context.Background(), "dual.test:53")
+		dstAddr, peerAddr, _, ok := c.resolveDestination(
+			context.Background(),
+			"dual.test:53",
+		)
 
 		require.True(t, ok)
 		assert.Equal(t, "[64:ff9b::102:305]:53", dstAddr.String())

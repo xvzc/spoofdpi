@@ -88,7 +88,7 @@ func (h *UDPHandler) Handle(
 	cfg := flow.cfg
 	isQUIC := flow.hello != nil
 
-	if isQUIC && proxy.QUICDropped(cfg) {
+	if isQUIC && cfg.Desync.QUIC.Drops() {
 		logger.Debug().Int("datagrams", len(flow.held)).Msg("dropping quic flow")
 		discardUDP(ctx, lConn, cfg.Conn.UDPIdleTimeout)
 		return

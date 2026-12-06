@@ -9,7 +9,6 @@ import (
 	"net/netip"
 
 	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netutil"
@@ -61,7 +60,7 @@ type httpsConn struct {
 
 	addrs []netip.Addr
 	port  int
-	cfg   *config.RuntimeConfig
+	dst   proxy.ResolvedHost
 	rConn net.Conn
 	sni   string
 }
@@ -70,19 +69,18 @@ func (c *httpsConn) serve(ctx context.Context) error {
 	c.logger = logging.WithLocalScope(ctx, c.h.logger, "https")
 
 	var ok bool
-	c.addrs, c.port, c.cfg, ok = resolveRequest(
+	c.addrs, c.port, c.dst, ok = resolveRequest(
 		ctx, c.logger, c.conn, c.req, c.h.hosts, &c.h.listenAddr,
 	)
 	if !ok {
 		return nil
 	}
 
-	// The hop count and sequence numbers are learned only for a destination
-	// that fakes may be sent to, so that the others do not evict it from the
-	// hop estimator.
-	if https := &c.cfg.Desync.TLS; !https.Skip && https.UsesFakes() {
-		c.h.desyncer.PreparePassiveLearning(c.addrs)
-	}
+	// The sniffer learns the hop count and sequence numbers of a connection
+	// from its SYN/ACK only for a registered destination, and the SNI, whose
+	// rule may send fakes, comes after it: the destination is registered
+	// whatever the rule.
+	c.h.desyncer.PreparePassiveLearning(c.addrs)
 
 	proceed, err := c.reply()
 	if err != nil || !proceed {
@@ -125,7 +123,7 @@ func (c *httpsConn) reply() (bool, error) {
 func (c *httpsConn) dial(ctx context.Context) error {
 	rConn, err := netutil.DialFastest(
 		ctx, "tcp", c.addrs, c.port, netutil.DialOptions{
-			Timeout: c.cfg.Conn.TCPTimeout,
+			Timeout: c.dst.Conn.Conn.TCPTimeout,
 			Control: netutil.NoAutoFlowLabelControl(c.logger),
 		},
 	)
@@ -138,7 +136,8 @@ func (c *httpsConn) dial(ctx context.Context) error {
 }
 
 // desync reads the client's ClientHello and sends it to the remote with
-// desync. It reports false, without an error, when the client closes before
+// the desync of the tls rule of its SNI, else of the requested host. It
+// reports false, without an error, when the client closes before
 // sending a whole message or doesn't start with a ClientHello.
 func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 	tlsMsg, err := proto.ReadTLSMessage(c.conn)
@@ -160,14 +159,15 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 	}
 
 	c.sni = proxy.SNI(tlsMsg)
+	tls := c.h.hosts.Policy.TLSFor(c.logger, c.sni, c.dst.Name, c.dst.RuleAddrs)
 
 	n, err := c.h.desyncer.Desync(
 		ctx,
 		c.rConn,
 		tlsMsg,
-		&c.cfg.Desync.TLS,
-		c.cfg.Desync.SafeSNI,
-		&c.cfg.Desync.FakeTTL,
+		&tls.TLS,
+		tls.SafeSNI,
+		&tls.FakeTTL,
 	)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
