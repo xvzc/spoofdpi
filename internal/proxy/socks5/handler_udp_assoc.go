@@ -1,6 +1,7 @@
 package socks5
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"encoding/binary"
@@ -27,6 +28,16 @@ import (
 // Opening another closes the one used least recently.
 const maxUDPFlows = 256
 
+// udpFlowQueueBytes is how many bytes of datagrams a flow queues for its
+// destination; a datagram that would exceed it is dropped. Any datagram,
+// at most 65535 bytes, fits an empty queue.
+const udpFlowQueueBytes = 256 << 10
+
+// udpQueuedDatagramOverhead is what each queued datagram counts toward
+// udpFlowQueueBytes besides its own bytes, about what it costs to keep, so
+// that empty datagrams are bounded too.
+const udpQueuedDatagramOverhead = 64
+
 type UdpAssociateHandler struct {
 	logger   zerolog.Logger
 	desyncer *desync.UDPDesyncer
@@ -34,8 +45,10 @@ type UdpAssociateHandler struct {
 
 	// maxFlows is how many remote flows one association keeps open.
 	maxFlows int
-	// quicHelloWait is the longest a QUIC flow to an IP literal holds its
-	// datagrams for its ClientHello.
+	// flowQueueBytes is how many bytes of datagrams a flow queues.
+	flowQueueBytes int
+	// quicHelloWait is the longest a QUIC flow holds its datagrams for its
+	// ClientHello.
 	quicHelloWait time.Duration
 }
 
@@ -45,11 +58,12 @@ func NewUdpAssociateHandler(
 	hosts *proxy.HostResolver,
 ) *UdpAssociateHandler {
 	return &UdpAssociateHandler{
-		logger:        logger,
-		desyncer:      desyncer,
-		hosts:         hosts,
-		maxFlows:      maxUDPFlows,
-		quicHelloWait: proxy.QUICHelloWait,
+		logger:         logger,
+		desyncer:       desyncer,
+		hosts:          hosts,
+		maxFlows:       maxUDPFlows,
+		flowQueueBytes: udpFlowQueueBytes,
+		quicHelloWait:  proxy.QUICHelloWait,
 	}
 }
 
@@ -99,64 +113,82 @@ func newUdpAssociateConn(
 	}
 }
 
-// udpFlow is a connected socket to one destination, for one client address.
+// udpFlow is one remote flow: the datagrams of one client address to one
+// destination, which serveFlow relays.
 type udpFlow struct {
 	key  netutil.NATKey
-	conn *netutil.IdleTimeoutConn
 	elem *list.Element
-
-	// mu guards the fields below, and is held across every write to conn,
-	// so that the datagrams of a hold reach the destination before later
-	// ones, whether the relay loop or the hold's timer ends it. It is never
-	// taken under udpAssociateConn.mu, so that closing a flow does not wait
-	// for a hold that is writing, and nothing holding it takes that lock.
-	mu sync.Mutex
-	// closed is set once the flow is closed; a closed flow gets no hold.
-	closed bool
-	// hold holds the datagrams of a QUIC flow until its rule is chosen;
-	// nil when the flow holds none.
-	hold *quicHold
-	// drop discards the flow's datagrams: its QUIC rule drops QUIC.
-	drop bool
-	// quicCfg is the config that the hold of a QUIC flow chose; nil until
-	// the hold ends, and for other flows.
-	quicCfg *config.RuntimeConfig
+	// ready is signaled when a datagram is queued; serveFlow waits on it
+	// when the queue is empty. Its buffer of one keeps a signal sent while
+	// serveFlow is not waiting. It is never closed.
+	ready chan struct{}
+	// queueMu guards queue and queueBytes.
+	queueMu sync.Mutex
+	// queue holds the datagrams after the first, in arrival order, until
+	// serveFlow takes them. A datagram queued on a flow that has ended is
+	// lost.
+	queue [][]byte
+	// queueBytes is what queue counts toward the flow's limit.
+	queueBytes int
+	// cancel ends the flow.
+	cancel context.CancelFunc
+	// conn is the flow's socket once it is dialed; nil before. It is
+	// guarded by udpAssociateConn.mu.
+	conn net.Conn
 }
 
-// quicHold is a QUIC flow that holds its datagrams for its ClientHello.
-type quicHold struct {
-	hello *proxy.QUICHello
-	// timer ends the hold after quicHelloWait; nil when the hold does not
-	// wait for the SNI.
-	timer *time.Timer
-	// addrSel is the selection of the flow's first datagram.
-	addrSel proxy.RuleSelection
-	// addrs are the addresses the flow is dialed at.
-	addrs []netip.Addr
-	// bySNI reselects the rule with the SNI, for a flow to an IP literal.
-	bySNI bool
+func newUdpFlow(key netutil.NATKey, cancel context.CancelFunc) *udpFlow {
+	return &udpFlow{key: key, ready: make(chan struct{}, 1), cancel: cancel}
 }
 
-// closeConn closes f's socket. The caller holds udpAssociateConn.mu and
-// unlinks f, so that a flow no longer tracked always has its socket
-// closed; the caller then calls stopHold without that lock.
-func (f *udpFlow) closeConn() {
-	_ = f.conn.Close()
-}
+// enqueue queues datagram for serveFlow, unless the queue would then count
+// more than limit bytes; it reports whether it did.
+func (f *udpFlow) enqueue(datagram []byte, limit int) bool {
+	size := len(datagram) + udpQueuedDatagramOverhead
 
-// stopHold marks f closed, and stops its hold, discarding the datagrams it
-// holds. A hold that ends at the same time, on its timer, either finds no
-// hold to end, or ends first: its fakes may still go out, but its writes
-// fail on the closed socket.
-func (f *udpFlow) stopHold() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.closed = true
-	if f.hold != nil && f.hold.timer != nil {
-		f.hold.timer.Stop()
+	f.queueMu.Lock()
+	if f.queueBytes+size > limit {
+		f.queueMu.Unlock()
+		return false
 	}
-	f.hold = nil
+	f.queue = append(f.queue, datagram)
+	f.queueBytes += size
+	f.queueMu.Unlock()
+
+	select {
+	case f.ready <- struct{}{}:
+	default: // A signal is pending already.
+	}
+	return true
+}
+
+// dequeue takes the oldest queued datagram, and reports false when none is
+// queued.
+func (f *udpFlow) dequeue() ([]byte, bool) {
+	f.queueMu.Lock()
+	defer f.queueMu.Unlock()
+
+	if len(f.queue) == 0 {
+		return nil, false
+	}
+	datagram := f.queue[0]
+	f.queue[0] = nil
+	f.queue = f.queue[1:]
+	if len(f.queue) == 0 {
+		// Drop the backing array, so it does not grow with the flow's life.
+		f.queue = nil
+	}
+	f.queueBytes -= len(datagram) + udpQueuedDatagramOverhead
+	return datagram, true
+}
+
+// end ends f and closes its socket, so that f sends nothing more to its
+// destination once end returns. The caller holds udpAssociateConn.mu.
+func (f *udpFlow) end() {
+	f.cancel()
+	if f.conn != nil {
+		_ = f.conn.Close()
+	}
 }
 
 func (c *udpAssociateConn) serve(ctx context.Context) error {
@@ -218,24 +250,18 @@ func (c *udpAssociateConn) watchControl() {
 	})
 }
 
-// release closes the relay socket and every flow, and waits for the
+// release closes the relay socket, ends every flow, and waits for the
 // goroutines serve started to return.
 func (c *udpAssociateConn) release() {
 	_ = c.relay.Close()
 
 	c.mu.Lock()
-	closed := make([]*udpFlow, 0, len(c.flows))
 	for key, f := range c.flows {
-		f.closeConn()
+		f.end()
 		delete(c.flows, key)
-		closed = append(closed, f)
 	}
 	c.lru.Init()
 	c.mu.Unlock()
-
-	for _, f := range closed {
-		f.stopHold()
-	}
 
 	// Unblock watchControl if the control connection is still open.
 	_ = c.conn.SetReadDeadline(time.Now())
@@ -279,7 +305,8 @@ func (c *udpAssociateConn) relayOutbound(ctx context.Context) error {
 }
 
 // handleDatagram relays one datagram from the client at srcAddr to the
-// destination in its header, with the rule that destination selects.
+// destination in its header: it queues the datagram on the flow to that
+// destination, or opens the flow with it.
 func (c *udpAssociateConn) handleDatagram(
 	ctx context.Context,
 	srcAddr *net.UDPAddr,
@@ -296,218 +323,303 @@ func (c *udpAssociateConn) handleDatagram(
 	if !ok {
 		return
 	}
-	cfg := resolved.Config
 
 	// Key: Client Addr -> Target Addr (Zero Allocation Struct). Names
-	// that resolve to the same address share the flow, whichever rule
-	// each selects.
+	// that resolve to the same address share the flow, which keeps the rule
+	// it was opened with.
 	key := netutil.NewNATKey(srcAddr.IP, srcAddr.Port, peerAddr.IP, peerAddr.Port)
+	keyStr := fmt.Sprintf("%s > %s", srcAddr.String(), peerAddr.String())
+
+	// The read buffer is reused for the next datagram, so the flow gets a
+	// copy.
+	payload = bytes.Clone(payload)
 
 	if f, ok := c.fetchFlow(key); ok {
-		c.logger.Debug().
-			Str("key", fmt.Sprintf("%s > %s", srcAddr.String(), peerAddr.String())).
-			Msg("session cache hit")
+		c.logger.Debug().Str("key", keyStr).Msg("session cache hit")
 
-		c.forward(ctx, f, payload, cfg)
-		return
-	}
-
-	c.logger.Debug().
-		Str("key", fmt.Sprintf("%s > %s", srcAddr.String(), peerAddr.String())).
-		Msg("session cache miss")
-
-	hdr, isQUIC := proto.IsQUICClientInitial(payload)
-	f, err := c.openFlow(ctx, key, srcAddr, dstAddr, peerAddr, cfg, isQUIC)
-	if err != nil {
-		c.logger.Warn().Err(err).Str("addr", dstAddrStr).Msg("failed to dial udp target")
-		return
-	}
-
-	if isQUIC {
-		c.startQUICHold(ctx, f, payload, hdr, dstAddr, resolved)
-		return
-	}
-
-	// Write payload to target
-	c.write(f, payload)
-}
-
-// write writes payload to f's destination. The caller holds f.mu, or f is
-// not a QUIC flow.
-func (c *udpAssociateConn) write(f *udpFlow, payload []byte) {
-	if _, err := f.conn.Write(payload); err != nil {
-		c.logger.Warn().Err(err).Msg("failed to write udp to target")
-	}
-}
-
-// forward writes payload, a datagram on f that selected cfg, to f's
-// destination, unless f holds its datagrams, which adds payload to the
-// hold, or drops them.
-func (c *udpAssociateConn) forward(
-	ctx context.Context,
-	f *udpFlow,
-	payload []byte,
-	cfg *config.RuntimeConfig,
-) {
-	// Under f.mu, so that payload follows the datagrams that a hold ending
-	// at the same time, on its timer, writes.
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	// The flow idles out after the timeout of the rule its latest datagram
-	// selected, except a QUIC flow, which keeps the rule its hold chose.
-	if f.quicCfg != nil {
-		cfg = f.quicCfg
-	}
-	f.conn.SetTimeout(cfg.Conn.UDPIdleTimeout)
-
-	switch {
-	case f.hold != nil:
-		if f.hold.hello.Add(payload) != proxy.QUICHelloMore {
-			c.finishQUICHold(ctx, f)
+		if !f.enqueue(payload, c.h.flowQueueBytes) {
+			c.logger.Debug().
+				Str("key", keyStr).
+				Int("size", len(payload)).
+				Msg("dropped a datagram; flow queue full")
 		}
-	case f.drop:
-	default:
-		c.write(f, payload)
+		return
 	}
+
+	c.logger.Debug().Str("key", keyStr).Msg("session cache miss")
+
+	fctx, cancel := context.WithCancel(ctx)
+	f := newUdpFlow(key, cancel)
+	c.addFlow(f)
+	c.wg.Go(
+		func() { c.serveFlow(fctx, f, payload, srcAddr, dstAddr, peerAddr, resolved) },
+	)
 }
 
-// startQUICHold starts the hold of f, the QUIC flow to dstAddr whose first
-// datagram, first, is a client Initial with the long header hdr and
-// selected the rule of resolved.
+// serveFlow relays f, the flow whose first datagram, first, goes from the
+// client at clientAddr to dstAddr, and its replies back, headed with
+// peerAddr, the address the client sent the datagram to, until f idles out
+// or ctx is done. resolved is the destination as selectRule resolved it,
+// with its rule.
 //
-// A flow to an IP literal holds its datagrams until its ClientHello is read,
-// for at most quicHelloWait, so that the rule of its SNI applies. A flow to a
-// name keeps the rule of the name, as CONNECT does, and ends the hold at
-// once: the hold then only gives the fakes the shape of first.
-func (c *udpAssociateConn) startQUICHold(
+// A QUIC flow holds its datagrams until its ClientHello is read, for at most
+// quicHelloWait, so that the rule of its SNI applies, and is dialed once its
+// rule is chosen; a flow whose rule drops QUIC is never dialed.
+func (c *udpAssociateConn) serveFlow(
 	ctx context.Context,
 	f *udpFlow,
 	first []byte,
-	hdr proto.QUICLongHeader,
-	dstAddr *net.UDPAddr,
+	clientAddr, dstAddr, peerAddr *net.UDPAddr,
 	resolved proxy.ResolvedHost,
 ) {
-	c.logger.Debug().Msg("detected quic initial")
+	defer c.removeFlow(f)
+	defer f.cancel()
 
-	hello, state := proxy.NewQUICHello(first, hdr)
+	addrs := []netip.Addr{dstAddr.AddrPort().Addr().Unmap()}
+	cfg := resolved.Config
+	held := [][]byte{first}
+	sendsFakes := cfg.Desync.UDP.FakePreflight > 0
 
-	// The timer's function takes f.mu, so it sees the hold set here.
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	hdr, isQUIC := proto.IsQUICClientInitial(first)
+	var hello *proxy.QUICHello
+	if isQUIC {
+		var ok bool
+		hello, cfg, ok = c.awaitQUICHello(ctx, f, first, hdr, addrs, resolved)
+		if !ok {
+			return
+		}
+		held = hello.Held()
+		sendsFakes = cfg.Desync.QUIC.UsesFakes()
 
-	// relayInbound may have closed the flow already; stopHold has then run,
-	// and would not stop a hold or a timer set now.
-	if f.closed {
-		return
-	}
-	f.hold = &quicHold{
-		hello:   hello,
-		addrSel: proxy.RuleSelection{Rule: resolved.Rule, Config: resolved.Config},
-		addrs:   []netip.Addr{dstAddr.AddrPort().Addr().Unmap()},
-		bySNI:   !resolved.IsName,
-	}
-	if f.hold.bySNI && state == proxy.QUICHelloMore {
-		f.hold.timer = time.AfterFunc(c.h.quicHelloWait, func() {
-			c.expireQUICHold(ctx, f)
-		})
-		return
-	}
-	c.finishQUICHold(ctx, f)
-}
-
-// expireQUICHold ends the hold of f when its wait ends, with the address
-// rule if the ClientHello is not complete.
-func (c *udpAssociateConn) expireQUICHold(ctx context.Context, f *udpFlow) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	// The hold may have ended, or the flow been closed, since the timer
-	// fired.
-	if f.hold == nil {
-		return
-	}
-	f.hold.hello.Expire()
-	c.finishQUICHold(ctx, f)
-}
-
-// finishQUICHold ends the hold of f: it chooses the flow's rule, then
-// drops the flow when the rule drops QUIC, or sends the rule's fakes and
-// writes the held datagrams in arrival order. The caller holds f.mu, so the
-// held datagrams are written before any later one. It does nothing once
-// the hold has ended.
-func (c *udpAssociateConn) finishQUICHold(ctx context.Context, f *udpFlow) {
-	hold := f.hold
-	if hold == nil {
-		return
-	}
-	f.hold = nil
-	if hold.timer != nil {
-		hold.timer.Stop()
-	}
-
-	cfg := c.quicHoldConfig(hold)
-	f.quicCfg = cfg
-	f.conn.SetTimeout(cfg.Conn.UDPIdleTimeout)
-	quic := &cfg.Desync.QUIC
-
-	// The flow is not closed: it idles out like any other, after the
-	// timeout of its rule, and its later datagrams are discarded until then.
-	if proxy.QUICDropped(cfg) {
-		c.logger.Debug().Msg("dropping quic flow")
-		f.drop = true
-		return
+		if proxy.QUICDropped(cfg) {
+			c.logger.Debug().Int("datagrams", len(held)).Msg("dropping quic flow")
+			discardFlow(ctx, f, cfg.Conn.UDPIdleTimeout)
+			return
+		}
 	}
 
 	// The hop count is learned only for a destination that fakes may be sent
 	// to, so that the others do not evict it from the hop estimator.
-	if quic.UsesFakes() {
-		c.h.desyncer.PreparePassiveLearning(hold.addrs)
+	if sendsFakes {
+		c.h.desyncer.PreparePassiveLearning(addrs)
 	}
-	_, _ = c.h.desyncer.DesyncQUIC(
+
+	rRawConn, err := netutil.DialFastest(
 		ctx,
-		f.conn.Conn,
-		hold.hello.FakeSpec(""),
-		quic,
-		cfg.Desync.SafeSNI,
-		&cfg.Desync.FakeTTL,
+		"udp",
+		addrs,
+		dstAddr.Port,
+		netutil.DialOptions{
+			Control: netutil.NoAutoFlowLabelControl(c.logger),
+		},
 	)
-	for _, datagram := range hold.hello.Held() {
-		c.write(f, datagram)
+	if err != nil {
+		// A dial that fails because the flow has ended is not worth a
+		// warning.
+		level := zerolog.WarnLevel
+		if ctx.Err() != nil {
+			level = zerolog.DebugLevel
+		}
+		c.logger.WithLevel(level).
+			Err(err).
+			Str("addr", dstAddr.String()).
+			Msg("failed to dial udp target")
+		return
+	}
+
+	c.logger.Debug().
+		Str("local", rRawConn.LocalAddr().String()).
+		Str("remote", rRawConn.RemoteAddr().String()).
+		Msg("new remote conn")
+
+	// Fakes share the flow, so the ICMP replies to them reach this socket.
+	rConn := netutil.NewIdleTimeoutConn(
+		netutil.NewICMPTolerantConn(rRawConn),
+		cfg.Conn.UDPIdleTimeout,
+	)
+	// Closing rConn ends relayInbound.
+	defer func() { _ = rConn.Close() }()
+	// From here, ending the flow closes rConn, so that nothing is written to
+	// the destination once the flow is evicted or the association ends.
+	if !c.attachConn(ctx, f, rConn) {
+		return
+	}
+
+	// The fakes go before the held datagrams, so DPI sees a fake first.
+	// They do not go through rConn: a flow that ends while its fakes are
+	// sent still sends them, but none of its datagrams.
+	if isQUIC {
+		_, _ = c.h.desyncer.DesyncQUIC(
+			ctx,
+			rConn.Conn,
+			hello.FakeSpec(""),
+			&cfg.Desync.QUIC,
+			cfg.Desync.SafeSNI,
+			&cfg.Desync.FakeTTL,
+		)
+	} else {
+		_, _ = c.h.desyncer.DesyncPlain(
+			ctx,
+			rConn.Conn,
+			&cfg.Desync.UDP,
+			&cfg.Desync.FakeTTL,
+		)
+	}
+
+	// rConn is a connected UDP socket, so all responses come from the
+	// single remote, dstAddr. The flow ends when they idle out.
+	c.wg.Go(func() {
+		defer f.cancel()
+		c.relayInbound(f, rConn, clientAddr, peerAddr)
+	})
+
+	// write writes datagram to the destination, and reports false once the
+	// flow has ended.
+	write := func(datagram []byte) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if _, err := rConn.Write(datagram); err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return false
+			}
+			c.logger.Warn().Err(err).Msg("failed to write udp to target")
+		}
+		return true
+	}
+	// The held datagrams go in arrival order, before the queued ones.
+	for _, d := range held {
+		if !write(d) {
+			return
+		}
+	}
+	for {
+		d, ok := f.dequeue()
+		if !ok {
+			select {
+			case <-f.ready:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		if !write(d) {
+			return
+		}
 	}
 }
 
-// quicHoldConfig returns the config of the flow of hold: the rule of its
-// SNI, when the flow is to an IP literal and its ClientHello has one, else
-// the rule of its first datagram.
-func (c *udpAssociateConn) quicHoldConfig(hold *quicHold) *config.RuntimeConfig {
-	if !hold.bySNI {
-		return hold.addrSel.Config
+// attachConn sets conn as the socket of f, which ending f closes. It
+// reports false, and sets nothing, when f has already ended.
+func (c *udpAssociateConn) attachConn(
+	ctx context.Context,
+	f *udpFlow,
+	conn net.Conn,
+) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	// f.end cancels ctx under c.mu, so a ctx that is not done here means
+	// that f.end has not run, and that it closes conn when it does.
+	if ctx.Err() != nil {
+		return false
+	}
+	f.conn = conn
+	return true
+}
+
+// awaitQUICHello reads the ClientHello of f, the QUIC flow whose first
+// datagram, first, is a client Initial with the long header hdr, from the
+// datagrams queued after it, for at most quicHelloWait. It returns the hello
+// and the config of the flow: that of the rule of the SNI, matched with
+// addrs, the addresses the flow is dialed at, when that rule has a higher
+// priority than the rule of resolved, else that of resolved. It reports
+// false when ctx is done first.
+func (c *udpAssociateConn) awaitQUICHello(
+	ctx context.Context,
+	f *udpFlow,
+	first []byte,
+	hdr proto.QUICLongHeader,
+	addrs []netip.Addr,
+	resolved proxy.ResolvedHost,
+) (*proxy.QUICHello, *config.RuntimeConfig, bool) {
+	c.logger.Debug().
+		Str("version", fmt.Sprintf("%#x", hdr.Version)).
+		Msg("detected quic initial")
+
+	hello, state := proxy.NewQUICHello(first, hdr)
+	if state == proxy.QUICHelloMore {
+		wait := time.NewTimer(c.h.quicHelloWait)
+		defer wait.Stop()
+
+		for state == proxy.QUICHelloMore {
+			if ctx.Err() != nil {
+				return nil, nil, false
+			}
+			if d, ok := f.dequeue(); ok {
+				state = hello.Add(d)
+				continue
+			}
+			select {
+			case <-f.ready:
+			case <-wait.C:
+				hello.Expire()
+				state = proxy.QUICHelloFailed
+			case <-ctx.Done():
+				return nil, nil, false
+			}
+		}
 	}
 
-	hello := hold.hello
-	if err := hello.Err(); err != nil {
+	sel := proxy.RuleSelection{Rule: resolved.Rule, Config: resolved.Config}
+	switch {
+	case state == proxy.QUICHelloFailed:
 		c.logger.Debug().
-			Err(err).
+			Err(hello.Err()).
 			Int("datagrams", len(hello.Held())).
-			Msg("quic client hello not read; using the address rule")
-		return hold.addrSel.Config
-	}
-	if hello.SNI() == "" {
-		// The rule of the address was selected and logged with the first
-		// datagram, and still applies.
+			Msg("quic client hello not read; using the destination rule")
+	case hello.SNI() == "":
 		c.logger.Debug().Msg("no sni in quic client hello")
-		return hold.addrSel.Config
+	default:
+		// The SNI is matched as a domain name. The rule of the destination
+		// keeps the flow on a tie, so that the rule of a requested name is
+		// not lost. selectRule logged that rule, so only another is logged.
+		sel = c.h.hosts.Selector.Reselect(c.logger, hello.SNI(), addrs, sel)
+	}
+	return hello, sel.Config, true
+}
+
+// discardFlow discards the datagrams queued on f until none arrives for
+// timeout, or ctx is done. Taking them, rather than ending f at once, keeps
+// the client's retransmissions on this flow instead of opening new ones. A
+// timeout of 0 never idles out, as for a flow that is relayed.
+func discardFlow(ctx context.Context, f *udpFlow, timeout time.Duration) {
+	var idle <-chan time.Time
+	var timer *time.Timer
+	if timeout > 0 {
+		timer = time.NewTimer(timeout)
+		defer timer.Stop()
+		idle = timer.C
 	}
 
-	// The SNI is matched as the domain name. The rule of the address was
-	// logged with the first datagram, so only another rule is logged.
-	return c.h.hosts.Selector.Reselect(
-		c.logger,
-		hello.SNI(),
-		hold.addrs,
-		hold.addrSel,
-	).Config
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if _, ok := f.dequeue(); ok {
+			if timer != nil {
+				timer.Reset(timeout)
+			}
+			continue
+		}
+		select {
+		case <-f.ready:
+		case <-idle:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // selectRule resolves a datagram's destination and selects its rule. It
@@ -589,121 +701,45 @@ func (c *udpAssociateConn) fetchFlow(key netutil.NATKey) (*udpFlow, bool) {
 	return f, ok
 }
 
-// openFlow dials dstAddr for the client at srcAddr, sends the UDP fakes of
-// cfg unless the flow is a QUIC one, whose fakes startQUICHold sends, and
-// starts relaying the replies to the client, headed with peerAddr, the
-// address the client sent the datagram to. When the association already
-// has its maximum of flows, it closes the least recently used one.
-func (c *udpAssociateConn) openFlow(
-	ctx context.Context,
-	key netutil.NATKey,
-	srcAddr *net.UDPAddr,
-	dstAddr *net.UDPAddr,
-	peerAddr *net.UDPAddr,
-	cfg *config.RuntimeConfig,
-	isQUIC bool,
-) (*udpFlow, error) {
-	dstAddrs := []netip.Addr{dstAddr.AddrPort().Addr().Unmap()}
-
-	// The hop count is learned only for a destination that fakes may be sent
-	// to, so that the others do not evict it from the hop estimator.
-	if !isQUIC && cfg.Desync.UDP.FakePreflight > 0 {
-		c.h.desyncer.PreparePassiveLearning(dstAddrs)
-	}
-
-	rRawConn, err := netutil.DialFastest(
-		ctx,
-		"udp",
-		dstAddrs,
-		dstAddr.Port,
-		netutil.DialOptions{
-			Control: netutil.NoAutoFlowLabelControl(c.logger),
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	c.logger.Debug().
-		Str("local", rRawConn.LocalAddr().String()).
-		Str("remote", rRawConn.RemoteAddr().String()).
-		Msg("new remote conn")
-
-	// Fakes share the flow, so the ICMP replies to them reach this socket.
-	f := &udpFlow{
-		key: key,
-		conn: netutil.NewIdleTimeoutConn(
-			netutil.NewICMPTolerantConn(rRawConn),
-			cfg.Conn.UDPIdleTimeout,
-		),
-	}
-	c.addFlow(f)
-
-	// Send fake packets before real payload (UDP desync)
-	if !isQUIC {
-		_, _ = c.h.desyncer.DesyncPlain(
-			ctx,
-			f.conn.Conn,
-			&cfg.Desync.UDP,
-			&cfg.Desync.FakeTTL,
-		)
-	}
-
-	// f.conn is a connected UDP socket, so all responses come from the
-	// single remote, dstAddr.
-	c.wg.Go(func() { c.relayInbound(f, srcAddr, peerAddr) })
-
-	return f, nil
-}
-
-// addFlow adds f as the most recently used flow, closing the least recently
+// addFlow adds f as the most recently used flow, ending the least recently
 // used one if the association has its maximum of flows.
 func (c *udpAssociateConn) addFlow(f *udpFlow) {
 	c.mu.Lock()
-	var evicted *udpFlow
+	defer c.mu.Unlock()
+
 	if c.h.maxFlows > 0 && c.lru.Len() >= c.h.maxFlows {
-		evicted = c.lru.Remove(c.lru.Back()).(*udpFlow)
+		evicted := c.lru.Remove(c.lru.Back()).(*udpFlow)
 		delete(c.flows, evicted.key)
-		evicted.closeConn()
+		evicted.end()
 	}
 	f.elem = c.lru.PushFront(f)
 	c.flows[f.key] = f
-	c.mu.Unlock()
-
-	if evicted != nil {
-		evicted.stopHold()
-	}
 }
 
-// removeFlow closes f and stops tracking it. A newer flow under the same
-// key is left alone.
+// removeFlow stops tracking f. A newer flow under the same key is left
+// alone.
 func (c *udpAssociateConn) removeFlow(f *udpFlow) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if c.flows[f.key] == f {
 		delete(c.flows, f.key)
 		c.lru.Remove(f.elem)
 	}
-	// Closed under mu, so a flow no longer tracked always has its socket
-	// closed.
-	f.closeConn()
-	c.mu.Unlock()
-
-	f.stopHold()
 }
 
-// relayInbound relays the replies on f to the client at clientAddr until f
-// is closed or idles out.
+// relayInbound relays the replies on rConn, the socket of f, to the client
+// at clientAddr, headed with targetAddr, until rConn is closed or idles out.
 func (c *udpAssociateConn) relayInbound(
 	f *udpFlow,
+	rConn *netutil.IdleTimeoutConn,
 	clientAddr *net.UDPAddr,
 	targetAddr *net.UDPAddr,
 ) {
-	defer c.removeFlow(f)
-
 	respBuf := make([]byte, 65535)
 	for {
 		// Read via IdleTimeoutConn so each inbound packet extends the deadline.
-		n, err := f.conn.Read(respBuf)
+		n, err := rConn.Read(respBuf)
 		if err != nil {
 			// Connection closed, idled out, or network issues
 			return
