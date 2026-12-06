@@ -12,8 +12,6 @@ Specifies the timeout (in milliseconds) for TCP connections. `(default: 10000, m
 
 The timeout applies to each address tried.
 
-In TUN mode, a TCP connection uses the `tcp-timeout` of the rule matched by its destination address; a rule matched only by the SNI does not change it (see [Rule Selection](rules.md#rule-selection)).
-
 In HTTP and SOCKS5 mode, it also limits how long the proxy waits for a client's request.
 
 ### Usage
@@ -52,4 +50,17 @@ $ spoofdpi --udp-idle-timeout 30000
 ```toml
 [connection]
 udp-idle-timeout = 30000
+```
+
+---
+
+## Rules
+
+`[[connection.rules]]` entries give domains or IP ranges their own connection settings and `ipv6`; see [Connection Rules](rules.md#connection-rules).
+
+```toml
+[[connection.rules]]
+name = "slow site"
+match = { domains = ["*.example.com"] }
+tcp-timeout = 30000
 ```

@@ -30,14 +30,15 @@ Route traffic differently based on the domain or IP address.
 
 ```toml
 # Bypass DPI for specific blocked site
-[[rules]]
+[[desync.tls.rules]]
 name = "unblock site"
 match = { domains = ["blocked-site.com"] }
-desync.tls = { fake-preflight = 2, disorder = true }
+fake-preflight = 2
+disorder = true
 
 # Use local network directly (no processing)
-[[rules]]
+[[desync.tls.rules]]
 name = "local bypass"
 match = { cidrs = ["192.168.0.0/16"] }
-desync.tls = { skip = true }
+skip = true
 ```

@@ -85,6 +85,13 @@ fake-preflight = 3
 
 ---
 
-## Domain rules
+## Rules
 
-In TUN and SOCKS5 modes, QUIC flows select their [rule](rules.md#rule-selection) by the server name in the ClientHello, as TLS does.
+`[[desync.quic.rules]]` entries give domains or IP ranges their own QUIC settings, `fake-ttl` and `safe-sni`; see [QUIC Rules](rules.md#quic-rules).
+
+```toml
+[[desync.quic.rules]]
+name = "example.com"
+match = { domains = ["example.com", "*.example.com"] }
+mode = "drop"
+```

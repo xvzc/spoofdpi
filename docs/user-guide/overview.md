@@ -38,7 +38,7 @@ Options by section:
 | **[TLS](tls.md)** | TLS packet manipulation options (`[desync.tls]`). |
 | **[UDP](udp.md)** | UDP packet manipulation options (`[desync.udp]`). |
 | **[QUIC](quic.md)** | QUIC packet manipulation options (`[desync.quic]`). |
-| **[Rules](rules.md)** | Rule-based routing and automatic bypass policies. |
+| **[Rules](rules.md)** | Per-domain and per-IP-range settings (`[[dns.rules]]`, `[[connection.rules]]`, `[[desync.*.rules]]`). |
 
 ## Example
 

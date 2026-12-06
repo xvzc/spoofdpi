@@ -41,7 +41,7 @@ Specifies the number of fake packets to be sent before actual UDP packets. `(def
 !!! note
     This option was previously named `fake-count` (`--udp-fake-count`). The old name still works but is deprecated. If both are set in the TOML config, `fake-count` is ignored.
 
-Fake packets are not sent to servers on the local link. To turn them off for other nearby servers, such as those behind a LAN router or on a corporate network, use a [rule](rules.md).
+Fake packets are not sent to servers on the local link. To turn them off for other nearby servers, such as those behind a LAN router or on a corporate network, use a [UDP rule](rules.md#udp-rules), for example `fake-preflight = 0` for their CIDRs.
 
 The TTL of fake packets is set by the [`[desync.fake-ttl]` options](desync.md#fake-ttl). IPv6, VPNs and the supported interfaces work as for [TLS fake packets](tls.md#fake-preflight).
 
@@ -89,4 +89,17 @@ Provide an array of integers (bytes).
 ```toml
 [desync.udp]
 fake-preflight-data = [0x00, 0x01, 0x02, 0x03, 0x04]
+```
+
+---
+
+## Rules
+
+`[[desync.udp.rules]]` entries give domains or IP ranges their own UDP settings and `fake-ttl`; see [UDP Rules](rules.md#udp-rules).
+
+```toml
+[[desync.udp.rules]]
+name = "skip local"
+match = { cidrs = ["192.168.0.0/16"] }
+skip = true
 ```

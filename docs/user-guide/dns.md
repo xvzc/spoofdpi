@@ -88,16 +88,16 @@ https-url = "https://1.1.1.1/dns-query"
 
 ## Record Types
 
-The record types that spoofdpi asks for a name follow the `ipv6` of the [rule](rules.md#rule-fields) whose `domains` the name matches, or else the global [`ipv6`](app.md#ipv6).
+The record types that spoofdpi asks for a name follow the `ipv6` of the [connection rule](rules.md#ipv6) whose `domains` the name matches, or else the global [`ipv6`](app.md#ipv6).
 
 - `ipv6` off: A records only, so names resolve to IPv4 addresses.
 - `ipv6` on (the default): A and AAAA records, so names resolve to IPv4 and IPv6 addresses.
 
 When a name has several addresses, spoofdpi tries IPv6 and IPv4 in turn (Happy Eyeballs) and uses the first that connects.
 
-The `qtype` option (`--dns-qtype`, and `qtype` in `[dns]` and in rules) is deprecated. It is ignored. To migrate:
+The `qtype` option (`--dns-qtype`, and `qtype` in `[dns]` and in DNS rules) is deprecated. It is ignored. To migrate:
 
-- `qtype = "ipv4"`: set `ipv6 = false` in `[app]` (`--ipv6=false`), or in the rule. Names then resolve to IPv4 addresses only.
+- `qtype = "ipv4"`: set `ipv6 = false` in `[app]` (`--ipv6=false`), or in a [`[[connection.rules]]`](rules.md#connection-rules) entry. Names then resolve to IPv4 addresses only.
 - `qtype = "all"` or `qtype = "ipv6"`: remove it; A and AAAA records are the default. AAAA records alone can no longer be asked for.
 
 ---
@@ -112,7 +112,7 @@ On an [IPv6-only network](app.md#ipv6-only-networks) with NAT64, spoofdpi reache
 
 Answers are cached for their TTL, at most one day (30 seconds in `system` mode).
 
-The `cache` option (`--dns-cache`, and `cache` in `[dns]` and in rules) is deprecated. It is ignored.
+The `cache` option (`--dns-cache`, and `cache` in `[dns]` and in DNS rules) is deprecated. It is ignored.
 
 ---
 
@@ -135,4 +135,17 @@ $ spoofdpi --dns-timeout 3000
 ```toml
 [dns]
 timeout = 3000
+```
+
+---
+
+## Rules
+
+`[[dns.rules]]` entries give domain names their own DNS settings; see [DNS Rules](rules.md#dns-rules).
+
+```toml
+[[dns.rules]]
+name = "doh"
+match = { domains = ["*.example.org"] }
+mode = "https"
 ```
