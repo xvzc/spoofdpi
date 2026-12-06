@@ -1,4 +1,4 @@
-package trie
+package rule
 
 import (
 	"testing"
@@ -7,7 +7,7 @@ import (
 )
 
 func TestDomainTrie_Search(t *testing.T) {
-	tr := NewDomainTrie[string]()
+	tr := newDomainTrie[string]()
 	assert.NoError(t, tr.Add("example.com", "exact"))
 	assert.NoError(t, tr.Add("*.google.com", "wildcard"))
 	assert.NoError(t, tr.Add("**.youtube.com", "globstar"))
@@ -40,7 +40,7 @@ func TestDomainTrie_Search(t *testing.T) {
 }
 
 func TestDomainTrie_Set_Overwrite(t *testing.T) {
-	tr := NewDomainTrie[string]()
+	tr := newDomainTrie[string]()
 	assert.NoError(t, tr.Add("example.com", "first"))
 	assert.NoError(t, tr.Add("example.com", "second"))
 
@@ -50,12 +50,12 @@ func TestDomainTrie_Set_Overwrite(t *testing.T) {
 }
 
 func TestDomainTrie_Set_EmptyPattern(t *testing.T) {
-	tr := NewDomainTrie[string]()
+	tr := newDomainTrie[string]()
 	assert.Error(t, tr.Add("", "value"))
 }
 
 func TestDomainTrie_Search_TrailingDot(t *testing.T) {
-	tr := NewDomainTrie[string]()
+	tr := newDomainTrie[string]()
 	assert.NoError(t, tr.Add("example.com", "v"))
 
 	v, ok := tr.Search("example.com.")

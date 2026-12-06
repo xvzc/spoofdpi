@@ -5,13 +5,12 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
 	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/xvzc/spoofdpi/internal/trie"
 )
 
 func isOk[T any](p *T, err error) bool {
@@ -148,10 +147,32 @@ func checkHostPort(v string) error {
 	return checkUint16(int64(portInt))
 }
 
+// CanonicalCIDR parses cidr and returns the prefix it matches, masked. An
+// IPv4-mapped IPv6 prefix, ::ffff:a.b.c.d/N, is the IPv4 prefix
+// a.b.c.d/(N-96), as IPv4-mapped addresses are matched as IPv4; N must be
+// at least 96. Two spellings of the same prefix, such as 10.0.0.1/8 and
+// ::ffff:10.0.0.0/104, give the same result.
+func CanonicalCIDR(cidr string) (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+
+	if addr := prefix.Addr(); addr.Is4In6() {
+		if prefix.Bits() < 96 {
+			return netip.Prefix{}, errors.New(
+				"an IPv4-mapped prefix must be at least /96",
+			)
+		}
+		prefix = netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
+	}
+	return prefix.Masked(), nil
+}
+
 // checkCIDR accepts the CIDRs a rule set accepts: an IPv4-mapped prefix,
 // which matches IPv4 addresses, must not reach beyond ::ffff:0:0/96.
 func checkCIDR(v string) error {
-	if _, err := trie.CanonicalCIDR(v); err != nil {
+	if _, err := CanonicalCIDR(v); err != nil {
 		// The parse error is already descriptive enough,
 		// but we wrap it to give context about the specific value.
 		return fmt.Errorf("wrongCIDR '%s': %w", v, err)

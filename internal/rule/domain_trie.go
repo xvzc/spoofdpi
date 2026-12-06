@@ -1,4 +1,4 @@
-package trie
+package rule
 
 import (
 	"fmt"
@@ -17,19 +17,19 @@ func newDomainNode[T any]() *domainNode[T] {
 	return &domainNode[T]{children: make(map[string]*domainNode[T])}
 }
 
-// DomainTrie is a trie keyed by reversed domain segments.
+// domainTrie is a trie keyed by reversed domain segments.
 // It supports exact, single-wildcard (*), and globstar (**) patterns.
 // Search returns the most specific match: exact > * > **.
-type DomainTrie[T any] struct {
+type domainTrie[T any] struct {
 	root *domainNode[T]
 }
 
-func NewDomainTrie[T any]() *DomainTrie[T] {
-	return &DomainTrie[T]{root: newDomainNode[T]()}
+func newDomainTrie[T any]() *domainTrie[T] {
+	return &domainTrie[T]{root: newDomainNode[T]()}
 }
 
-// Set stores value at the given domain pattern, overwriting any existing value.
-func (t *DomainTrie[T]) Add(pattern string, value T) error {
+// Add stores value at the given domain pattern, overwriting any existing value.
+func (t *domainTrie[T]) Add(pattern string, value T) error {
 	segments, err := splitPattern(pattern)
 	if err != nil {
 		return err
@@ -64,12 +64,12 @@ func (t *DomainTrie[T]) Add(pattern string, value T) error {
 // Search returns the value for the most specific pattern matching domain.
 // Specificity order: exact > * > **.
 // * and ** also match the apex domain (zero trailing segments).
-func (t *DomainTrie[T]) Search(domain string) (T, bool) {
+func (t *domainTrie[T]) Search(domain string) (T, bool) {
 	segments := splitDomain(domain)
 	return t.search(t.root, segments)
 }
 
-func (t *DomainTrie[T]) search(n *domainNode[T], segments []string) (T, bool) {
+func (t *domainTrie[T]) search(n *domainNode[T], segments []string) (T, bool) {
 	if len(segments) == 0 {
 		if n.hasValue {
 			return n.value, true
