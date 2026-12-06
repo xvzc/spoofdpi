@@ -1,0 +1,452 @@
+package proxy
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/netip"
+	"testing"
+
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/config"
+)
+
+// kindRule returns a rule of settings s that matches domains and CIDRs.
+func kindRule[S any](
+	name string,
+	priority uint16,
+	domains []string,
+	cidrs []string,
+	s S,
+) config.KindRule[S] {
+	match := config.RuleMatch{Domains: domains}
+	for _, c := range cidrs {
+		match.CIDRs = append(match.CIDRs, netip.MustParsePrefix(c))
+	}
+	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+}
+
+// tlsRule returns a tls rule that tags its settings with its name, as SafeSNI.
+func tlsRule(
+	name string,
+	priority uint16,
+	domains, cidrs []string,
+) config.KindRule[config.TLSSettings] {
+	return kindRule(name, priority, domains, cidrs, config.TLSSettings{SafeSNI: name})
+}
+
+func newTestPolicy(t *testing.T, rules config.RuleSets) *Policy {
+	t.Helper()
+	base := &config.RuntimeConfig{}
+	base.Desync.SafeSNI = "base"
+	p, err := NewPolicy(base, rules, nil)
+	require.NoError(t, err)
+	return p
+}
+
+func TestPolicy_TLSFor(t *testing.T) {
+	const (
+		host = "example.com"
+		cidr = "192.0.2.0/24"
+	)
+	inCIDR := ips("192.0.2.7")
+
+	tcs := []struct {
+		name     string
+		rules    []config.KindRule[config.TLSSettings]
+		sni      string
+		hostName string
+		addrs    []netip.Addr
+		want     string
+	}{
+		{
+			name: "name only",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("domain", 0, []string{host}, nil),
+			},
+			hostName: host,
+			want:     "domain",
+		},
+		{
+			name: "address only",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("addr", 0, nil, []string{cidr}),
+			},
+			addrs: inCIDR,
+			want:  "addr",
+		},
+		{
+			name: "both, the domain has the higher priority",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("domain", 2, []string{host}, nil),
+				tlsRule("addr", 1, nil, []string{cidr}),
+			},
+			hostName: host,
+			addrs:    inCIDR,
+			want:     "domain",
+		},
+		{
+			name: "both, the address has the higher priority",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("domain", 1, []string{host}, nil),
+				tlsRule("addr", 2, nil, []string{cidr}),
+			},
+			hostName: host,
+			addrs:    inCIDR,
+			want:     "addr",
+		},
+		{
+			name: "a tie goes to the address",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("domain", 1, []string{host}, nil),
+				tlsRule("addr", 1, nil, []string{cidr}),
+			},
+			hostName: host,
+			addrs:    inCIDR,
+			want:     "addr",
+		},
+		{
+			name: "no rule matches",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("domain", 0, []string{host}, nil),
+			},
+			hostName: "other.test",
+			addrs:    ips("198.51.100.1"),
+			want:     "base",
+		},
+		{
+			name: "the sni is matched before the name",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("by-sni", 0, []string{host}, nil),
+				tlsRule("by-name", 0, []string{"requested.test"}, nil),
+			},
+			sni:      host,
+			hostName: "requested.test",
+			want:     "by-sni",
+		},
+		{
+			name: "an empty sni falls back to the name",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("by-name", 0, []string{host}, nil),
+			},
+			hostName: host,
+			want:     "by-name",
+		},
+		{
+			name: "an IP-literal sni falls back to the name",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("by-name", 0, []string{host}, nil),
+			},
+			sni:      "192.0.2.7",
+			hostName: host,
+			want:     "by-name",
+		},
+		{
+			name: "an IP-literal name is the address",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("addr", 0, nil, []string{cidr}),
+			},
+			hostName: "192.0.2.7",
+			want:     "addr",
+		},
+		{
+			name: "an IPv4-mapped IPv6 name is the IPv4 address",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("addr", 0, nil, []string{cidr}),
+			},
+			hostName: "::ffff:192.0.2.7",
+			want:     "addr",
+		},
+		{
+			name: "an IP-literal name is not a domain",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("domain", 0, []string{"**"}, nil),
+			},
+			hostName: "192.0.2.7",
+			want:     "base",
+		},
+		{
+			name: "given addresses win over an IP-literal name",
+			rules: []config.KindRule[config.TLSSettings]{
+				tlsRule("addr", 0, nil, []string{cidr}),
+			},
+			hostName: "192.0.2.7",
+			addrs:    ips("198.51.100.1"),
+			want:     "base",
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newTestPolicy(t, config.RuleSets{TLS: tc.rules})
+			got := p.TLSFor(zerolog.Nop(), tc.sni, tc.hostName, tc.addrs)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, got.SafeSNI)
+		})
+	}
+}
+
+func TestNewPolicy_NoRules(t *testing.T) {
+	p := newTestPolicy(t, config.RuleSets{})
+	l := zerolog.Nop()
+	addrs := ips("192.0.2.7")
+
+	assert.Same(t, &p.base.dns, p.DNSFor(l, "example.com"))
+	assert.Same(t, &p.base.conn, p.ConnFor(l, "example.com", addrs))
+	assert.Same(t, &p.base.tls, p.TLSFor(l, "example.com", "example.com", addrs))
+	assert.Same(t, &p.base.quic, p.QUICFor(l, "example.com", "example.com", addrs))
+	assert.Same(t, &p.base.udp, p.UDPFor(l, "example.com", addrs))
+}
+
+func TestPolicy_ConnFor(t *testing.T) {
+	l := zerolog.Nop()
+	cidr, host := []string{"192.0.2.0/24"}, []string{"example.com"}
+	p := newTestPolicy(t, config.RuleSets{
+		Conn: []config.KindRule[config.ConnSettings]{
+			kindRule("conn-domain", 1, host, nil, config.ConnSettings{IPv6: true}),
+			kindRule("conn-addr", 1, nil, cidr, config.ConnSettings{IPv4Only: true}),
+		},
+	})
+
+	// The address wins the tie.
+	assert.True(t, p.ConnFor(l, "example.com", ips("192.0.2.7")).IPv4Only)
+	assert.True(t, p.ConnFor(l, "example.com", nil).IPv6)
+	assert.Same(t, &p.base.conn, p.ConnFor(l, "other.test", nil))
+}
+
+func TestPolicy_QUICFor(t *testing.T) {
+	l := zerolog.Nop()
+	p := newTestPolicy(t, config.RuleSets{
+		QUIC: []config.KindRule[config.QUICSettings]{
+			kindRule("quic-domain", 0, []string{"example.com"}, nil,
+				config.QUICSettings{SafeSNI: "quic-domain"}),
+			kindRule("quic-sni", 0, []string{"sni.test"}, nil,
+				config.QUICSettings{SafeSNI: "quic-sni"}),
+		},
+	})
+
+	assert.Equal(t, "quic-domain", p.QUICFor(l, "", "example.com", nil).SafeSNI)
+	assert.Equal(t, "quic-sni", p.QUICFor(l, "sni.test", "example.com", nil).SafeSNI)
+	assert.Same(t, &p.base.quic, p.QUICFor(l, "", "other.test", nil))
+}
+
+func TestPolicy_UDPFor(t *testing.T) {
+	l := zerolog.Nop()
+	p := newTestPolicy(t, config.RuleSets{
+		UDP: []config.KindRule[config.UDPSettings]{
+			kindRule("udp-addr", 0, nil, []string{"192.0.2.0/24"},
+				config.UDPSettings{UDP: config.UDPOptions{FakePreflight: 7}}),
+		},
+	})
+
+	assert.Equal(t, uint8(7), p.UDPFor(l, "", ips("192.0.2.7")).UDP.FakePreflight)
+	assert.Same(t, &p.base.udp, p.UDPFor(l, "example.com", nil))
+}
+
+func TestPolicy_DNSFor(t *testing.T) {
+	const host = "example.com"
+	connRule := func(domain string, s config.ConnSettings) []config.KindRule[config.ConnSettings] {
+		return []config.KindRule[config.ConnSettings]{
+			kindRule("c", 0, []string{domain}, nil, s),
+		}
+	}
+	// dnsRule has the record types opposite to the base's (A and AAAA).
+	dnsRule := func(domain string, qType config.DNSQueryType) config.KindRule[config.DNSOptions] {
+		return kindRule("dns", 0, []string{domain}, nil,
+			config.DNSOptions{HTTPSURL: "rule-url", QType: qType})
+	}
+
+	tcs := []struct {
+		name      string
+		dns       []config.KindRule[config.DNSOptions]
+		conn      []config.KindRule[config.ConnSettings]
+		query     string
+		wantURL   string
+		wantQType config.DNSQueryType
+		wantShare bool // the result is the shared options, not a copy
+	}{
+		{
+			name:      "no rule gives the base options",
+			query:     "other.test",
+			wantURL:   "base-url",
+			wantQType: config.DNSQueryIPv4,
+			wantShare: true,
+		},
+		{
+			name: "a dns rule alone gives its own options and types",
+			dns: []config.KindRule[config.DNSOptions]{
+				dnsRule(host, config.DNSQueryAll),
+			},
+			query:     host,
+			wantURL:   "rule-url",
+			wantQType: config.DNSQueryAll,
+		},
+		{
+			name: "an IP-literal name is not matched as a domain",
+			dns: []config.KindRule[config.DNSOptions]{
+				dnsRule("**", config.DNSQueryAll),
+			},
+			query:     "192.0.2.7",
+			wantURL:   "base-url",
+			wantQType: config.DNSQueryIPv4,
+			wantShare: true,
+		},
+		{
+			name:      "ipv6 on gives both types",
+			conn:      connRule(host, config.ConnSettings{IPv6: true}),
+			query:     host,
+			wantURL:   "base-url",
+			wantQType: config.DNSQueryAll,
+		},
+		{
+			name:      "ipv6 off keeps the base A type without a copy",
+			conn:      connRule(host, config.ConnSettings{IPv4Only: true}),
+			query:     host,
+			wantURL:   "base-url",
+			wantQType: config.DNSQueryIPv4,
+			wantShare: true,
+		},
+		{
+			name: "ipv6 on overrides the types of the dns rule",
+			dns: []config.KindRule[config.DNSOptions]{
+				dnsRule(host, config.DNSQueryIPv4),
+			},
+			conn:      connRule(host, config.ConnSettings{IPv6: true}),
+			query:     host,
+			wantURL:   "rule-url",
+			wantQType: config.DNSQueryAll,
+		},
+		{
+			name: "ipv6 off overrides the types of the dns rule",
+			dns: []config.KindRule[config.DNSOptions]{
+				dnsRule(host, config.DNSQueryAll),
+			},
+			conn:      connRule(host, config.ConnSettings{IPv4Only: true}),
+			query:     host,
+			wantURL:   "rule-url",
+			wantQType: config.DNSQueryIPv4,
+		},
+		{
+			name: "an address rule is not matched by name",
+			conn: []config.KindRule[config.ConnSettings]{
+				kindRule(
+					"c",
+					0,
+					nil,
+					[]string{"192.0.2.0/24"},
+					config.ConnSettings{IPv6: true},
+				),
+			},
+			query:     "192.0.2.7",
+			wantURL:   "base-url",
+			wantQType: config.DNSQueryIPv4,
+			wantShare: true,
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			base := &config.RuntimeConfig{}
+			base.DNS = config.DNSOptions{HTTPSURL: "base-url", QType: config.DNSQueryIPv4}
+			rules := config.RuleSets{DNS: tc.dns, Conn: tc.conn}
+			p, err := NewPolicy(base, rules, nil)
+			require.NoError(t, err)
+			wantRuleQTypes := map[string]config.DNSQueryType{}
+			for _, r := range tc.dns {
+				wantRuleQTypes[r.Name] = r.Settings.QType
+			}
+
+			got := p.DNSFor(zerolog.Nop(), tc.query)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.wantURL, got.HTTPSURL)
+			assert.Equal(t, tc.wantQType, got.QType)
+			if tc.wantShare {
+				assert.Same(t, &p.base.dns, got)
+			}
+
+			// The shared options keep their own types.
+			assert.Equal(t, config.DNSQueryIPv4, base.DNS.QType)
+			assert.Equal(t, config.DNSQueryIPv4, p.base.dns.QType)
+			for _, r := range tc.dns {
+				assert.Equal(t, wantRuleQTypes[r.Name], r.Settings.QType)
+			}
+		})
+	}
+}
+
+func TestNewPolicy_Conflict(t *testing.T) {
+	_, err := NewPolicy(&config.RuntimeConfig{}, config.RuleSets{
+		TLS: []config.KindRule[config.TLSSettings]{
+			tlsRule("a", 1, []string{"example.com"}, nil),
+			tlsRule("b", 1, []string{"example.com"}, nil),
+		},
+	}, nil)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "desync.tls.rules")
+}
+
+func TestNewPolicy_Translator(t *testing.T) {
+	rules := config.RuleSets{
+		TLS: []config.KindRule[config.TLSSettings]{
+			tlsRule("addr", 0, nil, []string{"192.0.2.0/24"}),
+		},
+	}
+	p, err := NewPolicy(&config.RuntimeConfig{}, rules, wellKnownTranslator(t))
+	require.NoError(t, err)
+
+	got := p.TLSFor(zerolog.Nop(), "", "", ips("64:ff9b::c000:207"))
+	assert.Equal(t, "addr", got.SafeSNI)
+}
+
+func TestPolicy_TLSFor_LogsMatch(t *testing.T) {
+	p := newTestPolicy(t, config.RuleSets{
+		TLS: []config.KindRule[config.TLSSettings]{
+			tlsRule("by-sni", 3, []string{"example.com"}, nil),
+			tlsRule("by-addr", 5, nil, []string{"192.0.2.0/24"}),
+		},
+	})
+
+	tcs := []struct {
+		name     string
+		level    zerolog.Level
+		sni      string
+		hostName string
+		addrs    []netip.Addr
+		wantBy   string
+		wantName string
+	}{
+		{"sni", zerolog.TraceLevel, "example.com", "requested.test", nil, "sni", "by-sni"},
+		{"domain", zerolog.TraceLevel, "", "example.com", nil, "domain", "by-sni"},
+		{"addr", zerolog.TraceLevel, "", "", ips("192.0.2.7"), "addr", "by-addr"},
+		{"base logs nothing", zerolog.TraceLevel, "", "other.test", nil, "", ""},
+		{"not at debug level", zerolog.DebugLevel, "", "example.com", nil, "", ""},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			l := zerolog.New(&buf).Level(tc.level)
+			p.TLSFor(l, tc.sni, tc.hostName, tc.addrs)
+
+			if tc.wantBy == "" {
+				assert.Empty(t, buf.String())
+				return
+			}
+			var line struct {
+				Message string `json:"message"`
+				Summary struct {
+					Kind     string `json:"kind"`
+					By       string `json:"by"`
+					Name     string `json:"name"`
+					Priority uint16 `json:"priority"`
+				} `json:"summary"`
+			}
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &line))
+			assert.Equal(t, "match", line.Message)
+			assert.Equal(t, "tls", line.Summary.Kind)
+			assert.Equal(t, tc.wantBy, line.Summary.By)
+			assert.Equal(t, tc.wantName, line.Summary.Name)
+		})
+	}
+}
