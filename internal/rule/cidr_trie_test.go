@@ -8,10 +8,10 @@ import (
 
 func TestCIDRTrie_Search(t *testing.T) {
 	tr := newCIDRTrie[string]()
-	assert.NoError(t, tr.Add("192.168.1.0/24", "lan"))
-	assert.NoError(t, tr.Add("10.0.0.0/8", "private"))
-	assert.NoError(t, tr.Add("172.16.0.0/16", "wide"))
-	assert.NoError(t, tr.Add("172.16.1.0/24", "narrow"))
+	tr.Add(mustPrefix(t, "192.168.1.0/24"), "lan")
+	tr.Add(mustPrefix(t, "10.0.0.0/8"), "private")
+	tr.Add(mustPrefix(t, "172.16.0.0/16"), "wide")
+	tr.Add(mustPrefix(t, "172.16.1.0/24"), "narrow")
 
 	tcs := []struct {
 		name  string
@@ -35,21 +35,16 @@ func TestCIDRTrie_Search(t *testing.T) {
 	}
 }
 
-func TestCIDRTrie_Set_InvalidCIDR(t *testing.T) {
-	tr := newCIDRTrie[string]()
-	assert.Error(t, tr.Add("not-a-cidr", "v"))
-}
-
 func TestCIDRTrie_Search_InvalidIP(t *testing.T) {
 	tr := newCIDRTrie[string]()
-	assert.NoError(t, tr.Add("192.168.0.0/24", "v"))
+	tr.Add(mustPrefix(t, "192.168.0.0/24"), "v")
 	_, ok := tr.Search("not-an-ip")
 	assert.False(t, ok)
 }
 
 func TestCIDRTrie_Search_IPv6(t *testing.T) {
 	tr := newCIDRTrie[string]()
-	assert.NoError(t, tr.Add("2001:db8::/32", "v6"))
+	tr.Add(mustPrefix(t, "2001:db8::/32"), "v6")
 
 	v, ok := tr.Search("2001:db8::1")
 	assert.True(t, ok)
@@ -61,8 +56,8 @@ func TestCIDRTrie_Search_IPv6(t *testing.T) {
 
 func TestCIDRTrie_Add_IPv4Mapped(t *testing.T) {
 	tr := newCIDRTrie[string]()
-	assert.NoError(t, tr.Add("::ffff:10.0.0.0/104", "mapped"))
-	assert.NoError(t, tr.Add("::ffff:192.0.2.1/128", "host"))
+	tr.Add(mustPrefix(t, "::ffff:10.0.0.0/104"), "mapped")
+	tr.Add(mustPrefix(t, "::ffff:192.0.2.1/128"), "host")
 
 	tcs := []struct {
 		name  string
@@ -89,7 +84,7 @@ func TestCIDRTrie_Add_IPv4Mapped(t *testing.T) {
 
 func TestCIDRTrie_Add_IPv4MappedAll(t *testing.T) {
 	tr := newCIDRTrie[string]()
-	assert.NoError(t, tr.Add("::ffff:0:0/96", "all ipv4"))
+	tr.Add(mustPrefix(t, "::ffff:0:0/96"), "all ipv4")
 
 	v, ok := tr.Search("203.0.113.7")
 	assert.True(t, ok)
@@ -97,13 +92,4 @@ func TestCIDRTrie_Add_IPv4MappedAll(t *testing.T) {
 
 	_, ok = tr.Search("2001:db8::1")
 	assert.False(t, ok)
-}
-
-func TestCIDRTrie_Add_IPv4MappedTooShort(t *testing.T) {
-	tr := newCIDRTrie[string]()
-	assert.Error(t, tr.Add("::ffff:0:0/64", "v"))
-
-	_, ok := tr.Search("10.0.0.1")
-	assert.False(t, ok)
-	assert.Empty(t, tr.values, "a rejected cidr kept its value")
 }

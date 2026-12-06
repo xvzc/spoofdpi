@@ -2,12 +2,11 @@ package rule
 
 import (
 	"encoding/binary"
-	"fmt"
 	"net"
+	"net/netip"
 
 	"github.com/kentik/patricia"
 	"github.com/kentik/patricia/uint32_tree"
-	"github.com/xvzc/spoofdpi/internal/config"
 )
 
 // cidrTrie matches IPs against CIDR prefixes using a patricia trie.
@@ -25,14 +24,10 @@ func newCIDRTrie[T any]() *cidrTrie[T] {
 	}
 }
 
-// Add stores value for the given CIDR, overwriting any existing entry at that prefix.
-// The prefix is the one config.CanonicalCIDR returns.
-func (t *cidrTrie[T]) Add(cidr string, value T) error {
-	prefix, err := config.CanonicalCIDR(cidr)
-	if err != nil {
-		return fmt.Errorf("invalid cidr %q: %w", cidr, err)
-	}
-
+// Add stores value for the given prefix, overwriting any existing entry at
+// that prefix. The prefix must be in the canonical form config.CanonicalCIDR
+// returns.
+func (t *cidrTrie[T]) Add(prefix netip.Prefix, value T) {
 	idx := uint32(len(t.values))
 	t.values = append(t.values, value)
 
@@ -44,7 +39,6 @@ func (t *cidrTrie[T]) Add(cidr string, value T) error {
 		ip16 := addr.As16()
 		t.trie6.Set(patricia.NewIPv6Address(ip16[:], bits), idx)
 	}
-	return nil
 }
 
 // Search returns the value for the longest-prefix CIDR matching the given IP string.
