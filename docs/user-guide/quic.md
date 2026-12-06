@@ -87,4 +87,4 @@ fake-preflight = 3
 
 ## Domain rules
 
-In TUN mode, and in SOCKS5 mode for datagrams sent to an IP address, QUIC flows select their [rule](rules.md#rule-selection) by the server name in the ClientHello, as TLS does.
+In TUN and SOCKS5 modes, QUIC flows select their [rule](rules.md#rule-selection) by the server name in the ClientHello, as TLS does.

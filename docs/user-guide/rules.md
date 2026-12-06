@@ -36,7 +36,7 @@ Each TCP connection, and each UDP datagram, uses exactly one rule. Its address i
 | HTTP and HTTPS proxy   | Requested or resolved address     | Requested host, if not an IP literal         |
 | TUN TCP                | Destination of the packets        | TLS SNI, if present and not an IP literal    |
 | TUN UDP                | Destination of the packets        | None, or the server name of a QUIC flow      |
-| SOCKS5 `UDP ASSOCIATE` | Requested or resolved addresses   | Name the datagram is sent to, if any; for an IP address, the server name of a QUIC flow |
+| SOCKS5 `UDP ASSOCIATE` | Requested or resolved addresses   | Name the datagram is sent to, if any, and the server name of a QUIC flow |
 
 In TUN mode, `tcp-timeout` comes from the rule matched by address, because the connection is made before the SNI is known.
 

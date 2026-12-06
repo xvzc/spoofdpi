@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -267,8 +268,7 @@ func TestUdpAssociateHandler_Handle_IdleTimeout(t *testing.T) {
 			a.send(t, dst, "hello")
 			require.Equal(t, "hello", a.receive(t))
 
-			flow := a.flow(dst)
-			require.NotNil(t, flow)
+			require.True(t, a.hasFlow(dst))
 
 			// The association only drops the flow once its relay goroutine
 			// has given up on the idle connection.
@@ -282,9 +282,10 @@ func TestUdpAssociateHandler_Handle_IdleTimeout(t *testing.T) {
 			assert.Eventually(t, func() bool {
 				return !a.hasFlow(dst)
 			}, 5*time.Second, 10*time.Millisecond)
-			// The expired flow's socket is closed.
-			_, err := flow.conn.Write([]byte("x"))
-			assert.ErrorIs(t, err, net.ErrClosed)
+			// The expired flow ends.
+			assert.Eventually(t, func() bool {
+				return flowGoroutines() == 0
+			}, 5*time.Second, 10*time.Millisecond)
 
 			// The association stays up and opens a new flow.
 			a.send(t, dst, "again")
@@ -694,7 +695,7 @@ func (unlearnedHops) Lookup(desync.Proto, net.IP) desync.HopEstimate {
 	return desync.HopEstimate{Source: desync.HopSourceDefault}
 }
 
-func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
+func TestUdpAssociateHandler_Handle_RulePerFlow(t *testing.T) {
 	const nameA, nameB = "a.test", "b.test"
 	const short, long = 400 * time.Millisecond, time.Hour
 
@@ -737,14 +738,14 @@ func TestUdpAssociateHandler_Handle_RulePerDatagram(t *testing.T) {
 		assert.Equal(t, 1, a.flowCount())
 	})
 
-	t.Run("idle timeout follows the latest datagram's rule", func(t *testing.T) {
+	t.Run("idle timeout follows the first datagram's rule", func(t *testing.T) {
 		tcs := []struct {
 			name          string
 			first, second time.Duration
 			wantEvicted   bool
 		}{
-			{"short then long", short, long, false},
-			{"long then short", long, short, true},
+			{"short then long", short, long, true},
+			{"long then short", long, short, false},
 		}
 
 		for _, tc := range tcs {
@@ -844,6 +845,13 @@ func TestUdpAssociateHandler_Handle_ReplySourceIsDestination(t *testing.T) {
 // udpAssocFile is the path suffix of the handler's source, for goroutinesIn.
 const udpAssocFile = "/socks5/handler_udp_assoc.go"
 
+// flowGoroutines returns the number of flows, of every association, whose
+// goroutine is running. The frame of serveFlow itself has its arguments in
+// parentheses, unlike those of its closures and the goroutines it starts.
+func flowGoroutines() int {
+	return goroutinesIn(".(*udpAssociateConn).serveFlow(")
+}
+
 func TestNewUdpAssociateHandler_MaxFlows(t *testing.T) {
 	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{})
 	assert.Equal(t, 256, h.maxFlows)
@@ -859,8 +867,6 @@ func TestUdpAssociateHandler_Handle_FlowLimit(t *testing.T) {
 	require.Equal(t, "d1", a.receive(t))
 	a.send(t, d2, "d2")
 	require.Equal(t, "d2", a.receive(t))
-	evicted := a.flow(d2)
-	require.NotNil(t, evicted)
 
 	// d1 is used again, so d2 is the least recently used flow.
 	a.send(t, d1, "d1 again")
@@ -873,8 +879,9 @@ func TestUdpAssociateHandler_Handle_FlowLimit(t *testing.T) {
 	assert.True(t, a.hasFlow(d1))
 	assert.True(t, a.hasFlow(d3))
 	assert.False(t, a.hasFlow(d2), "the least recently used flow stayed open")
-	_, err := evicted.conn.Write([]byte("x"))
-	assert.ErrorIs(t, err, net.ErrClosed, "the evicted flow's socket is open")
+	assert.Eventually(t, func() bool {
+		return flowGoroutines() == 2
+	}, 5*time.Second, 10*time.Millisecond, "the evicted flow did not end")
 
 	// A datagram to the evicted destination opens a new flow, evicting the
 	// now least recently used d1.
@@ -884,16 +891,217 @@ func TestUdpAssociateHandler_Handle_FlowLimit(t *testing.T) {
 	assert.False(t, a.hasFlow(d1))
 }
 
+// blockingFakeWriter holds each fake until release is closed. It signals
+// blocked, when set, as a fake starts to be held.
+type blockingFakeWriter struct {
+	release chan struct{}
+	blocked chan struct{}
+}
+
+func (w *blockingFakeWriter) WriteUDP(inject.UDPDatagram) error {
+	select {
+	case w.blocked <- struct{}{}:
+	default:
+	}
+	<-w.release
+	return nil
+}
+
+// A flow queues datagrams up to a limit of bytes, however many they are; a
+// datagram that would exceed it is dropped. The queued ones are relayed in
+// order once the flow goes on.
+func TestUdpAssociateHandler_Handle_FullQueueDrops(t *testing.T) {
+	const name = "fakes.test"
+	// Each datagram is 8 bytes, so that it counts the same.
+	const size = 8
+	queued := size + udpQueuedDatagramOverhead
+
+	tcs := []struct {
+		name       string
+		queueBytes int
+		// queue is how many datagrams are sent after the first, and keep
+		// how many of them are queued.
+		queue, keep int
+	}{
+		{"datagrams beyond the limit are dropped", 4 * queued, 6, 4},
+		// More than a limit of 64 datagrams would keep.
+		{"many small datagrams are queued", udpFlowQueueBytes, 70, 70},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			fakesRule := &config.Rule{
+				Name:     name,
+				Priority: 10,
+				Match:    &config.MatchAttrs{Domains: []string{name}},
+			}
+			fakesRule.Config.Desync.UDP.FakePreflight = 1
+			h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, fakesRule)
+			h.flowQueueBytes = tc.queueBytes
+			writer := &blockingFakeWriter{release: make(chan struct{})}
+			h.desyncer = desync.NewUDPDesyncer(zerolog.Nop(), writer, unlearnedHops{}, nil)
+			dst, received := startUDPRecorder(t)
+			h.hosts.Names = &stubResolver{names: map[string]net.IP{name: dst.IP}}
+			echo := startUDPEcho(t)
+			a := startUdpAssociation(t, h)
+			release := sync.OnceFunc(func() { close(writer.release) })
+			// Registered after the association, so it runs before the
+			// association ends and waits for the flow.
+			t.Cleanup(release)
+
+			// The first datagram opens the flow, which holds on its fake
+			// until release, while the datagrams after it are queued or
+			// dropped.
+			var sent [][]byte
+			for i := range 1 + tc.queue {
+				d := fmt.Appendf(nil, "%0*d", size, i)
+				a.sendToName(t, name, dst.Port, string(d))
+				sent = append(sent, d)
+			}
+			// The relay handles the datagrams in order, so once a datagram
+			// to another destination is echoed, each one above was queued or
+			// dropped.
+			a.send(t, echo, "barrier")
+			require.Equal(t, "barrier", a.receive(t))
+			release()
+			want := sent[:1+tc.keep]
+			require.Equal(t, want, receiveN(t, received, len(want)))
+
+			// The queue is empty now, and a datagram that was dropped would
+			// have reached the destination before this one.
+			a.sendToName(t, name, dst.Port, "after")
+			assert.Equal(t, [][]byte{[]byte("after")}, receiveN(t, received, 1))
+		})
+	}
+}
+
+// A datagram that dequeue takes frees its bytes for the next ones, which
+// keep their order.
+func TestUdpFlow_Enqueue(t *testing.T) {
+	f := newUdpFlow(netutil.NATKey{}, func() {})
+	limit := 2 * (1 + udpQueuedDatagramOverhead)
+
+	require.True(t, f.enqueue([]byte("a"), limit))
+	require.True(t, f.enqueue([]byte("b"), limit))
+	assert.False(t, f.enqueue([]byte("c"), limit), "queued beyond the limit")
+
+	d, ok := f.dequeue()
+	require.True(t, ok)
+	assert.Equal(t, []byte("a"), d)
+	assert.True(t, f.enqueue([]byte("c"), limit), "dequeue kept the bytes")
+
+	var rest [][]byte
+	for d, ok := f.dequeue(); ok; d, ok = f.dequeue() {
+		rest = append(rest, d)
+	}
+	assert.Equal(t, [][]byte{[]byte("b"), []byte("c")}, rest)
+	assert.Zero(t, f.queueBytes)
+}
+
+// assertNothingBefore asserts that a recorder at dst receives nothing
+// before a marker datagram sent to it now from another socket: what was
+// sent to dst before the call reaches it first.
+func assertNothingBefore(t *testing.T, dst *net.UDPAddr, received <-chan []byte) {
+	t.Helper()
+
+	conn, err := net.DialUDP("udp", nil, dst)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	_, err = conn.Write([]byte("marker"))
+	require.NoError(t, err)
+	assert.Equal(t, [][]byte{[]byte("marker")}, receiveN(t, received, 1))
+}
+
+// A flow that is evicted, or whose association ends, while it sends its
+// fakes sends none of its datagrams once the fakes are sent.
+func TestUdpAssociateHandler_Handle_EndedFlowSendsNothing(t *testing.T) {
+	const name = "fakes.test"
+
+	// start runs an association whose datagrams to name reach the returned
+	// recorder, and whose flow to it holds on its fake until release.
+	start := func(t *testing.T) (*udpAssociation, *net.UDPAddr, <-chan []byte, func()) {
+		t.Helper()
+
+		fakesRule := &config.Rule{
+			Name:     name,
+			Priority: 10,
+			Match:    &config.MatchAttrs{Domains: []string{name}},
+		}
+		fakesRule.Config.Desync.UDP.FakePreflight = 1
+		h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, fakesRule)
+		h.maxFlows = 1
+		writer := &blockingFakeWriter{
+			release: make(chan struct{}),
+			blocked: make(chan struct{}, 1),
+		}
+		h.desyncer = desync.NewUDPDesyncer(zerolog.Nop(), writer, unlearnedHops{}, nil)
+		dst, received := startUDPRecorder(t)
+		h.hosts.Names = &stubResolver{names: map[string]net.IP{name: dst.IP}}
+		a := startUdpAssociation(t, h)
+		release := sync.OnceFunc(func() { close(writer.release) })
+		// Registered after the association, so it runs before the
+		// association ends and waits for the flow.
+		t.Cleanup(release)
+
+		// The first datagram is held, the second queued, while the flow,
+		// dialed, sends its fake.
+		a.sendToName(t, name, dst.Port, "held")
+		a.sendToName(t, name, dst.Port, "queued")
+		select {
+		case <-writer.blocked:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the flow sent no fake")
+		}
+		return a, dst, received, release
+	}
+
+	t.Run("evicted", func(t *testing.T) {
+		a, dst, received, release := start(t)
+
+		// A flow to another destination evicts the one held on its fake.
+		echo := startUDPEcho(t)
+		a.send(t, echo, "other")
+		require.Equal(t, "other", a.receive(t))
+		require.False(t, a.hasFlow(dst))
+
+		release()
+		require.Eventually(t, func() bool {
+			return flowGoroutines() == 1
+		}, 5*time.Second, 10*time.Millisecond, "the evicted flow did not end")
+		assertNothingBefore(t, dst, received)
+	})
+
+	t.Run("association ended", func(t *testing.T) {
+		a, dst, received, release := start(t)
+
+		ended := make(chan struct{})
+		go func() {
+			a.end()
+			close(ended)
+		}()
+		// The association ends its flows before it waits for them.
+		require.Eventually(t, func() bool {
+			return !a.hasFlow(dst)
+		}, 5*time.Second, 10*time.Millisecond)
+
+		release()
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "the association did not end")
+		}
+		assertNothingBefore(t, dst, received)
+	})
+}
+
 func TestUdpAssociateHandler_Handle_EndClosesRelayAndFlows(t *testing.T) {
 	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{})
 	a := startUdpAssociation(t, h)
 	d1, d2 := startUDPEcho(t), startUDPEcho(t)
 
-	var flows []*udpFlow
 	for _, dst := range []*net.UDPAddr{d1, d2} {
 		a.send(t, dst, "hello")
 		require.Equal(t, "hello", a.receive(t))
-		flows = append(flows, a.flow(dst))
 	}
 	require.Equal(t, 2, a.flowCount())
 
@@ -901,10 +1109,6 @@ func TestUdpAssociateHandler_Handle_EndClosesRelayAndFlows(t *testing.T) {
 
 	assert.Zero(t, goroutinesIn(udpAssocFile), "goroutines outlived the association")
 	assert.Zero(t, a.flowCount())
-	for _, f := range flows {
-		_, err := f.conn.Write([]byte("x"))
-		assert.ErrorIs(t, err, net.ErrClosed, "a flow's socket outlived the association")
-	}
 	relay, err := net.ListenUDP("udp", a.relay)
 	if assert.NoError(t, err, "the relay socket outlived the association") {
 		_ = relay.Close()
@@ -1460,22 +1664,46 @@ func TestUdpAssociateHandler_Handle_QUICRule(t *testing.T) {
 		assert.Equal(t, int32(3), writer.writes.Load())
 	})
 
-	t.Run("flight to a name keeps the name rule without holding", func(t *testing.T) {
-		h, writer := newQUICUdpAssociateHandler(t, quicConfig(0), sniRule, nameRule)
-		h.quicHelloWait = time.Hour
-		dst, received := startUDPRecorder(t)
-		h.hosts.Names = &stubResolver{names: map[string]net.IP{name: dst.IP}}
-		a := startUdpAssociation(t, h)
-		flight := quictest.NewFlight(t, quictest.FlightOptions{Datagrams: 2, SNI: sni})
+	// A flight to a name gets the rule of its SNI only when that rule has a
+	// higher priority than the rule of the name.
+	t.Run("flight to a name", func(t *testing.T) {
+		sniTie := quicRule("sni tie", 10, config.MatchAttrs{Domains: []string{sni}}, 3)
 
-		// The first datagram, which does not complete the ClientHello, is
-		// forwarded at once.
-		a.sendToName(t, name, dst.Port, string(flight.Datagrams[0]))
-		assert.Equal(t, flight.Datagrams[:1], receiveN(t, received, 1))
-		a.sendToName(t, name, dst.Port, string(flight.Datagrams[1]))
-		assert.Equal(t, flight.Datagrams[1:], receiveN(t, received, 1))
+		tcs := []struct {
+			name      string
+			sniRule   *config.Rule
+			wantRules []string
+			wantFakes int32
+		}{
+			{"higher-priority SNI rule applies", sniRule, []string{"name", "sni"}, 3},
+			{"equal-priority SNI rule keeps the name rule", sniTie, []string{"name"}, 2},
+		}
 
-		assert.Equal(t, int32(2), writer.writes.Load())
+		for _, tc := range tcs {
+			t.Run(tc.name, func(t *testing.T) {
+				h, writer := newQUICUdpAssociateHandler(t, quicConfig(0), tc.sniRule, nameRule)
+				logs := traceLogs(h)
+				h.quicHelloWait = time.Hour
+				dst, received := startUDPRecorder(t)
+				h.hosts.Names = &stubResolver{names: map[string]net.IP{name: dst.IP}}
+				a := startUdpAssociation(t, h)
+				flight := quictest.NewFlight(t, quictest.FlightOptions{Datagrams: 2, SNI: sni})
+
+				for _, d := range flight.Datagrams {
+					a.sendToName(t, name, dst.Port, string(d))
+				}
+
+				assert.Equal(t, flight.Datagrams, receiveN(t, received, 2))
+				assert.Equal(t, tc.wantFakes, writer.writes.Load())
+				// Each datagram selects the name rule; the SNI rule is logged
+				// only when it takes the flow.
+				assert.Equal(
+					t,
+					append([]string{"name"}, tc.wantRules...),
+					matchedRules(t, logs.String()),
+				)
+			})
+		}
 	})
 
 	t.Run("timeout uses the address rule and forwards the held", func(t *testing.T) {
@@ -1542,6 +1770,7 @@ func TestUdpAssociateHandler_Handle_QUICDrop(t *testing.T) {
 	sniRule.Config.Desync.QUIC.Mode = config.QUICModeDrop
 	sniRule.Config.Conn.UDPIdleTimeout = idle
 	h, writer := newQUICUdpAssociateHandler(t, base, sniRule)
+	logs := traceLogs(h)
 	h.quicHelloWait = time.Hour
 	a := startUdpAssociation(t, h)
 	dst, received := startUDPRecorder(t)
@@ -1560,6 +1789,7 @@ func TestUdpAssociateHandler_Handle_QUICDrop(t *testing.T) {
 		return !a.hasFlow(dst)
 	}, 5*time.Second, 10*time.Millisecond)
 	assertNoneReceived(t, received, 0)
+	assert.NotContains(t, logs.String(), "new remote conn", "the dropped flow was dialed")
 }
 
 func TestUdpAssociateHandler_Handle_QUICSkip(t *testing.T) {
@@ -1606,13 +1836,11 @@ func TestUdpAssociateHandler_Handle_QUICIgnoresUDPDesync(t *testing.T) {
 	assert.Equal(t, int32(2), writer.writes.Load())
 }
 
-// Evicting a flow that holds its datagrams stops its hold: its timer
-// writes nothing after the eviction.
+// Evicting a flow that holds its datagrams ends it without waiting for its
+// ClientHello: it sends nothing.
 func TestUdpAssociateHandler_Handle_QUICEvictedWhileHeld(t *testing.T) {
-	const wait = 100 * time.Millisecond
-
 	h, writer := newQUICUdpAssociateHandler(t, quicConfig(3))
-	h.quicHelloWait = wait
+	h.quicHelloWait = time.Hour
 	h.maxFlows = 1
 	a := startUdpAssociation(t, h)
 	heldDst, heldReceived := startUDPRecorder(t)
@@ -1626,17 +1854,17 @@ func TestUdpAssociateHandler_Handle_QUICEvictedWhileHeld(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return a.hasFlow(heldDst)
 	}, 5*time.Second, 10*time.Millisecond)
-	held := a.flow(heldDst)
 
 	// A flow to another destination evicts the held one.
 	a.send(t, otherDst, "other")
 	require.Equal(t, [][]byte{[]byte("other")}, receiveN(t, otherReceived, 1))
 	require.False(t, a.hasFlow(heldDst))
 
-	held.mu.Lock()
-	assert.Nil(t, held.hold, "the evicted flow still holds")
-	held.mu.Unlock()
-	assertNoneReceived(t, heldReceived, 3*wait)
+	// Only the other flow is left.
+	assert.Eventually(t, func() bool {
+		return flowGoroutines() == 1
+	}, 5*time.Second, 10*time.Millisecond, "the evicted flow still holds")
+	assertNoneReceived(t, heldReceived, 0)
 	assert.Zero(t, writer.writes.Load(), "fakes sent after the eviction")
 
 	a.end()
@@ -1824,34 +2052,4 @@ func TestUdpAssociateHandler_Handle_QUICNAT64Literal(t *testing.T) {
 			assert.True(t, registered, "the NAT64 address is registered for hop counts")
 		})
 	}
-}
-
-// A flow that relayInbound closed before its hold starts gets no hold and
-// no timer.
-func TestUdpAssociateConn_StartQUICHold_ClosedFlow(t *testing.T) {
-	h := newRelayingUdpAssociateHandler(t, quicConfig(0))
-	h.quicHelloWait = time.Nanosecond
-	c := newUdpAssociateConn(h, nil, nil)
-	c.logger = zerolog.Nop()
-	f := &udpFlow{closed: true}
-	flight := quictest.NewFlight(
-		t,
-		quictest.FlightOptions{Datagrams: 2, SNI: "quic.test"},
-	)
-	hdr, ok := proto.IsQUICClientInitial(flight.Datagrams[0])
-	require.True(t, ok)
-
-	c.startQUICHold(
-		context.Background(),
-		f,
-		flight.Datagrams[0],
-		hdr,
-		&net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443},
-		proxy.ResolvedHost{Config: quicConfig(0)},
-	)
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	assert.Nil(t, f.hold)
-	assert.Nil(t, f.quicCfg, "the hold ended on a closed flow")
 }
