@@ -579,8 +579,9 @@ type HTTPSOptions struct {
 
 // UsesFakes reports whether fake packets are sent: before the Client
 // Hello (FakePreflight) or as copies of each of its segments (FakeStutter).
+// Skip wins over both.
 func (o HTTPSOptions) UsesFakes() bool {
-	return o.FakePreflight > 0 || o.FakeStutter > 0
+	return !o.Skip && (o.FakePreflight > 0 || o.FakeStutter > 0)
 }
 
 // MarshalJSON omits FakePreflightData (a 64-byte buffer that's noise in trace
@@ -757,6 +758,12 @@ type UDPOptions struct {
 	Skip              bool   `toml:"skip"`
 	FakePreflight     uint8  `toml:"fake-preflight"`
 	FakePreflightData []byte `toml:"fake-preflight-data"`
+}
+
+// UsesFakes reports whether UDP flows that are not QUIC get fake packets,
+// which need the raw packet sender. Skip wins over FakePreflight.
+func (o UDPOptions) UsesFakes() bool {
+	return !o.Skip && o.FakePreflight > 0
 }
 
 // MarshalJSON omits the raw FakePreflightData bytes (default is 64 zeros,

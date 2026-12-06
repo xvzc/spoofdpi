@@ -685,6 +685,45 @@ func TestQUICOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
+func TestHTTPSOptions_UsesFakes(t *testing.T) {
+	tcs := []struct {
+		name string
+		o    HTTPSOptions
+		want bool
+	}{
+		{"preflight", HTTPSOptions{FakePreflight: 1}, true},
+		{"stutter", HTTPSOptions{FakeStutter: 1}, true},
+		{"none", HTTPSOptions{}, false},
+		{
+			"skip wins over fakes",
+			HTTPSOptions{Skip: true, FakePreflight: 1, FakeStutter: 1},
+			false,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.o.UsesFakes())
+		})
+	}
+}
+
+func TestUDPOptions_UsesFakes(t *testing.T) {
+	tcs := []struct {
+		name string
+		o    UDPOptions
+		want bool
+	}{
+		{"preflight", UDPOptions{FakePreflight: 1}, true},
+		{"none", UDPOptions{}, false},
+		{"skip wins over preflight", UDPOptions{Skip: true, FakePreflight: 1}, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.o.UsesFakes())
+		})
+	}
+}
+
 func TestQUICOptions_UsesFakes(t *testing.T) {
 	tcs := []struct {
 		name string

@@ -117,11 +117,11 @@ func (c *Config) NeedsTCPStack() bool {
 // NeedsUDPStack is the UDP counterpart of NeedsTCPStack. It also counts the
 // fake packets of QUIC flows; dropping them needs no raw socket.
 func (c *Config) NeedsUDPStack() bool {
-	if c.Desync.UDP.FakePreflight > 0 || c.Desync.QUIC.UsesFakes() {
+	if c.Desync.UDP.UsesFakes() || c.Desync.QUIC.UsesFakes() {
 		return true
 	}
 	for _, r := range c.Rules.UDP {
-		if r.Settings.UDP.FakePreflight > 0 {
+		if r.Settings.UDP.UsesFakes() {
 			return true
 		}
 	}

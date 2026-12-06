@@ -298,16 +298,15 @@ func warnUDPFakesWithoutQUIC(cfg *Config, rules []legacyRule) {
 	const msg = "QUIC flows use [desync.quic] and get no [desync.udp] fakes; " +
 		"set 'desync.quic.fake-preflight' (or 'desync.quic.mode = \"drop\"')"
 
-	usesFakes := func(o UDPOptions) bool { return !o.Skip && o.FakePreflight > 0 }
-
 	baseSet := cfg.IsSet("desync.quic")
 	base := cfg.Desync.UDP
-	if usesFakes(base) && !baseSet {
+	if base.UsesFakes() && !baseSet {
 		AddWarnMsg(msg)
 	}
 	for i, rule := range rules {
 		udp := rule.Config.Desync.UDP
-		if !usesFakes(udp) || (usesFakes(base) && udp.FakePreflight == base.FakePreflight) {
+		if !udp.UsesFakes() ||
+			(base.UsesFakes() && udp.FakePreflight == base.FakePreflight) {
 			continue
 		}
 		if baseSet || rule.isSet("desync.quic") {

@@ -1411,6 +1411,60 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 	assert.False(t, registered, "the requested address is not")
 }
 
+// A plain UDP flow registers its destination for hop-count learning only
+// when its udp options send fakes, so skip wins over fake-preflight.
+func TestUdpAssociateHandler_Handle_PlainUDPRegistersOnlyWithFakes(t *testing.T) {
+	tcs := []struct {
+		name string
+		udp  config.UDPOptions
+		want bool
+	}{
+		{"fakes", config.UDPOptions{FakePreflight: 1}, true},
+		{"skip wins over fakes", config.UDPOptions{Skip: true, FakePreflight: 1}, false},
+		{"no fakes", config.UDPOptions{}, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			echo, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = echo.Close() })
+			go func() {
+				buf := make([]byte, 1500)
+				for {
+					n, addr, err := echo.ReadFromUDP(buf)
+					if err != nil {
+						return
+					}
+					_, _ = echo.WriteToUDP(buf[:n], addr)
+				}
+			}()
+
+			hops := desync.NewHopEstimator()
+			base := &config.RuntimeConfig{}
+			base.Desync.UDP = tc.udp
+			h := NewUdpAssociateHandler(
+				zerolog.Nop(),
+				desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, nil),
+				newHosts(t, base, config.RuleSets{}, &stubResolver{}, nil),
+			)
+			a := startUdpAssociation(t, h)
+			t.Cleanup(a.end)
+			dst := echo.LocalAddr().(*net.UDPAddr)
+
+			a.send(t, dst, "ping")
+
+			// The echo is read after the flow is set up, so the
+			// registration, made before the dial, is done.
+			require.NoError(t, a.client.SetReadDeadline(time.Now().Add(5*time.Second)))
+			buf := make([]byte, 1500)
+			_, _, err = a.client.ReadFromUDP(buf)
+			require.NoError(t, err)
+			_, _, registered := hops.Learn(desync.ProtoUDP, dst.IP, 64-5)
+			assert.Equal(t, tc.want, registered)
+		})
+	}
+}
+
 // A datagram to a name selects its connection rule with the whole answer,
 // on every network, before the address to send it to is picked.
 func TestUdpAssociateHandler_ResolveDestination_NameWholeAnswer(t *testing.T) {
