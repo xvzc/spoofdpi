@@ -79,6 +79,9 @@ func TestLogTUNNotes(t *testing.T) {
 				r := config.Rule{Config: cfg.RuntimeConfig, IPv6: lo.ToPtr(true)}
 				r.Config.IPv6 = true
 				cfg.Rules = []config.Rule{r}
+				cfg.RuleSets.Conn = []config.KindRule[config.ConnSettings]{
+					{Settings: config.ConnSettings{IPv6: true}},
+				}
 			}),
 			hasIPv6Egress: true,
 			want:          []string{bypassWarn, ignoredInfo},

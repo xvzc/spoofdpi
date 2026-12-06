@@ -93,13 +93,9 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 		{
 			name: "rule https fake count > 0",
 			config: Config{
-				Rules: []Rule{
-					{
-						Config: RuntimeConfig{
-							Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
-						},
-					},
-				},
+				RuleSets: RuleSets{TLS: []KindRule[TLSSettings]{
+					{Settings: TLSSettings{TLS: HTTPSOptions{FakePreflight: uint8(1)}}},
+				}},
 			},
 			expect: true,
 		},
@@ -143,13 +139,9 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 		{
 			name: "rule udp fake count > 0",
 			config: Config{
-				Rules: []Rule{
-					{
-						Config: RuntimeConfig{
-							Desync: DesyncOptions{UDP: UDPOptions{FakePreflight: uint8(1)}},
-						},
-					},
-				},
+				RuleSets: RuleSets{UDP: []KindRule[UDPSettings]{
+					{Settings: UDPSettings{UDP: UDPOptions{FakePreflight: uint8(1)}}},
+				}},
 			},
 			expect: true,
 		},
@@ -165,15 +157,20 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 		{
 			name: "rule quic fakes",
 			config: Config{
-				Rules: []Rule{
-					{
-						Config: RuntimeConfig{
-							Desync: DesyncOptions{QUIC: QUICOptions{FakePreflight: 1}},
-						},
-					},
-				},
+				RuleSets: RuleSets{QUIC: []KindRule[QUICSettings]{
+					{Settings: QUICSettings{QUIC: QUICOptions{FakePreflight: 1}}},
+				}},
 			},
 			expect: true,
+		},
+		{
+			name: "rule quic drop needs no raw socket",
+			config: Config{
+				RuleSets: RuleSets{QUIC: []KindRule[QUICSettings]{{Settings: QUICSettings{
+					QUIC: QUICOptions{Mode: QUICModeDrop, FakePreflight: 1},
+				}}}},
+			},
+			expect: false,
 		},
 		{
 			name: "quic drop needs no raw socket",
@@ -254,13 +251,9 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			name: "http with rule https fake count > 0",
 			config: Config{
 				App: AppOptions{Mode: AppModeHTTP},
-				Rules: []Rule{
-					{
-						Config: RuntimeConfig{
-							Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
-						},
-					},
-				},
+				RuleSets: RuleSets{TLS: []KindRule[TLSSettings]{
+					{Settings: TLSSettings{TLS: HTTPSOptions{FakePreflight: uint8(1)}}},
+				}},
 			},
 			expect: true,
 		},
@@ -295,13 +288,9 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			name: "socks5 with rule https fake count > 0",
 			config: Config{
 				App: AppOptions{Mode: AppModeSOCKS5},
-				Rules: []Rule{
-					{
-						Config: RuntimeConfig{
-							Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
-						},
-					},
-				},
+				RuleSets: RuleSets{TLS: []KindRule[TLSSettings]{
+					{Settings: TLSSettings{TLS: HTTPSOptions{FakePreflight: uint8(1)}}},
+				}},
 			},
 			expect: true,
 		},
@@ -336,13 +325,9 @@ func TestConfig_NeedsRoute(t *testing.T) {
 			name: "tun with rule https fake count > 0",
 			config: Config{
 				App: AppOptions{Mode: AppModeTUN},
-				Rules: []Rule{
-					{
-						Config: RuntimeConfig{
-							Desync: DesyncOptions{TLS: HTTPSOptions{FakePreflight: uint8(1)}},
-						},
-					},
-				},
+				RuleSets: RuleSets{TLS: []KindRule[TLSSettings]{
+					{Settings: TLSSettings{TLS: HTTPSOptions{FakePreflight: uint8(1)}}},
+				}},
 			},
 			expect: true,
 		},
@@ -369,6 +354,16 @@ ipv6 = true
 name = "off"
 match = { domains = ["c.example"] }
 ipv6 = false
+
+[[connection.rules]]
+name = "new"
+match = { domains = ["d.example"] }
+ipv6 = true
+
+[[dns.rules]]
+name = "dns"
+match = { domains = ["e.example"] }
+mode = "https"
 `
 	for _, mode := range []string{"http", "tun"} {
 		t.Run(mode, func(t *testing.T) {
@@ -403,6 +398,16 @@ ipv6 = false
 			assert.Equal(t, lo.ToPtr(false), cfg.Rules[2].IPv6)
 			assert.False(t, cfg.Rules[1].IPv4Only())
 			assert.True(t, cfg.Rules[2].IPv4Only())
+
+			names := []string{}
+			for _, r := range cfg.RuleSets.Conn {
+				names = append(names, r.Name)
+				assert.False(t, r.Settings.IPv6, r.Name)
+				assert.Equal(t, r.Name == "off", r.Settings.IPv4Only, r.Name)
+			}
+			assert.Equal(t, []string{"new", "on", "off"}, names)
+			require.Len(t, cfg.RuleSets.DNS, 1)
+			assert.Equal(t, DNSQueryIPv4, cfg.RuleSets.DNS[0].Settings.QType)
 		})
 	}
 }
@@ -411,6 +416,16 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 	tlsFakes := DesyncOptions{TLS: HTTPSOptions{FakePreflight: 1}}
 	quicFakes := DesyncOptions{QUIC: QUICOptions{Mode: QUICModeFake, FakePreflight: 1}}
 	setSafeSNI := map[string]bool{"desync.safe-sni": true}
+	ruleSetSafeSNI := map[string]bool{"safe-sni": true}
+	tlsRule := func(set map[string]bool) KindRule[TLSSettings] {
+		return KindRule[TLSSettings]{Settings: TLSSettings{TLS: tlsFakes.TLS}, set: set}
+	}
+	quicRule := func(set map[string]bool) KindRule[QUICSettings] {
+		return KindRule[QUICSettings]{
+			Settings: QUICSettings{QUIC: quicFakes.QUIC},
+			set:      set,
+		}
+	}
 	socks5 := AppOptions{Mode: AppModeSOCKS5}
 	tcs := []struct {
 		name   string
@@ -424,7 +439,7 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 		},
 		{
 			name:   "rule tls fakes without data",
-			config: Config{Rules: []Rule{{Config: RuntimeConfig{Desync: tlsFakes}}}},
+			config: Config{RuleSets: RuleSets{TLS: []KindRule[TLSSettings]{tlsRule(nil)}}},
 			expect: true,
 		},
 		{
@@ -438,8 +453,8 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 		{
 			name: "rule quic fakes outside http mode",
 			config: Config{
-				App:   socks5,
-				Rules: []Rule{{Config: RuntimeConfig{Desync: quicFakes}}},
+				App:      socks5,
+				RuleSets: RuleSets{QUIC: []KindRule[QUICSettings]{quicRule(nil)}},
 			},
 			expect: true,
 		},
@@ -448,7 +463,7 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			config: Config{
 				App:           AppOptions{Mode: AppModeHTTP},
 				RuntimeConfig: RuntimeConfig{Desync: quicFakes},
-				Rules:         []Rule{{Config: RuntimeConfig{Desync: quicFakes}}},
+				RuleSets:      RuleSets{QUIC: []KindRule[QUICSettings]{quicRule(nil)}},
 			},
 			expect: false,
 		},
@@ -464,9 +479,9 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 		{
 			name: "rule fakes inherit a set global safe-sni",
 			config: Config{
-				App:   socks5,
-				Rules: []Rule{{Config: RuntimeConfig{Desync: quicFakes}}},
-				set:   setSafeSNI,
+				App:      socks5,
+				RuleSets: RuleSets{QUIC: []KindRule[QUICSettings]{quicRule(nil)}},
+				set:      setSafeSNI,
 			},
 			expect: false,
 		},
@@ -474,19 +489,17 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			name: "only a rule with its own safe-sni sends fakes",
 			config: Config{
 				App: socks5,
-				Rules: []Rule{
-					{Config: RuntimeConfig{Desync: tlsFakes}, set: setSafeSNI},
-					{Config: RuntimeConfig{Desync: quicFakes}, set: setSafeSNI},
-					{Config: RuntimeConfig{}},
+				RuleSets: RuleSets{
+					TLS:  []KindRule[TLSSettings]{tlsRule(ruleSetSafeSNI), {}},
+					QUIC: []KindRule[QUICSettings]{quicRule(ruleSetSafeSNI)},
 				},
 			},
 			expect: false,
 		},
 		{
 			name: "a rule sets another option",
-			config: Config{Rules: []Rule{{
-				Config: RuntimeConfig{Desync: tlsFakes},
-				set:    map[string]bool{"desync.tls.fake-preflight": true},
+			config: Config{RuleSets: RuleSets{TLS: []KindRule[TLSSettings]{
+				tlsRule(map[string]bool{"fake-preflight": true}),
 			}}},
 			expect: true,
 		},
@@ -548,8 +561,29 @@ match = { domains = ["a.example"] }
 name = "own"
 match = { domains = ["b.example"] }
 desync.safe-sni = "rule.example"
+
+[[desync.tls.rules]]
+name = "tls"
+match = { domains = ["c.example"] }
+disorder = true
+
+[[desync.quic.rules]]
+name = "quic"
+match = { domains = ["c.example"] }
+safe-sni = "quic.example"
 `
 	defaultName := DefaultConfig().Desync.SafeSNI
+	// safeSNIs returns the safe-sni of each tls and quic rule, by name.
+	safeSNIs := func(cfg *Config) map[string]string {
+		got := map[string]string{}
+		for _, r := range cfg.RuleSets.TLS {
+			got["tls "+r.Name] = r.Settings.SafeSNI
+		}
+		for _, r := range cfg.RuleSets.QUIC {
+			got["quic "+r.Name] = r.Settings.SafeSNI
+		}
+		return got
+	}
 
 	t.Run("sets the name where it is not set", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, rules)
@@ -562,6 +596,12 @@ desync.safe-sni = "rule.example"
 		assert.Equal(t, "picked.example", cfg.Desync.SafeSNI)
 		assert.Equal(t, "picked.example", cfg.Rules[0].Config.Desync.SafeSNI)
 		assert.Equal(t, "rule.example", cfg.Rules[1].Config.Desync.SafeSNI)
+		assert.Equal(t, map[string]string{
+			"tls tls":   "picked.example",
+			"tls own":   "rule.example",
+			"quic quic": "quic.example",
+			"quic own":  "rule.example",
+		}, safeSNIs(cfg))
 	})
 
 	// The user's value counts as set even when it is the default.
@@ -581,6 +621,7 @@ desync.safe-sni = "rule.example"
 			assert.Equal(t, defaultName, cfg.Desync.SafeSNI)
 			assert.Equal(t, defaultName, cfg.Rules[0].Config.Desync.SafeSNI)
 			assert.Equal(t, "rule.example", cfg.Rules[1].Config.Desync.SafeSNI)
+			assert.Equal(t, defaultName, safeSNIs(cfg)["tls tls"])
 		})
 	}
 }
@@ -662,8 +703,15 @@ desync.safe-sni = "rule.example"
 }
 
 func TestConfig_IPv6Enabled(t *testing.T) {
-	ruleWith := func(ipv6 bool) Rule {
-		return Rule{Config: RuntimeConfig{IPv6: ipv6}}
+	rulesWith := func(ipv6 ...bool) RuleSets {
+		var sets RuleSets
+		for _, v := range ipv6 {
+			sets.Conn = append(
+				sets.Conn,
+				KindRule[ConnSettings]{Settings: ConnSettings{IPv6: v}},
+			)
+		}
+		return sets
 	}
 
 	tcs := []struct {
@@ -684,16 +732,16 @@ func TestConfig_IPv6Enabled(t *testing.T) {
 		{
 			name: "a rule on",
 			config: Config{
-				App:   AppOptions{Mode: AppModeSOCKS5},
-				Rules: []Rule{ruleWith(false), ruleWith(true)},
+				App:      AppOptions{Mode: AppModeSOCKS5},
+				RuleSets: rulesWith(false, true),
 			},
 			expect: true,
 		},
 		{
 			name: "rules off",
 			config: Config{
-				App:   AppOptions{Mode: AppModeSOCKS5},
-				Rules: []Rule{ruleWith(false)},
+				App:      AppOptions{Mode: AppModeSOCKS5},
+				RuleSets: rulesWith(false),
 			},
 			expect: false,
 		},
@@ -705,8 +753,8 @@ func TestConfig_IPv6Enabled(t *testing.T) {
 		{
 			name: "tun ignores the rules",
 			config: Config{
-				App:   AppOptions{Mode: AppModeTUN},
-				Rules: []Rule{ruleWith(true)},
+				App:      AppOptions{Mode: AppModeTUN},
+				RuleSets: rulesWith(true),
 			},
 			expect: false,
 		},
@@ -714,6 +762,97 @@ func TestConfig_IPv6Enabled(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.expect, tc.config.IPv6Enabled())
+		})
+	}
+}
+
+// TestConfig_RuleMethods checks the methods that read the rules on loaded
+// configs, written with [[rules]] and with the rule arrays of each kind.
+func TestConfig_RuleMethods(t *testing.T) {
+	const match = "match = { domains = [\"a.example\"] }\n"
+	tcs := []struct {
+		name             string
+		toml             string
+		args             []string
+		tcp, udp, picked bool
+		ipv6             bool
+	}{
+		{
+			name: "legacy rule without options",
+			toml: "[[rules]]\n" + match,
+		},
+		{
+			name:   "legacy rule with tls fakes",
+			toml:   "[[rules]]\n" + match + "desync.tls.fake-preflight = 1\n",
+			tcp:    true,
+			picked: true,
+		},
+		{
+			name: "legacy rule with udp fakes",
+			toml: "[[rules]]\n" + match + "udp.fake-preflight = 1\n",
+			udp:  true,
+		},
+		{
+			name:   "legacy rule with quic fakes",
+			toml:   "[[rules]]\n" + match + "desync.quic.fake-preflight = 1\n",
+			args:   []string{"--app-mode", "socks5"},
+			udp:    true,
+			picked: true,
+		},
+		{
+			name: "legacy rule with its own safe-sni",
+			toml: "[[rules]]\n" + match +
+				"desync = { safe-sni = \"a.example\", tls.fake-preflight = 1 }\n",
+			tcp: true,
+		},
+		{
+			name: "legacy cidr rule with ipv6",
+			toml: "[[rules]]\nmatch = { cidrs = [\"192.0.2.0/24\"] }\nipv6 = true\n",
+			ipv6: true,
+		},
+		{
+			name:   "tls rule with fakes",
+			toml:   "[[desync.tls.rules]]\n" + match + "fake-preflight = 1\n",
+			tcp:    true,
+			picked: true,
+		},
+		{
+			name: "tls rule with fakes and its own safe-sni",
+			toml: "[[desync.tls.rules]]\n" + match +
+				"fake-preflight = 1\nsafe-sni = \"a.example\"\n",
+			tcp: true,
+		},
+		{
+			name:   "quic rule with fakes",
+			toml:   "[[desync.quic.rules]]\n" + match + "fake-preflight = 1\n",
+			args:   []string{"--app-mode", "socks5"},
+			udp:    true,
+			picked: true,
+		},
+		{
+			name: "quic rule with fakes in http mode",
+			toml: "[[desync.quic.rules]]\n" + match + "fake-preflight = 1\n",
+			udp:  true,
+		},
+		{
+			name: "udp rule with fakes",
+			toml: "[[desync.udp.rules]]\n" + match + "fake-preflight = 1\n",
+			udp:  true,
+		},
+		{
+			name: "connection rule with ipv6",
+			toml: "[[connection.rules]]\n" + match + "ipv6 = true\n",
+			ipv6: true,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			// ipv6 is off globally, so only a rule can turn it on.
+			cfg, _ := runWithTOML(t, tc.toml, append([]string{"--ipv6=false"}, tc.args...)...)
+			assert.Equal(t, tc.tcp, cfg.NeedsTCPStack(), "NeedsTCPStack")
+			assert.Equal(t, tc.udp, cfg.NeedsUDPStack(), "NeedsUDPStack")
+			assert.Equal(t, tc.picked, cfg.NeedsPickedSafeSNI(), "NeedsPickedSafeSNI")
+			assert.Equal(t, tc.ipv6, cfg.IPv6Enabled(), "IPv6Enabled")
 		})
 	}
 }
@@ -994,7 +1133,11 @@ match = { domains = ["ads.example.com"] }
 `)
 		require.Len(t, cfg.Rules, 1)
 		assert.Equal(t, "ads", cfg.Rules[0].Name)
-		assert.Equal(t, []string{`rule 0 ("ads")` + warnSuffix}, warns)
+		assert.Equal(
+			t,
+			[]string{`rule 0 ("ads")` + warnSuffix},
+			withoutRulesDeprecated(warns),
+		)
 	})
 
 	t.Run("several rules warn once", func(t *testing.T) {
@@ -1013,7 +1156,11 @@ block = false
 match = { cidrs = ["192.0.2.0/24"] }
 `)
 		require.Len(t, cfg.Rules, 3)
-		assert.Equal(t, []string{`rules 0 ("ads"), 2` + warnSuffix}, warns)
+		assert.Equal(
+			t,
+			[]string{`rules 0 ("ads"), 2` + warnSuffix},
+			withoutRulesDeprecated(warns),
+		)
 	})
 
 	t.Run("no warning without the option", func(t *testing.T) {
@@ -1022,7 +1169,7 @@ match = { cidrs = ["192.0.2.0/24"] }
 name = "r"
 match = { domains = ["example.com"] }
 `)
-		assert.Empty(t, warns)
+		assert.Empty(t, withoutRulesDeprecated(warns))
 	})
 }
 
@@ -1524,6 +1671,14 @@ func withoutQUICWarning(warns []string) []string {
 	return kept
 }
 
+// withoutRulesDeprecated returns warns without the [[rules]] deprecation
+// warning.
+func withoutRulesDeprecated(warns []string) []string {
+	return slices.DeleteFunc(slices.Clone(warns), func(w string) bool {
+		return w == rulesDeprecatedMsg
+	})
+}
+
 // runWithTOML is runCmd for runs that must succeed.
 func runWithTOML(t *testing.T, toml string, args ...string) (*Config, []string) {
 	t.Helper()
@@ -1788,7 +1943,7 @@ func TestDesyncTOML_Rules(t *testing.T) {
 				assert.Equal(t, int8(-3), got.FakeTTL.Offset)
 				assert.True(t, got.TLS.Disorder)
 				assert.True(t, got.UDP.Skip)
-				assert.Empty(t, warns)
+				assert.Empty(t, withoutRulesDeprecated(warns))
 			})
 		}
 	})
@@ -1842,7 +1997,7 @@ connection = { default-fake-ttl = 20, tcp-timeout = 1000 }
 			"rule 0: 'udp' is deprecated; rename to 'desync.udp'",
 			"rule 0: 'connection.default-fake-ttl' is deprecated; " +
 				"set 'desync.fake-ttl.default = 19', the TTL it gave",
-		}, withoutQUICWarning(warns))
+		}, withoutQUICWarning(withoutRulesDeprecated(warns)))
 	})
 
 	t.Run("the new names win over the old ones", func(t *testing.T) {
@@ -1858,7 +2013,7 @@ connection = { default-fake-ttl = 20 }
 		assert.ElementsMatch(t, []string{
 			"rule 0: 'https' is ignored because 'desync.tls' is set",
 			"rule 0: 'connection.default-fake-ttl' is ignored because 'desync.fake-ttl.default' is set",
-		}, warns)
+		}, withoutRulesDeprecated(warns))
 	})
 
 	t.Run("a rule mixes desync.tls with the old udp", func(t *testing.T) {
@@ -1872,7 +2027,7 @@ udp = { fake-preflight = 4 }
 		assert.Equal(
 			t,
 			[]string{"rule 0: 'udp' is deprecated; rename to 'desync.udp'"},
-			withoutQUICWarning(warns),
+			withoutQUICWarning(withoutRulesDeprecated(warns)),
 		)
 	})
 
@@ -1884,7 +2039,7 @@ connection.tcp-timeout = 1000
 		got := cfg.Rules[0].Config
 		assert.Equal(t, int8(-3), got.Desync.FakeTTL.Offset)
 		assert.Equal(t, time.Second, got.Conn.TCPTimeout)
-		assert.Empty(t, warns)
+		assert.Empty(t, withoutRulesDeprecated(warns))
 	})
 
 	t.Run("unreleased names are no longer read", func(t *testing.T) {
@@ -1894,7 +2049,7 @@ connection = { fake-ttl-offset = -3, fake-ttl-max = 12 }
 desync = { fake-ttl-offset = -3, fake-ttl-max = 12 }
 `)
 		assert.Equal(t, DefaultConfig().Desync, cfg.Rules[0].Config.Desync)
-		assert.Empty(t, warns)
+		assert.Empty(t, withoutRulesDeprecated(warns))
 	})
 
 	t.Run("hop count range is validated per rule", func(t *testing.T) {
