@@ -87,19 +87,19 @@ func (d *TLSDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 	d.hops.Register(ProtoTCP, addrs)
 }
 
-// Desync sends msg on conn, desynchronized as httpsOpts says. Without
+// Desync sends hello on conn, desynchronized as httpsOpts says. Without
 // httpsOpts.FakePreflightData, the preflight fakes are a Client Hello for
-// safeSNI. A nil d sends msg as is.
+// safeSNI. A nil d sends hello as is.
 func (d *TLSDesyncer) Desync(
 	ctx context.Context,
 	conn net.Conn,
-	msg *proto.TLSMessage,
+	hello *proto.TLSClientHello,
 	httpsOpts *config.HTTPSOptions,
 	safeSNI string,
 	fakeTTL *config.FakeTTLOptions,
 ) (int, error) {
 	if d == nil {
-		return conn.Write(msg.Raw())
+		return conn.Write(hello.Raw())
 	}
 
 	logger := logging.WithLocalScope(ctx, d.logger, "tls_desync")
@@ -110,7 +110,7 @@ func (d *TLSDesyncer) Desync(
 			ctx,
 			conn,
 			logger,
-			[]Segment{{Packet: msg.Raw()}},
+			[]Segment{{Packet: hello.Raw()}},
 			nil,
 			nil,
 			httpsOpts,
@@ -118,13 +118,13 @@ func (d *TLSDesyncer) Desync(
 	}
 
 	// Every desync log of this connection carries the SNI it is sent with.
-	if start, end, err := msg.ExtractSNIOffset(); err == nil {
-		logger = logger.With().Str("sni", string(msg.Raw()[start:end])).Logger()
+	if sni := hello.SNI(); sni != "" {
+		logger = logger.With().Str("sni", sni).Logger()
 	}
 
 	// The fakes sent before the Client Hello are cut where it is, so its
 	// cuts are planned once, before them.
-	cuts, segments := split(logger, msg.Raw(), httpsOpts)
+	cuts, segments := split(logger, hello, httpsOpts)
 
 	// cursor tracks the connection's next sequence numbers while segments
 	// are sent; fakes sends the fake packets. Both are nil when no fake
@@ -188,7 +188,7 @@ func (d *TLSDesyncer) Desync(
 			Int64("ack_offset", httpsOpts.FakeAckOffset).
 			Msg("fake sequence numbers")
 		if httpsOpts.FakePreflight > 0 {
-			fake, fakeSNI, err := preflightData(msg, httpsOpts, safeSNI)
+			fake, fakeSNI, err := preflightData(hello, httpsOpts, safeSNI)
 			var n int
 			if err == nil {
 				n, err = d.sendPreflight(ctx, fakes, fake, cuts, fakeStart, httpsOpts)
@@ -335,18 +335,18 @@ func (d *TLSDesyncer) sendSegments(
 	return total, nil
 }
 
-// preflightData returns the fake Client Hello sent before msg, and the SNI
+// preflightData returns the fake Client Hello sent before hello, and the SNI
 // it was built for: opts.FakePreflightData if it is set, with an empty SNI,
-// or else a Client Hello for safeSNI padded to the length of msg.
+// or else a Client Hello for safeSNI padded to the length of hello.
 func preflightData(
-	msg *proto.TLSMessage,
+	hello *proto.TLSClientHello,
 	opts *config.HTTPSOptions,
 	safeSNI string,
 ) ([]byte, string, error) {
 	if len(opts.FakePreflightData) > 0 {
 		return opts.FakePreflightData, "", nil
 	}
-	fake, err := proto.NewTLSFakeClientHello(safeSNI, msg.Len())
+	fake, err := proto.NewTLSFakeClientHello(safeSNI, hello.Len())
 	if err != nil {
 		return nil, "", fmt.Errorf("build fake client hello: %w", err)
 	}
@@ -398,16 +398,17 @@ type cut struct {
 // not know.
 var errUnsupportedSplitMode = errors.New("unsupported split mode")
 
-// split plans the cuts of the real Client Hello raw as opts.SplitMode says,
-// and returns them with the segments they cut raw into. If the cuts cannot
-// be planned, raw is one segment and there are no cuts.
+// split plans the cuts of the real Client Hello as opts.SplitMode says, and
+// returns them with the segments they cut it into. If the cuts cannot be
+// planned, the Client Hello is one segment and there are no cuts.
 func split(
 	logger zerolog.Logger,
-	raw []byte,
+	hello *proto.TLSClientHello,
 	opts *config.HTTPSOptions,
 ) ([]cut, []Segment) {
+	raw := hello.Raw()
 	mode := opts.SplitMode
-	cuts, err := planCuts(raw, opts)
+	cuts, err := planCuts(hello, opts)
 	if errors.Is(err, errUnsupportedSplitMode) {
 		logger.Debug().Msgf("unsupprted split mode '%s'. proceed without split", mode)
 		err = nil
@@ -435,25 +436,29 @@ func split(
 	return cuts, segments
 }
 
-// planCuts returns where the real Client Hello raw is cut as opts.SplitMode
-// says. The cuts depend on raw only: random choices, such as the mask of
+// errNoSNI is returned by planCuts and customCuts for a Client Hello without
+// an SNI, which the sni and custom split modes need.
+var errNoSNI = errors.New("client hello has no sni")
+
+// planCuts returns where the real Client Hello is cut as opts.SplitMode
+// says. The cuts depend on hello only: random choices, such as the mask of
 // the random mode and the noise of the custom one, are drawn here, once.
-func planCuts(raw []byte, opts *config.HTTPSOptions) ([]cut, error) {
+func planCuts(hello *proto.TLSClientHello, opts *config.HTTPSOptions) ([]cut, error) {
 	switch opts.SplitMode {
 	case config.HTTPSSplitModeSNI:
-		start, end, err := proto.SNIOffset(raw)
-		if err != nil {
-			return nil, err
+		start, end, ok := hello.SNIOffset()
+		if !ok {
+			return nil, errNoSNI
 		}
-		return sniCuts(len(raw), start, end, opts.Disorder)
+		return sniCuts(hello.Len(), start, end, opts.Disorder)
 	case config.HTTPSSplitModeRandom:
-		return maskCuts(len(raw), genPatternMask(), opts.Disorder)
+		return maskCuts(hello.Len(), genPatternMask(), opts.Disorder)
 	case config.HTTPSSplitModeChunk:
-		return chunkCuts(len(raw), int(opts.ChunkSize), opts.Disorder)
+		return chunkCuts(hello.Len(), int(opts.ChunkSize), opts.Disorder)
 	case config.HTTPSSplitModeFirstByte:
-		return firstByteCuts(len(raw), opts.Disorder)
+		return firstByteCuts(hello.Len(), opts.Disorder)
 	case config.HTTPSSplitModeCustom:
-		return customCuts(raw, opts.CustomSplit)
+		return customCuts(hello, opts.CustomSplit)
 	case config.HTTPSSplitModeNone:
 		return nil, nil
 	default:
@@ -577,12 +582,12 @@ func (d *TLSDesyncer) String() string {
 }
 
 func customCuts(
-	raw []byte,
+	hello *proto.TLSClientHello,
 	plans []config.SegmentPlan,
 ) ([]cut, error) {
-	sniStart, _, err := proto.SNIOffset(raw)
-	if err != nil {
-		return nil, err
+	sniStart, _, ok := hello.SNIOffset()
+	if !ok {
+		return nil, errNoSNI
 	}
 
 	type splitPoint struct {
@@ -601,7 +606,7 @@ func customCuts(
 		if s.Noise > 0 {
 			at += rand.IntN(s.Noise*2+1) - s.Noise
 		}
-		at = max(0, min(at, len(raw)))
+		at = max(0, min(at, hello.Len()))
 
 		points = append(points, splitPoint{at: at, lazy: s.Lazy})
 	}
@@ -622,7 +627,7 @@ func customCuts(
 		prvAt = p.at
 	}
 
-	if prvAt < len(raw) {
+	if prvAt < hello.Len() {
 		cuts = append(cuts, cut{at: prvAt})
 	}
 

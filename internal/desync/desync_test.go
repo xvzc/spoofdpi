@@ -126,7 +126,7 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 		_, err := d.Desync(
 			context.Background(),
 			newStubConn("203.0.113.1"),
-			fakeMsg(),
+			realHello(),
 			opts,
 			"",
 			baseFakeTTL(),
@@ -179,7 +179,7 @@ func TestDesync_LocalLinkIgnoresRuleFakeTTL(t *testing.T) {
 		_, err := d.Desync(
 			context.Background(),
 			newStubConn("192.168.1.20"),
-			fakeMsg(),
+			realHello(),
 			opts,
 			"",
 			fakeTTL,
@@ -619,18 +619,23 @@ func clientHelloRecord(size int) []byte {
 // client. It is generated once, as every generated record differs.
 var realClientHello = clientHelloRecord(0)
 
-// fakeMsg returns realClientHello as a parsed message.
-func fakeMsg() *proto.TLSMessage {
-	return mustReadTLS(realClientHello)
+// realHello returns realClientHello as a parsed Client Hello.
+func realHello() *proto.TLSClientHello {
+	return mustClientHello(realClientHello)
 }
 
-// mustReadTLS returns the TLS record raw, which must be one whole record.
-func mustReadTLS(raw []byte) *proto.TLSMessage {
+// mustClientHello returns the Client Hello in the TLS record raw, which must
+// be one whole record.
+func mustClientHello(raw []byte) *proto.TLSClientHello {
 	msg, err := proto.ReadTLSMessage(bytes.NewReader(raw))
 	if err != nil {
 		panic(err)
 	}
-	return msg
+	hello, err := proto.ParseTLSClientHello(msg)
+	if err != nil {
+		panic(err)
+	}
+	return hello
 }
 
 // cursorSource returns a TCPFlowCursorSource that gives the cursors put in

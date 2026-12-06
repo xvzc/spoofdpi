@@ -187,10 +187,15 @@ func (h *TCPHandler) handleTLS(
 		return err
 	}
 
-	if !tlsMsg.IsClientHello() {
-		logger.Debug().
+	hello, err := proto.ParseTLSClientHello(tlsMsg)
+	if err != nil {
+		ev := logger.Warn()
+		if errors.Is(err, proto.ErrNotClientHello) {
+			ev = logger.Debug()
+		}
+		ev.Err(err).
 			Int("len", tlsMsg.Len()).
-			Msg("not a client hello. fallback to pure tcp")
+			Msg("not a usable client hello. fallback to pure tcp")
 		if _, err := rConn.Write(tlsMsg.Raw()); err != nil {
 			return fmt.Errorf("failed to write initial bytes to remote: %w", err)
 		}
@@ -200,7 +205,7 @@ func (h *TCPHandler) handleTLS(
 	// The SNI is optional, and never an IP literal (RFC 6066 section 3),
 	// so a client that connects to an address sends none.
 	// Without one, only the address matches.
-	sni := proxy.SNI(tlsMsg)
+	sni := hello.SNI()
 	if sni == "" {
 		logger.Debug().Msg("no sni in client hello")
 	}
@@ -210,7 +215,7 @@ func (h *TCPHandler) handleTLS(
 	if _, err := h.desyncer.Desync(
 		ctx,
 		rConn,
-		tlsMsg,
+		hello,
 		&tls.TLS,
 		tls.SafeSNI,
 		&tls.FakeTTL,

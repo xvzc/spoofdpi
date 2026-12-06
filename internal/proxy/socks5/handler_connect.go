@@ -2,6 +2,7 @@ package socks5
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -159,17 +160,22 @@ func (c *connectConn) forwardFirstMessage(
 		return false, err
 	}
 
-	if !tlsMsg.IsClientHello() {
-		c.logger.Debug().
+	hello, err := proto.ParseTLSClientHello(tlsMsg)
+	if err != nil {
+		ev := c.logger.Warn()
+		if errors.Is(err, proto.ErrNotClientHello) {
+			ev = c.logger.Debug()
+		}
+		ev.Err(err).
 			Int("len", tlsMsg.Len()).
-			Msg("not a client hello. fallback to pure tcp")
+			Msg("not a usable client hello. fallback to pure tcp")
 		if _, err := c.rConn.Write(tlsMsg.Raw()); err != nil {
 			return false, fmt.Errorf("failed to write initial bytes to remote: %w", err)
 		}
 		return true, nil
 	}
 
-	sni := proxy.SNI(tlsMsg)
+	sni := hello.SNI()
 	c.inspectReply = c.h.alerts.Inspector(c.logger, c.rConn, sni, c.req.FQDN)
 	c.logger.Debug().
 		Int("len", tlsMsg.Len()).
@@ -178,7 +184,7 @@ func (c *connectConn) forwardFirstMessage(
 	n, err := c.h.desyncer.Desync(
 		ctx,
 		c.rConn,
-		tlsMsg,
+		hello,
 		&tls.TLS,
 		tls.SafeSNI,
 		&tls.FakeTTL,

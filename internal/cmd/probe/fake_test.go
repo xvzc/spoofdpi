@@ -454,13 +454,18 @@ func TestFakeDesyncer(t *testing.T) {
 				cursors,
 				nil,
 			)
-			msg := clientHello(t, "www.example.com")
-			fake, err := proto.NewTLSFakeClientHello("safe.test", msg.Len())
+			hello := clientHello(t, "www.example.com")
+			fake, err := proto.NewTLSFakeClientHello("safe.test", hello.Len())
 			require.NoError(t, err)
 			opts := fakeOpts(v)
 			opts.FakePreflightData = fake
 			_, err = d.Desync(
-				context.Background(), client, msg, opts, "safe.test", &config.FakeTTLOptions{},
+				context.Background(),
+				client,
+				hello,
+				opts,
+				"safe.test",
+				&config.FakeTTLOptions{},
 			)
 			require.NoError(t, err)
 
@@ -474,7 +479,7 @@ func TestFakeDesyncer(t *testing.T) {
 			assert.Equal(t, fakeLog{sent: 1, first: cursor, pieces: []fakePiece{
 				{TCPFlowCursor: cursor, length: len(sent.Payload)},
 			}}, *log)
-			assert.Equal(t, msg.Raw()[:10], (<-got)[:10], "the real ClientHello follows")
+			assert.Equal(t, hello.Raw()[:10], (<-got)[:10], "the real ClientHello follows")
 		})
 	}
 }

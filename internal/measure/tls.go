@@ -90,7 +90,7 @@ type TLSHello struct {
 	Send func(
 		ctx context.Context,
 		conn net.Conn,
-		hello *proto.TLSMessage,
+		hello *proto.TLSClientHello,
 	) (reason string, err error)
 	// Others, if not nil, returns the other ClientHello records Send put
 	// on the connection. It is called once Send has returned, for a caller
@@ -112,7 +112,7 @@ func SendTLSHello(
 	server netip.AddrPort,
 	h TLSHello,
 ) TLSAnswer {
-	msg, err := buildClientHello(h.SNI)
+	hello, err := buildClientHello(h.SNI)
 	if err != nil {
 		return localAnswer(err.Error())
 	}
@@ -124,14 +124,14 @@ func SendTLSHello(
 	}
 	defer closeConn()
 	if h.Send != nil {
-		reason, err := h.Send(ctx, conn, msg)
+		reason, err := h.Send(ctx, conn, hello)
 		if reason != "" {
 			return localAnswer(reason)
 		}
 		if err != nil {
 			return errAnswer(err)
 		}
-	} else if _, err := conn.Write(msg.Raw()); err != nil {
+	} else if _, err := conn.Write(hello.Raw()); err != nil {
 		return errAnswer(err)
 	}
 	var others [][]byte
@@ -142,7 +142,7 @@ func SendTLSHello(
 		return readHello(context.Background(), conn, nil)
 	}
 	check := &helloCheck{
-		real:     sessionID(msg.Raw()),
+		real:     sessionID(hello.Raw()),
 		linger:   h.Linger,
 		deadline: deadline,
 	}
@@ -199,7 +199,7 @@ func dialForHello(
 // buildClientHello returns the ClientHello Go's TLS client sends to host,
 // as proto.BuildTLSClientHello builds it. The key exchanges are pinned, so
 // that the size does not change with the Go version.
-func buildClientHello(host string) (*proto.TLSMessage, error) {
+func buildClientHello(host string) (*proto.TLSClientHello, error) {
 	return proto.BuildTLSClientHello(host, []tls.CurveID{
 		tls.X25519MLKEM768, tls.X25519, tls.CurveP256,
 	})

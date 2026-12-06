@@ -156,7 +156,7 @@ func rstPositionAttempt(
 	ttl int,
 	wait time.Duration,
 ) outcome {
-	msg, err := buildClientHello(host)
+	hello, err := buildClientHello(host)
 	if err != nil {
 		return outcome{answer: localAnswer(err.Error())}
 	}
@@ -168,7 +168,7 @@ func rstPositionAttempt(
 	if err := netutil.SetTTL(conn, true, uint8(ttl)); err != nil {
 		return outcome{answer: localAnswer(errCannotSetTTL.Error())}
 	}
-	if _, err := conn.Write(msg.Raw()); err != nil {
+	if _, err := conn.Write(hello.Raw()); err != nil {
 		return outcome{answer: errAnswer(err)}
 	}
 	return outcome{answer: readHello(context.Background(), conn, nil)}
@@ -189,11 +189,10 @@ func silentPositionAttempt(
 	wait time.Duration,
 	watch *capture.FlowWatch,
 ) outcome {
-	msg, err := buildClientHello(host)
+	hello, err := buildClientHello(host)
 	if err != nil {
 		return outcome{answer: localAnswer(err.Error())}
 	}
-	hello := msg.Raw()
 	conn, closeConn, err := dialForHello(ctx, cfg, server, cfg.Timeout)
 	if err != nil {
 		return dialOutcome(err)
@@ -213,13 +212,13 @@ func silentPositionAttempt(
 	if err := netutil.SetTTL(conn, true, helloTTL); err != nil {
 		return inconclusive
 	}
-	if _, err := conn.Write(hello); err != nil {
+	if _, err := conn.Write(hello.Raw()); err != nil {
 		return outcome{answer: errAnswer(err)}
 	}
 	var helloStart, helloEnd uint32
 	var sent verdict
 	watch.Await(ctx, flow, ttlConfirmWait, func(segs []capture.FlowSegment) bool {
-		helloStart, helloEnd, sent = helloSent(segs, len(hello), helloTTL)
+		helloStart, helloEnd, sent = helloSent(segs, hello.Len(), helloTTL)
 		return sent != undecided
 	})
 	if sent != matched {

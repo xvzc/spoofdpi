@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,6 +93,29 @@ func TestApplyCuts(t *testing.T) {
 	})
 }
 
+// TestPlanCuts_NoSNI checks that the split modes that cut at the SNI fail
+// for a Client Hello without one, so that split sends it unsplit.
+func TestPlanCuts_NoSNI(t *testing.T) {
+	hello, err := proto.BuildTLSClientHello("1.1.1.1", []tls.CurveID{tls.X25519})
+	require.NoError(t, err)
+	require.Empty(t, hello.SNI())
+
+	_, err = planCuts(hello, &config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI})
+	assert.ErrorIs(t, err, errNoSNI)
+
+	_, err = customCuts(
+		hello,
+		[]config.SegmentPlan{{From: config.SegmentFromHead, At: 5}},
+	)
+	assert.ErrorIs(t, err, errNoSNI)
+
+	_, segments := split(
+		zerolog.Nop(), hello, &config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI},
+	)
+	require.Len(t, segments, 1)
+	assert.Equal(t, hello.Raw(), segments[0].Packet)
+}
+
 // mustChunkCuts returns the cuts of n bytes into chunks of size bytes.
 func mustChunkCuts(t *testing.T, n, size int) []cut {
 	t.Helper()
@@ -102,18 +126,22 @@ func mustChunkCuts(t *testing.T, n, size int) []cut {
 
 func TestCustomCuts(t *testing.T) {
 	fakeRaw := realClientHello
+	hello := mustClientHello(fakeRaw)
 
-	customSegments := func(raw []byte, plans []config.SegmentPlan) ([]Segment, error) {
-		cuts, err := customCuts(raw, plans)
+	customSegments := func(
+		hello *proto.TLSClientHello,
+		plans []config.SegmentPlan,
+	) ([]Segment, error) {
+		cuts, err := customCuts(hello, plans)
 		if err != nil {
 			return nil, err
 		}
-		return applyCuts(raw, cuts), nil
+		return applyCuts(hello.Raw(), cuts), nil
 	}
 
 	// We know where SNI is in the generated Client Hello.
 	// Let's verify SNI offset first to write correct assertions.
-	sniStart, _, _ := proto.SNIOffset(fakeRaw)
+	sniStart, _, _ := hello.SNIOffset()
 	t.Run("cut head", func(t *testing.T) {
 		plans := []config.SegmentPlan{
 			{
@@ -122,7 +150,7 @@ func TestCustomCuts(t *testing.T) {
 			},
 		}
 
-		chunks, err := customSegments(fakeRaw, plans)
+		chunks, err := customSegments(hello, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -140,7 +168,7 @@ func TestCustomCuts(t *testing.T) {
 			},
 		}
 
-		chunks, err := customSegments(fakeRaw, plans)
+		chunks, err := customSegments(hello, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -161,7 +189,7 @@ func TestCustomCuts(t *testing.T) {
 			},
 		}
 
-		chunks, err := customSegments(fakeRaw, plans)
+		chunks, err := customSegments(hello, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -182,7 +210,7 @@ func TestCustomCuts(t *testing.T) {
 			},
 		}
 
-		chunks, err := customSegments(fakeRaw, plans)
+		chunks, err := customSegments(hello, plans)
 		assert.NoError(t, err)
 
 		// Should be [0...sniStart], [sniStart...]
@@ -205,7 +233,7 @@ func TestCustomCuts(t *testing.T) {
 			},
 		}
 
-		chunks, err := customSegments(fakeRaw, plans)
+		chunks, err := customSegments(hello, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 2)
 		assert.Equal(t, fakeRaw[:target], chunks[0].Packet)
@@ -229,7 +257,7 @@ func TestCustomCuts(t *testing.T) {
 			},
 		}
 
-		chunks, err := customSegments(fakeRaw, plans)
+		chunks, err := customSegments(hello, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -251,7 +279,7 @@ func TestCustomCuts(t *testing.T) {
 			},
 		}
 
-		chunks, err := customSegments(fakeRaw, plans)
+		chunks, err := customSegments(hello, plans)
 		assert.NoError(t, err)
 		assert.Len(t, chunks, 3)
 		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
@@ -271,7 +299,7 @@ func TestCustomCuts(t *testing.T) {
 		}
 
 		for i := 0; i < 50; i++ {
-			chunks, err := customSegments(fakeRaw, plans)
+			chunks, err := customSegments(hello, plans)
 			assert.NoError(t, err)
 			assert.Len(t, chunks, 2)
 			// Split point should be between 10-5=5 and 10+5=15
@@ -286,7 +314,7 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 	w := &recordingWriter{}
 	opts := tlsOpts(2, 100)
 	f := newTCPFakeSender(w, newStubConn("203.0.113.1"), 8, fallbackMSS, false)
-	cuts, _ := split(zerolog.Nop(), fakeMsg().Raw(), opts)
+	cuts, _ := split(zerolog.Nop(), realHello(), opts)
 
 	d := &TLSDesyncer{}
 	_, err := d.sendPreflight(
@@ -296,7 +324,7 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 
 	// The fake is cut where the shorter real record is cut, every 100
 	// bytes, and sent whole: the last piece holds the rest of the fake.
-	realLen, fakeLen := fakeMsg().Len(), len(opts.FakePreflightData)
+	realLen, fakeLen := realHello().Len(), len(opts.FakePreflightData)
 	require.Less(t, realLen, fakeLen)
 	var wantLens []int
 	for at := 100; at < realLen; at += 100 {
@@ -387,9 +415,9 @@ func TestDesync_FakeCapability(t *testing.T) {
 			}}
 			opts := tlsOpts(1, 100)
 			opts.SynAckTimeout = 0
-			msg := fakeMsg()
+			hello := realHello()
 
-			n, err := d.Desync(context.Background(), conn, msg, opts, "", baseFakeTTL())
+			n, err := d.Desync(context.Background(), conn, hello, opts, "", baseFakeTTL())
 			require.NoError(t, err)
 
 			if tc.wantFakes {
@@ -399,9 +427,9 @@ func TestDesync_FakeCapability(t *testing.T) {
 			}
 
 			// The ClientHello is split either way.
-			assert.Equal(t, len(msg.Raw()), n)
+			assert.Equal(t, len(hello.Raw()), n)
 			assert.Greater(t, len(conn.writes), 1)
-			assert.Equal(t, msg.Raw(), bytes.Join(conn.writes, nil))
+			assert.Equal(t, hello.Raw(), bytes.Join(conn.writes, nil))
 		})
 	}
 }
@@ -481,13 +509,13 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 			n, err := d.Desync(
 				context.Background(),
 				&stubConn{local: local, remote: remote},
-				fakeMsg(),
+				realHello(),
 				opts,
 				"",
 				baseFakeTTL(),
 			)
 			require.NoError(t, err)
-			assert.Equal(t, fakeMsg().Len(), n)
+			assert.Equal(t, realHello().Len(), n)
 
 			used, unused := familySenders(remote.IP, v4, v6)
 			assert.Empty(t, unused.Packets())
@@ -539,9 +567,16 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 				remote: &net.TCPAddr{IP: net.ParseIP(tc.remote), Port: 443},
 			}
 
-			n, err := d.Desync(context.Background(), conn, fakeMsg(), opts, "", baseFakeTTL())
+			n, err := d.Desync(
+				context.Background(),
+				conn,
+				realHello(),
+				opts,
+				"",
+				baseFakeTTL(),
+			)
 			require.NoError(t, err)
-			assert.Equal(t, fakeMsg().Len(), n, "the real Client Hello is sent")
+			assert.Equal(t, realHello().Len(), n, "the real Client Hello is sent")
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
 		})
 
@@ -582,7 +617,7 @@ func TestDesync_FakeTTLFromOptions(t *testing.T) {
 			_, err := d.Desync(
 				context.Background(),
 				newStubConn("203.0.113.1"),
-				fakeMsg(),
+				realHello(),
 				opts,
 				"",
 				tc.fakeTTL,
@@ -620,7 +655,7 @@ func desyncTLS(t *testing.T, d *TLSDesyncer, server string) int {
 	_, err := d.Desync(
 		context.Background(),
 		newStubConn(server),
-		fakeMsg(),
+		realHello(),
 		opts,
 		"",
 		baseFakeTTL(),
@@ -674,14 +709,14 @@ func (c *writeRecorder) Write(b []byte) (int, error) {
 func TestTLSDesyncer_NilReceiver(t *testing.T) {
 	var d *TLSDesyncer
 	addrs := []netip.Addr{netip.MustParseAddr("203.0.113.7")}
-	raw := tlsRecord([]byte("client hello"))
+	raw := realClientHello
 	conn := &writeRecorder{}
 
 	assert.NotPanics(t, func() { d.PreparePassiveLearning(addrs) })
 	n, err := d.Desync(
 		context.Background(),
 		conn,
-		mustReadTLS(raw),
+		mustClientHello(raw),
 		&config.HTTPSOptions{},
 		"",
 		baseFakeTTL(),
@@ -705,7 +740,7 @@ func skipHTTPSOptions() *config.HTTPSOptions {
 }
 
 func TestTLSDesyncer_Skip(t *testing.T) {
-	raw := tlsRecord([]byte("client hello bytes"))
+	raw := realClientHello
 
 	t.Run("sends the raw message in one write without fakes", func(t *testing.T) {
 		w := &recordingWriter{}
@@ -715,7 +750,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 		n, err := d.Desync(
 			context.Background(),
 			conn,
-			mustReadTLS(raw),
+			mustClientHello(raw),
 			skipHTTPSOptions(),
 			"",
 			baseFakeTTL(),
@@ -735,7 +770,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 		n, err := d.Desync(
 			context.Background(),
 			conn,
-			mustReadTLS(raw),
+			mustClientHello(raw),
 			skipHTTPSOptions(),
 			"",
 			baseFakeTTL(),
@@ -749,10 +784,8 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 }
 
 func TestTLSDesync_LogsCarrySNI(t *testing.T) {
-	msg := fakeMsg()
-	start, end, err := msg.ExtractSNIOffset()
-	require.NoError(t, err)
-	want := string(msg.Raw()[start:end])
+	want := realHello().SNI()
+	require.NotEmpty(t, want)
 
 	var log bytes.Buffer
 	const server = "203.0.113.7"
@@ -779,12 +812,6 @@ func TestTLSDesync_LogsCarrySNI(t *testing.T) {
 
 	assert.Equal(t, want, snis["sent fake packets"])
 	assert.Equal(t, want, snis["segments ready"])
-}
-
-// tlsRecord returns a handshake record carrying payload.
-func tlsRecord(payload []byte) []byte {
-	return append([]byte{0x16, 0x03, 0x01, byte(len(payload) >> 8), byte(len(payload))},
-		payload...)
 }
 
 func TestSendSegments_AdvancesSeq(t *testing.T) {
@@ -825,7 +852,7 @@ func TestDesync_UsesLearnedCursorWithOffsets(t *testing.T) {
 	opts.FakeSeqOffset = -10000
 	opts.FakeAckOffset = 66000
 
-	_, err := d.Desync(context.Background(), conn, fakeMsg(), opts, "", baseFakeTTL())
+	_, err := d.Desync(context.Background(), conn, realHello(), opts, "", baseFakeTTL())
 	require.NoError(t, err)
 
 	require.NotEmpty(t, w.packets)
@@ -847,7 +874,7 @@ func TestDesync_UnlearnedFakeSegmentsLineUp(t *testing.T) {
 	_, err := d.Desync(
 		context.Background(),
 		newStubConn("203.0.113.1"),
-		fakeMsg(),
+		realHello(),
 		opts,
 		"",
 		baseFakeTTL(),
@@ -927,7 +954,7 @@ func TestDesync_WaitRules(t *testing.T) {
 			_, err := d.Desync(
 				context.Background(),
 				newStubConn(tc.remote),
-				fakeMsg(),
+				realHello(),
 				opts,
 				"",
 				baseFakeTTL(),
@@ -965,7 +992,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 			n, err := d.Desync(
 				context.Background(),
 				newStubConn("192.168.1.20"),
-				fakeMsg(),
+				realHello(),
 				opts,
 				"",
 				baseFakeTTL(),
@@ -973,7 +1000,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(
 				t,
-				fakeMsg().Len(),
+				realHello().Len(),
 				n,
 				"the real Client Hello is still sent",
 			)
@@ -1046,12 +1073,12 @@ func TestPreflight_ShortFakeKeepsInnerCuts(t *testing.T) {
 	assert.Equal(t, []int{100, 100, 50}, lens, "chunk:100 cuts at 100 and 200")
 }
 
-// safeSNIRun runs Desync as stutterRun does, with msg as the real Client
+// safeSNIRun runs Desync as stutterRun does, with hello as the real Client
 // Hello, safeSNI as the safe SNI and no fake preflight data, and returns the
 // fakes and the real writes apart, with the logs.
 func safeSNIRun(
 	t *testing.T,
-	msg *proto.TLSMessage,
+	hello *proto.TLSClientHello,
 	safeSNI string,
 	mutate func(*config.HTTPSOptions),
 ) (fakes, reals []event, logs string) {
@@ -1063,7 +1090,7 @@ func safeSNIRun(
 		0,
 		realLast,
 		&buf,
-		msg,
+		hello,
 		safeSNI,
 		func(o *config.HTTPSOptions) {
 			o.FakePreflightData = nil
@@ -1105,21 +1132,20 @@ func requireClientHelloFor(t *testing.T, raw []byte, sni string) {
 	t.Helper()
 	msg, err := proto.ReadTLSMessage(bytes.NewReader(raw))
 	require.NoError(t, err)
-	require.Equal(t, len(raw), msg.Len())
-	require.True(t, msg.IsClientHello())
-	start, end, err := msg.ExtractSNIOffset()
+	hello, err := proto.ParseTLSClientHello(msg)
 	require.NoError(t, err)
-	assert.Equal(t, sni, string(raw[start:end]))
+	require.Equal(t, len(raw), hello.Len())
+	assert.Equal(t, sni, hello.SNI())
 }
 
 func TestPreflight_SafeSNIFakeWithoutData(t *testing.T) {
 	const safeSNI = "www.google.com"
-	msg := fakeMsg()
-	fakes, reals, logs := safeSNIRun(t, msg, safeSNI, func(o *config.HTTPSOptions) {
+	hello := realHello()
+	fakes, reals, logs := safeSNIRun(t, hello, safeSNI, func(o *config.HTTPSOptions) {
 		o.FakePreflight = 2
 	})
 
-	raw := msg.Raw()
+	raw := hello.Raw()
 	require.Equal(t, raw, joinPayloads(reals), "the real Client Hello is sent")
 	realLens := payloadLens(reals)
 	require.Len(t, fakes, 2*len(realLens))
@@ -1154,7 +1180,7 @@ func TestPreflight_SafeSNIFakeLongerThanTheReal(t *testing.T) {
 
 	fakes, reals, _ := safeSNIRun(
 		t,
-		mustReadTLS(short),
+		mustClientHello(short),
 		safeSNI,
 		func(o *config.HTTPSOptions) {
 			o.FakePreflight = 1
@@ -1176,12 +1202,12 @@ func TestPreflight_SafeSNIFakeLongerThanTheReal(t *testing.T) {
 
 func TestPreflight_SafeSNIFakeIgnoresDisorder(t *testing.T) {
 	const safeSNI = "www.google.com"
-	fakes, reals, _ := safeSNIRun(t, fakeMsg(), safeSNI, func(o *config.HTTPSOptions) {
+	fakes, reals, _ := safeSNIRun(t, realHello(), safeSNI, func(o *config.HTTPSOptions) {
 		o.FakePreflight = 1
 		o.Disorder = true
 	})
 
-	require.Equal(t, fakeMsg().Raw(), joinPayloads(reals))
+	require.Equal(t, realHello().Raw(), joinPayloads(reals))
 	require.Len(t, fakes, len(reals))
 	offset := 0
 	for i, e := range fakes {
@@ -1196,7 +1222,7 @@ func TestPreflight_InvalidSafeSNISendsNoFake(t *testing.T) {
 		t.Run(fmt.Sprintf("safe-sni=%q", safeSNI), func(t *testing.T) {
 			fakes, reals, logs := safeSNIRun(
 				t,
-				fakeMsg(),
+				realHello(),
 				safeSNI,
 				func(o *config.HTTPSOptions) {
 					o.FakePreflight = 2
@@ -1206,7 +1232,7 @@ func TestPreflight_InvalidSafeSNISendsNoFake(t *testing.T) {
 			assert.Empty(t, fakes)
 			assert.Equal(
 				t,
-				fakeMsg().Raw(),
+				realHello().Raw(),
 				joinPayloads(reals),
 				"the real Client Hello is sent",
 			)
@@ -1295,10 +1321,10 @@ func stutterRunWith(
 	mutate func(*config.HTTPSOptions),
 ) ([]event, []byte) {
 	t.Helper()
-	return desyncRun(t, real, failAt, realPosition, logs, fakeMsg(), "", mutate)
+	return desyncRun(t, real, failAt, realPosition, logs, realHello(), "", mutate)
 }
 
-// desyncRun is stutterRunWith with msg as the real Client Hello and safeSNI
+// desyncRun is stutterRunWith with hello as the real Client Hello and safeSNI
 // as the safe SNI given.
 func desyncRun(
 	t *testing.T,
@@ -1306,7 +1332,7 @@ func desyncRun(
 	failAt int,
 	realPosition func(n int) int,
 	logs *bytes.Buffer,
-	msg *proto.TLSMessage,
+	hello *proto.TLSClientHello,
 	safeSNI string,
 	mutate func(*config.HTTPSOptions),
 ) ([]event, []byte) {
@@ -1337,14 +1363,14 @@ func desyncRun(
 	_, err := d.Desync(
 		context.Background(),
 		eventConn{sc, log},
-		msg,
+		hello,
 		opts,
 		safeSNI,
 		baseFakeTTL(),
 	)
 	require.NoError(t, err)
 
-	return log.events, msg.Raw()
+	return log.events, hello.Raw()
 }
 
 // realSegments returns the 100-byte chunks of raw.
@@ -1542,11 +1568,11 @@ func TestStutter_Disabled(t *testing.T) {
 			opts := tlsOpts(0, 100)
 			opts.FakeStutter = 2
 			opts.SynAckTimeout = 0
-			msg := fakeMsg()
+			hello := realHello()
 			_, err := d.Desync(
 				context.Background(),
 				eventConn{newStubConn(tc.remote), log},
-				msg,
+				hello,
 				opts,
 				"",
 				baseFakeTTL(),
@@ -1557,7 +1583,7 @@ func TestStutter_Disabled(t *testing.T) {
 				require.False(t, e.fake)
 				real = append(real, e.payload...)
 			}
-			assert.Equal(t, msg.Raw(), real)
+			assert.Equal(t, hello.Raw(), real)
 			requireSkipLog(t, &logs, tc.remote, tc.wantMsg, tc.wantErr)
 		})
 	}
