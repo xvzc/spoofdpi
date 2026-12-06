@@ -1,0 +1,2460 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Lightweight and fast DPI circumvention tool.">
+      
+      
+        <meta name="author" content="xvzc">
+      
+      
+        <link rel="canonical" href="https://spoofdpi.dev/user-guide/probe/">
+      
+      
+        <link rel="prev" href="../livetest-options/">
+      
+      
+        <link rel="next" href="../probe-options/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../static/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Overview - spoofdpi</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../style.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#probe" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="spoofdpi" class="md-header__button md-logo" aria-label="spoofdpi" data-md-component="logo">
+      
+  <img src="../../static/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            spoofdpi
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Overview
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/xvzc/spoofdpi" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    xvzc/spoofdpi
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../overview/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  User Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../developer-guide/build-and-run/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Developer Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="spoofdpi" class="md-nav__button md-logo" aria-label="spoofdpi" data-md-component="logo">
+      
+  <img src="../../static/logo.png" alt="logo">
+
+    </a>
+    spoofdpi
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/xvzc/spoofdpi" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    xvzc/spoofdpi
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_1" id="__nav_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../finding-settings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Finding Settings That Work
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2_3" id="__nav_2_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commands
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Commands
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_1" id="__nav_2_3_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Serve
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_2_3_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Serve
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../serve/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_1_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_1_2" id="__nav_2_3_1_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_2_3_1_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_1_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Options
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../app/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../connection/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connection
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_1_2_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_1_2_4" id="__nav_2_3_1_2_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desync
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="5" aria-labelledby="__nav_2_3_1_2_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_1_2_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Desync
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../desync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../udp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UDP
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../quic/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    QUIC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_2" id="__nav_2_3_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Live Test
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_2_3_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Live Test
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../livetest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../livetest-options/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2_3_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_3" id="__nav_2_3_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Probe
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_2_3_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2_3_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Probe
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-measures" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What It Measures
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quic-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        QUIC Status
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dpi-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DPI Checks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Report
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recommended-cases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recommended Cases
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#root-and-packet-capture" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Root and Packet Capture
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#timing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Timing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#exit-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exit Status
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../probe-options/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer-guide/build-and-run/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build and Run
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer-guide/running-tests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Running Tests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer-guide/writing-tests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Writing Test Code
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer-guide/code-quality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code Quality
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer-guide/commit-messages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commit Messages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../developer-guide/documentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Documentation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#what-it-measures" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What It Measures
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quic-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        QUIC Status
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dpi-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DPI Checks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#report" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Report
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recommended-cases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recommended Cases
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#root-and-packet-capture" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Root and Packet Capture
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#timing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Timing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#exit-status" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exit Status
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="probe">Probe<a class="headerlink" href="#probe" title="Permanent link">&para;</a></h1>
+<p><code>spoofdpi probe</code> measures hop counts to sites, checks how a DPI blocks them over TLS and QUIC and whether fake packets fool it, and checks how the servers handle fake packets that reach them:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="gp">$ </span>sudo<span class="w"> </span>spoofdpi<span class="w"> </span>probe<span class="w"> </span>--host<span class="w"> </span>www.example.com<span class="w"> </span>--host<span class="w"> </span>example.org<span class="w"> </span>--host<span class="w"> </span>blocked.example
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="go">probe: dns: udp (8.8.8.8:53)</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="go">probe: safe-sni: www.example.net</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="go">www.example.com (203.0.113.10)</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="go">  https</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="go">    status      clear</span>
+<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="go">    hops(tcp)   11 actual / 11 learned</span>
+<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="go">    server</span>
+<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="go">      bad_sni      answers</span>
+<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="go">      seq_offset   drops at -1024 or below; breaks (alert 50) at -512</span>
+<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="go">      ack_offset   drops at -32768 or below; breaks (bad sni) at -16384</span>
+<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="go">      bad_md5      drops</span>
+<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="go">  quic</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="go">    status      clear</span>
+<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="go">    hops(udp)   11 actual / 11 learned</span>
+<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="go">    server      ok</span>
+<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>
+<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="go">example.org (203.0.113.20)</span>
+<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a><span class="go">  https</span>
+<a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a><span class="go">    status      censored</span>
+<a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a><span class="go">    hops(tcp)   10 actual / 9 learned (gap -1)</span>
+<a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a><span class="go">    dpi</span>
+<a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a><span class="go">      type      RST</span>
+<a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a><span class="go">      chunks    reassembled, passes at 8 bytes or less</span>
+<a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a><span class="go">      disorder  ok</span>
+<a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a><span class="go">      position  4</span>
+<a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a><span class="go">      fake</span>
+<a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a><span class="go">        ttl          ok</span>
+<a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a><span class="go">        seq_offset   ok up to -8192 (x at -16384)</span>
+<a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a><span class="go">        ack_offset   ok up to -65536 (x at -131072)</span>
+<a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a><span class="go">        bad_md5      x</span>
+<a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a><span class="go">    server</span>
+<a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a><span class="go">      bad_sni      answers</span>
+<a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a><span class="go">      seq_offset   drops at every offset</span>
+<a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a><span class="go">      ack_offset   drops at -131072 or below; breaks (reset) at -65536</span>
+<a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a><span class="go">      bad_md5      drops</span>
+<a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a><span class="go">  quic</span>
+<a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a><span class="go">    status      censored</span>
+<a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a><span class="go">    hops(udp)   10 actual / 9 learned (gap -1)</span>
+<a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a><span class="go">    dpi</span>
+<a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a><span class="go">      fake      ok</span>
+<a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a><span class="go">    server      ok</span>
+<a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a><span class="go">  recommended</span>
+<a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a><span class="go">    --desync-tls-split-mode chunk:8</span>
+<a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a><span class="go">    --desync-tls-split-mode chunk:11 --desync-tls-disorder</span>
+<a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a><span class="go">    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1</span>
+<a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a><span class="go">    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 --desync-fake-ttl-offset=1</span>
+<a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a><span class="go">    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=1</span>
+<a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a>
+<a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a><span class="go">blocked.example (198.51.100.40)</span>
+<a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a><span class="go">  https</span>
+<a id="__codelineno-0-52" name="__codelineno-0-52" href="#__codelineno-0-52"></a><span class="go">    status      unreachable</span>
+<a id="__codelineno-0-53" name="__codelineno-0-53" href="#__codelineno-0-53"></a><span class="go">  quic</span>
+<a id="__codelineno-0-54" name="__codelineno-0-54" href="#__codelineno-0-54"></a><span class="go">    status      unknown (no reply)</span>
+<a id="__codelineno-0-55" name="__codelineno-0-55" href="#__codelineno-0-55"></a><span class="go">    hops(udp)   no reply</span>
+</code></pre></div>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Stop spoofdpi before you probe if it runs in TUN mode. A spoofdpi in TUN mode routes the probe's own packets, so the probe measures spoofdpi instead of the network. A spoofdpi in HTTP or SOCKS5 mode does not affect the probe.</p>
+</div>
+<p>For its options, see <a href="../probe-options/">Probe Options</a>.</p>
+<h2 id="what-it-measures">What It Measures<a class="headerlink" href="#what-it-measures" title="Permanent link">&para;</a></h2>
+<p><code>actual</code> is the measured number of routers to the server. <code>learned</code> is the hop count spoofdpi would learn from the server's replies, before <a href="../desync/#fake-ttl"><code>offset</code>, <code>min</code> and <code>max</code> of <code>[desync.fake-ttl]</code></a> apply. A gap between them means spoofdpi's fake packets get a wrong TTL. A transparent or SYN proxy on the path makes both TCP values, and the DPI checks, refer to the proxy.</p>
+<h2 id="quic-status">QUIC Status<a class="headerlink" href="#quic-status" title="Permanent link">&para;</a></h2>
+<p>The <code>status</code> line of the <code>quic</code> section tells whether a DPI on the path blocks the site over QUIC. probe sends a QUIC Initial for <code>example.com</code>, a name the DPI is not expected to block, then one for the site, and compares the answers.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Value</th>
+<th style="text-align: left;">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>clear</code></td>
+<td style="text-align: left;">The server answered the site's Initial.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>censored</code></td>
+<td style="text-align: left;">The server answered the <code>example.com</code> Initial, but not the site's: no answer came back, or an ICMP error did.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>unreachable</code></td>
+<td style="text-align: left;">Both Initials got an ICMP host or network unreachable.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>unknown (no QUIC v1)</code></td>
+<td style="text-align: left;">The server does not speak QUIC v1.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>unknown (no QUIC)</code></td>
+<td style="text-align: left;">Nothing listens on the target's UDP port on the server.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>unknown (no reply)</code></td>
+<td style="text-align: left;">The server answered neither Initial.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>unknown (local error &lt;ERRNO&gt;)</code></td>
+<td style="text-align: left;">Sending an Initial failed on this host, for example <code>local error EMFILE</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>?</code></td>
+<td style="text-align: left;">A <a href="#residual-block">residual block</a> from an earlier target at the same address did not clear. The <code>note</code> line says why.</td>
+</tr>
+</tbody>
+</table>
+<p>A <code>note</code> line under <code>status</code> holds notes about the check, separated by <code>;</code>.</p>
+<h3 id="quic-caveats">QUIC Caveats<a class="headerlink" href="#quic-caveats" title="Permanent link">&para;</a></h3>
+<ul>
+<li>probe's ClientHello fits in one Initial packet. Browsers split theirs over two Initial packets, which some DPI systems do not reassemble, so a <code>censored</code> site may still work in a browser.</li>
+<li>The <code>hops(udp)</code> probe is not a QUIC v1 packet. A network that blocks all QUIC v1 traffic therefore gives <code>unknown (no reply)</code> while <code>hops(udp)</code> is still measured.</li>
+<li>A server that ignores Initials for names it does not serve gives <code>unknown (no reply)</code>.</li>
+</ul>
+<h3 id="quic-fake-and-server-checks">QUIC Fake and Server Checks<a class="headerlink" href="#quic-fake-and-server-checks" title="Permanent link">&para;</a></h3>
+<p>probe sends a fake Initial for the safe-sni name (see <a href="../probe-options/"><code>--safe-sni</code></a>) before the real one. <code>fake</code> (censored sites only) tells whether the DPI is fooled. <code>server</code> tells whether a fake that reaches the server is harmless.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Line</th>
+<th style="text-align: left;">Value</th>
+<th style="text-align: left;">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>fake</code></td>
+<td style="text-align: left;"><code>ok</code></td>
+<td style="text-align: left;">The DPI took the fake for the flow's Initial. spoofdpi's QUIC fakes, with a TTL like this one, should get through.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>x</code></td>
+<td style="text-align: left;">The site's Initial was blocked as without the fake.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>server</code></td>
+<td style="text-align: left;"><code>ok</code></td>
+<td style="text-align: left;">A fake that reaches the server is harmless.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>breaks (&lt;what happened&gt;)</code></td>
+<td style="text-align: left;">The real Initial got no answer after the fake: <code>no reply</code>, <code>unreachable</code> or <code>port unreachable</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>fake</code>, <code>server</code></td>
+<td style="text-align: left;"><code>unknown (&lt;reason&gt;)</code>, <code>?</code></td>
+<td style="text-align: left;">The check could not run, or a <a href="#residual-block">residual block</a> kept it from running. The result is not known.</td>
+</tr>
+</tbody>
+</table>
+<p>Where the safe-sni name is itself blocked, the DPI may block the flow because of the fake: <code>fake</code> can then show <code>x</code>, and <code>server</code> <code>breaks</code>, whatever the site and the server do.</p>
+<h2 id="dpi-checks">DPI Checks<a class="headerlink" href="#dpi-checks" title="Permanent link">&para;</a></h2>
+<p>probe checks how a DPI on the path treats the site's TLS ClientHello on the target's TCP port. The checks run in this order, and stop when there is nothing more to learn:</p>
+<ol>
+<li>block: whether the ClientHello in one piece gets through. If it does, the site is <code>clear</code> and the other DPI checks do not run.</li>
+<li><code>chunks</code>: the largest <code>split-mode = "chunk"</code> size that gets through.</li>
+<li><code>disorder</code>: whether <code>disorder</code> gets through.</li>
+<li><code>position</code>: the hop the DPI is at. For a DPI that drops silently, this needs root.</li>
+<li><code>fake</code>: for a <code>censored</code> site, whether fakes fool the DPI and which offsets work. This needs root.</li>
+</ol>
+<p>The <a href="#server-check">server check</a> runs after them for every <code>clear</code> or <code>censored</code> site.</p>
+<h3 id="lines">Lines<a class="headerlink" href="#lines" title="Permanent link">&para;</a></h3>
+<p>The <code>dpi</code> subsection is there only when the status is <code>censored</code>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Line</th>
+<th style="text-align: left;">Value</th>
+<th style="text-align: left;">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>status</code></td>
+<td style="text-align: left;"><code>clear</code></td>
+<td style="text-align: left;">The ClientHello got through.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>censored</code></td>
+<td style="text-align: left;">The ClientHello was blocked. The <code>dpi</code> subsection says how.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>unreachable</code></td>
+<td style="text-align: left;">No connection to the server completed.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>unknown (connect failed)</code></td>
+<td style="text-align: left;">No connection completed, although one of the TCP hop count measurement did.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>unknown (&lt;reason&gt;)</code></td>
+<td style="text-align: left;">The check failed on this host, for example <code>local error EMFILE</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>?</code></td>
+<td style="text-align: left;">A <a href="#residual-block">residual block</a> kept the checks from running. The <code>note</code> line says why.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>type</code></td>
+<td style="text-align: left;"><code>RST</code></td>
+<td style="text-align: left;">The connection was reset.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>silent</code></td>
+<td style="text-align: left;">Nothing came back within <code>--timeout</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>other (&lt;detail&gt;)</code></td>
+<td style="text-align: left;">Another answer, such as <code>TLS alert 40</code>, <code>closed</code> for a FIN, or <code>unexpected reply</code> for an injected page.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>chunks</code></td>
+<td style="text-align: left;"><code>not reassembled</code></td>
+<td style="text-align: left;">35-byte chunks already get through: the DPI looks at single segments.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>reassembled, passes at N bytes or less</code></td>
+<td style="text-align: left;">The DPI reassembles larger chunks, but not chunks of <code>N</code> bytes. spoofdpi's <code>split-mode = "chunk"</code> with a size of <code>N</code> or less should get through.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>reassembled</code></td>
+<td style="text-align: left;">Even 2-byte chunks are blocked.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>disorder</code></td>
+<td style="text-align: left;"><code>ok</code></td>
+<td style="text-align: left;">The disordered chunks got through.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>x (DPI reorders segments)</code></td>
+<td style="text-align: left;">Blocked, although the DPI also reassembles chunks sent in order: it reorders segments too.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>x (blocked on out-of-order segments)</code></td>
+<td style="text-align: left;">Blocked, although chunks sent in order are not reassembled: the DPI blocks the disorder itself.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>position</code></td>
+<td style="text-align: left;"><code>N</code></td>
+<td style="text-align: left;">The DPI is <code>N</code> hops away.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>unknown</code></td>
+<td style="text-align: left;">A DPI that resets sent no RST at any TTL up to the hop count.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>fake</code></td>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;">A subsection with one line per fake tried: <code>ttl</code>, <code>seq_offset</code>, <code>ack_offset</code> and <code>bad_md5</code>. Only <code>ttl</code> is shown when it is not <code>ok</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ttl</code>, <code>bad_md5</code></td>
+<td style="text-align: left;"><code>ok</code></td>
+<td style="text-align: left;">The DPI took the fake for the connection's ClientHello. spoofdpi with this fake, and a TTL like this one, should get through.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>x</code></td>
+<td style="text-align: left;">The site's ClientHello was blocked as without the fake.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>seq_offset</code>, <code>ack_offset</code></td>
+<td style="text-align: left;"><code>ok up to -M (x at -F)</code></td>
+<td style="text-align: left;">spoofdpi with an offset from <code>-1</code> to <code>-M</code> should get through.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>ok at every offset</code></td>
+<td style="text-align: left;">Every offset tried, down to <code>-2147483648</code> (-2^31), fooled the DPI.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>x</code></td>
+<td style="text-align: left;">The offsets <code>-1</code> and <code>-2</code> did not fool the DPI.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>UNSTABLE</code></td>
+<td style="text-align: left;">See <a href="#offset-search">Offset Search</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>position</code>, <code>fake</code></td>
+<td style="text-align: left;"><code>unknown (needs root)</code></td>
+<td style="text-align: left;">Packet capture is unavailable. See <a href="#root-and-packet-capture">Root and Packet Capture</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>fake</code></td>
+<td style="text-align: left;"><code>unknown (fake packets unavailable)</code></td>
+<td style="text-align: left;">Fake packets cannot be sent on this interface, by spoofdpi either.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Any other line</td>
+<td style="text-align: left;"><code>unknown (&lt;reason&gt;)</code></td>
+<td style="text-align: left;">The check could not run or failed on this host. The result is not known.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>chunks</code>, <code>disorder</code>, <code>position</code>, <code>fake</code></td>
+<td style="text-align: left;"><code>?</code></td>
+<td style="text-align: left;">A <a href="#residual-block">residual block</a> spoiled the check or kept it from running. The note says why.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>note</code></td>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;">Notes about the checks, separated by <code>;</code>.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="residual-block">Residual Block<a class="headerlink" href="#residual-block" title="Permanent link">&para;</a></h3>
+<p>Many DPI systems keep blocking a server for a while after a blocked connection. probe detects this with a ClientHello for <code>example.com</code>. When a block remains, the affected lines show <code>?</code> and the <code>note</code> line says why. Targets at the same address run one after another, and a later one waits up to 60 seconds for an earlier block to clear.</p>
+<h3 id="server-check">Server Check<a class="headerlink" href="#server-check" title="Permanent link">&para;</a></h3>
+<p>Shows whether a fake that reaches the server, for example with a wrong hop count, breaks the connection. A fake the server drops is safe to use. The check runs for every <code>clear</code> or <code>censored</code> site and needs root.</p>
+<p>For a censored site this needs <code>bad_sni</code> to be <code>answers</code>; otherwise the subsection is <code>unknown (server rejects unknown SNI)</code>. The <code>bad_sni</code> line shows how the server answers a ClientHello for a name it does not host; for a <code>clear</code> site it is for reference only.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Line</th>
+<th style="text-align: left;">Value</th>
+<th style="text-align: left;">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>bad_sni</code></td>
+<td style="text-align: left;"><code>answers</code></td>
+<td style="text-align: left;">The server answers a ClientHello for a name it does not host with a ServerHello.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>alert N (&lt;name&gt;)</code></td>
+<td style="text-align: left;">It answers with a TLS alert, such as <code>alert 112 (unrecognized_name)</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>closed</code>, <code>reset</code>, <code>silent</code></td>
+<td style="text-align: left;">It closes the connection, resets it, or does not answer within <code>--timeout</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>bad_md5</code></td>
+<td style="text-align: left;"><code>drops</code></td>
+<td style="text-align: left;">The server dropped the fake.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>breaks (&lt;what happened&gt;)</code></td>
+<td style="text-align: left;">The fake broke the connection: <code>reset</code>, <code>alert N</code>, <code>timeout</code>, <code>closed</code>, <code>unexpected reply</code>, or <code>bad sni</code> when the server answered the fake's own ClientHello.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>seq_offset</code>, <code>ack_offset</code></td>
+<td style="text-align: left;"><code>drops at -N or below; breaks (&lt;what happened&gt;) at -B</code></td>
+<td style="text-align: left;">The server drops fakes at offsets <code>-N</code> and below, and takes them (with this result) at <code>-B</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>drops at every offset</code></td>
+<td style="text-align: left;">The server dropped the fakes at <code>-1</code> and <code>-2</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>breaks at every offset (&lt;what happened&gt;)</code></td>
+<td style="text-align: left;">The server took the fakes at every offset tried, down to <code>-2147483648</code> (-2^31).</td>
+</tr>
+<tr>
+<td style="text-align: left;">-</td>
+<td style="text-align: left;"><code>UNSTABLE</code></td>
+<td style="text-align: left;">See <a href="#offset-search">Offset Search</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>server</code></td>
+<td style="text-align: left;"><code>unknown (&lt;reason&gt;)</code>, <code>?</code></td>
+<td style="text-align: left;">The check could not run, or a <a href="#residual-block">residual block</a> kept it from running. For <code>needs root</code> and <code>fake packets unavailable</code>, see <a href="#lines">Lines</a>.</td>
+</tr>
+<tr>
+<td style="text-align: left;">Any other line</td>
+<td style="text-align: left;"><code>unknown (&lt;reason&gt;)</code></td>
+<td style="text-align: left;">The fake could not be tried on this host. The result is not known.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="offset-search">Offset Search<a class="headerlink" href="#offset-search" title="Permanent link">&para;</a></h3>
+<p>The <code>fake</code> and server checks try <code>fake-seq-offset</code> and <code>fake-ack-offset</code> at <code>-1</code>, <code>-2</code>, <code>-4</code> … <code>-2^31</code> and report where the outcome changes. The true boundary lies between the two values shown. <code>UNSTABLE</code> means the outcome flipped back.</p>
+<p>A server typically drops a fake whose <code>seq_offset</code> is at least the fake's length, 517 bytes, in magnitude, so its <code>seq_offset</code> boundary typically lies between <code>-512</code> and <code>-1024</code>.</p>
+<p>An offset inside both ranges, that is, one from <code>-1</code> to <code>-M</code> in the <code>fake</code> check and at <code>-N</code> or below in the server check, fools the DPI and is safe even when the fake reaches the server, for example because the hop count is wrong. In the example above, the server of <code>example.org</code> drops the <code>seq_offset</code> fakes at every offset, so any <code>fake-seq-offset</code> from <code>-1</code> to <code>-8192</code> is both. Its <code>ack_offset</code> ranges do not meet: the DPI is fooled down to <code>-65536</code>, and the server drops the fakes from <code>-131072</code> down. Whether an offset between them is both is not known, so test one there, such as <code>-100000</code>, before relying on it.</p>
+<h3 id="fake-packets">Fake Packets<a class="headerlink" href="#fake-packets" title="Permanent link">&para;</a></h3>
+<p>The fake is spoofdpi's default fake ClientHello: one for the safe-sni name, padded to the length of the real ClientHello.</p>
+<h3 id="caveats">Caveats<a class="headerlink" href="#caveats" title="Permanent link">&para;</a></h3>
+<ul>
+<li>The ClientHello is Go's own, with ALPN <code>h2</code> and <code>http/1.1</code> and a post-quantum key share, about 1.3 to 1.8 KB. A DPI that tells clients apart by their ClientHello fingerprint may treat a browser's differently.</li>
+<li>An IP address in <code>--host</code> sends a ClientHello with no SNI, as browsers do.</li>
+<li>On macOS, the disordered chunks may be retransmitted only after a retransmission timeout of a second or more. With a short <code>--timeout</code>, <code>disorder</code> may show <code>x</code> for a DPI that lets them through.</li>
+<li>The TTL of the <code>fake</code> check comes from the actual TCP hop count, not from the learned one: <code>ok</code> says that spoofdpi gets through with a fake TTL like it, which needs a learned hop count without a gap.</li>
+<li>Probing a blocked site sends many connections and is visible to the network operator.</li>
+</ul>
+<h2 id="report">Report<a class="headerlink" href="#report" title="Permanent link">&para;</a></h2>
+<p>One block per <code>--host</code>, headed by the host, with its port when that is not <code>443</code>, and its address, with an <code>https</code> and a <code>quic</code> section, and a <a href="#recommended-cases"><code>recommended</code></a> section for a censored site.</p>
+<p>A hop line is <code>ACTUAL / LEARNED</code>, followed by notes in parentheses:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Part</th>
+<th style="text-align: left;">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>N actual</code></td>
+<td style="text-align: left;">The actual hop count.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>over N actual</code></td>
+<td style="text-align: left;">Nothing got through within <code>--max-ttl</code>: the actual hop count is more than <code>N</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>N learned</code></td>
+<td style="text-align: left;">The learned hop count.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>-</code></td>
+<td style="text-align: left;">There is no learned hop count: packet capture is unavailable, the reply was not captured, or there was no reply to learn from.</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Note</th>
+<th style="text-align: left;">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>gap -1</code>, <code>gap +2</code></td>
+<td style="text-align: left;">The learned hop count minus the actual one, with its sign. A negative gap means spoofdpi would learn fewer hops than there are, so its fake packets may expire before they reach the DPI. A positive gap means it would learn more, so its fake packets may reach the server.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>path varies</code></td>
+<td style="text-align: left;">Some TTL above the actual hop count did not get through. The path probably differs between connections, for example under load balancing, so spoofdpi's own connections may take a longer path.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>learned varies 11,12</code></td>
+<td style="text-align: left;">The server's replies give different learned values.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="recommended-cases">Recommended Cases<a class="headerlink" href="#recommended-cases" title="Permanent link">&para;</a></h2>
+<p>The <code>recommended</code> section lists, one per line, the options of the <a href="../livetest/"><code>spoofdpi livetest</code></a> cases built from the results of a site that is <code>censored</code> over TLS or QUIC: candidates to confirm with livetest, not settings known to work. The fake cases send <code>2</code> fakes, and add <code>--desync-fake-ttl-offset</code> to make up for a gap in the hop counts. The section is left out when no result suggests a setting. For how each result maps to a setting, see <a href="../finding-settings/">Finding Settings That Work</a>.</p>
+<p>With <code>--try-recommended</code>, probe runs the recommended cases with livetest itself: <code>default</code> runs against every <code>--host</code>, with its port, and each set of options runs once, only against the hosts it was recommended for. The <code>--dns-*</code> options given to probe go to livetest as <a href="../livetest-options/#server-options">server options</a>, and so does the safe-sni name. probe passes the hosts whose QUIC <code>status</code> is <code>clear</code> or <code>censored</code> as <a href="../livetest-options/"><code>--quic-host</code></a>, so livetest skips its own QUIC check. probe runs the cases after waiting up to 60 seconds for any <a href="#residual-block">residual block</a> at the censored sites to clear; a host whose block does not clear is left out.</p>
+<h2 id="root-and-packet-capture">Root and Packet Capture<a class="headerlink" href="#root-and-packet-capture" title="Permanent link">&para;</a></h2>
+<p>The learned hop counts, the <code>position</code> of a silent DPI, and the <code>fake</code> and server checks need packet capture, usually root. Without it, they show <code>-</code> or <code>unknown (needs root)</code> and the rest still runs. Capture uses the default-route interface, so servers reached through another interface, such as a split VPN, are not learned.</p>
+<h2 id="timing">Timing<a class="headerlink" href="#timing" title="Permanent link">&para;</a></h2>
+<p>With the defaults, the hop counts of a site take about 10 seconds on macOS and FreeBSD, less on Linux; with root, the server check adds 5 to 30 seconds. A blocked site can take several minutes, and a target that shares an address with an earlier blocked one may wait up to a minute for each residual block to clear. Lower <code>--timeout</code> to make a run shorter.</p>
+<h2 id="exit-status">Exit Status<a class="headerlink" href="#exit-status" title="Permanent link">&para;</a></h2>
+<p>probe exits with <code>1</code> on an invalid option, and with <code>0</code> once it has run, whatever the results. Ctrl+C stops it and prints the results so far. Once <code>--try-recommended</code> has started livetest, probe exits as <a href="../livetest/">livetest</a> does.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright © 2025 xvzc. All rights reserved.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["toc.follow", "navigation.expand", "navigation.indexes", "navigation.tabs", "navigation.top", "navigation.tracking", "search.suggest", "search.highlight", "content.code.annotate", "content.code.copy", "content.code.collapse"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

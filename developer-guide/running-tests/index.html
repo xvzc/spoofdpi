@@ -1,0 +1,2400 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Lightweight and fast DPI circumvention tool.">
+      
+      
+        <meta name="author" content="xvzc">
+      
+      
+        <link rel="canonical" href="https://spoofdpi.dev/developer-guide/running-tests/">
+      
+      
+        <link rel="prev" href="../build-and-run/">
+      
+      
+        <link rel="next" href="../writing-tests/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../static/favicon.ico">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Running Tests - spoofdpi</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../style.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#running-tests" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="spoofdpi" class="md-header__button md-logo" aria-label="spoofdpi" data-md-component="logo">
+      
+  <img src="../../static/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            spoofdpi
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Running Tests
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="black" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="black" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/xvzc/spoofdpi" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    xvzc/spoofdpi
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/introduction/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../user-guide/overview/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  User Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../build-and-run/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Developer Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="spoofdpi" class="md-nav__button md-logo" aria-label="spoofdpi" data-md-component="logo">
+      
+  <img src="../../static/logo.png" alt="logo">
+
+    </a>
+    spoofdpi
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/xvzc/spoofdpi" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    xvzc/spoofdpi
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_1" id="__nav_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Started
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/introduction/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Introduction
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/install/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Install
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quick Start
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/overview/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/finding-settings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Finding Settings That Work
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3" id="__nav_2_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commands
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_2_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Commands
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_1" id="__nav_2_3_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Serve
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_2_3_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Serve
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/serve/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_1_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_1_2" id="__nav_2_3_1_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="4" aria-labelledby="__nav_2_3_1_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_1_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Options
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/app/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    App
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/connection/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connection
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/dns/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DNS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_1_2_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_1_2_4" id="__nav_2_3_1_2_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Desync
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="5" aria-labelledby="__nav_2_3_1_2_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_1_2_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Desync
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/desync/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/udp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UDP
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/quic/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    QUIC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Rules
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_2" id="__nav_2_3_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Live Test
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_2_3_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Live Test
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/livetest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/livetest-options/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_2_3_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_2_3_3" id="__nav_2_3_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Probe
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_2_3_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2_3_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Probe
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/probe/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../user-guide/probe-options/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Options
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Guide
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../build-and-run/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build and Run
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Running Tests
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Running Tests
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#make-targets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Make Targets
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#common-commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Common Commands
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#test-kinds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test Kinds
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#root-privileged-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Root-Privileged Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#end-to-end-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        End-to-End Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#proxy-mode-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Proxy Mode Test
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rules-for-root-privileged-and-end-to-end-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rules for Root-Privileged and End-to-End Runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../writing-tests/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Writing Test Code
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../code-quality/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Code Quality
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../commit-messages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Commit Messages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../documentation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Documentation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#make-targets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Make Targets
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#common-commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Common Commands
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#test-kinds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Test Kinds
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#root-privileged-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Root-Privileged Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#end-to-end-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        End-to-End Tests
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#proxy-mode-test" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Proxy Mode Test
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rules-for-root-privileged-and-end-to-end-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rules for Root-Privileged and End-to-End Runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="running-tests">Running Tests<a class="headerlink" href="#running-tests" title="Permanent link">&para;</a></h1>
+<p>This document describes how to run the tests in spoofdpi, from the unit tests to the root-privileged and end-to-end tests. For how to write tests, see <a href="../writing-tests/">Writing Test Code</a>.</p>
+<h2 id="make-targets">Make Targets<a class="headerlink" href="#make-targets" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Target</th>
+<th>Runs</th>
+<th>Needs root</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>make test</code></td>
+<td>Unit and network tests, as in CI (same as <code>make test-network</code>)</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>make test-unit</code></td>
+<td>Tests without a build tag</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>make test-network</code></td>
+<td>Unit tests and the tests tagged <code>network</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>make test-root</code></td>
+<td><a href="#root-privileged-tests">Root-privileged tests</a></td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>make test-e2e</code></td>
+<td>Builds spoofdpi, then runs the <a href="#end-to-end-tests">end-to-end tests</a></td>
+<td>yes</td>
+</tr>
+<tr>
+<td><code>make test-e2e-proxy</code></td>
+<td>Builds spoofdpi, then runs the <a href="#proxy-mode-test">proxy mode test</a> alone</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>make test-all</code></td>
+<td><code>test</code>, <code>test-root</code>, and <code>test-e2e</code>, in that order</td>
+<td>yes</td>
+</tr>
+</tbody>
+</table>
+<p>Pass extra <code>go test</code> flags with <code>ARGS</code>, such as <code>make test ARGS="-run TestFoo"</code>, and end-to-end flags with <code>E2E_ARGS</code>, such as <code>make test-e2e E2E_ARGS="-url https://example.org/"</code>. The sections below show the commands each target runs.</p>
+<h2 id="common-commands">Common Commands<a class="headerlink" href="#common-commands" title="Permanent link">&para;</a></h2>
+<p>To run the tests without a build tag, use the standard <code>go test</code> command from the root directory:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="gp">$ </span>go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>./...
+</code></pre></div>
+<p>To run all tests, including tests that require network access, pass the <code>network</code> build tag:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="gp">$ </span>go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-tags<span class="w"> </span>network<span class="w"> </span>./...
+</code></pre></div>
+<p>To run all tests with verbose output (showing all test names):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="gp">$ </span>go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-v<span class="w"> </span>-tags<span class="w"> </span>network<span class="w"> </span>./...
+</code></pre></div>
+<p>To run a specific test function (e.g., <code>TestCreateCommand_Flags</code>):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="gp">$ </span>go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-v<span class="w"> </span>-run<span class="w"> </span>TestCreateCommand_Flags<span class="w"> </span>./internal/config/
+</code></pre></div>
+<h2 id="test-kinds">Test Kinds<a class="headerlink" href="#test-kinds" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Where</th>
+<th>Runs in CI</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Unit tests</td>
+<td><code>_test.go</code> files without a build tag</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Network tests</td>
+<td>files tagged <code>network</code>; they read the host's routing table</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Root-privileged tests</td>
+<td><code>network</code> tests whose name ends in <code>RequireRoot</code></td>
+<td>no (they skip)</td>
+</tr>
+<tr>
+<td>End-to-end tests</td>
+<td><code>test/e2e/</code>, tagged <code>e2e</code>; they run the built binary</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p>Root-privileged and end-to-end tests cover what the others cannot: fake packets sent from raw sockets, the interface they leave through, TUN routes, and the reset after shutdown. They need root and real network access, so they run by hand. Run them after a change to fake packet sending, capture, route lookup, or TUN setup, on every OS the change touches (macOS, Linux, and FreeBSD).</p>
+<p>A test that needs root calls <code>testutil.RequireRoot(t)</code> and ends its name in <code>RequireRoot</code>. Without root it skips; <code>-run RequireRoot</code> selects it.</p>
+<h2 id="root-privileged-tests">Root-Privileged Tests<a class="headerlink" href="#root-privileged-tests" title="Permanent link">&para;</a></h2>
+<p>Run them with <code>make test-root</code>. It runs the command below: Go builds the tests as your user and runs only the test binaries through <code>sudo</code>.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="gp">$ </span>sudo<span class="w"> </span>-v
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="gp">$ </span>go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-exec<span class="w"> </span>sudo<span class="w"> </span>-tags<span class="w"> </span>network<span class="w"> </span>-count<span class="o">=</span><span class="m">1</span><span class="w"> </span>-p<span class="w"> </span><span class="m">1</span><span class="w"> </span>-v<span class="w"> </span>-run<span class="w"> </span>RequireRoot<span class="w"> </span>./internal/...
+</code></pre></div>
+<p>Keep <code>-p 1</code>: it runs one package at a time. The TUN tests of several packages share <code>/dev/tun</code>, and on FreeBSD two packages that create a TUN at the same moment make one of them fail and can leave a stale <code>/dev/tun0</code> behind.</p>
+<p>Running <code>sudo -v</code> first caches your credentials, so the test binaries don't each ask for the password. Without a terminal, such as over a non-interactive SSH session, sudo may not cache them; then set <code>SUDO_ASKPASS</code> to a program that prints the password and use <code>-exec "sudo -A"</code> instead of <code>-exec sudo</code>, or pass <code>SUDO="sudo -A"</code> to the make targets, such as <code>make test-root SUDO="sudo -A"</code>. Keep <code>-run RequireRoot</code>: without it, every test in <code>./internal/...</code> runs as root.</p>
+<h2 id="end-to-end-tests">End-to-End Tests<a class="headerlink" href="#end-to-end-tests" title="Permanent link">&para;</a></h2>
+<p>The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with <code>--desync-tls-fake-preflight 1</code>. They capture the fake packets, those to port 443 with an IPv4 TTL or IPv6 hop limit below the default of 64, with libpcap on the physical interfaces and on the TUN, fetch a few sites through spoofdpi, stop it with SIGINT, and compare the routes, rules, and interfaces with a snapshot taken before the start. The <a href="#proxy-mode-test">proxy mode test</a> runs the HTTP and SOCKS5 modes without fake packets and without root.</p>
+<p>Run them with <code>make test-e2e</code>, which builds spoofdpi first and then runs the commands below. The tests never build spoofdpi themselves, because the Go toolchain is usually not on root's <code>PATH</code> under <code>sudo</code>. When you run the commands by hand, build it first, and again after every source change:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="gp">$ </span>mkdir<span class="w"> </span>-p<span class="w"> </span>out/e2e
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="gp">$ </span>go<span class="w"> </span>build<span class="w"> </span>-o<span class="w"> </span>out/e2e/spoofdpi<span class="w"> </span>./cmd/spoofdpi
+</code></pre></div>
+<p>Startup without root must fail with a message that names the remedy; the same command runs the proxy mode test:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="gp">$ </span>go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-tags<span class="w"> </span>e2e<span class="w"> </span>-count<span class="o">=</span><span class="m">1</span><span class="w"> </span>-timeout<span class="w"> </span>30m<span class="w"> </span>-v<span class="w"> </span>-run<span class="w"> </span>NonRoot<span class="w"> </span>./test/e2e/<span class="w"> </span>-args<span class="w"> </span>-bin<span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/out/e2e/spoofdpi"</span>
+</code></pre></div>
+<p>Proxy mode and TUN mode, as root:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="gp">$ </span>sudo<span class="w"> </span>-v
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="gp">$ </span>go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-exec<span class="w"> </span>sudo<span class="w"> </span>-tags<span class="w"> </span>e2e<span class="w"> </span>-count<span class="o">=</span><span class="m">1</span><span class="w"> </span>-v<span class="w"> </span>-run<span class="w"> </span>RequireRoot<span class="w"> </span>./test/e2e/<span class="w"> </span>-args<span class="w"> </span>-bin<span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/out/e2e/spoofdpi"</span>
+</code></pre></div>
+<p>The tests run on IPv4-only, dual-stack, and IPv6-only hosts. The physical interfaces come from the OS's own commands, not from spoofdpi's route code: on macOS and FreeBSD, the interface of <code>route -n get default</code> for IPv4 and of <code>route -n get -inet6 2001:4860:4860::8888</code> for IPv6; on Linux, the <code>dev</code> of <code>ip -4 route get 1.1.1.1</code> and of <code>ip -6 route get 2001:4860:4860::8888</code>. The IPv6 interface follows spoofdpi in each mode: proxy mode sends IPv6 fakes through any IPv6 route, whatever its source address, while TUN mode uses IPv6 only when the kernel picks a source address of global scope for a global destination, a unique local one (<code>fc00::/7</code>) included, so in TUN mode a host with link-local IPv6 addresses only counts as IPv4-only. The test logs the interfaces in a <code>physical interfaces: ipv4=&lt;if&gt; ipv6=&lt;if&gt;</code> line, with <code>-</code> for a family without one, and captures on each of them once:</p>
+<table>
+<thead>
+<tr>
+<th>Network kind</th>
+<th>Physical interfaces</th>
+<th>Requirements</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IPv4-only</td>
+<td>the IPv4 one</td>
+<td>an IPv4 default route</td>
+</tr>
+<tr>
+<td>Dual-stack, one interface</td>
+<td>that interface, captured once</td>
+<td>both routes</td>
+</tr>
+<tr>
+<td>Dual-stack, two interfaces</td>
+<td>both; <code>fakes-on-physical</code> counts the fakes across them, and fails on IPv4 fakes on the IPv6 interface or IPv6 fakes on the IPv4 one</td>
+<td>both routes</td>
+</tr>
+<tr>
+<td>IPv6-only</td>
+<td>the IPv6 one</td>
+<td>an IPv6 route, with a source address of global scope (unique local included) in TUN mode; spoofdpi logs <code>network; egress6=&lt;if&gt; kind=ipv6-only</code></td>
+</tr>
+</tbody>
+</table>
+<p>Both root tests skip on a host with neither route. On an IPv6-only host, the TUN test also skips when spoofdpi exits at startup with one of its errors that refuse the host's IPv6 setup, which start with <code>IPv6-only network: interface</code> (an interface with an address in the TUN's unique local range, macOS), <code>IPv6-only network: the TUN cannot forward IPv6</code> (FreeBSD and Linux), or <code>IPv6-only network: IPv6 is disabled on</code> (Linux); the skip quotes the error. Other early exits fail the test.</p>
+<p>On FreeBSD, TUN mode runs with <code>--freebsd-fib</code> set to the last FIB (<code>net.fibs</code> minus 1), or to FIB 15 when there are more. The TUN test skips on a host with one FIB; add a FIB with <code>sysctl net.fibs=2</code> if needed. With an IPv4 route, that FIB must have no IPv4 default route, and the test skips when it has one. With an IPv6 route, spoofdpi refuses IPv6 in TUN mode when that FIB has an IPv6 default route or the host's IPv6 gateway is not link-local: on an IPv6-only host, where TUN mode needs IPv6, the test then skips; on a dual-stack host, it logs that the run checks IPv4 only. These checks mirror only part of spoofdpi's: the conflict with the TUN's unique local range is left to the skip on spoofdpi's own error above. That FIB must not be used by jails or by services started with <code>setfib</code>: the test adds and removes its routes. The IPv6 TUN test (<code>TestIPv6Jobs_RequireRoot</code>) also needs <code>net.fibs</code> of at least 2 and an IPv6 egress with a link-local gateway or no gateway, and skips otherwise; while it runs, it adds an IPv6 default route (<code>::/0</code>) to the last FIB.</p>
+<p>TUN mode routes the host's traffic into the TUN for a few seconds. On a remote host, make sure the session survives that, or run it from the console.</p>
+<p>Options, passed after <code>-args</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-bin</code></td>
+<td><code>out/e2e/spoofdpi</code></td>
+<td>The spoofdpi binary to run.</td>
+</tr>
+<tr>
+<td><code>-url</code></td>
+<td><code>https://www.youtube.com/</code>, <code>https://discord.com/</code>, <code>https://www.pornhub.com/</code></td>
+<td>Sites to fetch; repeatable or comma-separated.</td>
+</tr>
+<tr>
+<td><code>-port</code></td>
+<td><code>18089</code></td>
+<td>The proxy port in HTTP proxy mode.</td>
+</tr>
+<tr>
+<td><code>-proxy-modes-port</code></td>
+<td><code>18090</code></td>
+<td>The proxy port of the <a href="#proxy-mode-test">proxy mode test</a>. It differs from <code>-port</code>: after a run as root, macOS refuses the port to another user while the root run's connections are in <code>TIME_WAIT</code>, for about 30 seconds.</td>
+</tr>
+<tr>
+<td><code>-start-timeout</code></td>
+<td><code>20s</code></td>
+<td>How long to wait for spoofdpi to start.</td>
+</tr>
+<tr>
+<td><code>-out</code></td>
+<td><code>out/e2e/fake-egress-&lt;time&gt;</code></td>
+<td>Where the artifacts of all tests go.</td>
+</tr>
+</tbody>
+</table>
+<p>Each check is a subtest, such as <code>TestFakeEgress_TUN_RequireRoot/fakes-on-tun</code>, and logs its evidence (counts, interfaces, TTLs or hop limits). spoofdpi runs with <code>--log-level trace</code>. Each mode keeps <code>spoofdpi.log</code>, <code>before.txt</code>, <code>after.txt</code>, and on a failed reset <code>reset.diff</code> in its artifacts directory.</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Passes when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>no-state-file</code>, <code>no-state-file-after-exit</code></td>
+<td>spoofdpi wrote no <code>/tmp/spoofdpi*.state</code> file since the snapshot, while running and after exit.</td>
+</tr>
+<tr>
+<td><code>fetch/&lt;host&gt;</code></td>
+<td>The site answers through spoofdpi with an HTTP response, whatever its status.</td>
+</tr>
+<tr>
+<td><code>fakes-on-physical</code></td>
+<td>Low-TTL or low-hop-limit fakes, over IPv4 or IPv6, leave through the physical interfaces: at least one in all, and none of a family on the other family's interface. It logs the IPv4 and IPv6 counts of each interface.</td>
+</tr>
+<tr>
+<td><code>fakes-ttl-above-1</code></td>
+<td>No captured fake has a TTL or hop limit of 1 or less, which expires at the first hop.</td>
+</tr>
+<tr>
+<td><code>fake-log</code></td>
+<td>The log shows <code>sent fake packets</code>.</td>
+</tr>
+<tr>
+<td><code>bad-checksums</code></td>
+<td>No captured fake, IPv4 or IPv6, has a wrong TCP checksum.</td>
+</tr>
+<tr>
+<td><code>fakes-on-tun</code></td>
+<td>TUN mode only: no fake loops into the TUN.</td>
+</tr>
+<tr>
+<td><code>graceful-exit</code></td>
+<td>TUN mode only: spoofdpi exits 0 within 15 s of SIGINT.</td>
+</tr>
+<tr>
+<td><code>reset-diff</code></td>
+<td>TUN mode only: routes, rules, and interfaces match the snapshot. It holds the IPv4 and IPv6 routes, on FreeBSD those of every FIB, and on Linux the IPv4 and IPv6 rules too.</td>
+</tr>
+<tr>
+<td><code>tun-removed</code></td>
+<td>TUN mode only: the TUN interface is gone.</td>
+</tr>
+</tbody>
+</table>
+<p><code>TestFakeEgress_NonRoot</code> passes when startup without root exits non-zero and names the root requirement and the remedy.</p>
+<p>Some failures come from the network, not from spoofdpi:</p>
+<ul>
+<li><code>reset-diff</code> fails when a VPN, DHCP, or another tool changes routes during the run. Read <code>reset.diff</code>, and rerun once if the change is unrelated.</li>
+<li><code>fetch/&lt;host&gt;</code> can fail when a fake reaches the server, for example when the learned hop count is off by one. Check the TTLs in the log, and rerun once. To find the connection that taught a hop count, search <code>spoofdpi.log</code> for the SYN/ACK's <code>dst=&lt;ip&gt;:&lt;port&gt;</code> in a <code>ttl(tcp)</code> line, then for <code>local=&lt;ip&gt;:&lt;port&gt;</code> in a <code>new remote conn</code> line.</li>
+</ul>
+<h2 id="proxy-mode-test">Proxy Mode Test<a class="headerlink" href="#proxy-mode-test" title="Permanent link">&para;</a></h2>
+<p><code>TestProxyModes_NonRoot</code> checks the HTTP and SOCKS5 modes on whatever network the host is on: IPv4-only, dual-stack, or IPv6-only with NAT64 (see <a href="../../user-guide/app/#ipv6-only-networks">IPv6-only Networks</a>). Its expectations follow the network kind that spoofdpi logs at startup, so it needs no setting per network. It reaches real sites and DNS servers: github.com, www.google.com, example.org, www.cloudflare.com, 1.1.1.1, 8.8.8.8, dns.google, and the system resolver; a site that is down, or whose addresses no longer fit its case, fails it (see the end of this section). It needs no root: fake packets are off (<code>--desync-tls-fake-preflight 0 --desync-udp-fake-preflight 0</code>). On a dual-stack macOS host, a run took about 40 seconds.</p>
+<p>Run it with <code>make test-e2e-proxy</code>, which builds spoofdpi first, or by hand after building it:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="gp">$ </span>go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-tags<span class="w"> </span>e2e<span class="w"> </span>-count<span class="o">=</span><span class="m">1</span><span class="w"> </span>-timeout<span class="w"> </span>30m<span class="w"> </span>-v<span class="w"> </span>-run<span class="w"> </span><span class="s1">'^TestProxyModes_NonRoot$'</span><span class="w"> </span>./test/e2e/<span class="w"> </span>-args<span class="w"> </span>-bin<span class="o">=</span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">/out/e2e/spoofdpi"</span>
+</code></pre></div>
+<p><code>make test-e2e</code> runs it too, in its <code>-run NonRoot</code> step. Both targets pass <code>-timeout 30m</code>: when every request times out, the test takes about 22 minutes, more than the default <code>-timeout</code> of 10 minutes. Before each run, the test fails if less time is left than the run may take, so that <code>go test</code> does not end the test binary without its cleanups. On Linux and FreeBSD, spoofdpi also gets SIGINT when the test binary dies; on macOS, check with <code>pgrep -lx spoofdpi</code> after a killed run. To run a part of the matrix, narrow <code>-run</code>, such as <code>-run 'TestProxyModes_NonRoot/socks5/udp/'</code> or <code>-run 'TestProxyModes_NonRoot/.*/.*/ipv6-false'</code>.</p>
+<p>The test runs spoofdpi once for each combination of the mode (<code>http</code>, <code>socks5</code>), the DNS mode (<code>udp</code>, <code>https</code>, <code>system</code>), and <code>ipv6</code> (<code>ipv6-default</code>, <code>ipv6-false</code> for <code>--ipv6=false</code>), with <code>--log-level trace</code> and the config file <code>proxy-modes/spoofdpi.toml</code> in the artifacts directory, passed with <code>--config</code>. It holds two rules: <code>e2e-cidrs</code> for the <code>cidrs</code> <code>104.16.0.0/12</code> and <code>1.0.0.0/24</code>, and <code>e2e-domain</code> for the <code>domains</code> <code>example.org</code>. At the trace level, spoofdpi logs a <code>match</code> line for each request that selects a rule, with the rule's <code>name</code> in its <code>summary</code>. An explicit <code>--config</code> loads that file alone, so the user's own config files are not read. Each run makes these requests, each a subtest such as <code>TestProxyModes_NonRoot/http/udp/ipv6-default/fetch-ipv4-only-site</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Request</th>
+<th>Passes when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fetch-ipv4-only-site</code></td>
+<td><code>https://github.com/</code>, a site without IPv6</td>
+<td>It answers with an HTTP response.</td>
+</tr>
+<tr>
+<td><code>fetch-dual-stack-site</code></td>
+<td><code>https://www.google.com/</code></td>
+<td>It answers with an HTTP response.</td>
+</tr>
+<tr>
+<td><code>fetch-ipv4-literal</code></td>
+<td><code>https://1.1.1.1/</code>: <code>CONNECT 1.1.1.1:443</code>, or SOCKS5 ATYP 1</td>
+<td>It answers with an HTTP response.</td>
+</tr>
+<tr>
+<td><code>rule-domain</code></td>
+<td><code>https://example.org/</code>, which selects <code>e2e-domain</code> whatever it resolves to</td>
+<td>It answers with an HTTP response.</td>
+</tr>
+<tr>
+<td><code>rule-cidr-name</code></td>
+<td><code>https://www.cloudflare.com/</code>, which selects <code>e2e-cidrs</code> through its A records, although its AAAA records are outside it</td>
+<td>It answers with an HTTP response.</td>
+</tr>
+<tr>
+<td><code>rule-ipv4-literal</code></td>
+<td><code>https://1.0.0.1/</code>, which selects <code>e2e-cidrs</code></td>
+<td>It answers with an HTTP response.</td>
+</tr>
+<tr>
+<td><code>udp-dns-ipv4-literal</code></td>
+<td>SOCKS5 only: a DNS query for <code>example.com</code> A to <code>8.8.8.8:53</code> through <code>UDP ASSOCIATE</code></td>
+<td>A reply with answers arrives, headed with ATYP 1 and <code>8.8.8.8:53</code>.</td>
+</tr>
+<tr>
+<td><code>udp-dns-name</code></td>
+<td>SOCKS5 only: the same query to <code>dns.google:53</code>, sent as a name</td>
+<td>A reply with answers arrives from port 53 of an address the network kind allows (see below).</td>
+</tr>
+</tbody>
+</table>
+<p>In SOCKS5 mode, names are sent as names (ATYP 3) and IP literals as addresses. For <code>rule-domain</code> and <code>rule-cidr-name</code>, the test logs the addresses the name resolves to on the host, since spoofdpi logs only how many it got.</p>
+<p>After the requests, spoofdpi is stopped with SIGINT, and these checks read its log. The <code>log/&lt;case&gt;/...</code> checks read the lines of that case's requests, found by their trace ID:</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>Passes when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>graceful-exit</code></td>
+<td>spoofdpi exits 0 within 15 s of SIGINT.</td>
+</tr>
+<tr>
+<td><code>log/no-errors</code></td>
+<td>The log has no <code>ERR</code>, <code>FTL</code>, or <code>PNC</code> line.</td>
+</tr>
+<tr>
+<td><code>log/&lt;case&gt;/remote</code></td>
+<td>Every case has a <code>new remote conn</code> line, and its addresses fit the network kind (see below). A UDP reply to a name comes from the address dialed.</td>
+</tr>
+<tr>
+<td><code>log/&lt;case&gt;/rule</code></td>
+<td>A <code>rule-*</code> case has a <code>match</code> line, and every <code>match</code> line of a case names the rule the case selects; the other cases have none.</td>
+</tr>
+<tr>
+<td><code>log/no-nat64</code></td>
+<td>On a network with IPv4: no <code>nat64</code>, <code>via nat64</code>, or <code>no NAT64 prefix found (ipv4only.arpa)</code> line.</td>
+</tr>
+<tr>
+<td><code>log/nat64-prefix</code></td>
+<td>IPv6-only: a <code>nat64</code> line for each prefix, none twice, each with <code>source=ipv4only.arpa</code>; or, without a prefix, one <code>no NAT64 prefix found (ipv4only.arpa)</code> warning and no <code>nat64</code> line.</td>
+</tr>
+<tr>
+<td><code>log/ipv6-off-warning</code></td>
+<td>IPv6-only with <code>--ipv6=false</code>: one warning <code>IPv6-only network detected (no IPv4 default route), but IPv6 is off</code>, which says that IPv4 destinations are reached through NAT64, or, without a prefix, that they are unreachable.</td>
+</tr>
+<tr>
+<td><code>log/&lt;case&gt;/dial-via-nat64</code></td>
+<td>IPv6-only with a NAT64 prefix: a <code>dial via nat64</code> line with a <code>via</code> in the prefix for each case dialed through NAT64: with <code>dst=</code> for an IPv4 literal, and with <code>name=</code> for the IPv4-only site, and for every name with <code>--ipv6=false</code>. A name that a DNS64 resolver, such as the system one, already answered with NAT64 addresses has no line; then every address it was dialed at must be in the prefix. Other names have no such line.</td>
+</tr>
+<tr>
+<td><code>log/dns-server-via-nat64</code></td>
+<td>IPv6-only with a NAT64 prefix and the <code>udp</code> DNS mode: a <code>dns server via nat64</code> line for <code>8.8.8.8:53</code> with a <code>via</code> in the prefix.</td>
+</tr>
+</tbody>
+</table>
+<p>The network kind comes from the startup log:</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Startup log</th>
+<th>Expectations</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IPv6-only</td>
+<td><code>network; kind=ipv6-only</code>, with IPv6 on or off</td>
+<td>Every remote address is IPv6. With <code>--ipv6=false</code>, and for the IPv4-only site and the IPv4 literal, it is in the NAT64 prefix; otherwise it is not. <code>udp-dns-name</code> replies from a native IPv6 address, or with <code>--ipv6=false</code> from the NAT64 prefix.</td>
+</tr>
+<tr>
+<td>Dual-stack</td>
+<td><code>egress</code> lines for <code>family=ipv4</code> and <code>family=ipv6</code></td>
+<td>No NAT64 line. An IP literal is dialed as itself. Names, and <code>udp-dns-name</code>, may use either family: a DNS64 resolver, such as a phone's hotspot, gives NAT64 addresses for IPv4-only names, which the network reaches by itself.</td>
+</tr>
+<tr>
+<td>IPv4-only</td>
+<td><code>egress; family=ipv4</code> and the warning <code>no usable IPv6 route was found</code></td>
+<td>No NAT64 line. Every remote address is IPv4, and so is the reply of <code>udp-dns-name</code>.</td>
+</tr>
+<tr>
+<td>IPv4, IPv6 off</td>
+<td><code>egress; family=ipv4</code> in a <code>--ipv6=false</code> run, where dual-stack and IPv4-only look the same</td>
+<td>As IPv4-only.</td>
+</tr>
+</tbody>
+</table>
+<p>When the startup log tells no kind, the run fails. Some cases skip with a reason:</p>
+<ul>
+<li>On an IPv6-only network without a NAT64 prefix, the cases that need IPv4: the IPv4 destinations, every name with the <code>udp</code> DNS mode (its server, <code>8.8.8.8</code>, is IPv4), and every name with <code>--ipv6=false</code>.</li>
+<li>On an IPv6-only macOS host with the <code>system</code> DNS mode, <code>rule-cidr-name</code>: the system resolver may give no A records there, which its rule needs. <code>rule-domain</code> still checks rule matching.</li>
+</ul>
+<p>Options, passed after <code>-args</code>, besides <code>-bin</code>, <code>-proxy-modes-port</code>, <code>-start-timeout</code>, and <code>-out</code> above. The sites must differ from each other and from the other hosts of the cases, as the log checks find a case by its host; the test fails otherwise. They must also select no rule of the config, or their <code>log/&lt;case&gt;/rule</code> check fails.</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>-ipv4-site</code></td>
+<td><code>github.com</code></td>
+<td>A site with IPv4 addresses only, for <code>fetch-ipv4-only-site</code>.</td>
+</tr>
+<tr>
+<td><code>-dual-stack-site</code></td>
+<td><code>www.google.com</code></td>
+<td>A site with IPv4 and IPv6 addresses, for <code>fetch-dual-stack-site</code>.</td>
+</tr>
+<tr>
+<td><code>-fetch-timeout</code></td>
+<td><code>10s</code></td>
+<td>Timeout of each fetch and SOCKS5 UDP query.</td>
+</tr>
+</tbody>
+</table>
+<p>Each run keeps <code>spoofdpi.log</code> in <code>proxy-modes/&lt;mode&gt;/&lt;dns mode&gt;/&lt;ipv6&gt;</code> of the artifacts directory.</p>
+<p>A fetch or a UDP query can fail because of the network, not spoofdpi: a site that is down or changed its addresses, such as an IPv4-only site that gained IPv6 or www.cloudflare.com leaving <code>104.16.0.0/12</code>, or a DNS server that is not reachable. The test does not retry. Check the error and the run's <code>spoofdpi.log</code>, try the request without spoofdpi, and rerun once; keep both results. If a site no longer fits its case, pass another one with <code>-ipv4-site</code> or <code>-dual-stack-site</code>.</p>
+<h2 id="rules-for-root-privileged-and-end-to-end-runs">Rules for Root-Privileged and End-to-End Runs<a class="headerlink" href="#rules-for-root-privileged-and-end-to-end-runs" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Do not change routes, rules, FIBs, or interfaces by hand, and do not edit a test to make a check pass. If a check fails, stop and keep the evidence; rerun once only for the network-caused failures above, and keep both results.</li>
+<li>Never drop <code>-run RequireRoot</code> from a command that uses <code>-exec sudo</code>.</li>
+<li>When a TUN run does not reset, keep <code>reset.diff</code>, and report it before anyone touches the routes.</li>
+<li>Leave nothing running: check with <code>pgrep -lx spoofdpi</code> at the end.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright © 2025 xvzc. All rights reserved.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["toc.follow", "navigation.expand", "navigation.indexes", "navigation.tabs", "navigation.top", "navigation.tracking", "search.suggest", "search.highlight", "content.code.annotate", "content.code.copy", "content.code.collapse"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
