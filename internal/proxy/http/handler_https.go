@@ -63,6 +63,10 @@ type httpsConn struct {
 	dst   proxy.ResolvedHost
 	rConn net.Conn
 	sni   string
+
+	// inspectReply checks the server's first reply for a TLS alert. It is nil
+	// unless a ClientHello was sent.
+	inspectReply func(first []byte)
 }
 
 func (c *httpsConn) serve(ctx context.Context) error {
@@ -138,7 +142,8 @@ func (c *httpsConn) dial(ctx context.Context) error {
 // desync reads the client's ClientHello and sends it to the remote with
 // the desync of the tls rule of its SNI, else of the requested host. It
 // reports false, without an error, when the client closes before
-// sending a whole message or doesn't start with a ClientHello.
+// sending a whole message. A first message that is not a ClientHello is
+// sent as it is, so the connection is relayed as plain tcp.
 func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 	tlsMsg, err := proto.ReadTLSMessage(c.conn)
 	if err != nil {
@@ -149,16 +154,22 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
+	if !tlsMsg.IsClientHello() {
+		c.logger.Debug().
+			Int("len", tlsMsg.Len()).
+			Msg("not a client hello. fallback to pure tcp")
+		if _, err := c.rConn.Write(tlsMsg.Raw()); err != nil {
+			return false, fmt.Errorf("failed to write initial bytes to remote: %w", err)
+		}
+		return true, nil
+	}
+
 	c.logger.Debug().
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
 
-	if !tlsMsg.IsClientHello() {
-		c.logger.Trace().Int("len", tlsMsg.Len()).Msg("not a client hello. aborting")
-		return false, nil
-	}
-
 	c.sni = proxy.SNI(tlsMsg)
+	c.inspectReply = c.h.alerts.Inspector(c.logger, c.rConn, c.sni, c.req.ExtractHost())
 	tls := c.h.hosts.Policy.TLSFor(c.logger, c.sni, c.dst.Name, c.dst.RuleAddrs)
 
 	n, err := c.h.desyncer.Desync(
@@ -179,15 +190,13 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 }
 
 func (c *httpsConn) tunnel(ctx context.Context) error {
-	inspectReply := c.h.alerts.Inspector(c.logger, c.rConn, c.sni, c.req.ExtractHost())
-
 	return netutil.RelayBidirectional(
 		ctx,
 		c.logger,
 		c.conn,
 		c.rConn,
 		netutil.RelayOptions{
-			OnFirstReply: inspectReply,
+			OnFirstReply: c.inspectReply,
 			HandleErrs:   netutil.BlockedIfReset,
 		},
 	)
