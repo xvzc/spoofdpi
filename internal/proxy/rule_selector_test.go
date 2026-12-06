@@ -62,19 +62,45 @@ func TestRuleSelector_Select(t *testing.T) {
 	addr := func(priority uint16) *config.Rule {
 		return selectionRule("addr", priority, nil, []string{"192.0.2.0/24"})
 	}
+	requested := func(priority uint16) *config.Rule {
+		return selectionRule("requested", priority, []string{"requested.test"}, nil)
+	}
+	// earlier is the selection made from the addresses and prevName, as a
+	// first selection for the same destination.
+	earlier := func(prevName string) func(*RuleSelector, []netip.Addr) RuleSelection {
+		return func(s *RuleSelector, addrs []netip.Addr) RuleSelection {
+			return s.Select(zerolog.Nop(), prevName, addrs, RuleSelection{})
+		}
+	}
+
+	// given is an earlier selection of a rule the selector does not hold.
+	given := func(ruleName string, priority uint16) func(*RuleSelector, []netip.Addr) RuleSelection {
+		return func(*RuleSelector, []netip.Addr) RuleSelection {
+			r := selectionRule(ruleName, priority, []string{"given.test"}, nil)
+			return RuleSelection{Rule: r, Config: &r.Config}
+		}
+	}
 
 	tcs := []struct {
-		name     string
-		rules    []*config.Rule
-		host     string
-		addrs    []netip.Addr
+		name  string
+		rules []*config.Rule
+		host  string
+		addrs []netip.Addr
+		// prev makes the earlier selection; nil for none.
+		prev func(*RuleSelector, []netip.Addr) RuleSelection
+		// debug sets the logger below trace level.
+		debug    bool
 		wantRule string // "" for no rule
+		wantLog  bool   // whether the selected rule is logged
+		wantPrev bool   // whether the selection is prev itself
 	}{
+		// No earlier selection.
 		{
 			name:     "domain rule matches the name",
 			rules:    []*config.Rule{domain(10)},
 			host:     name,
 			wantRule: "domain",
+			wantLog:  true,
 		},
 		{
 			name:     "address rule matches the addresses",
@@ -82,6 +108,7 @@ func TestRuleSelector_Select(t *testing.T) {
 			host:     name,
 			addrs:    ips("192.0.2.1"),
 			wantRule: "addr",
+			wantLog:  true,
 		},
 		{
 			name:     "higher-priority domain rule wins",
@@ -89,6 +116,7 @@ func TestRuleSelector_Select(t *testing.T) {
 			host:     name,
 			addrs:    ips("192.0.2.1"),
 			wantRule: "domain",
+			wantLog:  true,
 		},
 		{
 			name:     "higher-priority address rule wins",
@@ -96,6 +124,7 @@ func TestRuleSelector_Select(t *testing.T) {
 			host:     name,
 			addrs:    ips("192.0.2.1"),
 			wantRule: "addr",
+			wantLog:  true,
 		},
 		{
 			name:     "address rule wins a tie",
@@ -103,18 +132,21 @@ func TestRuleSelector_Select(t *testing.T) {
 			host:     name,
 			addrs:    ips("192.0.2.1"),
 			wantRule: "addr",
+			wantLog:  true,
 		},
 		{
 			name:     "any address matches",
 			rules:    []*config.Rule{addr(10)},
 			addrs:    ips("198.51.100.1", "192.0.2.1"),
 			wantRule: "addr",
+			wantLog:  true,
 		},
 		{
 			name:     "addresses only",
 			rules:    []*config.Rule{domain(20), addr(10)},
 			addrs:    ips("192.0.2.1"),
 			wantRule: "addr",
+			wantLog:  true,
 		},
 		{
 			name: "ip literal name without addresses is the address",
@@ -124,6 +156,7 @@ func TestRuleSelector_Select(t *testing.T) {
 			},
 			host:     "192.0.2.1",
 			wantRule: "addr",
+			wantLog:  true,
 		},
 		{
 			name: "ip literal name with addresses is ignored",
@@ -141,6 +174,7 @@ func TestRuleSelector_Select(t *testing.T) {
 			},
 			host:     "fe80::1%en0",
 			wantRule: "zoned",
+			wantLog:  true,
 		},
 		{
 			name:  "no rule matches",
@@ -151,6 +185,115 @@ func TestRuleSelector_Select(t *testing.T) {
 		{
 			name: "no name or address",
 		},
+		{
+			name:     "match is not logged below trace level",
+			rules:    []*config.Rule{domain(10)},
+			host:     name,
+			debug:    true,
+			wantRule: "domain",
+		},
+
+		// An earlier selection made from the addresses.
+		{
+			name:     "same rule as before is not logged",
+			rules:    []*config.Rule{addr(10)},
+			host:     name,
+			addrs:    ips("192.0.2.1"),
+			prev:     earlier(""),
+			wantRule: "addr",
+		},
+		{
+			name:     "higher-priority rule replaces it and is logged",
+			rules:    []*config.Rule{addr(10), domain(20)},
+			host:     name,
+			addrs:    ips("192.0.2.1"),
+			prev:     earlier(""),
+			wantRule: "domain",
+			wantLog:  true,
+		},
+		{
+			name:     "rule of an equal priority loses to prev",
+			rules:    []*config.Rule{domain(10)},
+			host:     name,
+			addrs:    ips("192.0.2.1"),
+			prev:     given("prev", 10),
+			wantRule: "prev",
+			wantPrev: true,
+		},
+		{
+			name:     "lower-priority rule loses to prev",
+			rules:    []*config.Rule{domain(5)},
+			host:     name,
+			addrs:    ips("192.0.2.1"),
+			prev:     given("prev", 10),
+			wantRule: "prev",
+			wantPrev: true,
+		},
+		{
+			name:     "rule is logged when there was none before",
+			rules:    []*config.Rule{domain(5)},
+			host:     name,
+			addrs:    ips("192.0.2.1"),
+			prev:     earlier(""),
+			wantRule: "domain",
+			wantLog:  true,
+		},
+		{
+			name:     "prev is kept when nothing matches",
+			rules:    []*config.Rule{domain(10)},
+			host:     "other.test",
+			addrs:    ips("198.51.100.1"),
+			prev:     given("prev", 10),
+			wantRule: "prev",
+			wantPrev: true,
+		},
+		{
+			name:  "base is kept when nothing matches",
+			rules: []*config.Rule{requested(10)},
+			host:  name,
+			addrs: ips("192.0.2.1"),
+			prev:  earlier(""),
+		},
+
+		// An earlier selection made from the addresses and a requested name.
+		{
+			name:     "requested name rule wins a tie",
+			rules:    []*config.Rule{requested(10), domain(10)},
+			host:     name,
+			addrs:    ips("192.0.2.1"),
+			prev:     earlier("requested.test"),
+			wantRule: "requested",
+		},
+		{
+			name:     "higher-priority rule replaces the requested name rule",
+			rules:    []*config.Rule{requested(10), domain(20)},
+			host:     name,
+			addrs:    ips("192.0.2.1"),
+			prev:     earlier("requested.test"),
+			wantRule: "domain",
+			wantLog:  true,
+		},
+		{
+			name:     "lower-priority rule loses to the requested name rule",
+			rules:    []*config.Rule{requested(20), domain(10)},
+			host:     name,
+			addrs:    ips("192.0.2.1"),
+			prev:     earlier("requested.test"),
+			wantRule: "requested",
+		},
+
+		// An earlier selection that the selector did not make.
+		{
+			name:  "higher-priority rule replaces a lower-priority prev",
+			rules: []*config.Rule{selectionRule("domain", 20, []string{name}, nil)},
+			host:  name,
+			prev: func(*RuleSelector, []netip.Addr) RuleSelection {
+				low := selectionRule("low", 5, []string{name}, nil)
+				return RuleSelection{Rule: low, Config: &low.Config}
+			},
+			wantRule: "domain",
+			wantLog:  true,
+		},
 	}
 
 	for _, tc := range tcs {
@@ -159,8 +302,18 @@ func TestRuleSelector_Select(t *testing.T) {
 				Rules: newRuleSet(t, tc.rules...),
 				Base:  &config.RuntimeConfig{},
 			}
+			var prev RuleSelection
+			if tc.prev != nil {
+				prev = tc.prev(selector, tc.addrs)
+			}
 
-			got := selector.Select(zerolog.Nop(), tc.host, tc.addrs)
+			var buf bytes.Buffer
+			level := zerolog.TraceLevel
+			if tc.debug {
+				level = zerolog.DebugLevel
+			}
+			logger := zerolog.New(&buf).Level(level)
+			got := selector.Select(logger, tc.host, tc.addrs, prev)
 
 			if tc.wantRule == "" {
 				assert.Nil(t, got.Rule)
@@ -169,110 +322,9 @@ func TestRuleSelector_Select(t *testing.T) {
 				assert.Equal(t, tc.wantRule, got.Rule.Name)
 				assert.Same(t, &got.Rule.Config, got.Config)
 			}
-		})
-	}
-}
-
-func TestRuleSelector_NilRuleSet(t *testing.T) {
-	base := &config.RuntimeConfig{}
-	selector := &RuleSelector{Base: base}
-
-	got := selector.Select(zerolog.Nop(), "example.com", ips("192.0.2.1"))
-
-	assert.Nil(t, got.Rule)
-	assert.Same(t, base, got.Config)
-	assert.Same(t, &base.DNS, selector.DNSOptions("example.com"))
-}
-
-func TestRuleSelector_SelectLog(t *testing.T) {
-	r := selectionRule("domain", 10, []string{"example.com"}, nil)
-	selector := &RuleSelector{Rules: newRuleSet(t, r), Base: &config.RuntimeConfig{}}
-
-	tcs := []struct {
-		name    string
-		level   zerolog.Level
-		host    string
-		wantLog bool
-	}{
-		{"match at trace level", zerolog.TraceLevel, "example.com", true},
-		{"match below trace level", zerolog.DebugLevel, "example.com", false},
-		{"no match at trace level", zerolog.TraceLevel, "other.test", false},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			logger := zerolog.New(&buf).Level(tc.level)
-
-			got := selector.Select(logger, tc.host, nil)
-
-			if !tc.wantLog {
-				assert.Empty(t, buf.String())
-				return
-			}
-			require.NotNil(t, got.Rule)
-			assert.Equal(t,
-				`{"level":"trace","summary":`+string(got.Rule.JSON())+
-					`,"message":"match"}`+"\n",
-				buf.String())
-		})
-	}
-}
-
-func TestRuleSelector_Reselect(t *testing.T) {
-	const name = "example.com"
-	addrs := ips("192.0.2.1")
-
-	addrRule := func() *config.Rule {
-		return selectionRule("addr", 10, nil, []string{"192.0.2.0/24"})
-	}
-	domainRule := func(priority uint16) *config.Rule {
-		return selectionRule("domain", priority, []string{name}, nil)
-	}
-
-	tcs := []struct {
-		name  string
-		rules []*config.Rule
-		// wantRule is the rule Reselect selects; wantLog whether it logs it.
-		wantRule string // "" for no rule
-		wantLog  bool
-	}{
-		{"same rule as before is not logged", []*config.Rule{addrRule()}, "addr", false},
-		{
-			"another rule is logged",
-			[]*config.Rule{addrRule(), domainRule(20)},
-			"domain", true,
-		},
-		{
-			"lower-priority name rule keeps the same rule",
-			[]*config.Rule{addrRule(), domainRule(5)},
-			"addr", false,
-		},
-		{
-			"no rule is not logged",
-			[]*config.Rule{selectionRule("other", 5, []string{"other.test"}, nil)},
-			"",
-			false,
-		},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			selector := &RuleSelector{
-				Rules: newRuleSet(t, tc.rules...),
-				Base:  &config.RuntimeConfig{},
-			}
-			prev := selector.Select(zerolog.Nop(), "", addrs)
-
-			var buf bytes.Buffer
-			logger := zerolog.New(&buf).Level(zerolog.TraceLevel)
-			got := selector.Reselect(logger, name, addrs, prev)
-
-			if tc.wantRule == "" {
-				assert.Nil(t, got.Rule)
-				assert.Same(t, selector.Base, got.Config)
-			} else if assert.NotNil(t, got.Rule) {
-				assert.Equal(t, tc.wantRule, got.Rule.Name)
-				assert.Same(t, &got.Rule.Config, got.Config)
+			if tc.wantPrev {
+				assert.Same(t, prev.Rule, got.Rule)
+				assert.Same(t, prev.Config, got.Config)
 			}
 			if tc.wantLog {
 				assert.Equal(t,
@@ -284,124 +336,22 @@ func TestRuleSelector_Reselect(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("a rule is logged when there was none before", func(t *testing.T) {
-		selector := &RuleSelector{
-			Rules: newRuleSet(t, domainRule(5)),
-			Base:  &config.RuntimeConfig{},
-		}
-		prev := selector.Select(zerolog.Nop(), "", addrs)
-		require.Nil(t, prev.Rule)
-
-		var buf bytes.Buffer
-		logger := zerolog.New(&buf).Level(zerolog.TraceLevel)
-		got := selector.Reselect(logger, name, addrs, prev)
-
-		require.NotNil(t, got.Rule)
-		assert.Contains(t, buf.String(), `"message":"match"`)
-	})
-
-	t.Run("a higher-priority rule replaces a lower-priority prev", func(t *testing.T) {
-		low := selectionRule("domain", 5, []string{name}, nil)
-		high := selectionRule("domain", 20, []string{name}, nil)
-		prev := RuleSelection{Rule: low, Config: &low.Config}
-		selector := &RuleSelector{
-			Rules: newRuleSet(t, high),
-			Base:  &config.RuntimeConfig{},
-		}
-
-		var buf bytes.Buffer
-		logger := zerolog.New(&buf).Level(zerolog.TraceLevel)
-		selector.Reselect(logger, name, nil, prev)
-
-		assert.Contains(t, buf.String(), `"message":"match"`)
-	})
 }
 
-// prev may be a selection made from the address and a name; the rule of the
-// SNI replaces it only with a strictly higher priority.
-func TestRuleSelector_ReselectPrev(t *testing.T) {
-	const sni = "example.com"
-	addrs := ips("192.0.2.1")
+func TestRuleSelector_NilRuleSet(t *testing.T) {
+	base := &config.RuntimeConfig{}
+	selector := &RuleSelector{Base: base}
 
-	sniRule := func(priority uint16) *config.Rule {
-		return selectionRule("sni", priority, []string{sni}, nil)
-	}
-	nameRule := func(priority uint16) *config.Rule {
-		return selectionRule("name", priority, []string{"requested.test"}, nil)
-	}
-	addrRule := func(priority uint16) *config.Rule {
-		return selectionRule("addr", priority, nil, []string{"192.0.2.0/24"})
-	}
+	got := selector.Select(
+		zerolog.Nop(),
+		"example.com",
+		ips("192.0.2.1"),
+		RuleSelection{},
+	)
 
-	tcs := []struct {
-		name     string
-		rules    []*config.Rule
-		prevName string // name of Select for prev
-		wantRule string // "" for no rule
-	}{
-		{
-			"name rule wins a tie with the sni rule",
-			[]*config.Rule{nameRule(10), sniRule(10)},
-			"requested.test", "name",
-		},
-		{
-			"higher-priority sni rule wins",
-			[]*config.Rule{nameRule(10), sniRule(20)},
-			"requested.test", "sni",
-		},
-		{
-			"lower-priority sni rule loses",
-			[]*config.Rule{nameRule(20), sniRule(10)},
-			"requested.test", "name",
-		},
-		{
-			"address rule wins a tie with the sni rule",
-			[]*config.Rule{addrRule(10), sniRule(10)},
-			"", "addr",
-		},
-		{
-			"higher-priority sni rule wins over the address rule",
-			[]*config.Rule{addrRule(10), sniRule(20)},
-			"", "sni",
-		},
-		{
-			"sni rule wins when prev has no rule",
-			[]*config.Rule{sniRule(5)},
-			"", "sni",
-		},
-		{
-			"prev stays when the sni matches nothing",
-			[]*config.Rule{addrRule(10)},
-			"", "addr",
-		},
-		{
-			"base stays when nothing matches",
-			[]*config.Rule{nameRule(10)},
-			"", "",
-		},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			selector := &RuleSelector{
-				Rules: newRuleSet(t, tc.rules...),
-				Base:  &config.RuntimeConfig{},
-			}
-			prev := selector.Select(zerolog.Nop(), tc.prevName, addrs)
-
-			got := selector.Reselect(zerolog.Nop(), sni, addrs, prev)
-
-			if tc.wantRule == "" {
-				assert.Nil(t, got.Rule)
-				assert.Same(t, selector.Base, got.Config)
-				return
-			}
-			require.NotNil(t, got.Rule)
-			assert.Equal(t, tc.wantRule, got.Rule.Name)
-			assert.Same(t, &got.Rule.Config, got.Config)
-		})
-	}
+	assert.Nil(t, got.Rule)
+	assert.Same(t, base, got.Config)
+	assert.Same(t, &base.DNS, selector.DNSOptions("example.com"))
 }
 
 func TestRuleSelector_DNSOptions(t *testing.T) {
@@ -444,7 +394,7 @@ func TestRuleSelector_NAT64Literal(t *testing.T) {
 	selector := &RuleSelector{Rules: rs, Base: &config.RuntimeConfig{}}
 
 	dialed := nat64LiteralAddr(zerolog.Nop(), translator, netip.MustParseAddr("1.2.3.4"))
-	got := selector.Select(zerolog.Nop(), "", []netip.Addr{dialed})
+	got := selector.Select(zerolog.Nop(), "", []netip.Addr{dialed}, RuleSelection{})
 
 	require.NotNil(t, got.Rule)
 	assert.Equal(t, "v4", got.Rule.Name)

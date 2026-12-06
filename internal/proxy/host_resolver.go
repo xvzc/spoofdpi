@@ -73,7 +73,7 @@ func (r *HostResolver) Resolve(
 		addrs := []netip.Addr{
 			nat64LiteralAddr(logger, r.Translator, netutil.NormalizeAddr(ip)),
 		}
-		selection := r.Selector.Select(logger, "", addrs)
+		selection := r.Selector.Select(logger, "", addrs, RuleSelection{})
 		return ResolvedHost{
 			Rule:   selection.Rule,
 			Config: selection.Config,
@@ -89,7 +89,7 @@ func (r *HostResolver) Resolve(
 	if err != nil {
 		return ResolvedHost{}, err
 	}
-	selection := r.Selector.Select(logger, host, answer)
+	selection := r.Selector.Select(logger, host, answer, RuleSelection{})
 
 	dialed, err := nat64AnswerAddrs(logger, selection.Rule, host, answer, r.Translator)
 	if err != nil {

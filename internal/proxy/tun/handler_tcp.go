@@ -76,7 +76,7 @@ func (h *TCPHandler) Dial(
 	logger := logging.WithLocalScope(ctx, h.logger, "tcp")
 
 	addrs := []netip.Addr{dst.Addr()}
-	addrSel := h.selector.Select(logger, "", addrs)
+	addrSel := h.selector.Select(logger, "", addrs, proxy.RuleSelection{})
 
 	// The sniffer learns the hop count and sequence numbers of a connection
 	// from its SYN/ACK only for a registered destination, and the SNI, whose
@@ -210,7 +210,7 @@ func (h *TCPHandler) handleTLS(
 	if sni != "" {
 		// The SNI is matched as the domain name. The rule of the address
 		// was logged at Dial, so only another rule is logged.
-		cfg = h.selector.Reselect(logger, sni, []netip.Addr{dst.Addr()}, addrSel).Config
+		cfg = h.selector.Select(logger, sni, []netip.Addr{dst.Addr()}, addrSel).Config
 	} else {
 		// The rule matched by the address was selected and logged at Dial,
 		// and still applies.
