@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +25,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
-	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
 // clientHelloRecord returns a Client Hello record for www.google.com.
@@ -113,19 +114,20 @@ func (r *fakeResolver) Resolve(
 }
 
 // newTestProxy returns a Proxy that resolves names with resolver and
-// selects rules from rs over base. listenAddr is the address the proxy
-// takes as its own when it checks a destination.
+// selects settings from rules over base. listenAddr is the address the
+// proxy takes as its own when it checks a destination.
 func newTestProxy(
+	t *testing.T,
 	logger zerolog.Logger,
 	resolver proxy.NameResolver,
-	rs *rule.RuleSet,
+	rules config.RuleSets,
 	base *config.RuntimeConfig,
 	listenAddr net.TCPAddr,
 ) *Proxy {
-	hosts := &proxy.HostResolver{
-		Selector: &proxy.RuleSelector{Rules: rs, Base: base},
-		Names:    resolver,
-	}
+	t.Helper()
+	policy, err := proxy.NewPolicy(base, rules, nil)
+	require.NoError(t, err)
+	hosts := &proxy.HostResolver{Policy: policy, Names: resolver}
 	return NewProxy(
 		logger,
 		NewHTTPHandler(logger, hosts, listenAddr),
@@ -208,19 +210,17 @@ func getRequest(host string, port int, path string) string {
 }
 
 func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
-	domainRule := &config.Rule{
-		Name:     "domain rule",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{"rule.test"}},
-	}
-	domainRule.Config.DNS.HTTPSURL = "rule"
-	addrRule := &config.Rule{
-		Name:     "addr rule",
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}},
+	rules := config.RuleSets{
+		DNS: []config.KindRule[config.DNSOptions]{
+			kindRule("domain rule", 10, []string{"rule.test"}, nil,
+				config.DNSOptions{HTTPSURL: "rule"}),
+		},
+		Conn: []config.KindRule[config.ConnSettings]{
+			kindRule("addr rule", 10, nil, []string{"127.0.0.0/8"}, config.ConnSettings{}),
+		},
 	}
 	// Every request goes to the proxy's own port at a loopback address, so
-	// it is refused with a 403 after its rule is selected, and nothing is
+	// it is refused with a 403 after its rules are selected, and nothing is
 	// dialed. The trace "match" summary names the selected rule.
 	self := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
 
@@ -247,7 +247,7 @@ func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 			addrs:       []netip.Addr{netip.MustParseAddr("::1")},
 			wantReply:   "HTTP/1.1 403",
 			wantLookup:  "rule",
-			wantLogPart: `"summary":{"name":"domain rule"`,
+			wantLogPart: `"summary":{"kind":"dns","by":"domain","name":"domain rule"`,
 		},
 		{
 			name:        "address rule is selected for a resolved name",
@@ -255,7 +255,7 @@ func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 			addrs:       []netip.Addr{netip.MustParseAddr("127.0.0.7")},
 			wantReply:   "HTTP/1.1 403",
 			wantLookup:  "base",
-			wantLogPart: `"summary":{"name":"addr rule"`,
+			wantLogPart: `"summary":{"kind":"connection","by":"addr","name":"addr rule"`,
 		},
 		{
 			name:        "empty host is a bad gateway",
@@ -282,18 +282,16 @@ func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 	for _, req := range requests {
 		for _, tc := range tcs {
 			t.Run(req.method+"/"+tc.name, func(t *testing.T) {
-				rs := rule.NewRuleSet()
-				require.NoError(t, rs.Add(domainRule))
-				require.NoError(t, rs.Add(addrRule))
 				base := &config.RuntimeConfig{}
 				base.DNS.HTTPSURL = "base"
 				resolver := &fakeResolver{addrs: tc.addrs, err: tc.lookupErr}
 
 				var logs bytes.Buffer
 				p := newTestProxy(
+					t,
 					zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 					resolver,
-					rs,
+					rules,
 					base,
 					self,
 				)
@@ -326,9 +324,10 @@ func TestProxy_HandleNewConnection_PlainHTTP(t *testing.T) {
 	echo, accepted := startTCPEcho(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	p := newTestProxy(
+		t,
 		zerolog.Nop(),
 		resolver,
-		rule.NewRuleSet(),
+		config.RuleSets{},
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -355,9 +354,10 @@ func TestProxy_HandleNewConnection_Connect(t *testing.T) {
 	echo, accepted := startTCPEcho(t)
 	resolver := &fakeResolver{}
 	p := newTestProxy(
+		t,
 		zerolog.Nop(),
 		resolver,
-		rule.NewRuleSet(),
+		config.RuleSets{},
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -414,9 +414,10 @@ func TestProxy_HandleNewConnection_ConnectLinkLocal(t *testing.T) {
 
 	resolver := &fakeResolver{err: errors.New("lookup failed")}
 	p := newTestProxy(
+		t,
 		zerolog.Nop(),
 		resolver,
-		rule.NewRuleSet(),
+		config.RuleSets{},
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -461,9 +462,10 @@ func TestProxy_HandleNewConnection_ForbiddenSelf(t *testing.T) {
 		t.Run(req.method, func(t *testing.T) {
 			echo, accepted := startTCPEcho(t)
 			p := newTestProxy(
+				t,
 				zerolog.Nop(),
 				&fakeResolver{},
-				rule.NewRuleSet(),
+				config.RuleSets{},
 				&config.RuntimeConfig{},
 				*echo, // the destination is the proxy itself
 			)
@@ -503,9 +505,10 @@ func TestProxy_HandleNewConnection_ForbiddenUnspecified(t *testing.T) {
 				func(host string, port int) string { return getRequest(host, port, "/") },
 			} {
 				p := newTestProxy(
+					t,
 					zerolog.Nop(),
 					&fakeResolver{},
-					rule.NewRuleSet(),
+					config.RuleSets{},
 					&config.RuntimeConfig{},
 					l.listen,
 				)
@@ -590,9 +593,10 @@ func TestProxy_HandleNewConnection_BracketedHostWithoutPort(t *testing.T) {
 			// refused before any dial, and the test reaches no local
 			// service.
 			p := newTestProxy(
+				t,
 				zerolog.Nop(),
 				resolver,
-				rule.NewRuleSet(),
+				config.RuleSets{},
 				&config.RuntimeConfig{},
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: r.defaultPort},
 			)
@@ -624,22 +628,20 @@ func TestProxy_HandleNewConnection_BracketedHostWithoutPort(t *testing.T) {
 func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
-	rs := rule.NewRuleSet()
-	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "second",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{"second.test"}},
-	}))
+	rules := config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+		kindRule("second", 10, []string{"second.test"}, nil, config.ConnSettings{}),
+	}}
 	var logs bytes.Buffer
 	p := newTestProxy(
+		t,
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		resolver,
-		rs,
+		rules,
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 	// The trace "match" summary names the rule selected for a request.
-	const secondMatched = `"summary":{"name":"second"`
+	const secondMatched = `"name":"second"`
 
 	first := net.JoinHostPort("first.test", strconv.Itoa(origin.Port))
 	client, done := runConn(t, p)
@@ -694,17 +696,15 @@ func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
-	rs := rule.NewRuleSet()
-	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "second",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{"second.test"}},
-	}))
+	rules := config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+		kindRule("second", 10, []string{"second.test"}, nil, config.ConnSettings{}),
+	}}
 	var logs bytes.Buffer
 	p := newTestProxy(
+		t,
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		resolver,
-		rs,
+		rules,
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -722,7 +722,7 @@ func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 
 	assert.Equal(t, "/one", (<-reqs).URL.Path)
 	assert.Len(t, resolver.lookups, 1, "the second request is not looked up")
-	assert.NotContains(t, logs.String(), `"summary":{"name":"second"`,
+	assert.NotContains(t, logs.String(), `"name":"second"`,
 		"no rule is selected for the second request")
 	assert.Equal(t, int32(1), accepted.Load())
 	select {
@@ -737,9 +737,10 @@ func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 func TestProxy_HandleNewConnection_PlainUpgradeTunnels(t *testing.T) {
 	echo, accepted := startTCPEcho(t)
 	p := newTestProxy(
+		t,
 		zerolog.Nop(),
 		&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
-		rule.NewRuleSet(),
+		config.RuleSets{},
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -802,25 +803,22 @@ func startUnreachableTCP(t *testing.T) *net.TCPAddr {
 	return nil
 }
 
-// A plain request is dialed with the TCP timeout of the config its rule
-// selects: against a target the connect never completes at, the rule's
+// A plain request is dialed with the TCP timeout of its connection rule:
+// against a target the connect never completes at, the rule's
 // short timeout ends the dial with a prompt 502, while the base config,
 // which has no timeout, keeps dialing.
 func TestProxy_HandleNewConnection_PlainDialTimeoutFromRule(t *testing.T) {
 	unreachable := startUnreachableTCP(t)
-	slow := &config.Rule{
-		Name:     "slow",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{"slow.test"}},
-	}
 	const ruleTimeout = 100 * time.Millisecond
-	slow.Config.Conn.TCPTimeout = ruleTimeout
-	rs := rule.NewRuleSet()
-	require.NoError(t, rs.Add(slow))
+	rules := config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+		kindRule("slow", 10, []string{"slow.test"}, nil,
+			config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: ruleTimeout}}),
+	}}
 	p := newTestProxy(
+		t,
 		zerolog.Nop(),
 		&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
-		rs,
+		rules,
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -904,9 +902,10 @@ func listenLinkLocalLoopback(t *testing.T) net.Listener {
 // that waits for the reply to its greeting, is closed.
 func TestProxy_HandleNewConnection_RequestTimeout(t *testing.T) {
 	p := newTestProxy(
+		t,
 		zerolog.Nop(),
 		&fakeResolver{},
-		rule.NewRuleSet(),
+		config.RuleSets{},
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -926,9 +925,10 @@ func TestProxy_HandleNewConnection_RequestTimeout(t *testing.T) {
 func TestProxy_HandleNewConnection_RequestTimeoutSparesTunnel(t *testing.T) {
 	echo, _ := startTCPEcho(t)
 	p := newTestProxy(
+		t,
 		zerolog.Nop(),
 		&fakeResolver{},
-		rule.NewRuleSet(),
+		config.RuleSets{},
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -963,9 +963,10 @@ func TestProxy_HandleNewConnection_RequestTimeoutSparesTunnel(t *testing.T) {
 func TestProxy_HandleNewConnection_ConnectWithEarlyData(t *testing.T) {
 	echo, _ := startTCPEcho(t)
 	p := newTestProxy(
+		t,
 		zerolog.Nop(),
 		&fakeResolver{},
-		rule.NewRuleSet(),
+		config.RuleSets{},
 		&config.RuntimeConfig{},
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
@@ -987,6 +988,140 @@ func TestProxy_HandleNewConnection_ConnectWithEarlyData(t *testing.T) {
 
 	_ = client.Close()
 	<-done
+}
+
+// A CONNECT request selects its connection rule once, with the requested
+// host, and the tls rule of its ClientHello's SNI, which wins over the rule
+// of the requested host when the two differ.
+func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
+	echo, _ := startTCPEcho(t)
+	const host = "origin.test" // the SNI of clientHelloRecord is www.google.com
+	rules := config.RuleSets{
+		Conn: []config.KindRule[config.ConnSettings]{
+			kindRule("conn", 10, []string{host}, nil, config.ConnSettings{}),
+		},
+		TLS: []config.KindRule[config.TLSSettings]{
+			kindRule("host rule", 10, []string{host}, nil, config.TLSSettings{}),
+			kindRule("sni rule", 10, []string{"www.google.com"}, nil, config.TLSSettings{}),
+		},
+	}
+	var logs bytes.Buffer
+	p := newTestProxy(
+		t,
+		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
+		&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
+		rules,
+		&config.RuntimeConfig{},
+		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
+	)
+
+	client, done := runConn(t, p)
+	br := bufio.NewReader(client)
+	_, err := client.Write([]byte(connectRequest(host, echo.Port)))
+	require.NoError(t, err)
+	assert.Equal(t, "200 Connection Established", readStatus(t, br))
+	hello := clientHelloRecord(t)
+	_, err = client.Write(hello)
+	require.NoError(t, err)
+	_, err = io.ReadFull(br, make([]byte, len(hello)))
+	require.NoError(t, err)
+	_ = client.Close()
+	<-done
+
+	out := logs.String()
+	assert.Contains(t, out, `"summary":{"kind":"tls","by":"sni","name":"sni rule"`)
+	assert.NotContains(t, out, `"name":"host rule"`)
+	assert.Equal(t, 1, strings.Count(out, `"kind":"connection"`),
+		"the connection rule is selected once")
+}
+
+// hopRegistrar records the addresses registered for hop-count learning.
+type hopRegistrar struct {
+	desync.HopRegistry
+	mu         sync.Mutex
+	registered [][]netip.Addr
+}
+
+func (r *hopRegistrar) Register(_ desync.Proto, addrs []netip.Addr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.registered = append(r.registered, addrs)
+}
+
+func (r *hopRegistrar) registrations() [][]netip.Addr {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.registered)
+}
+
+// startRegistrationEcho runs a loopback TCP echo server that sends, for
+// each connection it accepts, the registrations of hops at that time, so a
+// test sees what was registered before the dial.
+func startRegistrationEcho(
+	t *testing.T,
+	hops *hopRegistrar,
+) (*net.TCPAddr, <-chan [][]netip.Addr) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	atAccept := make(chan [][]netip.Addr, 4)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			atAccept <- hops.registrations()
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(conn, conn)
+			}()
+		}
+	}()
+
+	return ln.Addr().(*net.TCPAddr), atAccept
+}
+
+// A CONNECT request registers its destination for hop-count and sequence
+// learning once, before the dial, whatever its tls settings: here they send
+// no fakes.
+func TestProxy_HandleNewConnection_ConnectPreparesPassiveLearning(t *testing.T) {
+	hops := &hopRegistrar{}
+	echo, atAccept := startRegistrationEcho(t, hops)
+	base := &config.RuntimeConfig{}
+	base.Desync.TLS.Skip = true
+	policy, err := proxy.NewPolicy(base, config.RuleSets{}, nil)
+	require.NoError(t, err)
+	listenAddr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
+	h := NewHTTPSHandler(
+		zerolog.Nop(),
+		desync.NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil),
+		proxy.NewTLSAlertWatcher(),
+		&proxy.HostResolver{Policy: policy, Names: &fakeResolver{}},
+		listenAddr,
+	)
+	p := NewProxy(zerolog.Nop(), NewHTTPHandler(zerolog.Nop(), nil, listenAddr), h,
+		listenAddr, 0)
+
+	client, done := runConn(t, p)
+	br := bufio.NewReader(client)
+	_, err = client.Write([]byte(connectRequest(echo.IP.String(), echo.Port)))
+	require.NoError(t, err)
+	assert.Equal(t, "200 Connection Established", readStatus(t, br))
+	hello := clientHelloRecord(t)
+	_, err = client.Write(hello)
+	require.NoError(t, err)
+	_, err = io.ReadFull(br, make([]byte, len(hello)))
+	require.NoError(t, err)
+	_ = client.Close()
+	<-done
+
+	want := [][]netip.Addr{{netip.MustParseAddr("127.0.0.1")}}
+	assert.Equal(t, want, <-atAccept, "registered before the dial")
+	assert.Equal(t, want, hops.registrations(), "registered once")
 }
 
 // startDualEcho runs TCP echo servers on 127.0.0.1 and [::1] at the same
@@ -1026,33 +1161,50 @@ func startDualEcho(t *testing.T) (port int, v4, v6 *atomic.Int32) {
 	return port, v4, v6
 }
 
-// ipv6Rule returns a rule matching match whose ipv6 is ipv6, nil when the
-// rule inherits the global value, which is off.
-func ipv6Rule(match config.MatchAttrs, ipv6 *bool) *config.Rule {
-	r := &config.Rule{Name: "rule", Priority: 10, Match: &match, IPv6: ipv6}
-	if ipv6 != nil {
-		r.Config.IPv6 = *ipv6
+// kindRule returns a rule of settings s that matches domains and CIDRs.
+func kindRule[S any](
+	name string,
+	priority uint16,
+	domains, cidrs []string,
+	s S,
+) config.KindRule[S] {
+	match := config.RuleMatch{Domains: domains}
+	for _, c := range cidrs {
+		match.CIDRs = append(match.CIDRs, netip.MustParsePrefix(c))
 	}
-	return r
+	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
 }
 
-// A rule that sets ipv6 = false itself keeps its connections to IPv4: an
-// IPv6 literal gets a 502, and the IPv6 addresses of a name are not
-// dialed. A rule that inherits ipv6, and an IPv4-mapped literal, are not
-// affected.
+// ipv6Rule returns the rule sets of one connection rule matching domains
+// and cidrs whose ipv6 is ipv6, nil when the rule inherits the global value,
+// which is off.
+func ipv6Rule(domains, cidrs []string, ipv6 *bool) config.RuleSets {
+	var s config.ConnSettings
+	if ipv6 != nil {
+		s.IPv6, s.IPv4Only = *ipv6, !*ipv6
+	}
+	return config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+		kindRule("rule", 10, domains, cidrs, s),
+	}}
+}
+
+// A connection rule that sets ipv6 = false itself keeps its connections to
+// IPv4, whether it matches by name or by address: an IPv6 literal gets a
+// 502, and the IPv6 addresses of a name are not dialed. A rule that
+// inherits ipv6, and an IPv4-mapped literal, are not affected.
 func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 	off := false
 	port, v4, v6 := startDualEcho(t)
 
-	loopback6 := config.MatchAttrs{CIDRs: []string{"::1/128"}}
-	loopback4 := config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}}
-	byName := config.MatchAttrs{Domains: []string{"dual.test"}}
+	loopback6 := []string{"::1/128"}
+	loopback4 := []string{"127.0.0.0/8"}
+	byName := []string{"dual.test"}
 	dual := []netip.Addr{netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.1")}
 	only6 := []netip.Addr{netip.MustParseAddr("::1")}
 
 	tcs := []struct {
 		name     string
-		rule     *config.Rule
+		rules    config.RuleSets
 		host     string
 		answer   []netip.Addr
 		wantFail bool
@@ -1061,7 +1213,7 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 	}{
 		{
 			"set off refuses an IPv6 literal",
-			ipv6Rule(loopback6, &off),
+			ipv6Rule(nil, loopback6, &off),
 			"::1",
 			nil,
 			true,
@@ -1070,7 +1222,7 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 		},
 		{
 			"set off drops the IPv6 addresses of a name",
-			ipv6Rule(byName, &off),
+			ipv6Rule(byName, nil, &off),
 			"dual.test",
 			dual,
 			false,
@@ -1079,7 +1231,7 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 		},
 		{
 			"set off refuses a name with IPv6 addresses only",
-			ipv6Rule(byName, &off),
+			ipv6Rule(byName, nil, &off),
 			"dual.test",
 			only6,
 			true,
@@ -1088,7 +1240,7 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 		},
 		{
 			"inherited off proxies an IPv6 literal",
-			ipv6Rule(loopback6, nil),
+			ipv6Rule(nil, loopback6, nil),
 			"::1",
 			nil,
 			false,
@@ -1097,7 +1249,7 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 		},
 		{
 			"set off proxies an IPv4-mapped literal",
-			ipv6Rule(loopback4, &off),
+			ipv6Rule(nil, loopback4, &off),
 			"::ffff:127.0.0.1",
 			nil,
 			false,
@@ -1115,12 +1267,11 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 			t.Run(method+" "+tc.name, func(t *testing.T) {
 				v4Before, v6Before := v4.Load(), v6.Load()
 
-				rs := rule.NewRuleSet()
-				require.NoError(t, rs.Add(tc.rule))
 				p := newTestProxy(
+					t,
 					zerolog.Nop(),
 					&fakeResolver{addrs: tc.answer},
-					rs,
+					tc.rules,
 					&config.RuntimeConfig{},
 					net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 				)
@@ -1170,8 +1321,8 @@ func TestProxy_HandleNewConnection_SelfBeforeIPv6Off(t *testing.T) {
 	off := false
 	port, v4, v6 := startDualEcho(t)
 
-	loopback6 := config.MatchAttrs{CIDRs: []string{"::1/128"}}
-	byName := config.MatchAttrs{Domains: []string{"dual.test"}}
+	loopback6 := []string{"::1/128"}
+	byName := []string{"dual.test"}
 	unspecifiedAndV4 := []netip.Addr{
 		netip.MustParseAddr("::"),
 		netip.MustParseAddr("127.0.0.1"),
@@ -1179,35 +1330,35 @@ func TestProxy_HandleNewConnection_SelfBeforeIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name       string
-		rule       *config.Rule
+		rules      config.RuleSets
 		host       string
 		answer     []netip.Addr
 		listenPort int
 	}{
 		{
 			"set off refuses the proxy's own IPv6 literal as self",
-			ipv6Rule(loopback6, &off),
+			ipv6Rule(nil, loopback6, &off),
 			"::1",
 			nil,
 			port,
 		},
 		{
 			"inherited off refuses the proxy's own IPv6 literal as self",
-			ipv6Rule(loopback6, nil),
+			ipv6Rule(nil, loopback6, nil),
 			"::1",
 			nil,
 			port,
 		},
 		{
 			"set off refuses a name answered with :: as unspecified",
-			ipv6Rule(byName, &off),
+			ipv6Rule(byName, nil, &off),
 			"dual.test",
 			unspecifiedAndV4,
 			1,
 		},
 		{
 			"inherited off refuses a name answered with :: as unspecified",
-			ipv6Rule(byName, nil),
+			ipv6Rule(byName, nil, nil),
 			"dual.test",
 			unspecifiedAndV4,
 			1,
@@ -1223,12 +1374,11 @@ func TestProxy_HandleNewConnection_SelfBeforeIPv6Off(t *testing.T) {
 			t.Run(method+" "+tc.name, func(t *testing.T) {
 				v4Before, v6Before := v4.Load(), v6.Load()
 
-				rs := rule.NewRuleSet()
-				require.NoError(t, rs.Add(tc.rule))
 				p := newTestProxy(
+					t,
 					zerolog.Nop(),
 					&fakeResolver{addrs: tc.answer},
-					rs,
+					tc.rules,
 					&config.RuntimeConfig{},
 					net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tc.listenPort},
 				)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/rule"
+	"github.com/xvzc/spoofdpi/internal/proxy"
 )
 
 func TestProxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
@@ -31,6 +32,7 @@ func TestProxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
 				udpAssociateHandler: newRelayingUdpAssociateHandler(
 					t,
 					&config.RuntimeConfig{},
+					config.RuleSets{},
 				),
 			}
 
@@ -174,6 +176,7 @@ func TestProxy_StopsWithOpenConnection(t *testing.T) {
 				udpAssociateHandler: newRelayingUdpAssociateHandler(
 					t,
 					&config.RuntimeConfig{},
+					config.RuleSets{},
 				),
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -309,21 +312,65 @@ func TestProxy_HandleConnection_UnknownAddrType(t *testing.T) {
 	<-done
 }
 
-// ipv6Rule returns a rule matching match whose ipv6 is ipv6, nil when the
-// rule inherits the global value, which is off.
-func ipv6Rule(match config.MatchAttrs, ipv6 *bool) *config.Rule {
-	r := &config.Rule{Name: "rule", Priority: 10, Match: &match, IPv6: ipv6}
-	if ipv6 != nil {
-		r.Config.IPv6 = *ipv6
+// newHosts returns a HostResolver that looks names up with names, dials
+// through translator, which may be nil, and selects settings from rules over
+// base.
+func newHosts(
+	t *testing.T,
+	base *config.RuntimeConfig,
+	rules config.RuleSets,
+	names proxy.NameResolver,
+	translator *nat64.Translator,
+) *proxy.HostResolver {
+	t.Helper()
+	policy, err := proxy.NewPolicy(base, rules, translator)
+	require.NoError(t, err)
+	return &proxy.HostResolver{Policy: policy, Names: names, Translator: translator}
+}
+
+// kindRule returns a rule of settings s that matches match.
+func kindRule[S any](
+	name string,
+	priority uint16,
+	match config.RuleMatch,
+	s S,
+) config.KindRule[S] {
+	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+}
+
+// domainMatch returns a match of domains.
+func domainMatch(domains ...string) config.RuleMatch {
+	return config.RuleMatch{Domains: domains}
+}
+
+// cidrMatch returns a match of cidrs.
+func cidrMatch(cidrs ...string) config.RuleMatch {
+	var m config.RuleMatch
+	for _, c := range cidrs {
+		m.CIDRs = append(m.CIDRs, netip.MustParsePrefix(c))
 	}
-	r.Config.Conn.TCPTimeout = 2 * time.Second
-	return r
+	return m
+}
+
+// connRules returns the rule sets of rules, connection rules alone.
+func connRules(rules ...config.KindRule[config.ConnSettings]) config.RuleSets {
+	return config.RuleSets{Conn: rules}
+}
+
+// ipv6Rule returns a connection rule matching match whose ipv6 is ipv6, nil
+// when the rule inherits the global value, which is off.
+func ipv6Rule(match config.RuleMatch, ipv6 *bool) config.KindRule[config.ConnSettings] {
+	s := config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: 2 * time.Second}}
+	if ipv6 != nil {
+		s.IPv6, s.IPv4Only = *ipv6, !*ipv6
+	}
+	return kindRule("rule", 10, match, s)
 }
 
 var (
-	loopback6Match = config.MatchAttrs{CIDRs: []string{"::1/128"}}
-	loopback4Match = config.MatchAttrs{CIDRs: []string{"127.0.0.0/8"}}
-	dualNameMatch  = config.MatchAttrs{Domains: []string{"dual.test"}}
+	loopback6Match = cidrMatch("::1/128")
+	loopback4Match = cidrMatch("127.0.0.0/8")
+	dualNameMatch  = domainMatch("dual.test")
 )
 
 // wellKnownTranslator returns a Translator for 64:ff9b::/96.
@@ -334,25 +381,7 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 	return nat64.NewTranslator([]nat64.Prefix{p})
 }
 
-// nat64RuleSet returns a rule set with translator and rules.
-func nat64RuleSet(
-	t *testing.T,
-	translator *nat64.Translator,
-	rules ...*config.Rule,
-) *rule.RuleSet {
-	t.Helper()
-	rs := rule.NewRuleSet()
-	rs.SetTranslator(translator)
-	for _, r := range rules {
-		require.NoError(t, rs.Add(r))
-	}
-	return rs
-}
-
-func cidrRule(name string, cidrs ...string) *config.Rule {
-	return &config.Rule{
-		Name:     name,
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: cidrs},
-	}
+// cidrRule returns the connection rule name of priority 10 for cidrs.
+func cidrRule(name string, cidrs ...string) config.KindRule[config.ConnSettings] {
+	return kindRule(name, 10, cidrMatch(cidrs...), config.ConnSettings{})
 }

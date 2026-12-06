@@ -153,8 +153,10 @@ var (
 
 // matchLine is the trace `match` line of trace, for the rule named rule.
 func matchLine(trace, rule string) string {
-	return logLine("TRC", trace, `connect; match; summary={"config":{"ipv6":true},`+
-		`"match":{"cidrs":"2 items"},"name":"`+rule+`","priority":100}`)
+	return logLine("TRC", trace, `connect; match; summary={"by":"addr",`+
+		`"kind":"connection","match":{"cidrs":2,"domains":0},"name":"`+rule+`",`+
+		`"priority":100,"settings":{"connection":{"tcp-timeout":"10s",`+
+		`"udp-idle-timeout":"2m0s"},"ipv4-only":false,"ipv6":true}}`)
 }
 
 // remoteLine is the `new remote conn` line of trace, to remote.

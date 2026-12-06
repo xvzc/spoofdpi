@@ -311,7 +311,14 @@ func createProxy(
 	})
 	translator := newNAT64Translator(logger, startup.Kind, cfg, discoverPrefixes)
 
-	// --- Rule set ---
+	// --- Rules ---
+	// The policy takes a snapshot of cfg, so it is built after egress
+	// discovery and pickSafeSNI have set its final values.
+	policy, err := proxy.NewPolicy(&cfg.RuntimeConfig, cfg.RuleSets, translator)
+	if err != nil {
+		return nil, nil, err
+	}
+	// TUN still selects with the legacy rules.
 	ruleSet := rule.NewRuleSet()
 	ruleSet.SetTranslator(translator)
 	for _, r := range cfg.Rules {
@@ -383,7 +390,7 @@ func createProxy(
 
 	selector := &proxy.RuleSelector{Rules: ruleSet, Base: &cfg.RuntimeConfig}
 	hosts := &proxy.HostResolver{
-		Selector:   selector,
+		Policy:     policy,
 		Names:      resolver,
 		Translator: translator,
 	}

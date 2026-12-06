@@ -8,13 +8,13 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
-	"github.com/xvzc/spoofdpi/internal/rule"
 )
 
 // fakeResolver answers every lookup with addrs and err, and records the
@@ -35,31 +35,26 @@ func (r *fakeResolver) Resolve(
 	return r.addrs, r.err
 }
 
-// resolveHost resolves host with a HostResolver of rules, names,
-// translator and base.
+// resolveHost resolves host with a HostResolver of a policy of base and
+// rules, names and translator.
 func resolveHost(
-	ctx context.Context,
+	t *testing.T,
 	logger zerolog.Logger,
-	rules *rule.RuleSet,
+	rules config.RuleSets,
 	names NameResolver,
 	translator *nat64.Translator,
 	base *config.RuntimeConfig,
 	host string,
 ) (ResolvedHost, error) {
-	hosts := &HostResolver{
-		Selector:   &RuleSelector{Rules: rules, Base: base},
-		Names:      names,
-		Translator: translator,
-	}
-	return hosts.Resolve(ctx, logger, host)
+	t.Helper()
+	policy, err := NewPolicy(base, rules, translator)
+	require.NoError(t, err)
+	hosts := &HostResolver{Policy: policy, Names: names, Translator: translator}
+	return hosts.Resolve(context.Background(), logger, host)
 }
 
 func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
-	v4 := &config.Rule{
-		Name:     "v4",
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: []string{"1.2.3.0/24"}},
-	}
+	v4 := connRule(time.Second, 10, nil, []string{"1.2.3.0/24"}, false)
 	tcs := []struct {
 		name        string
 		host        string
@@ -86,15 +81,12 @@ func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
 			if tc.translator {
 				translator = wellKnownTranslator(t)
 			}
-			rs := rule.NewRuleSet()
-			rs.SetTranslator(translator)
-			require.NoError(t, rs.Add(v4))
 			resolver := &fakeResolver{}
 
 			res, err := resolveHost(
-				context.Background(),
+				t,
 				zerolog.Nop(),
-				rs,
+				connRules(v4),
 				resolver,
 				translator,
 				&config.RuntimeConfig{},
@@ -104,8 +96,10 @@ func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, res.Addrs, 1)
 			assert.Equal(t, tc.wantAddr, res.Addrs[0].String())
+			assert.Equal(t, res.Addrs, res.RuleAddrs)
 			assert.False(t, res.IsName)
-			assert.Equal(t, tc.wantMatched, res.Rule != nil)
+			assert.Empty(t, res.Name)
+			assert.Equal(t, tc.wantMatched, res.Conn.Conn.TCPTimeout == time.Second)
 			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 		})
 	}
@@ -114,76 +108,56 @@ func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
 // A name whose DNS answer is a NAT64 address matches an IPv4 CIDR rule.
 func TestHostResolver_Resolve_NAT64Name(t *testing.T) {
 	translator := wellKnownTranslator(t)
-	rs := rule.NewRuleSet()
-	rs.SetTranslator(translator)
-	require.NoError(t, rs.Add(&config.Rule{
-		Name:     "v4",
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: []string{"1.2.3.0/24"}},
-	}))
 	resolver := &fakeResolver{
 		addrs: []netip.Addr{netip.MustParseAddr("64:ff9b::102:304")},
 	}
 
 	res, err := resolveHost(
-		context.Background(), zerolog.Nop(), rs, resolver, translator,
-		&config.RuntimeConfig{}, "v4only.test",
+		t, zerolog.Nop(),
+		connRules(connRule(time.Second, 10, nil, []string{"1.2.3.0/24"}, false)),
+		resolver, translator, &config.RuntimeConfig{}, "v4only.test",
 	)
 	require.NoError(t, err)
 	assert.True(t, res.IsName)
-	require.NotNil(t, res.Rule)
-	assert.Equal(t, "v4", res.Rule.Name)
+	assert.Equal(t, "v4only.test", res.Name)
+	assert.Equal(t, time.Second, res.Conn.Conn.TCPTimeout)
 }
 
-// On an IPv6-only network, the rule is selected with the whole answer of a
-// name, its A records too, while the AAAA records alone are dialed; on a
-// network with IPv4, the answer is dialed as it is.
+// On an IPv6-only network, the connection rule is selected with the whole
+// answer of a name, its A records too, while the AAAA records alone are
+// dialed; on a network with IPv4, the answer is dialed as it is.
 func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
-	off := false
-	answer := []netip.Addr{
-		netip.MustParseAddr("2001:db8::5"),
-		netip.MustParseAddr("1.2.3.5"),
-	}
-	v4 := &config.Rule{
-		Name:     "v4",
-		Priority: 10,
-		Match:    &config.MatchAttrs{CIDRs: []string{"1.2.3.0/24"}},
-	}
-	v4Only := &config.Rule{
-		Name:     "rule",
-		Priority: 10,
-		Match:    &config.MatchAttrs{Domains: []string{"dual.test"}},
-		IPv6:     &off,
-	}
-	v4Only.Config.IPv6 = off
+	answer := ips("2001:db8::5", "1.2.3.5")
+	v4 := connRule(time.Second, 10, nil, []string{"1.2.3.0/24"}, false)
+	v4Only := connRule(2*time.Second, 10, []string{"dual.test"}, nil, true)
 
 	tcs := []struct {
-		name       string
-		rule       *config.Rule
-		translator bool
-		wantAddrs  []string
-		wantRule   string
+		name        string
+		rule        config.KindRule[config.ConnSettings]
+		translator  bool
+		wantAddrs   []string
+		wantTimeout time.Duration
 	}{
 		{
 			"IPv4 rule matches by the A record; the AAAA record is dialed",
 			v4,
 			true,
 			[]string{"2001:db8::5"},
-			"v4",
+			time.Second,
 		},
 		{
 			"ipv6 = false dials the NAT64 form",
 			v4Only,
 			true,
 			[]string{"64:ff9b::102:305"},
-			"rule",
+			2 * time.Second,
 		},
 		{
 			"dual-stack: unchanged",
 			v4,
 			false,
 			[]string{"2001:db8::5", "1.2.3.5"},
-			"v4",
+			time.Second,
 		},
 	}
 	for _, tc := range tcs {
@@ -192,12 +166,9 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 			if tc.translator {
 				translator = wellKnownTranslator(t)
 			}
-			rs := rule.NewRuleSet()
-			rs.SetTranslator(translator)
-			require.NoError(t, rs.Add(tc.rule))
 
 			res, err := resolveHost(
-				context.Background(), zerolog.Nop(), rs, &fakeResolver{addrs: answer},
+				t, zerolog.Nop(), connRules(tc.rule), &fakeResolver{addrs: answer},
 				translator, &config.RuntimeConfig{}, "dual.test",
 			)
 
@@ -207,8 +178,8 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 				got = append(got, ip.String())
 			}
 			assert.Equal(t, tc.wantAddrs, got)
-			require.NotNil(t, res.Rule)
-			assert.Equal(t, tc.wantRule, res.Rule.Name)
+			assert.Equal(t, answer, res.RuleAddrs, "rules match the whole answer")
+			assert.Equal(t, tc.wantTimeout, res.Conn.Conn.TCPTimeout)
 		})
 	}
 }
@@ -229,9 +200,9 @@ func TestHostResolver_Resolve_Zone(t *testing.T) {
 		t.Run(tc.host, func(t *testing.T) {
 			resolver := &fakeResolver{err: errors.New("lookup failed")}
 			res, err := resolveHost(
-				context.Background(),
+				t,
 				zerolog.Nop(),
-				rule.NewRuleSet(),
+				config.RuleSets{},
 				resolver,
 				nil,
 				&config.RuntimeConfig{},
@@ -260,12 +231,10 @@ func TestHostResolver_Resolve_LiteralWithTranslator(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.host, func(t *testing.T) {
 			translator := wellKnownTranslator(t)
-			rs := rule.NewRuleSet()
-			rs.SetTranslator(translator)
 			resolver := &fakeResolver{err: errors.New("lookup failed")}
 
 			res, err := resolveHost(
-				context.Background(), zerolog.Nop(), rs, resolver, translator,
+				t, zerolog.Nop(), config.RuleSets{}, resolver, translator,
 				&config.RuntimeConfig{}, tc.host,
 			)
 
@@ -276,34 +245,71 @@ func TestHostResolver_Resolve_LiteralWithTranslator(t *testing.T) {
 	}
 }
 
-// A name is resolved with the DNS options of the domain rule it matches,
-// and its rule is selected with the whole answer; the config is that rule's.
-func TestHostResolver_Resolve_NameRuleDNS(t *testing.T) {
-	nameRule := selectionRule("name rule", 10, []string{"a.test"}, nil)
-	addrRule := selectionRule("addr rule", 20, nil, []string{"192.0.2.0/24"})
-	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("192.0.2.1")}}
-	base := &config.RuntimeConfig{}
+// A name is looked up with the options of the dns rule it matches and the
+// record types of the connection rule it matches by name alone; its
+// connection rule is then selected with the whole answer.
+func TestHostResolver_Resolve_NameRules(t *testing.T) {
+	const host = "a.test"
+	answer := ips("192.0.2.1")
+	dnsRule := kindRule("dns", 10, []string{host}, nil,
+		config.DNSOptions{HTTPSURL: "rule-url", QType: config.DNSQueryIPv4})
 
-	res, err := resolveHost(
-		context.Background(), zerolog.Nop(), newRuleSet(t, nameRule, addrRule),
-		resolver, nil, base, "a.test",
-	)
+	tcs := []struct {
+		name        string
+		conn        []config.KindRule[config.ConnSettings]
+		wantQType   config.DNSQueryType
+		wantTimeout time.Duration
+	}{
+		{
+			name:        "no connection rule: the types of the dns rule",
+			wantQType:   config.DNSQueryIPv4,
+			wantTimeout: 0,
+		},
+		{
+			name: "the name's connection rule gives the types",
+			conn: []config.KindRule[config.ConnSettings]{
+				connRule(time.Second, 10, []string{host}, nil, false),
+			},
+			wantQType:   config.DNSQueryAll,
+			wantTimeout: time.Second,
+		},
+		{
+			name: "an address rule of higher priority wins after the lookup",
+			conn: []config.KindRule[config.ConnSettings]{
+				connRule(time.Second, 10, []string{host}, nil, false),
+				connRule(2*time.Second, 20, nil, []string{"192.0.2.0/24"}, false),
+			},
+			wantQType:   config.DNSQueryAll,
+			wantTimeout: 2 * time.Second,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &fakeResolver{addrs: answer}
+			rules := config.RuleSets{
+				DNS:  []config.KindRule[config.DNSOptions]{dnsRule},
+				Conn: tc.conn,
+			}
 
-	require.NoError(t, err)
-	require.Len(t, resolver.lookups, 1)
-	assert.Equal(t, "name rule", resolver.lookups[0].HTTPSURL)
-	require.NotNil(t, res.Rule)
-	assert.Equal(t, "addr rule", res.Rule.Name)
-	assert.Same(t, &res.Rule.Config, res.Config)
-	require.Len(t, res.Addrs, 1)
-	assert.Equal(t, "192.0.2.1", res.Addrs[0].String())
+			res, err := resolveHost(
+				t, zerolog.Nop(), rules, resolver, nil, &config.RuntimeConfig{}, host,
+			)
+
+			require.NoError(t, err)
+			require.Len(t, resolver.lookups, 1)
+			assert.Equal(t, "rule-url", resolver.lookups[0].HTTPSURL)
+			assert.Equal(t, tc.wantQType, resolver.lookups[0].QType)
+			assert.Equal(t, tc.wantTimeout, res.Conn.Conn.TCPTimeout)
+			assert.Equal(t, answer, res.Addrs)
+		})
+	}
 }
 
 func TestHostResolver_Resolve_Errors(t *testing.T) {
 	t.Run("empty host", func(t *testing.T) {
 		resolver := &fakeResolver{}
 		_, err := resolveHost(
-			context.Background(), zerolog.Nop(), rule.NewRuleSet(), resolver, nil,
+			t, zerolog.Nop(), config.RuleSets{}, resolver, nil,
 			&config.RuntimeConfig{}, "",
 		)
 		assert.EqualError(t, err, "no host to look up")
@@ -313,7 +319,7 @@ func TestHostResolver_Resolve_Errors(t *testing.T) {
 	t.Run("lookup failure", func(t *testing.T) {
 		lookupErr := errors.New("lookup failed")
 		_, err := resolveHost(
-			context.Background(), zerolog.Nop(), rule.NewRuleSet(),
+			t, zerolog.Nop(), config.RuleSets{},
 			&fakeResolver{err: lookupErr}, nil, &config.RuntimeConfig{}, "a.test",
 		)
 		assert.ErrorIs(t, err, lookupErr)
@@ -321,10 +327,8 @@ func TestHostResolver_Resolve_Errors(t *testing.T) {
 
 	t.Run("no address NAT64 reaches", func(t *testing.T) {
 		translator := wellKnownTranslator(t)
-		rs := rule.NewRuleSet()
-		rs.SetTranslator(translator)
 		_, err := resolveHost(
-			context.Background(), zerolog.Nop(), rs,
+			t, zerolog.Nop(), config.RuleSets{},
 			&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("10.0.0.1")}},
 			translator, &config.RuntimeConfig{}, "private.test",
 		)
@@ -332,29 +336,34 @@ func TestHostResolver_Resolve_Errors(t *testing.T) {
 	})
 }
 
-// The trace "match" line of a name comes before its debug "dial via
-// nat64" line, and that of an IP literal after it; each is logged once.
+// The trace "match" lines of a name come before its debug "dial via nat64"
+// line, and that of an IP literal after it. The connection rule is
+// selected, and logged, once.
 func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 	tcs := []struct {
 		host string
 		want []string
 	}{
-		{"v4.test", []string{"match", "dial via nat64"}},
-		{"1.2.3.4", []string{"dial via nat64", "match"}},
+		{"v4.test", []string{"match:dns", "match:connection", "dial via nat64"}},
+		{"1.2.3.4", []string{"dial via nat64", "match:connection"}},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.host, func(t *testing.T) {
 			translator := wellKnownTranslator(t)
-			rs := newRuleSet(t,
-				selectionRule("name", 10, []string{"v4.test"}, nil),
-				selectionRule("addr", 10, nil, []string{"1.2.3.0/24"}),
-			)
-			rs.SetTranslator(translator)
+			rules := config.RuleSets{
+				DNS: []config.KindRule[config.DNSOptions]{
+					kindRule("dns", 10, []string{"v4.test"}, nil, config.DNSOptions{}),
+				},
+				Conn: []config.KindRule[config.ConnSettings]{
+					connRule(time.Second, 10, []string{"v4.test"}, nil, false),
+					connRule(2*time.Second, 10, nil, []string{"1.2.3.0/24"}, false),
+				},
+			}
 			var logs bytes.Buffer
 			logger := zerolog.New(&logs).Level(zerolog.TraceLevel)
 
 			_, err := resolveHost(
-				context.Background(), logger, rs,
+				t, logger, rules,
 				&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("1.2.3.4")}},
 				translator, &config.RuntimeConfig{}, tc.host,
 			)
@@ -364,8 +373,14 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 			for line := range strings.Lines(logs.String()) {
 				var entry struct {
 					Message string `json:"message"`
+					Summary struct {
+						Kind string `json:"kind"`
+					} `json:"summary"`
 				}
 				require.NoError(t, json.Unmarshal([]byte(line), &entry))
+				if entry.Summary.Kind != "" {
+					entry.Message += ":" + entry.Summary.Kind
+				}
 				messages = append(messages, entry.Message)
 			}
 			assert.Equal(t, tc.want, messages)
@@ -410,15 +425,13 @@ func TestNAT64LiteralAddr(t *testing.T) {
 }
 
 func TestNAT64AnswerAddrs(t *testing.T) {
-	off := false
-	ipv4Only := &config.Rule{IPv6: &off}
 	translator := wellKnownTranslator(t)
 	tcs := []struct {
-		name    string
-		matched *config.Rule
-		in      []netip.Addr
-		want    []netip.Addr
-		wantErr error
+		name     string
+		ipv4Only bool
+		in       []netip.Addr
+		want     []netip.Addr
+		wantErr  error
 		// wantVia is the address the debug line names, "" for no line.
 		wantVia string
 	}{
@@ -439,17 +452,17 @@ func TestNAT64AnswerAddrs(t *testing.T) {
 			want: ips("64:ff9b::102:305"),
 		},
 		{
-			name:    "ipv6 = false, A and AAAA: NAT64 form of the A record",
-			matched: ipv4Only,
-			in:      ips("2001:db8::5", "1.2.3.5"),
-			want:    ips("64:ff9b::102:305"),
-			wantVia: "64:ff9b::102:305",
+			name:     "ipv6 = false, A and AAAA: NAT64 form of the A record",
+			ipv4Only: true,
+			in:       ips("2001:db8::5", "1.2.3.5"),
+			want:     ips("64:ff9b::102:305"),
+			wantVia:  "64:ff9b::102:305",
 		},
 		{
-			name:    "ipv6 = false, AAAA only: left to FilterIPv6Destinations",
-			matched: ipv4Only,
-			in:      ips("2001:db8::5"),
-			want:    ips("2001:db8::5"),
+			name:     "ipv6 = false, AAAA only: left to FilterIPv6Destinations",
+			ipv4Only: true,
+			in:       ips("2001:db8::5"),
+			want:     ips("2001:db8::5"),
 		},
 		{
 			name:    "private A only: not found",
@@ -462,7 +475,13 @@ func TestNAT64AnswerAddrs(t *testing.T) {
 			var buf bytes.Buffer
 			logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
 
-			got, err := nat64AnswerAddrs(logger, tc.matched, "example.com", tc.in, translator)
+			got, err := nat64AnswerAddrs(
+				logger,
+				tc.ipv4Only,
+				"example.com",
+				tc.in,
+				translator,
+			)
 
 			assert.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(t, tc.want, got)
@@ -482,7 +501,7 @@ func TestNAT64AnswerAddrs(t *testing.T) {
 		logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
 		in := ips("2001:db8::5", "1.2.3.5", "10.0.0.1")
 
-		got, err := nat64AnswerAddrs(logger, ipv4Only, "example.com", in, nil)
+		got, err := nat64AnswerAddrs(logger, true, "example.com", in, nil)
 
 		require.NoError(t, err)
 		assert.Equal(t, in, got)

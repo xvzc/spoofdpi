@@ -319,14 +319,14 @@ func (c *udpAssociateConn) handleDatagram(
 		return
 	}
 
-	dstAddr, peerAddr, resolved, ok := c.selectRule(ctx, dstAddrStr)
+	dstAddr, peerAddr, resolved, ok := c.resolveDestination(ctx, dstAddrStr)
 	if !ok {
 		return
 	}
 
 	// Key: Client Addr -> Target Addr (Zero Allocation Struct). Names
-	// that resolve to the same address share the flow, which keeps the rule
-	// it was opened with.
+	// that resolve to the same address share the flow, which keeps the
+	// settings it was opened with.
 	key := netutil.NewNATKey(srcAddr.IP, srcAddr.Port, peerAddr.IP, peerAddr.Port)
 	keyStr := fmt.Sprintf("%s > %s", srcAddr.String(), peerAddr.String())
 
@@ -359,12 +359,14 @@ func (c *udpAssociateConn) handleDatagram(
 // serveFlow relays f, the flow whose first datagram, first, goes from the
 // client at clientAddr to dstAddr, and its replies back, headed with
 // peerAddr, the address the client sent the datagram to, until f idles out
-// or ctx is done. resolved is the destination as selectRule resolved it,
-// with its rule.
+// or ctx is done. resolved is the destination as resolveDestination
+// resolved it, with its connection settings, which give the idle timeout.
+// The desync settings are selected once, for the flow, with the requested
+// name and the addresses rules match resolved by.
 //
 // A QUIC flow holds its datagrams until its ClientHello is read, for at most
-// quicHelloWait, so that the rule of its SNI applies, and is dialed once its
-// rule is chosen; a flow whose rule drops QUIC is never dialed.
+// quicHelloWait, so that the quic rule of its SNI applies, and is dialed once
+// that rule is chosen; a flow whose rule drops QUIC is never dialed.
 func (c *udpAssociateConn) serveFlow(
 	ctx context.Context,
 	f *udpFlow,
@@ -376,26 +378,34 @@ func (c *udpAssociateConn) serveFlow(
 	defer f.cancel()
 
 	addrs := []netip.Addr{dstAddr.AddrPort().Addr().Unmap()}
-	cfg := resolved.Config
+	idleTimeout := resolved.Conn.Conn.UDPIdleTimeout
+	policy := c.h.hosts.Policy
 	held := [][]byte{first}
-	sendsFakes := cfg.Desync.UDP.FakePreflight > 0
 
 	hdr, isQUIC := proto.IsQUICClientInitial(first)
-	var hello *proxy.QUICHelloAssembler
+	var (
+		hello      *proxy.QUICHelloAssembler
+		quic       *config.QUICSettings
+		udp        *config.UDPSettings
+		sendsFakes bool
+	)
 	if isQUIC {
 		var ok bool
-		hello, cfg, ok = c.awaitQUICHello(ctx, f, first, hdr, addrs, resolved)
-		if !ok {
+		if hello, ok = c.awaitQUICHello(ctx, f, first, hdr); !ok {
 			return
 		}
 		held = hello.Held()
-		sendsFakes = cfg.Desync.QUIC.UsesFakes()
+		quic = policy.QUICFor(c.logger, hello.SNI(), resolved.Name, resolved.RuleAddrs)
+		sendsFakes = quic.QUIC.UsesFakes()
 
-		if proxy.QUICDropped(cfg) {
+		if quic.QUIC.Drops() {
 			c.logger.Debug().Int("datagrams", len(held)).Msg("dropping quic flow")
-			discardFlow(ctx, f, cfg.Conn.UDPIdleTimeout)
+			discardFlow(ctx, f, idleTimeout)
 			return
 		}
+	} else {
+		udp = policy.UDPFor(c.logger, resolved.Name, resolved.RuleAddrs)
+		sendsFakes = udp.UDP.FakePreflight > 0
 	}
 
 	// The hop count is learned only for a destination that fakes may be sent
@@ -435,7 +445,7 @@ func (c *udpAssociateConn) serveFlow(
 	// Fakes share the flow, so the ICMP replies to them reach this socket.
 	rConn := netutil.NewIdleTimeoutConn(
 		netutil.NewICMPTolerantConn(rRawConn),
-		cfg.Conn.UDPIdleTimeout,
+		idleTimeout,
 	)
 	// Closing rConn ends relayInbound.
 	defer func() { _ = rConn.Close() }()
@@ -453,17 +463,12 @@ func (c *udpAssociateConn) serveFlow(
 			ctx,
 			rConn.Conn,
 			hello.FakeSpec(""),
-			&cfg.Desync.QUIC,
-			cfg.Desync.SafeSNI,
-			&cfg.Desync.FakeTTL,
+			&quic.QUIC,
+			quic.SafeSNI,
+			&quic.FakeTTL,
 		)
 	} else {
-		_, _ = c.h.desyncer.DesyncPlain(
-			ctx,
-			rConn.Conn,
-			&cfg.Desync.UDP,
-			&cfg.Desync.FakeTTL,
-		)
+		_, _ = c.h.desyncer.DesyncPlain(ctx, rConn.Conn, &udp.UDP, &udp.FakeTTL)
 	}
 
 	// rConn is a connected UDP socket, so all responses come from the
@@ -530,19 +535,15 @@ func (c *udpAssociateConn) attachConn(
 
 // awaitQUICHello reads the ClientHello of f, the QUIC flow whose first
 // datagram, first, is a client Initial with the long header hdr, from the
-// datagrams queued after it, for at most quicHelloWait. It returns the hello
-// and the config of the flow: that of the rule of the SNI, matched with
-// addrs, the addresses the flow is dialed at, when that rule has a higher
-// priority than the rule of resolved, else that of resolved. It reports
+// datagrams queued after it, for at most quicHelloWait. It returns the
+// hello, whose SNI is empty when it was not read or has none. It reports
 // false when ctx is done first.
 func (c *udpAssociateConn) awaitQUICHello(
 	ctx context.Context,
 	f *udpFlow,
 	first []byte,
 	hdr proto.QUICLongHeader,
-	addrs []netip.Addr,
-	resolved proxy.ResolvedHost,
-) (*proxy.QUICHelloAssembler, *config.RuntimeConfig, bool) {
+) (*proxy.QUICHelloAssembler, bool) {
 	c.logger.Debug().
 		Str("version", fmt.Sprintf("%#x", hdr.Version)).
 		Msg("detected quic initial")
@@ -554,7 +555,7 @@ func (c *udpAssociateConn) awaitQUICHello(
 
 		for state == proxy.QUICHelloMore {
 			if ctx.Err() != nil {
-				return nil, nil, false
+				return nil, false
 			}
 			if d, ok := f.dequeue(); ok {
 				state = hello.Add(d)
@@ -566,12 +567,11 @@ func (c *udpAssociateConn) awaitQUICHello(
 				hello.Expire()
 				state = proxy.QUICHelloFailed
 			case <-ctx.Done():
-				return nil, nil, false
+				return nil, false
 			}
 		}
 	}
 
-	sel := proxy.RuleSelection{Rule: resolved.Rule, Config: resolved.Config}
 	switch {
 	case state == proxy.QUICHelloFailed:
 		c.logger.Debug().
@@ -580,13 +580,8 @@ func (c *udpAssociateConn) awaitQUICHello(
 			Msg("quic client hello not read; using the destination rule")
 	case hello.SNI() == "":
 		c.logger.Debug().Msg("no sni in quic client hello")
-	default:
-		// The SNI is matched as a domain name. The rule of the destination
-		// keeps the flow on a tie, so that the rule of a requested name is
-		// not lost. selectRule logged that rule, so only another is logged.
-		sel = c.h.hosts.Selector.Select(c.logger, hello.SNI(), addrs, sel)
 	}
-	return hello, sel.Config, true
+	return hello, true
 }
 
 // discardFlow discards the datagrams queued on f until none arrives for
@@ -622,14 +617,14 @@ func discardFlow(ctx context.Context, f *udpFlow, timeout time.Duration) {
 	}
 }
 
-// selectRule resolves a datagram's destination and selects its rule. It
-// returns the address to send the datagram to; the address the client
-// knows it by, which keys the flow and heads the replies: the IP literal
-// the client sent, when it did, as an IPv4 literal is sent to its NAT64
-// address on an IPv6-only network, else the address sent to; and the
-// destination as resolved, with the selected rule and its config. It
-// reports false when the datagram is to be dropped.
-func (c *udpAssociateConn) selectRule(
+// resolveDestination resolves a datagram's destination, which selects its
+// connection settings. It returns the address to send the datagram to; the
+// address the client knows it by, which keys the flow and heads the
+// replies: the IP literal the client sent, when it did, as an IPv4 literal
+// is sent to its NAT64 address on an IPv6-only network, else the address
+// sent to; and the destination as resolved, with its connection settings.
+// It reports false when the datagram is to be dropped.
+func (c *udpAssociateConn) resolveDestination(
 	ctx context.Context,
 	dstAddrStr string,
 ) (dstAddr, peerAddr *net.UDPAddr, resolved proxy.ResolvedHost, ok bool) {
@@ -653,11 +648,11 @@ func (c *udpAssociateConn) selectRule(
 		return nil, nil, proxy.ResolvedHost{}, false
 	}
 
-	// A domain name is resolved first, then the rule is selected the way
-	// it is for CONNECT: with the whole answer and the rule the name
-	// matches. A datagram goes to one address: the first one that the rule
-	// lets it be sent to, from the answer in the order of RFC 6724, or
-	// from its NAT64 form on an IPv6-only network.
+	// A domain name is resolved, and its connection settings selected, the
+	// way they are for CONNECT: with the whole answer and the name. A
+	// datagram goes to one address: the first one that the connection
+	// settings let it be sent to, from the answer in the order of RFC 6724,
+	// or from its NAT64 form on an IPv6-only network.
 	resolved, err := c.h.hosts.Resolve(ctx, c.logger, dstHost)
 	if err != nil {
 		c.logger.Warn().

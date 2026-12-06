@@ -24,11 +24,11 @@ type NameResolver interface {
 }
 
 // HostResolver resolves a destination host that a client gave, selects
-// its rule, and chooses the addresses to dial. Translator may be nil; the
-// other fields are required.
+// its connection settings, and chooses the addresses to dial. Translator
+// may be nil; the other fields are required.
 type HostResolver struct {
-	// Selector selects the rule of a destination.
-	Selector *RuleSelector
+	// Policy selects the settings of a destination.
+	Policy *Policy
 	// Names looks up the destinations that clients send as domain names.
 	Names NameResolver
 	// Translator is the NAT64 translator of an IPv6-only network, else
@@ -38,11 +38,15 @@ type HostResolver struct {
 
 // ResolvedHost is a destination host as HostResolver.Resolve resolves it.
 type ResolvedHost struct {
-	// Rule is the rule selected for the host, nil when none matches.
-	Rule *config.Rule
-	// Config is the config to apply: Rule's, or the selector's Base when
-	// no rule matches.
-	Config *config.RuntimeConfig
+	// Name is the domain name the client gave, "" for an IP literal.
+	Name string
+	// RuleAddrs are the addresses that rules match the host by: the address
+	// an IP literal is dialed at, or the whole DNS answer of a name, before
+	// NAT64 synthesis.
+	RuleAddrs []netip.Addr
+	// Conn are the connection settings of the host, selected with Name and
+	// RuleAddrs.
+	Conn *config.ConnSettings
 	// Addrs are the addresses to dial, unmapped; only the address of an
 	// IPv6 link-local literal host has a zone, the zone of the host.
 	Addrs []netip.Addr
@@ -51,16 +55,14 @@ type ResolvedHost struct {
 }
 
 // Resolve resolves host, a domain name or an IP literal that a client gave
-// as its destination, and selects its rule with the selector.
+// as its destination, and selects its connection settings with the policy.
 //
 // An IP literal is not looked up; it is normalized with
 // netutil.NormalizeAddr, so it keeps its zone only when it is link-local,
 // and dialed at the address the translator gives it. A domain name is
-// looked up with the selector's DNS options for it; the rule is selected
-// with the name and the whole answer, which is then dialed as the
-// translator synthesizes it on an IPv6-only network. The selected rule, if
-// any, is logged at trace level before the NAT64 addresses are
-// synthesized.
+// looked up with the policy's DNS options for it; the connection settings
+// are selected with the name and the whole answer, which is then dialed as
+// the translator synthesizes it on an IPv6-only network.
 //
 // An empty host is an error, and so is a failed lookup or
 // ErrNoNAT64Address.
@@ -73,11 +75,10 @@ func (r *HostResolver) Resolve(
 		addrs := []netip.Addr{
 			nat64LiteralAddr(logger, r.Translator, netutil.NormalizeAddr(ip)),
 		}
-		selection := r.Selector.Select(logger, "", addrs, RuleSelection{})
 		return ResolvedHost{
-			Rule:   selection.Rule,
-			Config: selection.Config,
-			Addrs:  addrs,
+			RuleAddrs: addrs,
+			Conn:      r.Policy.ConnFor(logger, "", addrs),
+			Addrs:     addrs,
 		}, nil
 	}
 
@@ -85,22 +86,23 @@ func (r *HostResolver) Resolve(
 		return ResolvedHost{}, errors.New("no host to look up")
 	}
 
-	answer, err := r.Names.Resolve(ctx, r.Selector.DNSOptions(host), host)
+	answer, err := r.Names.Resolve(ctx, r.Policy.DNSFor(logger, host), host)
 	if err != nil {
 		return ResolvedHost{}, err
 	}
-	selection := r.Selector.Select(logger, host, answer, RuleSelection{})
+	conn := r.Policy.ConnFor(logger, host, answer)
 
-	dialed, err := nat64AnswerAddrs(logger, selection.Rule, host, answer, r.Translator)
+	dialed, err := nat64AnswerAddrs(logger, conn.IPv4Only, host, answer, r.Translator)
 	if err != nil {
 		return ResolvedHost{}, err
 	}
 
 	return ResolvedHost{
-		Rule:   selection.Rule,
-		Config: selection.Config,
-		Addrs:  dialed,
-		IsName: true,
+		Name:      host,
+		RuleAddrs: answer,
+		Conn:      conn,
+		Addrs:     dialed,
+		IsName:    true,
 	}, nil
 }
 
@@ -131,17 +133,17 @@ var ErrNoNAT64Address = errors.New(
 )
 
 // nat64AnswerAddrs returns the addresses to dial for addrs, the unmapped DNS
-// answer of a name, under the selected rule matched (nil when none
-// matches): on an IPv6-only network, the answer as translator synthesizes
-// it, as DNS64 would (nat64.Translator.SynthesizeAnswers), from the
-// addresses that count as IPv4 alone when the rule sets ipv6 = false and
-// the answer has any; else addrs itself. Rules are matched with the whole
-// answer instead (rule.RuleSet.SetTranslator). It fails with
+// answer of a name: on an IPv6-only network, the answer as translator
+// synthesizes it, as DNS64 would (nat64.Translator.SynthesizeAnswers),
+// from the addresses that count as IPv4 alone when ipv4Only, the
+// connection rule's ipv6 = false, is set and the answer has any; else
+// addrs itself. Rules are matched with the whole answer instead
+// (rule.Set.SetTranslator). It fails with
 // ErrNoNAT64Address when nothing is left to dial. When it synthesizes
 // NAT64 addresses for name, it logs the first one at debug level.
 func nat64AnswerAddrs(
 	logger zerolog.Logger,
-	matched *config.Rule,
+	ipv4Only bool,
 	name string,
 	addrs []netip.Addr,
 	translator *nat64.Translator,
@@ -149,7 +151,7 @@ func nat64AnswerAddrs(
 	if !translator.Active() {
 		return addrs, nil
 	}
-	if matched.IPv4Only() {
+	if ipv4Only {
 		// HostResolver.FilterIPv6Destinations refuses the answer later
 		// when it has no IPv4 address.
 		if v4 := slices.DeleteFunc(slices.Clone(addrs), func(a netip.Addr) bool {

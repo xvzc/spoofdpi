@@ -78,12 +78,3 @@ func logMatch(logger zerolog.Logger, r *config.Rule) {
 		logger.Trace().RawJSON("summary", r.JSON()).Msg("match")
 	}
 }
-
-// DNSOptions returns the DNS options to look name, a domain name, up
-// with: those of the domain rule it matches, else Base's.
-func (s *RuleSelector) DNSOptions(name string) *config.DNSOptions {
-	if matched := s.Rules.MatchName(name); matched != nil {
-		return &matched.Config.DNS
-	}
-	return &s.Base.DNS
-}
