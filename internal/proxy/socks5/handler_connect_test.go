@@ -160,10 +160,10 @@ func TestConnectHandler_Handle(t *testing.T) {
 	echo, accepted := startTCPEcho(t)
 
 	timeout := config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: 2 * time.Second}}
-	domainRule := func(priority uint16) config.KindRule[config.ConnSettings] {
+	domainRule := func(priority uint16) config.Rule[config.ConnSettings] {
 		return kindRule("domain", priority, domainMatch(name), timeout)
 	}
-	addrRule := func(priority uint16) config.KindRule[config.ConnSettings] {
+	addrRule := func(priority uint16) config.Rule[config.ConnSettings] {
 		return kindRule("addr", priority, cidrMatch("127.0.0.0/8"), timeout)
 	}
 
@@ -183,7 +183,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 	tcs := []struct {
 		name        string
 		req         *proto.SOCKS5Request
-		rules       []config.KindRule[config.ConnSettings]
+		rules       []config.Rule[config.ConnSettings]
 		wantRule    string // the name of the selected rule, "" for none
 		wantLookups int32  // through the base DNS options
 	}{
@@ -192,35 +192,35 @@ func TestConnectHandler_Handle(t *testing.T) {
 		{
 			"address rule",
 			byAddr,
-			[]config.KindRule[config.ConnSettings]{addrRule(10)},
+			[]config.Rule[config.ConnSettings]{addrRule(10)},
 			"addr",
 			0,
 		},
 		{
 			"domain rule",
 			byName,
-			[]config.KindRule[config.ConnSettings]{domainRule(10)},
+			[]config.Rule[config.ConnSettings]{domainRule(10)},
 			"domain",
 			1,
 		},
 		{
 			"higher-priority domain rule overrides an address rule",
 			byName,
-			[]config.KindRule[config.ConnSettings]{addrRule(10), domainRule(20)},
+			[]config.Rule[config.ConnSettings]{addrRule(10), domainRule(20)},
 			"domain",
 			1,
 		},
 		{
 			"higher-priority address rule overrides a domain rule",
 			byName,
-			[]config.KindRule[config.ConnSettings]{addrRule(20), domainRule(10)},
+			[]config.Rule[config.ConnSettings]{addrRule(20), domainRule(10)},
 			"addr",
 			1,
 		},
 		{
 			"address rule wins a priority tie with a domain rule",
 			byName,
-			[]config.KindRule[config.ConnSettings]{addrRule(10), domainRule(10)},
+			[]config.Rule[config.ConnSettings]{addrRule(10), domainRule(10)},
 			"addr",
 			1,
 		},
@@ -288,10 +288,10 @@ func TestConnectHandler_Handle_TLSRuleBySNI(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			echo, _ := startTCPEcho(t)
 			rules := config.RuleSets{
-				Conn: []config.KindRule[config.ConnSettings]{
+				Conn: []config.Rule[config.ConnSettings]{
 					kindRule("conn", 10, domainMatch(name), config.ConnSettings{}),
 				},
-				TLS: []config.KindRule[config.TLSSettings]{
+				TLS: []config.Rule[config.TLSSettings]{
 					kindRule("name rule", 10, domainMatch(name), config.TLSSettings{}),
 					kindRule("sni rule", 10, domainMatch("www.google.com"),
 						config.TLSSettings{}),
@@ -425,7 +425,7 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	base := &config.RuntimeConfig{DNS: dnsOptionsFor(baseDNS)}
 	base.Conn.TCPTimeout = 2 * time.Second
 
-	rules := config.RuleSets{DNS: []config.KindRule[config.DNSOptions]{
+	rules := config.RuleSets{DNS: []config.Rule[config.DNSOptions]{
 		kindRule("override dns", 10, domainMatch(name), dnsOptionsFor(ruleDNS)),
 	}}
 
@@ -1037,7 +1037,7 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name     string
-		rule     config.KindRule[config.ConnSettings]
+		rule     config.Rule[config.ConnSettings]
 		req      *proto.SOCKS5Request
 		answer   []netip.Addr
 		wantFail bool
@@ -1177,7 +1177,7 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name       string
-		rule       config.KindRule[config.ConnSettings]
+		rule       config.Rule[config.ConnSettings]
 		req        *proto.SOCKS5Request
 		answer     []netip.Addr
 		listenPort int
@@ -1309,7 +1309,7 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 // v4Rule returns the connection rule "v4" for cidr, whose settings differ
 // from the zero settings in their tcp-timeout, so a test can tell it
 // applies.
-func v4Rule(cidr string) config.KindRule[config.ConnSettings] {
+func v4Rule(cidr string) config.Rule[config.ConnSettings] {
 	r := cidrRule("v4", cidr)
 	r.Settings.Conn.TCPTimeout = time.Minute
 	return r

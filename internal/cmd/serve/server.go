@@ -313,7 +313,7 @@ func createProxy(
 	// --- Rules ---
 	// The policy takes a snapshot of cfg, so it is built after egress
 	// discovery and pickSafeSNI have set its final values.
-	policy, err := proxy.NewPolicy(&cfg.RuntimeConfig, cfg.RuleSets, translator)
+	policy, err := proxy.NewPolicy(&cfg.RuntimeConfig, cfg.Rules, translator)
 	if err != nil {
 		return nil, nil, err
 	}

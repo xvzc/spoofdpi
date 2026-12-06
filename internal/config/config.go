@@ -10,21 +10,17 @@ import (
 //
 //   - App is read once at boot (logger setup, mode selection, network
 //     setup) and is not needed at request time.
-//   - Rules holds the fully-resolved per-rule configurations. Populated by
-//     Load.resolveRules (in load.go) after defaults+TOML+CLI are merged, so
-//     each rule's Config is pre-filled from the base RuntimeConfig and
-//     consumers can use rule.Config.X directly without re-merging at
-//     request time.
-//   - RuleSets holds the rules of each kind, such as [[desync.tls.rules]],
-//     resolved by resolveRuleSets (called by Load) in the same way, followed
-//     by those that appendLegacyRules makes of Rules. The methods of Config
-//     read the rules here, and keep Rules up to date where they change them.
+//   - Rules holds the rules of each kind, such as [[desync.tls.rules]].
+//     Load resolves them with resolveRuleSets after defaults+TOML+CLI are
+//     merged, so each rule's Settings are pre-filled from the base
+//     RuntimeConfig and consumers can use rule.Settings.X directly without
+//     re-merging at request time. They are followed by those that
+//     appendLegacyRules makes of the [[rules]] entries.
 //   - The embedded RuntimeConfig is the base per-request configuration. Its
 //     sections are promoted, so they are accessed as cfg.Conn, cfg.Desync, etc.
 type Config struct {
-	App      AppOptions
-	Rules    []Rule
-	RuleSets RuleSets
+	App   AppOptions
+	Rules RuleSets
 	RuntimeConfig
 	// set holds the dotted TOML path, such as "desync.safe-sni", of every
 	// option that the TOML or a flag set; see IsSet.
@@ -110,7 +106,7 @@ func (c *Config) NeedsTCPStack() bool {
 	if c.Desync.TLS.UsesFakes() {
 		return true
 	}
-	for _, r := range c.RuleSets.TLS {
+	for _, r := range c.Rules.TLS {
 		if r.Settings.TLS.UsesFakes() {
 			return true
 		}
@@ -124,12 +120,12 @@ func (c *Config) NeedsUDPStack() bool {
 	if c.Desync.UDP.FakePreflight > 0 || c.Desync.QUIC.UsesFakes() {
 		return true
 	}
-	for _, r := range c.RuleSets.UDP {
+	for _, r := range c.Rules.UDP {
 		if r.Settings.UDP.FakePreflight > 0 {
 			return true
 		}
 	}
-	for _, r := range c.RuleSets.QUIC {
+	for _, r := range c.Rules.QUIC {
 		if r.Settings.QUIC.UsesFakes() {
 			return true
 		}
@@ -153,7 +149,7 @@ func (c *Config) IPv6Enabled() bool {
 	if c.App.Mode == AppModeTUN {
 		return false
 	}
-	for _, r := range c.RuleSets.Conn {
+	for _, r := range c.Rules.Conn {
 		if r.Settings.IPv6 {
 			return true
 		}
@@ -163,25 +159,19 @@ func (c *Config) IPv6Enabled() bool {
 
 // DisableIPv6 turns IPv6 off for this run, as if the ipv6 option were off
 // everywhere: the global option and the ipv6 that the base config and every
-// connection rule and [[rules]] entry apply become false, and the DNS record
-// types follow, as Finalize and resolveRules derive them. IPv4Only, and a
-// [[rules]] entry's own ipv6 (Rule.IPv6), are kept, so a rule that sets
-// ipv6 = false still keeps its connections on IPv4.
+// connection rule apply become false, and the DNS record types follow, as
+// Finalize and resolveRuleSets derive them. IPv4Only is kept, so a rule that
+// sets ipv6 = false still keeps its connections on IPv4.
 func (c *Config) DisableIPv6() {
 	c.App.IPv6 = false
 	c.IPv6 = false
 	c.DNS.QType = dnsQueryType(c.IPv6)
-	for i := range c.RuleSets.Conn {
-		c.RuleSets.Conn[i].Settings.IPv6 = false
+	for i := range c.Rules.Conn {
+		c.Rules.Conn[i].Settings.IPv6 = false
 	}
 	// The dns rules take the record types of the base config.
-	for i := range c.RuleSets.DNS {
-		c.RuleSets.DNS[i].Settings.QType = c.DNS.QType
-	}
-	for i := range c.Rules {
-		r := &c.Rules[i].Config
-		r.IPv6 = false
-		r.DNS.QType = dnsQueryType(r.IPv6)
+	for i := range c.Rules.DNS {
+		c.Rules.DNS[i].Settings.QType = c.DNS.QType
 	}
 }
 
@@ -206,7 +196,7 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 	if sendsClientHelloFakes(c.Desync.TLS) || (quic && c.Desync.QUIC.UsesFakes()) {
 		return true
 	}
-	for _, r := range c.RuleSets.TLS {
+	for _, r := range c.Rules.TLS {
 		if !r.IsSet(safeSNIRuleKey) && sendsClientHelloFakes(r.Settings.TLS) {
 			return true
 		}
@@ -214,7 +204,7 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 	if !quic {
 		return false
 	}
-	for _, r := range c.RuleSets.QUIC {
+	for _, r := range c.Rules.QUIC {
 		if !r.IsSet(safeSNIRuleKey) && r.Settings.QUIC.UsesFakes() {
 			return true
 		}
@@ -229,27 +219,22 @@ func sendsClientHelloFakes(o HTTPSOptions) bool {
 }
 
 // SetSafeSNI sets the safe-sni to name where the user left it unset: in the
-// base config, unless it is set there, and then in every tls rule, quic
-// rule and [[rules]] entry without its own. A safe-sni the user set, for
-// the base config or a rule, is kept.
+// base config, unless it is set there, and then in every tls rule and quic
+// rule without its own. A safe-sni the user set, for the base config or a
+// rule, is kept.
 func (c *Config) SetSafeSNI(name string) {
 	if c.IsSet(safeSNIKey) {
 		return
 	}
 	c.Desync.SafeSNI = name
-	for i := range c.RuleSets.TLS {
-		if !c.RuleSets.TLS[i].IsSet(safeSNIRuleKey) {
-			c.RuleSets.TLS[i].Settings.SafeSNI = name
+	for i := range c.Rules.TLS {
+		if !c.Rules.TLS[i].IsSet(safeSNIRuleKey) {
+			c.Rules.TLS[i].Settings.SafeSNI = name
 		}
 	}
-	for i := range c.RuleSets.QUIC {
-		if !c.RuleSets.QUIC[i].IsSet(safeSNIRuleKey) {
-			c.RuleSets.QUIC[i].Settings.SafeSNI = name
-		}
-	}
-	for i := range c.Rules {
-		if !c.Rules[i].isSet(safeSNIKey) {
-			c.Rules[i].Config.Desync.SafeSNI = name
+	for i := range c.Rules.QUIC {
+		if !c.Rules.QUIC[i].IsSet(safeSNIRuleKey) {
+			c.Rules.QUIC[i].Settings.SafeSNI = name
 		}
 	}
 }

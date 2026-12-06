@@ -133,7 +133,7 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 
 	tcs := []struct {
 		name        string
-		rule        config.KindRule[config.ConnSettings]
+		rule        config.Rule[config.ConnSettings]
 		translator  bool
 		wantAddrs   []string
 		wantTimeout time.Duration
@@ -256,7 +256,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 
 	tcs := []struct {
 		name        string
-		conn        []config.KindRule[config.ConnSettings]
+		conn        []config.Rule[config.ConnSettings]
 		wantQType   config.DNSQueryType
 		wantTimeout time.Duration
 	}{
@@ -267,7 +267,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		},
 		{
 			name: "the name's connection rule gives the types",
-			conn: []config.KindRule[config.ConnSettings]{
+			conn: []config.Rule[config.ConnSettings]{
 				connRule(time.Second, 10, []string{host}, nil, false),
 			},
 			wantQType:   config.DNSQueryAll,
@@ -275,7 +275,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		},
 		{
 			name: "an address rule of higher priority wins after the lookup",
-			conn: []config.KindRule[config.ConnSettings]{
+			conn: []config.Rule[config.ConnSettings]{
 				connRule(time.Second, 10, []string{host}, nil, false),
 				connRule(2*time.Second, 20, nil, []string{"192.0.2.0/24"}, false),
 			},
@@ -287,7 +287,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := &fakeResolver{addrs: answer}
 			rules := config.RuleSets{
-				DNS:  []config.KindRule[config.DNSOptions]{dnsRule},
+				DNS:  []config.Rule[config.DNSOptions]{dnsRule},
 				Conn: tc.conn,
 			}
 
@@ -351,10 +351,10 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 		t.Run(tc.host, func(t *testing.T) {
 			translator := wellKnownTranslator(t)
 			rules := config.RuleSets{
-				DNS: []config.KindRule[config.DNSOptions]{
+				DNS: []config.Rule[config.DNSOptions]{
 					kindRule("dns", 10, []string{"v4.test"}, nil, config.DNSOptions{}),
 				},
-				Conn: []config.KindRule[config.ConnSettings]{
+				Conn: []config.Rule[config.ConnSettings]{
 					connRule(time.Second, 10, []string{"v4.test"}, nil, false),
 					connRule(2*time.Second, 10, nil, []string{"1.2.3.0/24"}, false),
 				},

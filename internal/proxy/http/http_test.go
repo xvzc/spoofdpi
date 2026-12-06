@@ -211,11 +211,11 @@ func getRequest(host string, port int, path string) string {
 
 func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 	rules := config.RuleSets{
-		DNS: []config.KindRule[config.DNSOptions]{
+		DNS: []config.Rule[config.DNSOptions]{
 			kindRule("domain rule", 10, []string{"rule.test"}, nil,
 				config.DNSOptions{HTTPSURL: "rule"}),
 		},
-		Conn: []config.KindRule[config.ConnSettings]{
+		Conn: []config.Rule[config.ConnSettings]{
 			kindRule("addr rule", 10, nil, []string{"127.0.0.0/8"}, config.ConnSettings{}),
 		},
 	}
@@ -628,7 +628,7 @@ func TestProxy_HandleNewConnection_BracketedHostWithoutPort(t *testing.T) {
 func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
-	rules := config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
 		kindRule("second", 10, []string{"second.test"}, nil, config.ConnSettings{}),
 	}}
 	var logs bytes.Buffer
@@ -696,7 +696,7 @@ func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
-	rules := config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
 		kindRule("second", 10, []string{"second.test"}, nil, config.ConnSettings{}),
 	}}
 	var logs bytes.Buffer
@@ -810,7 +810,7 @@ func startUnreachableTCP(t *testing.T) *net.TCPAddr {
 func TestProxy_HandleNewConnection_PlainDialTimeoutFromRule(t *testing.T) {
 	unreachable := startUnreachableTCP(t)
 	const ruleTimeout = 100 * time.Millisecond
-	rules := config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
 		kindRule("slow", 10, []string{"slow.test"}, nil,
 			config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: ruleTimeout}}),
 	}}
@@ -997,10 +997,10 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 	echo, _ := startTCPEcho(t)
 	const host = "origin.test" // the SNI of clientHelloRecord is www.google.com
 	rules := config.RuleSets{
-		Conn: []config.KindRule[config.ConnSettings]{
+		Conn: []config.Rule[config.ConnSettings]{
 			kindRule("conn", 10, []string{host}, nil, config.ConnSettings{}),
 		},
-		TLS: []config.KindRule[config.TLSSettings]{
+		TLS: []config.Rule[config.TLSSettings]{
 			kindRule("host rule", 10, []string{host}, nil, config.TLSSettings{}),
 			kindRule("sni rule", 10, []string{"www.google.com"}, nil, config.TLSSettings{}),
 		},
@@ -1167,12 +1167,12 @@ func kindRule[S any](
 	priority uint16,
 	domains, cidrs []string,
 	s S,
-) config.KindRule[S] {
+) config.Rule[S] {
 	match := config.RuleMatch{Domains: domains}
 	for _, c := range cidrs {
 		match.CIDRs = append(match.CIDRs, netip.MustParsePrefix(c))
 	}
-	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+	return config.Rule[S]{Name: name, Priority: priority, Match: match, Settings: s}
 }
 
 // ipv6Rule returns the rule sets of one connection rule matching domains
@@ -1183,7 +1183,7 @@ func ipv6Rule(domains, cidrs []string, ipv6 *bool) config.RuleSets {
 	if ipv6 != nil {
 		s.IPv6, s.IPv4Only = *ipv6, !*ipv6
 	}
-	return config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+	return config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
 		kindRule("rule", 10, domains, cidrs, s),
 	}}
 }

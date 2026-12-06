@@ -548,15 +548,7 @@ func TestDiscoverEgresses_IPv6(t *testing.T) {
 // off in the whole config, rules included, before the servers read it.
 func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 	cfg := config.DefaultConfig()
-	on, off := true, false
-	rc := cfg.RuntimeConfig
-	rc.IPv6 = true
-	rc.DNS.QType = config.DNSQueryAll
-	cfg.Rules = []config.Rule{
-		{Name: "on", IPv6: &on, Config: rc},
-		{Name: "off", IPv6: &off, Config: cfg.RuntimeConfig},
-	}
-	cfg.RuleSets.Conn = []config.KindRule[config.ConnSettings]{
+	cfg.Rules.Conn = []config.Rule[config.ConnSettings]{
 		{Name: "on", Settings: config.ConnSettings{IPv6: true}},
 		{Name: "off", Settings: config.ConnSettings{IPv4Only: true}},
 	}
@@ -571,15 +563,10 @@ func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 	assert.Equal(t, ipv6OffNoRoute, got.IPv6Off)
 	assert.Equal(t, []string{callV4, callV6}, finder.calls)
 	assert.False(t, cfg.IPv6Enabled())
-	for _, r := range cfg.Rules {
-		assert.False(t, r.Config.IPv6, r.Name)
-		assert.Equal(t, config.DNSQueryIPv4, r.Config.DNS.QType, r.Name)
-	}
-	assert.True(t, cfg.Rules[1].IPv4Only(), "a rule with ipv6 = false keeps to IPv4")
-	for _, r := range cfg.RuleSets.Conn {
+	for _, r := range cfg.Rules.Conn {
 		assert.False(t, r.Settings.IPv6, r.Name)
 	}
-	assert.True(t, cfg.RuleSets.Conn[1].Settings.IPv4Only,
+	assert.True(t, cfg.Rules.Conn[1].Settings.IPv4Only,
 		"a connection rule with ipv6 = false keeps to IPv4")
 }
 

@@ -36,9 +36,9 @@ const rulesDeprecatedMsg = "'[[rules]]' is deprecated; each rule is read as " +
 //
 // TODO(deprecated): '[[rules]]' is read until 2.0.0. Remove this file with
 // rulesFromMap, resolveRules and warnUDPFakesWithoutQUIC's per-rule check
-// (load.go), Rule (types.go) and the migration notes in
+// (load.go), legacyRule (types.go) and the migration notes in
 // docs/user-guide/rules.md.
-func appendLegacyRules(sets *RuleSets, rules []Rule, base *RuntimeConfig) error {
+func appendLegacyRules(sets *RuleSets, rules []legacyRule, base *RuntimeConfig) error {
 	if len(rules) == 0 {
 		return nil
 	}
@@ -46,7 +46,7 @@ func appendLegacyRules(sets *RuleSets, rules []Rule, base *RuntimeConfig) error 
 
 	for i := range rules {
 		r := &rules[i]
-		// A rule without match, which Validate reports, matches nothing.
+		// A rule without match, which validateLegacyRules reports, matches nothing.
 		var match RuleMatch
 		var err error
 		if r.Match != nil {
@@ -84,12 +84,12 @@ func appendLegacyRules(sets *RuleSets, rules []Rule, base *RuntimeConfig) error 
 }
 
 func legacyKindRule[S any](
-	r *Rule,
+	r *legacyRule,
 	match RuleMatch,
 	settings S,
 	set map[string]bool,
-) KindRule[S] {
-	return KindRule[S]{
+) Rule[S] {
+	return Rule[S]{
 		Name:     r.Name,
 		Priority: r.Priority,
 		Match:    match,

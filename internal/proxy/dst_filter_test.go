@@ -319,7 +319,7 @@ func TestHostResolver_FilterIPv6Destinations_ConnRule(t *testing.T) {
 	answer := ips("2001:db8::1", "192.0.2.1")
 	tcs := []struct {
 		name    string
-		match   config.KindRule[config.ConnSettings]
+		match   config.Rule[config.ConnSettings]
 		host    string
 		want    []netip.Addr
 		wantErr error
@@ -353,7 +353,7 @@ func TestHostResolver_FilterIPv6Destinations_ConnRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			policy, err := NewPolicy(
 				&config.RuntimeConfig{},
-				config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{tc.match}},
+				config.RuleSets{Conn: []config.Rule[config.ConnSettings]{tc.match}},
 				nil,
 			)
 			require.NoError(t, err)

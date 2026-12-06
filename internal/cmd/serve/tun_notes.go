@@ -46,11 +46,11 @@ func tunIgnoresSettings(cfg *config.Config) bool {
 	if !sameDNSSettings(cfg.DNS, defaultDNS) {
 		return true
 	}
-	if len(cfg.RuleSets.DNS) > 0 {
+	if len(cfg.Rules.DNS) > 0 {
 		return true
 	}
-	for i := range cfg.RuleSets.Conn {
-		if cfg.RuleSets.Conn[i].IsSet("ipv6") {
+	for i := range cfg.Rules.Conn {
+		if cfg.Rules.Conn[i].IsSet("ipv6") {
 			return true
 		}
 	}

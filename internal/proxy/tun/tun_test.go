@@ -926,7 +926,7 @@ func (r *traceRecorder) trace(msg string) (string, bool) {
 // The logs of the dial and of the handler of a connection carry the same
 // trace ID.
 func TestProxy_TCPDialSharesTraceID(t *testing.T) {
-	rules := config.RuleSets{Conn: []config.KindRule[config.ConnSettings]{
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
 		kindRule("addr", 10, cidrMatch(testDstCIDR), config.ConnSettings{}),
 	}}
 	recorder := &traceRecorder{traces: map[string]string{}}
@@ -1033,8 +1033,8 @@ func kindRule[S any](
 	priority uint16,
 	match config.RuleMatch,
 	s S,
-) config.KindRule[S] {
-	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+) config.Rule[S] {
+	return config.Rule[S]{Name: name, Priority: priority, Match: match, Settings: s}
 }
 
 // domainMatch returns a match of domains.

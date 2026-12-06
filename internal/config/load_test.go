@@ -308,29 +308,29 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	}
 	require.NoError(t, cmd.Run(context.Background(), args))
 	require.NotNil(t, capturedCfg)
-	require.Len(t, capturedCfg.Rules, 1)
+	require.Len(t, capturedCfg.Rules.TLS, 1)
 
-	rule := capturedCfg.Rules[0]
+	rule := capturedCfg.Rules.TLS[0]
 
 	// Override-set wins
 	assert.Equal(
 		t,
 		uint8(50),
-		rule.Config.Desync.TLS.ChunkSize,
+		rule.Settings.TLS.ChunkSize,
 		"rule overrides the chunk size",
 	)
-	assert.True(t, rule.Config.Desync.TLS.Skip, "rule sets skip explicitly")
+	assert.True(t, rule.Settings.TLS.Skip, "rule sets skip explicitly")
 
 	// TOML inherited (rule didn't set, CLI didn't touch)
-	assert.Equal(t, 50*time.Millisecond, rule.Config.Desync.TLS.SynAckTimeout,
+	assert.Equal(t, 50*time.Millisecond, rule.Settings.TLS.SynAckTimeout,
 		"rule inherits syn-ack-timeout from static TOML")
 
 	// CLI inherited (rule didn't set, TOML didn't set) — the key claim
-	assert.Equal(t, uint8(10), rule.Config.Desync.TLS.FakePreflight,
+	assert.Equal(t, uint8(10), rule.Settings.TLS.FakePreflight,
 		"rule inherits fake-preflight from CLI override")
 
 	// Package default inherited (no one set it)
-	assert.False(t, rule.Config.Desync.TLS.Disorder,
+	assert.False(t, rule.Settings.TLS.Disorder,
 		"rule inherits disorder=false from package default")
 }
 
@@ -386,7 +386,7 @@ fake-preflight = 4
 	}
 
 	t.Run("a rule overrides desync.quic and desync.safe-sni", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, `
+		cfg, rules, _ := runWithLegacyRules(t, `
 [desync]
 safe-sni = "base.example"
 
@@ -402,12 +402,12 @@ desync.safe-sni = "rule.example"
 [[rules]]
 match = { domains = ["b.com"] }
 `)
-		require.Len(t, cfg.Rules, 2)
+		require.Len(t, rules, 2)
 		assert.Equal(t, QUICOptions{Mode: QUICModeDrop, FakePreflight: 5},
-			cfg.Rules[0].Config.Desync.QUIC, "mode is inherited")
-		assert.Equal(t, "rule.example", cfg.Rules[0].Config.Desync.SafeSNI)
-		assert.Equal(t, cfg.Desync.QUIC, cfg.Rules[1].Config.Desync.QUIC)
-		assert.Equal(t, "base.example", cfg.Rules[1].Config.Desync.SafeSNI)
+			rules[0].Config.Desync.QUIC, "mode is inherited")
+		assert.Equal(t, "rule.example", rules[0].Config.Desync.SafeSNI)
+		assert.Equal(t, cfg.Desync.QUIC, rules[1].Config.Desync.QUIC)
+		assert.Equal(t, "base.example", rules[1].Config.Desync.SafeSNI)
 	})
 }
 
@@ -679,8 +679,8 @@ disorder = true
 `,
 			args: []string{"--desync-tls-fake-preflight", "4"},
 			assert: func(t *testing.T, cfg *Config) {
-				require.Len(t, cfg.RuleSets.TLS, 1)
-				s := cfg.RuleSets.TLS[0].Settings.TLS
+				require.Len(t, cfg.Rules.TLS, 1)
+				s := cfg.Rules.TLS[0].Settings.TLS
 				assert.True(t, s.Disorder)
 				assert.Equal(t, uint8(20), s.ChunkSize)
 				assert.Equal(t, uint8(4), s.FakePreflight)
@@ -694,8 +694,8 @@ disorder = true
 match = { domains = ["file:` + domainsFile + `"], cidrs = ["file:` + cidrsFile + `"] }
 `,
 			assert: func(t *testing.T, cfg *Config) {
-				require.Len(t, cfg.RuleSets.UDP, 1)
-				m := cfg.RuleSets.UDP[0].Match
+				require.Len(t, cfg.Rules.UDP, 1)
+				m := cfg.Rules.UDP[0].Match
 				assert.Equal(t, []string{"a.example", "b.example"}, m.Domains)
 				assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, m.CIDRs)
 			},
@@ -723,19 +723,21 @@ priority = 1
 match = { domains = ["a.example"] }
 `,
 			assert: func(t *testing.T, cfg *Config) {
-				require.Len(t, cfg.Rules, 1)
-				assert.Equal(t, "legacy", cfg.Rules[0].Name)
-				assert.Equal(t, 100*time.Millisecond, cfg.Rules[0].Config.Conn.TCPTimeout)
-				require.Len(t, cfg.RuleSets.Conn, 2)
-				assert.Equal(t, "new", cfg.RuleSets.Conn[0].Name)
-				assert.Equal(t, "legacy", cfg.RuleSets.Conn[1].Name)
+				require.Len(t, cfg.Rules.Conn, 2)
+				assert.Equal(
+					t,
+					100*time.Millisecond,
+					cfg.Rules.Conn[1].Settings.Conn.TCPTimeout,
+				)
+				assert.Equal(t, "new", cfg.Rules.Conn[0].Name)
+				assert.Equal(t, "legacy", cfg.Rules.Conn[1].Name)
 			},
 		},
 		{
 			name: "an empty rule array gives no rules",
 			toml: "dns.rules = []\n",
 			assert: func(t *testing.T, cfg *Config) {
-				assert.Empty(t, cfg.RuleSets.DNS)
+				assert.Empty(t, cfg.Rules.DNS)
 			},
 		},
 		{
@@ -773,4 +775,21 @@ fake-ttl = { min = 10, max = 5 }
 			tc.assert(t, cfg)
 		})
 	}
+}
+
+// A [[rules]] entry does not hide an error of the base config, which is
+// checked before the rules.
+func TestLoad_validatesBaseBeforeRules(t *testing.T) {
+	_, _, err := runCmd(t, `
+[desync.fake-ttl]
+min = 20
+max = 10
+
+[[rules]]
+match = { domains = ["a.example"] }
+desync.fake-ttl = { min = 30, max = 10 }
+`)
+
+	require.Error(t, err)
+	assert.Equal(t, "fake TTL min (20) must not be greater than max (10)", err.Error())
 }

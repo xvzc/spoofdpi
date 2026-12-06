@@ -334,8 +334,8 @@ func kindRule[S any](
 	priority uint16,
 	match config.RuleMatch,
 	s S,
-) config.KindRule[S] {
-	return config.KindRule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+) config.Rule[S] {
+	return config.Rule[S]{Name: name, Priority: priority, Match: match, Settings: s}
 }
 
 // domainMatch returns a match of domains.
@@ -353,13 +353,13 @@ func cidrMatch(cidrs ...string) config.RuleMatch {
 }
 
 // connRules returns the rule sets of rules, connection rules alone.
-func connRules(rules ...config.KindRule[config.ConnSettings]) config.RuleSets {
+func connRules(rules ...config.Rule[config.ConnSettings]) config.RuleSets {
 	return config.RuleSets{Conn: rules}
 }
 
 // ipv6Rule returns a connection rule matching match whose ipv6 is ipv6, nil
 // when the rule inherits the global value, which is off.
-func ipv6Rule(match config.RuleMatch, ipv6 *bool) config.KindRule[config.ConnSettings] {
+func ipv6Rule(match config.RuleMatch, ipv6 *bool) config.Rule[config.ConnSettings] {
 	s := config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: 2 * time.Second}}
 	if ipv6 != nil {
 		s.IPv6, s.IPv4Only = *ipv6, !*ipv6
@@ -382,6 +382,6 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 }
 
 // cidrRule returns the connection rule name of priority 10 for cidrs.
-func cidrRule(name string, cidrs ...string) config.KindRule[config.ConnSettings] {
+func cidrRule(name string, cidrs ...string) config.Rule[config.ConnSettings] {
 	return kindRule(name, 10, cidrMatch(cidrs...), config.ConnSettings{})
 }

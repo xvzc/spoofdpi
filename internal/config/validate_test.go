@@ -231,12 +231,12 @@ func TestCheckMatchAttrs(t *testing.T) {
 func TestCheckRule(t *testing.T) {
 	tcs := []struct {
 		name    string
-		rule    Rule
+		rule    legacyRule
 		wantErr bool
 	}{
 		{
 			name: "valid domain rule",
-			rule: Rule{
+			rule: legacyRule{
 				Match: &MatchAttrs{
 					Domains: []string{"example.com"},
 				},
@@ -248,7 +248,7 @@ func TestCheckRule(t *testing.T) {
 		},
 		{
 			name: "valid cidr rule",
-			rule: Rule{
+			rule: legacyRule{
 				Match: &MatchAttrs{
 					CIDRs: []string{"192.168.1.0/24"},
 				},
@@ -260,7 +260,7 @@ func TestCheckRule(t *testing.T) {
 		},
 		{
 			name: "missing match",
-			rule: Rule{
+			rule: legacyRule{
 				Match: nil,
 			},
 			wantErr: true,
@@ -336,31 +336,27 @@ func TestCheckFreeBSDFIBSet(t *testing.T) {
 	}
 }
 
-func TestConfig_Validate_rejectsRuleWithoutMatch(t *testing.T) {
-	c := DefaultConfig()
-	c.Rules = []Rule{
+func TestValidateLegacyRules_rejectsRuleWithoutMatch(t *testing.T) {
+	err := validateLegacyRules([]legacyRule{
 		{
 			Name:  "no-match",
 			Match: nil, // missing match attribute
 		},
-	}
-	err := c.Validate()
+	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "rules[0]")
 	assert.Contains(t, err.Error(), "match attribute")
 }
 
-func TestConfig_Validate_acceptsValidRule(t *testing.T) {
-	c := DefaultConfig()
-	c.Rules = []Rule{
+func TestValidateLegacyRules_acceptsValidRule(t *testing.T) {
+	assert.NoError(t, validateLegacyRules([]legacyRule{
 		{
 			Name: "ok",
 			Match: &MatchAttrs{
 				Domains: []string{"example.com"},
 			},
 		},
-	}
-	assert.NoError(t, c.Validate())
+	}))
 }
 
 func TestConfig_Validate_kindRuleFakeTTLRange(t *testing.T) {
@@ -373,7 +369,7 @@ func TestConfig_Validate_kindRuleFakeTTLRange(t *testing.T) {
 		{
 			name: "tls rule",
 			set: func(c *Config) {
-				c.RuleSets.TLS = []KindRule[TLSSettings]{
+				c.Rules.TLS = []Rule[TLSSettings]{
 					{Settings: TLSSettings{FakeTTL: inverted}},
 				}
 			},
@@ -382,7 +378,7 @@ func TestConfig_Validate_kindRuleFakeTTLRange(t *testing.T) {
 		{
 			name: "quic rule",
 			set: func(c *Config) {
-				c.RuleSets.QUIC = []KindRule[QUICSettings]{
+				c.Rules.QUIC = []Rule[QUICSettings]{
 					{Settings: c.BaseQUIC()},
 					{Settings: QUICSettings{FakeTTL: inverted}},
 				}
@@ -392,7 +388,7 @@ func TestConfig_Validate_kindRuleFakeTTLRange(t *testing.T) {
 		{
 			name: "udp rule",
 			set: func(c *Config) {
-				c.RuleSets.UDP = []KindRule[UDPSettings]{
+				c.Rules.UDP = []Rule[UDPSettings]{
 					{Settings: UDPSettings{FakeTTL: inverted}},
 				}
 			},
@@ -401,9 +397,9 @@ func TestConfig_Validate_kindRuleFakeTTLRange(t *testing.T) {
 		{
 			name: "valid rules",
 			set: func(c *Config) {
-				c.RuleSets.TLS = []KindRule[TLSSettings]{{Settings: c.BaseTLS()}}
-				c.RuleSets.QUIC = []KindRule[QUICSettings]{{Settings: c.BaseQUIC()}}
-				c.RuleSets.UDP = []KindRule[UDPSettings]{{Settings: c.BaseUDP()}}
+				c.Rules.TLS = []Rule[TLSSettings]{{Settings: c.BaseTLS()}}
+				c.Rules.QUIC = []Rule[QUICSettings]{{Settings: c.BaseQUIC()}}
+				c.Rules.UDP = []Rule[UDPSettings]{{Settings: c.BaseUDP()}}
 			},
 		},
 	}

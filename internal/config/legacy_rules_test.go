@@ -220,9 +220,9 @@ fake-preflight = 1
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, _ := runWithTOML(t, tc.toml)
-			require.Equal(t, tc.kinds, ruleKinds(cfg.RuleSets))
+			require.Equal(t, tc.kinds, ruleKinds(cfg.Rules))
 			if tc.assert != nil {
-				tc.assert(t, cfg.RuleSets)
+				tc.assert(t, cfg.Rules)
 			}
 		})
 	}

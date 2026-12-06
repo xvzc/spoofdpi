@@ -384,8 +384,8 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePreflightData)
 
 	// Verify TOML-only fields are preserved
-	require.Len(t, capturedCfg.Rules, 1)
-	rule := capturedCfg.Rules[0]
+	require.Len(t, capturedCfg.Rules.DNS, 1)
+	rule := capturedCfg.Rules.DNS[0]
 	assert.Equal(t, "test-rule", rule.Name)
 	assert.Equal(t, "example.com", rule.Match.Domains[0])
 }
