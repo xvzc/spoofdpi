@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -191,6 +192,17 @@ func TestHTTPSResolver_Exchange(t *testing.T) {
 			wantRcode:    dns.RcodeSuccess,
 		},
 		{
+			name: "retries once on EOF",
+			roundTrip: func(t *testing.T, attempt int, _ context.CancelFunc) (*http.Response, error) {
+				if attempt == 1 {
+					return nil, io.EOF
+				}
+				return dohReplyResponse(t, dns.RcodeSuccess), nil
+			},
+			wantAttempts: 2,
+			wantRcode:    dns.RcodeSuccess,
+		},
+		{
 			name: "retries once on unexpected EOF",
 			roundTrip: func(t *testing.T, attempt int, _ context.CancelFunc) (*http.Response, error) {
 				if attempt == 1 {
@@ -205,7 +217,11 @@ func TestHTTPSResolver_Exchange(t *testing.T) {
 			name: "retries once on connection reset",
 			roundTrip: func(t *testing.T, attempt int, _ context.CancelFunc) (*http.Response, error) {
 				if attempt == 1 {
-					return nil, errors.New("read tcp: connection reset by peer")
+					return nil, &net.OpError{
+						Op:  "read",
+						Net: "tcp",
+						Err: syscall.ECONNRESET,
+					}
 				}
 				return dohReplyResponse(t, dns.RcodeSuccess), nil
 			},
@@ -216,7 +232,11 @@ func TestHTTPSResolver_Exchange(t *testing.T) {
 			name: "retries once on broken pipe",
 			roundTrip: func(t *testing.T, attempt int, _ context.CancelFunc) (*http.Response, error) {
 				if attempt == 1 {
-					return nil, errors.New("write tcp: broken pipe")
+					return nil, &net.OpError{
+						Op:  "write",
+						Net: "tcp",
+						Err: syscall.EPIPE,
+					}
 				}
 				return dohReplyResponse(t, dns.RcodeSuccess), nil
 			},
@@ -234,10 +254,14 @@ func TestHTTPSResolver_Exchange(t *testing.T) {
 		{
 			name: "does not retry on non-retryable error",
 			roundTrip: func(_ *testing.T, _ int, _ context.CancelFunc) (*http.Response, error) {
-				return nil, errors.New("connection refused")
+				return nil, &net.OpError{
+					Op:  "dial",
+					Net: "tcp",
+					Err: syscall.ECONNREFUSED,
+				}
 			},
 			wantAttempts: 1,
-			wantErr:      "connection refused",
+			wantErr:      syscall.ECONNREFUSED.Error(),
 		},
 		{
 			name: "does not retry on context canceled",
