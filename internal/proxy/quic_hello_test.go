@@ -13,11 +13,14 @@ import (
 
 // startQUICHello starts a hello with the first datagram of datagrams and adds
 // the others, returning the hello and the state after each datagram.
-func startQUICHello(t *testing.T, datagrams [][]byte) (*QUICHello, []QUICHelloState) {
+func startQUICHello(
+	t *testing.T,
+	datagrams [][]byte,
+) (*QUICHelloAssembler, []QUICHelloState) {
 	t.Helper()
 	hdr, ok := proto.IsQUICClientInitial(datagrams[0])
 	require.True(t, ok)
-	h, state := NewQUICHello(datagrams[0], hdr)
+	h, state := NewQUICHelloAssembler(datagrams[0], hdr)
 	states := []QUICHelloState{state}
 	for _, d := range datagrams[1:] {
 		states = append(states, h.Add(d))
@@ -169,7 +172,7 @@ func TestQUICHello_CryptoLimitErrors(t *testing.T) {
 	hdr, ok := proto.IsQUICClientInitial(sealQUICDatagram(t, dcid, []byte{0}))
 	require.True(t, ok)
 	first := sealQUICDatagram(t, dcid, proto.AppendQUICCryptoFrame(nil, 5, []byte{1}))
-	h, state := NewQUICHello(first, hdr)
+	h, state := NewQUICHelloAssembler(first, hdr)
 	require.Equal(t, QUICHelloMore, state)
 
 	far := sealQUICDatagram(
@@ -186,7 +189,7 @@ func TestQUICHello_ConnectionCloseErrors(t *testing.T) {
 	first := sealQUICDatagram(t, dcid, proto.AppendQUICCryptoFrame(nil, 5, []byte{1}))
 	hdr, ok := proto.IsQUICClientInitial(first)
 	require.True(t, ok)
-	h, _ := NewQUICHello(first, hdr)
+	h, _ := NewQUICHelloAssembler(first, hdr)
 
 	assert.Equal(
 		t,
@@ -202,7 +205,7 @@ func TestQUICHello_TooManyDatagrams(t *testing.T) {
 	first := sealQUICDatagram(t, dcid, proto.AppendQUICCryptoFrame(nil, 5, []byte{1}))
 	hdr, ok := proto.IsQUICClientInitial(first)
 	require.True(t, ok)
-	h, state := NewQUICHello(first, hdr)
+	h, state := NewQUICHelloAssembler(first, hdr)
 	require.Equal(t, QUICHelloMore, state)
 
 	for range quicHelloMaxDatagrams - 1 {
@@ -378,7 +381,7 @@ func TestQUICHello_TooManyBytes(t *testing.T) {
 	require.True(t, ok)
 
 	t.Run("later datagrams", func(t *testing.T) {
-		h, state := NewQUICHello(first, hdr)
+		h, state := NewQUICHelloAssembler(first, hdr)
 		require.Equal(t, QUICHelloMore, state)
 
 		// Two datagrams that reach the limit exactly, with the first.
@@ -396,7 +399,7 @@ func TestQUICHello_TooManyBytes(t *testing.T) {
 		// An Initial with bytes after it, as a datagram may carry.
 		large := append(bytes.Clone(first), make([]byte, quicHelloMaxHeld)...)
 
-		h, state := NewQUICHello(large, hdr)
+		h, state := NewQUICHelloAssembler(large, hdr)
 
 		assert.Equal(t, QUICHelloFailed, state)
 		assert.ErrorContains(t, h.Err(), "bytes")

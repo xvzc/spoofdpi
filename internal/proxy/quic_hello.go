@@ -10,7 +10,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
-// QUICHelloState is where a QUICHello stands.
+// QUICHelloState is where a QUICHelloAssembler stands.
 type QUICHelloState int
 
 const (
@@ -37,21 +37,21 @@ const (
 	QUICHelloWait = time.Second
 )
 
-// ErrQUICHelloTimeout is the Err of a QUICHello that expired before its
-// ClientHello was complete.
+// ErrQUICHelloTimeout is the Err of a QUICHelloAssembler that expired
+// before its ClientHello was complete.
 var ErrQUICHelloTimeout = errors.New("QUIC ClientHello incomplete after the wait")
 
-// QUICHello gathers the ClientHello of one QUIC flow from the datagrams that
-// carry it, and holds those datagrams so the handler can forward them in
-// arrival order. It does no I/O, has no timers and makes no rule decisions:
-// the handler reads the datagrams, calls Expire when its wait ends, selects a
-// rule from the SNI and forwards Held.
+// QUICHelloAssembler gathers the ClientHello of one QUIC flow from the
+// datagrams that carry it, and holds those datagrams so the handler can
+// forward them in arrival order. It does no I/O, has no timers and makes no
+// rule decisions: the handler reads the datagrams, calls Expire when its
+// wait ends, selects a rule from the SNI and forwards Held.
 //
 // Once the state is Done or Failed it holds no more datagrams: the handler
 // forwards later datagrams of the flow directly.
 //
-// A QUICHello is not safe for concurrent use.
-type QUICHello struct {
+// A QUICHelloAssembler is not safe for concurrent use.
+type QUICHelloAssembler struct {
 	version          uint32
 	dcid             []byte
 	dcidLen, scidLen int
@@ -66,12 +66,15 @@ type QUICHello struct {
 	err       error
 }
 
-// NewQUICHello starts the hello of a flow with its first datagram, a client
-// Initial with the long header hdr (see proto.IsQUICClientInitial), and
-// returns the state after it. It fails at once when the datagram has no
+// NewQUICHelloAssembler starts the hello of a flow with its first datagram,
+// a client Initial with the long header hdr (see proto.IsQUICClientInitial),
+// and returns the state after it. It fails at once when the datagram has no
 // Initial that opens, or is larger than quicHelloMaxHeld bytes.
-func NewQUICHello(first []byte, hdr proto.QUICLongHeader) (*QUICHello, QUICHelloState) {
-	h := &QUICHello{
+func NewQUICHelloAssembler(
+	first []byte,
+	hdr proto.QUICLongHeader,
+) (*QUICHelloAssembler, QUICHelloState) {
+	h := &QUICHelloAssembler{
 		version: hdr.Version,
 		dcid:    bytes.Clone(hdr.DCID),
 		dcidLen: len(hdr.DCID),
@@ -94,7 +97,7 @@ func NewQUICHello(first []byte, hdr proto.QUICLongHeader) (*QUICHello, QUICHello
 // holds more than quicHelloMaxDatagrams datagrams or quicHelloMaxHeld bytes.
 // It returns the final state, and holds nothing, once the state is Done or
 // Failed.
-func (h *QUICHello) Add(datagram []byte) QUICHelloState {
+func (h *QUICHelloAssembler) Add(datagram []byte) QUICHelloState {
 	if h.state != QUICHelloMore {
 		return h.state
 	}
@@ -112,14 +115,14 @@ func (h *QUICHello) Add(datagram []byte) QUICHelloState {
 
 // SNI returns the server name of the ClientHello: empty until the state is
 // Done, and when the hello has none.
-func (h *QUICHello) SNI() string { return h.sni }
+func (h *QUICHelloAssembler) SNI() string { return h.sni }
 
 // Err returns why the state is Failed, nil otherwise.
-func (h *QUICHello) Err() error { return h.err }
+func (h *QUICHelloAssembler) Err() error { return h.err }
 
 // Expire ends the wait of the handler: a hello that is not complete fails
 // with ErrQUICHelloTimeout. It does nothing once the state is Done or Failed.
-func (h *QUICHello) Expire() {
+func (h *QUICHelloAssembler) Expire() {
 	if h.state == QUICHelloMore {
 		h.fail(ErrQUICHelloTimeout)
 	}
@@ -127,7 +130,7 @@ func (h *QUICHello) Expire() {
 
 // Held returns copies of every datagram given, in arrival order, up to the
 // one that made the state final.
-func (h *QUICHello) Held() [][]byte {
+func (h *QUICHelloAssembler) Held() [][]byte {
 	held := make([][]byte, len(h.held))
 	for i, d := range h.held {
 		held[i] = bytes.Clone(d)
@@ -138,7 +141,7 @@ func (h *QUICHello) Held() [][]byte {
 // FakeSpec returns the spec of a fake Initial for sni that looks like the
 // first Initial of the flow: its version and connection ID lengths, and its
 // datagram size.
-func (h *QUICHello) FakeSpec(sni string) proto.QUICFakeSpec {
+func (h *QUICHelloAssembler) FakeSpec(sni string) proto.QUICFakeSpec {
 	return proto.QUICFakeSpec{
 		Version: h.version,
 		SNI:     sni,
@@ -150,7 +153,7 @@ func (h *QUICHello) FakeSpec(sni string) proto.QUICFakeSpec {
 
 // hold holds a copy of datagram, and fails the hello, reporting true, when
 // the hello then holds more datagrams or bytes than its limits.
-func (h *QUICHello) hold(datagram []byte) bool {
+func (h *QUICHelloAssembler) hold(datagram []byte) bool {
 	h.held = append(h.held, bytes.Clone(datagram))
 	h.heldBytes += len(datagram)
 	switch {
@@ -166,7 +169,7 @@ func (h *QUICHello) hold(datagram []byte) bool {
 	return true
 }
 
-func (h *QUICHello) fail(err error) {
+func (h *QUICHelloAssembler) fail(err error) {
 	h.state = QUICHelloFailed
 	h.err = err
 }
@@ -178,7 +181,7 @@ func (h *QUICHello) fail(err error) {
 // Only Initials with the DCID of the first datagram count. An Initial of
 // another DCID is not part of this connection's first flight (a stray or
 // spoofed packet), and its CRYPTO offsets would corrupt the stream.
-func (h *QUICHello) gather(datagram []byte) bool {
+func (h *QUICHelloAssembler) gather(datagram []byte) bool {
 	opened, err := proto.OpenQUICClientInitials(datagram)
 	if err != nil {
 		return false
@@ -207,7 +210,7 @@ func (h *QUICHello) gather(datagram []byte) bool {
 
 // check moves the state to Done or Failed when the CRYPTO prefix holds a
 // whole ClientHello, or to Failed when it cannot be one.
-func (h *QUICHello) check() {
+func (h *QUICHelloAssembler) check() {
 	if h.state != QUICHelloMore {
 		return
 	}
