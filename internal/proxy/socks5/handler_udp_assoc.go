@@ -381,7 +381,7 @@ func (c *udpAssociateConn) serveFlow(
 	sendsFakes := cfg.Desync.UDP.FakePreflight > 0
 
 	hdr, isQUIC := proto.IsQUICClientInitial(first)
-	var hello *proxy.QUICHello
+	var hello *proxy.QUICHelloAssembler
 	if isQUIC {
 		var ok bool
 		hello, cfg, ok = c.awaitQUICHello(ctx, f, first, hdr, addrs, resolved)
@@ -542,12 +542,12 @@ func (c *udpAssociateConn) awaitQUICHello(
 	hdr proto.QUICLongHeader,
 	addrs []netip.Addr,
 	resolved proxy.ResolvedHost,
-) (*proxy.QUICHello, *config.RuntimeConfig, bool) {
+) (*proxy.QUICHelloAssembler, *config.RuntimeConfig, bool) {
 	c.logger.Debug().
 		Str("version", fmt.Sprintf("%#x", hdr.Version)).
 		Msg("detected quic initial")
 
-	hello, state := proxy.NewQUICHello(first, hdr)
+	hello, state := proxy.NewQUICHelloAssembler(first, hdr)
 	if state == proxy.QUICHelloMore {
 		wait := time.NewTimer(c.h.quicHelloWait)
 		defer wait.Stop()

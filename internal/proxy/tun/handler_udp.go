@@ -56,7 +56,7 @@ type heldFlow struct {
 	cfg *config.RuntimeConfig
 	// hello gathered the ClientHello of a QUIC flow; it is nil for other
 	// UDP.
-	hello *proxy.QUICHello
+	hello *proxy.QUICHelloAssembler
 	// held are the datagrams read so far, in arrival order.
 	held [][]byte
 }
@@ -198,7 +198,7 @@ func (h *UDPHandler) readFlow(
 		Str("version", fmt.Sprintf("%#x", hdr.Version)).
 		Msg("detected quic initial")
 
-	hello, state := proxy.NewQUICHello(first, hdr)
+	hello, state := proxy.NewQUICHelloAssembler(first, hdr)
 	for state == proxy.QUICHelloMore {
 		n, err := lConn.Read(buf)
 		if err != nil {
