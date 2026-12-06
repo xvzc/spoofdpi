@@ -18,9 +18,10 @@ const configNotFoundMsg = "config file not found"
 // Load assembles the effective Config from three sources, in precedence
 // order: defaults → TOML → CLI flags. After all layers are merged it
 // runs Finalize (cross-field defaults), resolveRules and resolveRuleSets
-// (eager-resolve rules on top of the finalized base RuntimeConfig), and
-// Validate (semantic checks). Returns the resolved Config and the path of the
-// TOML file that was used (or "" if none).
+// (eager-resolve rules on top of the finalized base RuntimeConfig),
+// appendLegacyRules (adds each [[rules]] entry to the rules of the kinds it
+// sets), and Validate (semantic checks). Returns the resolved Config and the
+// path of the TOML file that was used (or "" if none).
 //
 // cliOverrides is the slice of closures appended by Flag.Action
 // callbacks during cmd.Run — one per flag the user actually set.
@@ -75,6 +76,9 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 	}
 	cfg.Rules = rules
 	if cfg.RuleSets, err = resolveRuleSets(rawKindRules, &cfg.RuntimeConfig); err != nil {
+		return nil, "", err
+	}
+	if err := appendLegacyRules(&cfg.RuleSets, rules, &cfg.RuntimeConfig); err != nil {
 		return nil, "", err
 	}
 
@@ -262,7 +266,9 @@ func resolveRules(raw []map[string]any, base RuntimeConfig) ([]Rule, error) {
 }
 
 // warnUDPFakesWithoutQUIC warns, once for the base config and once for each
-// rule, that sends [desync.udp] fakes without configuring QUIC at all.
+// [[rules]] entry, that sends [desync.udp] fakes without configuring QUIC at
+// all. A [[desync.udp.rules]] entry is not warned about: its user already
+// knows the sections of the desync table.
 //
 // QUIC flows used the [desync.udp] options before [desync.quic] existed, so
 // such a config used to fake them. Now they follow [desync.quic], whose

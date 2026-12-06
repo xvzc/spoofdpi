@@ -556,6 +556,12 @@ func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 		{Name: "on", IPv6: &on, Config: rc},
 		{Name: "off", IPv6: &off, Config: cfg.RuntimeConfig},
 	}
+	cfg.RuleSets.Conn = []config.KindRule[config.ConnSettings]{
+		{Name: "on", Settings: config.ConnSettings{IPv6: true}},
+		{Name: "off", Settings: config.ConnSettings{IPv4Only: true}},
+	}
+	// Only the rule turns IPv6 on.
+	cfg.App.IPv6 = false
 	require.True(t, cfg.IPv6Enabled())
 	finder := fakeRouteFinder{egress4: directEgress, err6: route.ErrNoIPv6}
 
@@ -570,6 +576,11 @@ func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 		assert.Equal(t, config.DNSQueryIPv4, r.Config.DNS.QType, r.Name)
 	}
 	assert.True(t, cfg.Rules[1].IPv4Only(), "a rule with ipv6 = false keeps to IPv4")
+	for _, r := range cfg.RuleSets.Conn {
+		assert.False(t, r.Settings.IPv6, r.Name)
+	}
+	assert.True(t, cfg.RuleSets.Conn[1].Settings.IPv4Only,
+		"a connection rule with ipv6 = false keeps to IPv4")
 }
 
 // TestDiscoverEgresses_DefaultIPv6 checks that the default config, with

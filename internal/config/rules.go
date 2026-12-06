@@ -24,6 +24,13 @@ type KindRule[S any] struct {
 	set map[string]bool
 }
 
+// isSet reports whether the rule's own TOML sets the option at the dotted
+// path key, relative to the rule (such as "safe-sni"), or any option below
+// it, as Config.IsSet does.
+func (r *KindRule[S]) isSet(key string) bool {
+	return r != nil && hasKeyPath(r.set, key)
+}
+
 // RuleMatch is what a KindRule matches: domain patterns, and address prefixes
 // in the canonical form of CanonicalCIDR.
 type RuleMatch struct {
@@ -353,6 +360,12 @@ func parseRuleMatch(v any) (RuleMatch, error) {
 	if err := attrs.UnmarshalTOML(v); err != nil {
 		return RuleMatch{}, err
 	}
+	return newRuleMatch(attrs)
+}
+
+// newRuleMatch returns the RuleMatch of attrs, with its CIDRs in canonical
+// form.
+func newRuleMatch(attrs MatchAttrs) (RuleMatch, error) {
 	match := RuleMatch{Domains: attrs.Domains, CIDRs: nil}
 	for _, cidr := range attrs.CIDRs {
 		prefix, err := CanonicalCIDR(cidr)

@@ -719,14 +719,16 @@ match = { domains = ["a.example"] }
 connection = { tcp-timeout = 100 }
 [[connection.rules]]
 name = "new"
+priority = 1
 match = { domains = ["a.example"] }
 `,
 			assert: func(t *testing.T, cfg *Config) {
 				require.Len(t, cfg.Rules, 1)
 				assert.Equal(t, "legacy", cfg.Rules[0].Name)
 				assert.Equal(t, 100*time.Millisecond, cfg.Rules[0].Config.Conn.TCPTimeout)
-				require.Len(t, cfg.RuleSets.Conn, 1)
+				require.Len(t, cfg.RuleSets.Conn, 2)
 				assert.Equal(t, "new", cfg.RuleSets.Conn[0].Name)
+				assert.Equal(t, "legacy", cfg.RuleSets.Conn[1].Name)
 			},
 		},
 		{
