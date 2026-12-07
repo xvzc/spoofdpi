@@ -15,7 +15,7 @@ var testServerFlags = []ServerFlag{
 	{Names: []string{"desync-tls-fake-preflight-data"}, TakesValue: true},
 	{Names: []string{"desync-tls-fake-preflight"}, TakesValue: true},
 	{Names: []string{"desync-tls-disorder"}},
-	{Names: []string{"https-disorder"}},
+	{Names: []string{"extra-flag"}},
 	{Names: []string{"no-tui"}},
 	{Names: []string{"app-mode"}, TakesValue: true},
 	{Names: []string{"listen-addr"}, TakesValue: true},
@@ -42,7 +42,7 @@ func TestSplitServerFlags(t *testing.T) {
 		"desync-tls-fake-preflight-data",
 		"desync-tls-fake-preflight",
 		"desync-tls-disorder",
-		"https-disorder",
+		"extra-flag",
 	}, names(testCaseFlags.Allowed))
 	assert.Equal(t, []string{
 		"no-tui", "app-mode", "listen-addr", "log-level", "clean", "config",
@@ -126,9 +126,9 @@ func TestArgFilter(t *testing.T) {
 			wantIgnored: []string{"argument help", "argument -", "argument -5"},
 		},
 		{
-			name:     "deprecated flags are kept",
-			args:     []string{"--https-disorder"},
-			wantKept: []string{"--https-disorder"},
+			name:     "flags without a case value are kept",
+			args:     []string{"--extra-flag"},
+			wantKept: []string{"--extra-flag"},
 		},
 		{
 			name:     "unknown flags are dropped without their value",

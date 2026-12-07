@@ -608,13 +608,12 @@ func TestCommand_Help(t *testing.T) {
 		assert.NotContains(t, stdout, flag)
 	}
 	assert.NotContains(t, stdout, "Specifies", "the server options' usage is left out")
-	assert.NotContains(t, stdout, "--gateway", "hidden server options stay hidden")
 }
 
 func TestCaseFlagsFromServer(t *testing.T) {
 	flags := caseFlagsFromServer([]cli.Flag{
 		&cli.IntFlag{Name: "desync-tls-fake-stutter"},
-		&cli.BoolFlag{Name: "https-disorder"},
+		&cli.BoolFlag{Name: "extra-flag"},
 		&cli.StringFlag{Name: "config", Aliases: []string{"c"}},
 		&cli.BoolFlag{Name: "help", Aliases: []string{"h"}},
 	})
@@ -622,7 +621,7 @@ func TestCaseFlagsFromServer(t *testing.T) {
 	assert.Equal(t, CaseFlags{
 		Allowed: []ServerFlag{
 			{Names: []string{"desync-tls-fake-stutter"}, TakesValue: true},
-			{Names: []string{"https-disorder"}, TakesValue: false},
+			{Names: []string{"extra-flag"}, TakesValue: false},
 		},
 		Reserved: []ServerFlag{
 			{Names: []string{"config", "c"}, TakesValue: true},
@@ -654,11 +653,6 @@ func TestCaseFlagsFromServer_ServerFlags(t *testing.T) {
 		"desync-udp-skip":                false,
 		"desync-udp-fake-preflight":      true,
 		"desync-fake-ttl-default":        true,
-		"https-disorder":                 false,
-		"https-fake-count":               true,
-		"udp-fake-count":                 true,
-		"udp-skip":                       false,
-		"default-fake-ttl":               true,
 		"dns-mode":                       true,
 	} {
 		f, ok := allowed[name]

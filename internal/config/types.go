@@ -62,13 +62,6 @@ func (o *AppOptions) UnmarshalTOML(data any) (err error) {
 	if p := findFrom(m, "listen-addr", parseStringFn(checkHostPort), &err); isOk(p, err) {
 		o.ListenAddr = MustParseTCPAddr(*p)
 	}
-	// TODO(deprecated): spoofdpi uses the system's route since 'gateway'
-	// was removed after v1.6.0. Remove this warning with --gateway
-	// (cli.go), its legacyKeyPaths entry (legacy.go) and the note in
-	// docs/user-guide/app.md.
-	if _, ok := m["gateway"]; ok {
-		AddWarnMsg("'gateway' is deprecated and ignored; spoofdpi uses the system's route")
-	}
 	if p := findFrom(
 		m,
 		"freebsd-fib",
@@ -420,15 +413,6 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	) {
 		o.HTTPSURL = *p
 	}
-	if _, ok := m["qtype"]; ok {
-		warnQTypeDeprecated("the rule")
-	}
-	// TODO(deprecated): DNS answers are always cached since the 'cache'
-	// option was removed after v1.6.0. Remove this warning with
-	// --dns-cache (cli.go) and its legacyKeyPaths entry (legacy.go).
-	if _, ok := m["cache"]; ok {
-		AddWarnMsg("'dns.cache' is deprecated and ignored; DNS answers are always cached")
-	}
 	if p := findFrom(
 		m,
 		"timeout",
@@ -442,22 +426,6 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	}
 
 	return
-}
-
-// warnQTypeDeprecated warns that 'dns.qtype' is ignored, advising to set
-// 'ipv6 = false' in [app] or in ipv6Scope, where the rule that set it takes
-// ipv6.
-//
-// TODO(deprecated): the record types follow the ipv6 option since 'qtype'
-// was removed after v1.6.0. Remove this warning with --dns-qtype (cli.go),
-// its legacyKeyPaths entry (legacy.go) and its calls in
-// DNSOptions.UnmarshalTOML and applyDNSRule (rules.go).
-func warnQTypeDeprecated(ipv6Scope string) {
-	AddWarnMsg(fmt.Sprintf(
-		"'dns.qtype' is deprecated and ignored; "+
-			"set 'ipv6 = false' in [app], or in %s, to resolve IPv4 addresses only",
-		ipv6Scope,
-	))
 }
 
 // ┌───────────────┐
@@ -547,21 +515,6 @@ func (s *SegmentPlan) UnmarshalTOML(data any) (err error) {
 	return err
 }
 
-// renamedKey returns the key to read for an option whose old name was
-// old: key, unless only the old name is set. Using the old name warns;
-// with both set, the old one is ignored with a warning.
-func renamedKey(m map[string]any, key, old string) string {
-	if _, ok := m[old]; !ok {
-		return key
-	}
-	if _, both := m[key]; both {
-		AddWarnMsg(fmt.Sprintf("'%s' is ignored because '%s' is set", old, key))
-		return key
-	}
-	AddWarnMsg(fmt.Sprintf("'%s' is deprecated; rename to '%s'", old, key))
-	return old
-}
-
 type HTTPSOptions struct {
 	Disorder          bool               `toml:"disorder"`
 	FakePreflight     uint8              `toml:"fake-preflight"`
@@ -631,13 +584,9 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 	if p := findFrom(m, "disorder", parseBoolFn(), &err); isOk(p, err) {
 		o.Disorder = *p
 	}
-	// TODO(deprecated): fake-count was renamed to fake-preflight after
-	// v1.6.0; remove the fallback with --https-fake-count
-	// (cli.go), its legacyKeyPaths entry (legacy.go) and the note in
-	// docs/user-guide/tls.md.
 	if p := findFrom(
 		m,
-		renamedKey(m, "fake-preflight", "fake-count"),
+		"fake-preflight",
 		parseIntFn[uint8](checkUint8),
 		&err,
 	); isOk(p, err) {
@@ -656,13 +605,9 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		o.FakeStutter = *p
 	}
 
-	// TODO(deprecated): fake-packet was renamed to fake-preflight-data after
-	// v1.6.1; remove the fallback with --https-fake-packet and
-	// --udp-fake-packet (cli.go), its legacyKeyPaths entry (legacy.go) and
-	// the note in docs/user-guide/tls.md.
 	if data := findSliceFrom(
 		m,
-		renamedKey(m, "fake-preflight-data", "fake-packet"),
+		"fake-preflight-data",
 		parseByteFn(nil),
 		&err,
 	); data != nil {
@@ -703,16 +648,6 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		o.SynAckTimeout = time.Duration(*p) * time.Millisecond
 	}
 
-	// TODO(deprecated): chunk-size was folded into split-mode ("chunk:N")
-	// after v1.6.0 and is only warned about; remove the warning with
-	// --https-chunk-size (cli.go), its legacyKeyPaths entry (legacy.go) and
-	// the note in docs/user-guide/tls.md.
-	if _, ok := m["chunk-size"]; ok {
-		AddWarnMsg(
-			"'chunk-size' is no longer supported and is ignored; " +
-				"use 'split-mode = \"chunk:N\"'",
-		)
-	}
 	if p := findFrom(
 		m,
 		"split-mode",
@@ -732,12 +667,9 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		o.Skip = *p
 	}
 
-	// TODO(deprecated): custom-segments was renamed to custom-split after
-	// v1.6.0; remove the fallback, its legacyKeyPaths entry (legacy.go) and
-	// the note in docs/user-guide/tls.md.
 	if plans := findStructSliceFrom[SegmentPlan](
 		m,
-		renamedKey(m, "custom-split", "custom-segments"),
+		"custom-split",
 		&err,
 	); plans != nil {
 		o.CustomSplit = plans
@@ -790,23 +722,17 @@ func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
 	if p := findFrom(m, "skip", parseBoolFn(), &err); isOk(p, err) {
 		o.Skip = *p
 	}
-	// TODO(deprecated): fake-count was renamed to fake-preflight after
-	// v1.6.0; remove the fallback with --udp-fake-count (cli.go), its
-	// legacyKeyPaths entry (legacy.go) and the note in docs/user-guide/udp.md.
 	if p := findFrom(
 		m,
-		renamedKey(m, "fake-preflight", "fake-count"),
+		"fake-preflight",
 		parseIntFn[uint8](checkUint8),
 		&err,
 	); isOk(p, err) {
 		o.FakePreflight = *p
 	}
-	// TODO(deprecated): fake-packet was renamed to fake-preflight-data after
-	// v1.6.1; remove the fallback with --udp-fake-packet (cli.go), its
-	// legacyKeyPaths entry (legacy.go) and the note in docs/user-guide/udp.md.
 	if data := findSliceFrom(
 		m,
-		renamedKey(m, "fake-preflight-data", "fake-packet"),
+		"fake-preflight-data",
 		parseByteFn(nil),
 		&err,
 	); data != nil {
@@ -961,37 +887,6 @@ func (a *MatchAttrs) UnmarshalTOML(data any) (err error) {
 // ┌──────┐
 // │ RULE │
 // └──────┘
-
-// legacyRule is one [[rules]] entry.
-//
-// TODO(deprecated): '[[rules]]' is read until 2.0.0; see appendLegacyRules.
-type legacyRule struct {
-	Name     string
-	Priority uint16
-	Match    *MatchAttrs
-	// IPv6 is the rule's own ipv6, nil when the rule does not set it.
-	// Config.IPv6 holds the value the rule applies, inherited when nil.
-	IPv6   *bool
-	Config RuntimeConfig
-	// set holds the dotted path, relative to the rule, of every option that
-	// the rule's own TOML sets; see isSet.
-	set map[string]bool
-}
-
-// isSet reports whether the rule's own TOML sets the option at the dotted
-// path key, relative to the rule (such as "desync.safe-sni"), or any option
-// below it, as Config.IsSet does. An option the rule inherits from the base
-// config is not set by the rule.
-func (r *legacyRule) isSet(key string) bool {
-	return r != nil && hasKeyPath(r.set, key)
-}
-
-// IPv4Only reports whether r keeps its connections to IPv4 addresses: it
-// sets ipv6 = false itself. A nil rule, and a rule that inherits ipv6, do
-// not, so they still connect to IPv6 literals.
-func (r *legacyRule) IPv4Only() bool {
-	return r != nil && r.IPv6 != nil && !*r.IPv6
-}
 
 // MustParseLogLevel keeps the legacy string-to-zerolog conversion exported
 // for callers that previously normalised log levels via this helper.

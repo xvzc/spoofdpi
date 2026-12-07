@@ -9,7 +9,6 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/rs/zerolog"
-	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -245,8 +244,6 @@ func TestDNSOptions_UnmarshalTOML(t *testing.T) {
 				"mode":      "https",
 				"addr":      "8.8.8.8:53",
 				"https-url": "https://dns.google/dns-query",
-				"qtype":     "ipv6",
-				"cache":     true,
 				"timeout":   int64(1000),
 			},
 			wantErr: false,
@@ -254,7 +251,6 @@ func TestDNSOptions_UnmarshalTOML(t *testing.T) {
 				assert.Equal(t, DNSModeHTTPS, o.Mode)
 				assert.Equal(t, "8.8.8.8:53", o.Addr.String())
 				assert.Equal(t, "https://dns.google/dns-query", o.HTTPSURL)
-				assert.Equal(t, DNSQueryIPv4, o.QType, "qtype is ignored")
 				assert.Equal(t, 1000*time.Millisecond, o.Timeout)
 			},
 		},
@@ -837,70 +833,6 @@ func TestHTTPSOptions_MarshalJSON_customSegmentsAsCount(t *testing.T) {
 	// Individual plan entries must NOT appear.
 	assert.NotContains(t, got, `"At":`)
 	assert.NotContains(t, got, `"From":`)
-}
-
-func TestLegacyRule_IPv4Only(t *testing.T) {
-	tcs := []struct {
-		name   string
-		rule   *legacyRule
-		expect bool
-	}{
-		{"nil receiver", nil, false},
-		{"inherits", &legacyRule{Config: RuntimeConfig{IPv6: false}}, false},
-		{"sets on", &legacyRule{IPv6: lo.ToPtr(true)}, false},
-		{"sets off", &legacyRule{IPv6: lo.ToPtr(false)}, true},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, tc.rule.IPv4Only())
-		})
-	}
-}
-
-func TestLegacyRule_isSet(t *testing.T) {
-	t.Run("nil receiver", func(t *testing.T) {
-		var r *legacyRule
-		assert.False(t, r.isSet("desync"))
-	})
-
-	base := DefaultConfig().RuntimeConfig
-	base.Desync.UDP.Skip = true
-	rules := legacyRulesFromTOML(t, `
-[desync]
-safe-sni = "base.example"
-
-[[rules]]
-match = { domains = ["a.example"] }
-desync.quic = { mode = "drop" }
-
-[[rules]]
-match = { domains = ["b.example"] }
-[rules.https]
-fake-count = 1
-`, base)
-	require.Len(t, rules, 2)
-	tcs := []struct {
-		name   string
-		rule   int
-		key    string
-		expect bool
-	}{
-		{"own key", 0, "desync.quic.mode", true},
-		{"table above an own key", 0, "desync.quic", true},
-		{"key that only shares a prefix", 0, "desync.qui", false},
-		{"deeper than an own key", 0, "desync.quic.mode.x", false},
-		{"match is a key too", 0, "match.domains", true},
-		{"inherited from the TOML", 0, "desync.safe-sni", false},
-		{"inherited from a flag", 0, "desync.udp.skip", false},
-		{"deprecated key gives its new path", 1, "desync.tls.fake-preflight", true},
-		{"deprecated path", 1, "https", false},
-		{"other rule's key", 1, "desync.quic", false},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, rules[tc.rule].isSet(tc.key))
-		})
-	}
 }
 
 func TestDNSQueryType_followsIPv6(t *testing.T) {

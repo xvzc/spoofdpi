@@ -54,14 +54,14 @@ func TestSpoofdpiArgs(t *testing.T) {
 
 	opts.CaseFlags = testCaseFlags
 	opts.CommonArgs = []string{
-		"--https-disorder",
+		"--extra-flag",
 		"--desync-tls-fake-stutter=2",
 		"--desync-tls-fake-ack-offset",
 		"-4",
 	}
 	assert.Equal(t,
 		append(append([]string{}, common...),
-			"--https-disorder", "--desync-tls-fake-ack-offset", "-4",
+			"--extra-flag", "--desync-tls-fake-ack-offset", "-4",
 			"--desync-tls-fake-stutter", "1"),
 		spoofdpiArgs(opts, added),
 		"a flag the case sets is left out of the common options, with its value")

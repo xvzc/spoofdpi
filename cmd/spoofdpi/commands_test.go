@@ -303,13 +303,16 @@ func TestServerRejectsPositionalArguments(t *testing.T) {
 func TestBareInvocationEqualsRun(t *testing.T) {
 	t.Setenv("SPOOFDPI_CONFIG", "")
 	toml := filepath.Join(t.TempDir(), "spoofdpi.toml")
-	require.NoError(t, os.WriteFile(toml, []byte("[https]\ndisorder = true\n"), 0o644))
+	require.NoError(
+		t,
+		os.WriteFile(toml, []byte("[desync.tls]\ndisorder = true\n"), 0o644),
+	)
 
 	for _, args := range [][]string{
 		{"--desync-tls-fake-stutter", "1", "--clean"},
-		{"--https-disorder", "--clean"},
+		{"--desync-tls-disorder", "--clean"},
 		{"--config", toml},
-		{"--default-fake-ttl", "5", "--clean"},
+		{"--desync-fake-ttl-default", "5", "--clean"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			bareCfg, bareDir, bareWarns, err := runServerPath(t,

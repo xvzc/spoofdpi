@@ -431,10 +431,8 @@ func TestFromTomlFile(t *testing.T) {
 
 			[dns]
 				addr = "8.8.8.8:53"
-				cache = true
 				mode = "https"
 				https-url = "https://1.1.1.1/dns-query"
-				qtype = "ipv4"
 				timeout = 1000
 
 			[desync.tls]
@@ -444,28 +442,25 @@ func TestFromTomlFile(t *testing.T) {
 				split-mode = "chunk:20"
 				skip = true
 
-			[[rules]]
+			[[dns.rules]]
+				name = "dns-rule"
+				match = { domains = ["example.com"] }
+				mode = "udp"
+				addr = "8.8.4.4:53"
+				https-url = "https://8.8.8.8/dns-query"
+
+			[[desync.tls.rules]]
 				name = "test-rule"
 				priority = 100
 				match = {
 					domains = ["example.com"],
 					cidrs = ["192.168.1.0/24"]
 				}
-				dns = {
-					mode = "udp",
-					addr = "8.8.4.4:53",
-					https-url = "https://8.8.8.8/dns-query",
-					qtype = "ipv6",
-					block = true,
-					cache = false,
-				}
-				desync.tls = {
-					disorder = false,
-					fake-preflight = 2,
-					fake-preflight-data = [0xAA, 0xBB],
-					split-mode = "chunk:10",
-					skip = true,
-				}
+				disorder = false
+				fake-preflight = 2
+				fake-preflight-data = [0xAA, 0xBB]
+				split-mode = "chunk:10"
+				skip = true
 		`
 		tmpDir := t.TempDir()
 		configPath := filepath.Join(tmpDir, "config.toml")
@@ -483,7 +478,7 @@ func TestFromTomlFile(t *testing.T) {
 		}
 
 		// Finalize fills in cross-field defaults; rule resolution is
-		// handled separately below via resolveRules.
+		// handled separately below via resolveRuleSets.
 		assert.NoError(t, cfg.Finalize())
 
 		assert.Equal(t, "127.0.0.1:8080", cfg.App.ListenAddr.String())
@@ -510,28 +505,31 @@ func TestFromTomlFile(t *testing.T) {
 		assert.True(t, cfg.Desync.TLS.Skip)
 
 		// Resolve rules on top of the finalized base RuntimeConfig.
-		rules, err := resolveRules(rulesFromMap(m), cfg.RuntimeConfig)
+		raw, err := kindRulesFromMap(m)
 		assert.NoError(t, err)
-		assert.Len(t, rules, 1)
+		sets, err := resolveRuleSets(raw, &cfg.RuntimeConfig)
+		assert.NoError(t, err)
+		require.Len(t, sets.DNS, 1)
+		require.Len(t, sets.TLS, 1)
 
-		rule := rules[0]
+		dnsRule := sets.DNS[0]
+		assert.Equal(t, DNSModeUDP, dnsRule.Settings.Mode)
+		assert.Equal(t, "8.8.4.4:53", dnsRule.Settings.Addr.String())
+		assert.Equal(t, "https://8.8.8.8/dns-query", dnsRule.Settings.HTTPSURL)
 
+		rule := sets.TLS[0]
 		assert.Equal(t, "test-rule", rule.Name)
 		assert.Equal(t, uint16(100), rule.Priority)
 
 		assert.Equal(t, "example.com", rule.Match.Domains[0])
-		assert.Equal(t, "192.168.1.0/24", rule.Match.CIDRs[0])
+		assert.Equal(t, "192.168.1.0/24", rule.Match.CIDRs[0].String())
 
-		assert.Equal(t, DNSModeUDP, rule.Config.DNS.Mode)
-		assert.Equal(t, "8.8.4.4:53", rule.Config.DNS.Addr.String())
-		assert.Equal(t, "https://8.8.8.8/dns-query", rule.Config.DNS.HTTPSURL)
-
-		assert.False(t, rule.Config.Desync.TLS.Disorder)
-		assert.Equal(t, uint8(2), rule.Config.Desync.TLS.FakePreflight)
-		assert.Equal(t, []byte{0xAA, 0xBB}, rule.Config.Desync.TLS.FakePreflightData)
-		assert.Equal(t, HTTPSSplitModeChunk, rule.Config.Desync.TLS.SplitMode)
-		assert.Equal(t, uint8(10), rule.Config.Desync.TLS.ChunkSize)
-		assert.True(t, rule.Config.Desync.TLS.Skip)
+		assert.False(t, rule.Settings.TLS.Disorder)
+		assert.Equal(t, uint8(2), rule.Settings.TLS.FakePreflight)
+		assert.Equal(t, []byte{0xAA, 0xBB}, rule.Settings.TLS.FakePreflightData)
+		assert.Equal(t, HTTPSSplitModeChunk, rule.Settings.TLS.SplitMode)
+		assert.Equal(t, uint8(10), rule.Settings.TLS.ChunkSize)
+		assert.True(t, rule.Settings.TLS.Skip)
 	})
 }
 
@@ -574,11 +572,6 @@ custom-split = [{ from = "head", at = 1 }]
 			},
 		},
 		{
-			name:   "rules are left out",
-			toml:   "[[rules]]\ndesync.safe-sni = \"a.example\"\n",
-			expect: map[string]bool{},
-		},
-		{
 			name: "rule arrays of the sections are left out",
 			toml: `
 desync.udp.rules = [{ skip = true }]
@@ -595,67 +588,14 @@ mode = "drop"
 `,
 			expect: map[string]bool{"dns.mode": true},
 		},
-		{
-			name: "deprecated tables give their new paths",
-			toml: `
-[https]
-fake-count = 1
-[udp]
-skip = true
-[connection]
-default-fake-ttl = 5
-tcp-timeout = 100
-`,
-			expect: map[string]bool{
-				"desync.tls.fake-preflight": true,
-				"desync.udp.skip":           true,
-				"desync.fake-ttl.default":   true,
-				"connection.tcp-timeout":    true,
-			},
-		},
-		{
-			name: "ignored deprecated keys give no path",
-			toml: `
-block = true
-[app]
-gateway = "192.0.2.1"
-[dns]
-qtype = "ipv4"
-cache = true
-[desync.tls]
-chunk-size = 10
-`,
-			expect: map[string]bool{},
-		},
-		{
-			name:   "ignored deprecated key in a deprecated table",
-			toml:   "[https]\nchunk-size = 10\n",
-			expect: map[string]bool{},
-		},
-		{
-			name: "renamed keys give their new paths",
-			toml: `
-[desync.tls]
-fake-packet = [0x16]
-custom-segments = [{ from = "head", at = 1 }]
-[desync.udp]
-fake-count = 1
-`,
-			expect: map[string]bool{
-				"desync.tls.fake-preflight-data": true,
-				"desync.tls.custom-split":        true,
-				"desync.udp.fake-preflight":      true,
-			},
-		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			var m map[string]any
 			_, err := toml.Decode(tc.toml, &m)
 			require.NoError(t, err)
-			desync, _ := legacyDesyncTable(m, true)
 
-			assert.Equal(t, tc.expect, tomlKeyPaths(m, desync))
+			assert.Equal(t, tc.expect, tomlKeyPaths(m))
 		})
 	}
 }

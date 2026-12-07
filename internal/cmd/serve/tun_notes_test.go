@@ -138,18 +138,8 @@ func TestTUNIgnoresSettings(t *testing.T) {
 			false,
 		},
 		{
-			"legacy rule with ipv6",
-			"[[rules]]\nmatch = { domains = [\"a.test\"] }\nipv6 = false\n",
-			true,
-		},
-		{
-			"legacy rule with dns",
-			"[[rules]]\nmatch = { domains = [\"a.test\"] }\ndns = { mode = \"system\" }\n",
-			true,
-		},
-		{
-			"legacy rule with desync only",
-			"[[rules]]\nmatch = { domains = [\"a.test\"] }\ndesync = { tls = { skip = true } }\n",
+			"desync rule",
+			"[[desync.tls.rules]]\nmatch = { domains = [\"a.test\"] }\nskip = true\n",
 			false,
 		},
 	}

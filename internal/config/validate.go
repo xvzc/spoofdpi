@@ -208,31 +208,6 @@ func checkHexBytesStr(s string) error {
 	return nil
 }
 
-func checkRule(r legacyRule) error {
-	if r.Match == nil {
-		return fmt.Errorf("rule must have match attribute")
-	}
-
-	return nil
-}
-
-// validateLegacyRules checks the resolved [[rules]] entries, which are not
-// kept in the Config.
-//
-// TODO(deprecated): '[[rules]]' is read until 2.0.0; remove this with
-// appendLegacyRules.
-func validateLegacyRules(rules []legacyRule) error {
-	for i, rule := range rules {
-		if err := checkRule(rule); err != nil {
-			return fmt.Errorf("rules[%d]: %w", i, err)
-		}
-		if err := checkFakeTTLRange(rule.Config.Desync.FakeTTL); err != nil {
-			return fmt.Errorf("rules[%d]: %w", i, err)
-		}
-	}
-	return nil
-}
-
 func checkMatchAttrs(m MatchAttrs) error {
 	if len(m.Domains) == 0 && len(m.CIDRs) == 0 {
 		return fmt.Errorf("match must have at least one 'domains' or 'cidrs' entry")
@@ -246,22 +221,12 @@ func checkMatchAttrs(m MatchAttrs) error {
 // can only be detected once defaults+TOML+CLI are merged and rules are
 // eager-resolved.
 func (c *Config) Validate() error {
-	if err := c.validateBase(); err != nil {
-		return err
-	}
-	return c.validateRules()
-}
-
-// validateBase checks the options outside the rules.
-func (c *Config) validateBase() error {
 	if err := checkFakeTTLRange(c.Desync.FakeTTL); err != nil {
 		return err
 	}
-	return checkFreeBSDFIBSet(runtime.GOOS, c.App)
-}
-
-// validateRules checks the rules of each kind.
-func (c *Config) validateRules() error {
+	if err := checkFreeBSDFIBSet(runtime.GOOS, c.App); err != nil {
+		return err
+	}
 	for i, rule := range c.Rules.TLS {
 		if err := checkFakeTTLRange(rule.Settings.FakeTTL); err != nil {
 			return fmt.Errorf("%s: %w", kindRuleLabel(tlsRulesPath, i), err)

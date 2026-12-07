@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestCheckDomainPattern(t *testing.T) {
@@ -228,57 +227,6 @@ func TestCheckMatchAttrs(t *testing.T) {
 	}
 }
 
-func TestCheckRule(t *testing.T) {
-	tcs := []struct {
-		name    string
-		rule    legacyRule
-		wantErr bool
-	}{
-		{
-			name: "valid domain rule",
-			rule: legacyRule{
-				Match: &MatchAttrs{
-					Domains: []string{"example.com"},
-				},
-				Config: RuntimeConfig{
-					DNS: DNSOptions{Mode: DNSModeUDP},
-				},
-			},
-			wantErr: false,
-		},
-		{
-			name: "valid cidr rule",
-			rule: legacyRule{
-				Match: &MatchAttrs{
-					CIDRs: []string{"192.168.1.0/24"},
-				},
-				Config: RuntimeConfig{
-					Desync: DesyncOptions{TLS: HTTPSOptions{Disorder: true}},
-				},
-			},
-			wantErr: false,
-		},
-		{
-			name: "missing match",
-			rule: legacyRule{
-				Match: nil,
-			},
-			wantErr: true,
-		},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			err := checkRule(tc.rule)
-			if tc.wantErr {
-				assert.Error(t, err)
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
-}
-
 func TestCheckLogLevel(t *testing.T) {
 	tcs := []struct {
 		name    string
@@ -334,29 +282,6 @@ func TestCheckFreeBSDFIBSet(t *testing.T) {
 			assert.ErrorContains(t, err, "/boot/loader.conf")
 		})
 	}
-}
-
-func TestValidateLegacyRules_rejectsRuleWithoutMatch(t *testing.T) {
-	err := validateLegacyRules([]legacyRule{
-		{
-			Name:  "no-match",
-			Match: nil, // missing match attribute
-		},
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "rules[0]")
-	assert.Contains(t, err.Error(), "match attribute")
-}
-
-func TestValidateLegacyRules_acceptsValidRule(t *testing.T) {
-	assert.NoError(t, validateLegacyRules([]legacyRule{
-		{
-			Name: "ok",
-			Match: &MatchAttrs{
-				Domains: []string{"example.com"},
-			},
-		},
-	}))
 }
 
 func TestConfig_Validate_kindRuleFakeTTLRange(t *testing.T) {
