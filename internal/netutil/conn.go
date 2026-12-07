@@ -388,12 +388,12 @@ func CloseConns(closers ...io.Closer) {
 // SetTTL configures the TTL or Hop Limit depending on the IP version.
 // The isIPv4 parameter is determined by examining the remote address of the connection.
 func SetTTL(conn net.Conn, isIPv4 bool, ttl uint8) error {
-	tcpConn, ok := conn.(*net.TCPConn)
+	sysConn, ok := conn.(syscall.Conn)
 	if !ok {
-		return errors.New("failed to cast to TCPConn")
+		return errors.New("failed to cast to syscall.Conn")
 	}
 
-	rawConn, err := tcpConn.SyscallConn()
+	rawConn, err := sysConn.SyscallConn()
 	if err != nil {
 		return err
 	}

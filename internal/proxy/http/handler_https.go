@@ -177,7 +177,7 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 	c.inspectReply = c.h.alerts.Inspector(c.logger, c.rConn, c.sni, c.req.ExtractHost())
 	tls := c.h.hosts.Policy.TLSFor(c.logger, c.sni, c.dst.Name, c.dst.RuleAddrs)
 
-	n, err := c.h.desyncer.Desync(
+	res, err := c.h.desyncer.Desync(
 		ctx,
 		c.rConn,
 		hello,
@@ -189,7 +189,9 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
 	}
 
-	c.logger.Debug().Int("len", n).Msgf("sent client hello -> %s", c.rConn.RemoteAddr())
+	c.logger.Debug().
+		Int("len", res.Written).
+		Msgf("sent client hello -> %s", c.rConn.RemoteAddr())
 
 	return true, nil
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -912,4 +913,40 @@ func TestDatagramCopy_EndsWhenDstCloses(t *testing.T) {
 
 	assert.ErrorIs(t, err, io.ErrClosedPipe)
 	assert.False(t, called)
+}
+
+// wrappedConn embeds a conn, so that SyscallConn is promoted from it.
+type wrappedConn struct{ *net.TCPConn }
+
+func TestSetTTL(t *testing.T) {
+	ttlOf := func(t *testing.T, conn syscall.Conn) int {
+		t.Helper()
+		raw, err := conn.SyscallConn()
+		require.NoError(t, err)
+		var ttl int
+		var optErr error
+		require.NoError(t, raw.Control(func(fd uintptr) {
+			ttl, optErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL)
+		}))
+		require.NoError(t, optErr)
+		return ttl
+	}
+
+	t.Run("tcp conn", func(t *testing.T) {
+		client, _ := tcpPair(t)
+		require.NoError(t, SetTTL(client, true, 7))
+		assert.Equal(t, 7, ttlOf(t, client))
+	})
+
+	t.Run("conn that embeds a tcp conn", func(t *testing.T) {
+		client, _ := tcpPair(t)
+		require.NoError(t, SetTTL(wrappedConn{client}, true, 9))
+		assert.Equal(t, 9, ttlOf(t, client))
+	})
+
+	t.Run("conn without a socket", func(t *testing.T) {
+		client, server := net.Pipe()
+		defer func() { _ = client.Close(); _ = server.Close() }()
+		assert.Error(t, SetTTL(client, true, 7))
+	})
 }

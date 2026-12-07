@@ -84,9 +84,16 @@ func (d *TLSDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 	d.hops.Register(ProtoTCP, addrs)
 }
 
-// Desync sends hello on conn, desynchronized as httpsOpts says. Without
-// httpsOpts.FakePreflightData, the preflight fakes are a Client Hello for
-// safeSNI. A nil d sends hello as is.
+// TLSDesyncResult is what Desync did with a Client Hello.
+type TLSDesyncResult struct {
+	Written int   // bytes of the real Client Hello written
+	Pieces  int   // pieces it was sent in
+	Delayed []int // 0-based indices of the pieces sent with TTL 1; nil when none were
+}
+
+// Desync sends hello on conn, desynchronized as httpsOpts says, and returns
+// what it did. Without httpsOpts.FakePreflightData, the preflight fakes are a
+// Client Hello for safeSNI. A nil d sends hello as is.
 func (d *TLSDesyncer) Desync(
 	ctx context.Context,
 	conn net.Conn,
@@ -94,9 +101,10 @@ func (d *TLSDesyncer) Desync(
 	httpsOpts *config.HTTPSOptions,
 	safeSNI string,
 	fakeTTL *config.FakeTTLOptions,
-) (int, error) {
+) (TLSDesyncResult, error) {
 	if d == nil {
-		return conn.Write(hello.Raw())
+		n, err := conn.Write(hello.Raw())
+		return TLSDesyncResult{Written: n, Pieces: 1, Delayed: nil}, err
 	}
 
 	logger := logging.WithLocalScope(ctx, d.logger, "tls_desync")
@@ -105,15 +113,7 @@ func (d *TLSDesyncer) Desync(
 	if httpsOpts.Skip {
 		logger.Trace().Msg("skip desync for this request")
 		return d.sendSegments(
-			ctx,
-			conn,
-			logger,
-			[][]byte{hello.Raw()},
-			nil,
-			nil,
-			nil,
-			httpsOpts,
-			rng,
+			ctx, logger, conn, [][]byte{hello.Raw()}, nil, nil, nil, nil, httpsOpts,
 		)
 	}
 
@@ -140,7 +140,7 @@ func (d *TLSDesyncer) Desync(
 				Str("dst", dstIP.String()).
 				Msg("link-local or multicast destination, skipping fake packets")
 			return d.sendSegments(
-				ctx, conn, logger, pieces, delayed, nil, nil, httpsOpts, rng,
+				ctx, logger, conn, pieces, delayed, nil, nil, nil, httpsOpts,
 			)
 		}
 		if d.caps != nil {
@@ -150,7 +150,7 @@ func (d *TLSDesyncer) Desync(
 					Err(err).
 					Msg("skipping fake packets")
 				return d.sendSegments(
-					ctx, conn, logger, pieces, delayed, nil, nil, httpsOpts, rng,
+					ctx, logger, conn, pieces, delayed, nil, nil, nil, httpsOpts,
 				)
 			}
 		}
@@ -168,7 +168,7 @@ func (d *TLSDesyncer) Desync(
 				Str("dst", dstIP.String()).
 				Msg("server is on the local link, skipping fake packets")
 			return d.sendSegments(
-				ctx, conn, logger, pieces, delayed, nil, nil, httpsOpts, rng,
+				ctx, logger, conn, pieces, delayed, nil, nil, nil, httpsOpts,
 			)
 		}
 		cursor = &real
@@ -213,16 +213,13 @@ func (d *TLSDesyncer) Desync(
 		}
 	}
 
+	var realPos []int
+	if fakes != nil && cursor != nil && httpsOpts.FakeStutter > 0 {
+		realPos = planStutter(len(pieces), int(httpsOpts.FakeStutter), rng)
+	}
+
 	return d.sendSegments(
-		ctx,
-		conn,
-		logger,
-		pieces,
-		delayed,
-		cursor,
-		fakes,
-		httpsOpts,
-		rng,
+		ctx, logger, conn, pieces, delayed, realPos, cursor, fakes, httpsOpts,
 	)
 }
 
@@ -257,46 +254,65 @@ func (d *TLSDesyncer) learnCursor(
 	return cursor
 }
 
+// planStutter returns, for each of n pieces, the position of the real
+// piece among its copies fake copies, in the order they are sent: 0 sends
+// it first, copies sends it last.
+func planStutter(n, copies int, rng *rand.Rand) (realPos []int) {
+	realPos = make([]int, n)
+	for i := range realPos {
+		realPos[i] = rng.IntN(copies + 1)
+	}
+	return realPos
+}
+
 // sendSegments sends the pieces of the Client Hello sequentially, each one
 // that delayed marks with TTL 1; delayed is nil when none is. If cursor is
 // not nil, it is advanced by every byte written so that it always holds the
-// connection's next sequence numbers. If fakes is not nil and stutter is
-// enabled in opts, each segment goes out with opts.FakeStutter fake copies
-// of it, at a random position among them.
+// connection's next sequence numbers. If realPos is not nil, each piece
+// goes out with opts.FakeStutter fake copies of it, sent with fakes from
+// cursor, which must then not be nil; realPos[i] is the position, among the
+// copies in send order, of piece i, not a byte position.
+//
+// The result lists as Delayed only the pieces written with TTL 1.
 func (d *TLSDesyncer) sendSegments(
 	ctx context.Context,
-	conn net.Conn,
 	logger zerolog.Logger,
+	conn net.Conn,
 	pieces [][]byte,
 	delayed []bool,
+	realPos []int,
 	cursor *TCPFlowCursor,
 	fakes *tcpFakeSender,
 	opts *config.HTTPSOptions,
-	rng *rand.Rand,
-) (int, error) {
+) (TLSDesyncResult, error) {
 	var isIPv4 bool
 	if tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
 		isIPv4 = netutil.FamilyOfIP(tcpAddr.IP) == netutil.FamilyV4
 	}
 
-	var ttlErrored bool
+	// lowTTL reports whether the socket's TTL is 1: a piece written then is
+	// delayed, even after a failed restore.
+	var ttlErrored, lowTTL bool
 	setTTLWrap := func(ttl uint8) {
 		if err := netutil.SetTTL(conn, isIPv4, ttl); err != nil {
 			logger.Warn().Err(err).Msg("failed to set TTL, continuing without modifying ttl")
 			ttlErrored = true
+			return
 		}
+		lowTTL = ttl == 1
 	}
 
 	defaultTTL := getDefaultTTL()
-	stuttering := fakes != nil && cursor != nil && opts.FakeStutter > 0
+	stuttering := realPos != nil
 
-	total, stuttered := 0, 0
+	res := TLSDesyncResult{Written: 0, Pieces: len(pieces), Delayed: nil}
+	stuttered := 0
 	var stutterErr error
 	// stutter sends count copies of chunk, which starts at real, at its
 	// sequence numbers plus fake-seq-offset and fake-ack-offset, until a
 	// copy fails; after that, no more copies are sent.
 	stutter := func(chunk []byte, real TCPFlowCursor, count int) {
-		if stutterErr != nil || count == 0 {
+		if !stuttering || stutterErr != nil || count == 0 {
 			return
 		}
 		fakeSeq := real.Offset(opts.FakeSeqOffset, opts.FakeAckOffset)
@@ -311,36 +327,37 @@ func (d *TLSDesyncer) sendSegments(
 	}
 	for i, chunk := range pieces {
 		lazy := delayed != nil && delayed[i]
-		var before, after int
+		var pos int
 		if stuttering {
-			copies := int(opts.FakeStutter)
-			before = rng.IntN(copies + 1)
-			after = copies - before
+			pos = realPos[i]
 		}
 		var start TCPFlowCursor
 		if cursor != nil {
 			start = *cursor
 		}
-		stutter(chunk, start, before)
+		stutter(chunk, start, pos)
 
 		if !ttlErrored && lazy {
 			setTTLWrap(1)
 		}
 
 		n, err := conn.Write(chunk)
-		total += n
+		res.Written += n
 		if cursor != nil {
 			*cursor = cursor.Advance(n)
 		}
+		if lowTTL && n > 0 {
+			res.Delayed = append(res.Delayed, i)
+		}
 		if err != nil {
-			return total, err
+			return res, err
 		}
 
 		if !ttlErrored && lazy {
 			setTTLWrap(defaultTTL)
 		}
 
-		stutter(chunk, start, after)
+		stutter(chunk, start, int(opts.FakeStutter)-pos)
 	}
 
 	if stutterErr != nil {
@@ -352,7 +369,7 @@ func (d *TLSDesyncer) sendSegments(
 			Msg("sent stutter fakes")
 	}
 
-	return total, nil
+	return res, nil
 }
 
 // preflightData returns the fake Client Hello sent before hello, and the SNI

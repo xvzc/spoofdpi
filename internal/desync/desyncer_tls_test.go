@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/rand/v2"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -577,7 +579,7 @@ func TestDesync_FakeCapability(t *testing.T) {
 			opts.SynAckTimeout = 0
 			hello := realHello()
 
-			n, err := d.Desync(context.Background(), conn, hello, opts, "", baseFakeTTL())
+			res, err := d.Desync(context.Background(), conn, hello, opts, "", baseFakeTTL())
 			require.NoError(t, err)
 
 			if tc.wantFakes {
@@ -587,7 +589,7 @@ func TestDesync_FakeCapability(t *testing.T) {
 			}
 
 			// The ClientHello is split either way.
-			assert.Equal(t, len(hello.Raw()), n)
+			assert.Equal(t, len(hello.Raw()), res.Written)
 			assert.Greater(t, len(conn.writes), 1)
 			assert.Equal(t, hello.Raw(), bytes.Join(conn.writes, nil))
 		})
@@ -666,7 +668,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 				synAck(remote, local, 52, 7000, 1001),
 			)
 
-			n, err := d.Desync(
+			res, err := d.Desync(
 				context.Background(),
 				&stubConn{local: local, remote: remote},
 				realHello(),
@@ -675,7 +677,7 @@ func TestTLSDesync_FakesPerFamily(t *testing.T) {
 				baseFakeTTL(),
 			)
 			require.NoError(t, err)
-			assert.Equal(t, realHello().Len(), n)
+			assert.Equal(t, realHello().Len(), res.Written)
 
 			used, unused := familySenders(remote.IP, v4, v6)
 			assert.Empty(t, unused.Packets())
@@ -727,7 +729,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 				remote: &net.TCPAddr{IP: net.ParseIP(tc.remote), Port: 443},
 			}
 
-			n, err := d.Desync(
+			res, err := d.Desync(
 				context.Background(),
 				conn,
 				realHello(),
@@ -736,7 +738,7 @@ func TestDesync_SkipsFakesToLinkScoped(t *testing.T) {
 				baseFakeTTL(),
 			)
 			require.NoError(t, err)
-			assert.Equal(t, realHello().Len(), n, "the real Client Hello is sent")
+			assert.Equal(t, realHello().Len(), res.Written, "the real Client Hello is sent")
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
 		})
 
@@ -873,7 +875,7 @@ func TestTLSDesyncer_NilReceiver(t *testing.T) {
 	conn := &writeRecorder{}
 
 	assert.NotPanics(t, func() { d.PreparePassiveLearning(addrs) })
-	n, err := d.Desync(
+	res, err := d.Desync(
 		context.Background(),
 		conn,
 		mustClientHello(raw),
@@ -882,7 +884,7 @@ func TestTLSDesyncer_NilReceiver(t *testing.T) {
 		baseFakeTTL(),
 	)
 	require.NoError(t, err)
-	assert.Equal(t, len(raw), n)
+	assert.Equal(t, len(raw), res.Written)
 	assert.Equal(t, raw, conn.written)
 }
 
@@ -909,7 +911,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 		d := NewTLSDesyncer(zerolog.Nop(), w, stubHops{}, nil, nil)
 		conn := &writeRecorder{}
 
-		n, err := d.Desync(
+		res, err := d.Desync(
 			context.Background(),
 			conn,
 			mustClientHello(raw),
@@ -919,7 +921,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 		)
 
 		require.NoError(t, err)
-		assert.Equal(t, len(raw), n)
+		assert.Equal(t, len(raw), res.Written)
 		assert.Equal(t, 1, conn.writes)
 		assert.Equal(t, raw, conn.written)
 		assert.Empty(t, w.packets)
@@ -929,7 +931,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 		var d *TLSDesyncer
 		conn := &writeRecorder{}
 
-		n, err := d.Desync(
+		res, err := d.Desync(
 			context.Background(),
 			conn,
 			mustClientHello(raw),
@@ -939,7 +941,7 @@ func TestTLSDesyncer_Skip(t *testing.T) {
 		)
 
 		require.NoError(t, err)
-		assert.Equal(t, len(raw), n)
+		assert.Equal(t, len(raw), res.Written)
 		assert.Equal(t, 1, conn.writes)
 		assert.Equal(t, raw, conn.written)
 	})
@@ -980,20 +982,230 @@ func TestSendSegments_AdvancesSeq(t *testing.T) {
 	d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
 	cursor := &TCPFlowCursor{Seq: 1000, Ack: 5000}
 
-	n, err := d.sendSegments(
+	res, err := d.sendSegments(
 		context.Background(),
-		newStubConn("203.0.113.1"),
 		zerolog.Nop(),
+		newStubConn("203.0.113.1"),
 		[][]byte{[]byte("abc"), []byte("defgh")},
+		nil,
 		nil,
 		cursor,
 		nil,
 		&config.HTTPSOptions{},
-		seededRand(),
 	)
 	require.NoError(t, err)
-	assert.Equal(t, 8, n)
+	assert.Equal(t, TLSDesyncResult{Written: 8, Pieces: 2, Delayed: nil}, res)
 	assert.Equal(t, TCPFlowCursor{Seq: 1008, Ack: 5000}, *cursor)
+}
+
+func TestSendSegments_RealPos(t *testing.T) {
+	pieces := [][]byte{[]byte("abc"), []byte("def")}
+	realPos := []int{2, 0}
+
+	log := &eventLog{}
+	d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+	conn := eventConn{newStubConn("203.0.113.1"), log}
+	cursor := &TCPFlowCursor{Seq: 1000, Ack: 5000}
+	fakes := newTCPFakeSender(eventWriter{log: log}, conn, 5, 1400, false)
+
+	res, err := d.sendSegments(
+		context.Background(),
+		zerolog.Nop(),
+		conn,
+		pieces,
+		nil,
+		realPos,
+		cursor,
+		fakes,
+		&config.HTTPSOptions{FakeStutter: 2},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, 6, res.Written)
+
+	var order []string
+	for _, e := range log.events {
+		kind := "real"
+		if e.fake {
+			kind = "fake"
+		}
+		order = append(order, kind+":"+string(e.payload))
+	}
+	assert.Equal(t, []string{
+		"fake:abc", "fake:abc", "real:abc",
+		"real:def", "fake:def", "fake:def",
+	}, order)
+}
+
+func TestPlanStutter(t *testing.T) {
+	t.Run("positions among the copies", func(t *testing.T) {
+		got := planStutter(200, 3, seededRand())
+		require.Len(t, got, 200)
+		for _, pos := range got {
+			assert.GreaterOrEqual(t, pos, 0)
+			assert.LessOrEqual(t, pos, 3)
+		}
+		assert.Greater(t, len(slices.Compact(slices.Sorted(slices.Values(got)))), 1)
+	})
+
+	t.Run("deterministic for a seed", func(t *testing.T) {
+		assert.Equal(t, planStutter(20, 4, seededRand()), planStutter(20, 4, seededRand()))
+	})
+
+	t.Run("no pieces", func(t *testing.T) {
+		assert.Empty(t, planStutter(0, 2, seededRand()))
+	})
+}
+
+// loopbackConn returns the client side of a TCP connection to a local
+// listener that discards what it reads; setting the TTL of one's own socket
+// needs no root.
+func loopbackConn(t *testing.T) *net.TCPConn {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = io.Copy(io.Discard, c)
+	}()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	return c.(*net.TCPConn)
+}
+
+// socketTTL returns the TTL set on conn's socket.
+func socketTTL(t *testing.T, conn *net.TCPConn) int {
+	t.Helper()
+	raw, err := conn.SyscallConn()
+	require.NoError(t, err)
+	var ttl int
+	var optErr error
+	require.NoError(t, raw.Control(func(fd uintptr) {
+		ttl, optErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL)
+	}))
+	require.NoError(t, optErr)
+	return ttl
+}
+
+// ttlRecordingConn records the TTL of its socket at each Write.
+type ttlRecordingConn struct {
+	*net.TCPConn
+	ttls []int
+}
+
+func (c *ttlRecordingConn) Write(b []byte) (int, error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var ttl int
+	var optErr error
+	if err := raw.Control(func(fd uintptr) {
+		ttl, optErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL)
+	}); err != nil {
+		return 0, err
+	}
+	if optErr != nil {
+		return 0, optErr
+	}
+	c.ttls = append(c.ttls, ttl)
+	return c.TCPConn.Write(b)
+}
+
+func TestTLSDesyncer_Desync_Result(t *testing.T) {
+	disorderOpts := func() *config.HTTPSOptions {
+		opts := tlsOpts(0, 100)
+		opts.SplitDisorder = true
+		return opts
+	}
+
+	t.Run("delayed pieces are those written with TTL 1", func(t *testing.T) {
+		// 12 pieces cover both the every-other-piece rule of the first 10
+		// and the random choice after them.
+		hello := realHello()
+		opts := disorderOpts()
+		opts.Split.ChunkSizes = []int{(hello.Len() + 11) / 12}
+
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		d.newRand = seededRand
+		conn := &ttlRecordingConn{TCPConn: loopbackConn(t)}
+		res, err := d.Desync(context.Background(), conn, hello, opts, "", baseFakeTTL())
+		require.NoError(t, err)
+		require.Equal(t, 12, res.Pieces)
+
+		var wantDelayed []int
+		for i, ttl := range conn.ttls {
+			if ttl == 1 {
+				wantDelayed = append(wantDelayed, i)
+			} else {
+				assert.Equal(t, int(getDefaultTTL()), ttl, "piece %d", i)
+			}
+		}
+		require.Len(t, conn.ttls, res.Pieces)
+		assert.NotEmpty(t, wantDelayed)
+		assert.Equal(t, wantDelayed, res.Delayed)
+		assert.Equal(t, hello.Len(), res.Written)
+		assert.Equal(t, int(getDefaultTTL()), socketTTL(t, conn.TCPConn))
+	})
+
+	t.Run("no disorder", func(t *testing.T) {
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		hello := realHello()
+		res, err := d.Desync(
+			context.Background(), loopbackConn(t), hello, tlsOpts(0, 100), "", baseFakeTTL(),
+		)
+		require.NoError(t, err)
+		assert.Nil(t, res.Delayed)
+		assert.Equal(t, (hello.Len()+99)/100, res.Pieces)
+		assert.Equal(t, hello.Len(), res.Written)
+	})
+
+	t.Run("TTL cannot be set", func(t *testing.T) {
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		hello := realHello()
+		res, err := d.Desync(
+			context.Background(),
+			newStubConn("203.0.113.1"),
+			hello,
+			disorderOpts(),
+			"",
+			baseFakeTTL(),
+		)
+		require.NoError(t, err)
+		assert.Nil(t, res.Delayed, "no piece is delayed when the TTL is not set")
+		assert.Equal(t, (hello.Len()+99)/100, res.Pieces)
+		assert.Equal(t, hello.Len(), res.Written)
+	})
+
+	t.Run("skip", func(t *testing.T) {
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		hello := realHello()
+		res, err := d.Desync(
+			context.Background(),
+			&writeRecorder{},
+			hello,
+			skipHTTPSOptions(),
+			"",
+			baseFakeTTL(),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, TLSDesyncResult{Written: hello.Len(), Pieces: 1, Delayed: nil}, res)
+	})
+
+	t.Run("nil desyncer", func(t *testing.T) {
+		var d *TLSDesyncer
+		hello := realHello()
+		res, err := d.Desync(
+			context.Background(), &writeRecorder{}, hello, disorderOpts(), "", baseFakeTTL(),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, TLSDesyncResult{Written: hello.Len(), Pieces: 1, Delayed: nil}, res)
+	})
 }
 
 func TestDesync_UsesLearnedCursorWithOffsets(t *testing.T) {
@@ -1153,7 +1365,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 			opts := tlsOpts(1, 100)
 			opts.SynAckTimeout = 0
 
-			n, err := d.Desync(
+			res, err := d.Desync(
 				context.Background(),
 				newStubConn("192.168.1.20"),
 				realHello(),
@@ -1165,7 +1377,7 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 			assert.Equal(
 				t,
 				realHello().Len(),
-				n,
+				res.Written,
 				"the real Client Hello is still sent",
 			)
 			assert.Equal(t, tc.wantFakes, len(w.packets) > 0)
@@ -1915,7 +2127,7 @@ func TestDesync_ConcurrentUse(t *testing.T) {
 				opts := tlsOpts(0, 100)
 				opts.Split = split
 				opts.SplitDisorder = true
-				n, err := d.Desync(
+				res, err := d.Desync(
 					context.Background(),
 					newStubConn("203.0.113.1"),
 					hello,
@@ -1924,7 +2136,7 @@ func TestDesync_ConcurrentUse(t *testing.T) {
 					baseFakeTTL(),
 				)
 				assert.NoError(t, err)
-				assert.Equal(t, hello.Len(), n)
+				assert.Equal(t, hello.Len(), res.Written)
 			})
 		}
 	}
