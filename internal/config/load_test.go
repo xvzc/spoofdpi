@@ -109,8 +109,8 @@ func TestLoad_configNotFoundWarning(t *testing.T) {
 
 func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 	base := DefaultConfig().RuntimeConfig
-	base.Desync.TLS.FakePreflight = 5
-	base.Desync.TLS.Split = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{99}}
+	base.Desync.TLSFakePreflight = 5
+	base.Desync.TLSSplit = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{99}}
 
 	raw := map[string][]map[string]any{desyncRulesPath: {
 		{
@@ -132,11 +132,11 @@ func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 	assert.Equal(
 		t,
 		uint8(2),
-		rule.Settings.TLS.FakePreflight,
+		rule.Settings.TLSFakePreflight,
 		"rule overrides fake-preflight",
 	)
 	assert.Equal(
-		t, base.Desync.TLS.Split, rule.Settings.TLS.Split,
+		t, base.Desync.TLSSplit, rule.Settings.TLSSplit,
 		"rule inherits split from base",
 	)
 }
@@ -196,7 +196,7 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			base := DefaultConfig().RuntimeConfig
-			base.Desync.TLS.Skip = tc.baseSkip
+			base.Desync.TLSSkip = tc.baseSkip
 
 			item := map[string]any{
 				"name":  "r",
@@ -209,7 +209,7 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 			)
 			require.NoError(t, err)
 			require.Len(t, sets.TLS, 1)
-			assert.Equal(t, tc.wantSkip, sets.TLS[0].Settings.TLS.Skip)
+			assert.Equal(t, tc.wantSkip, sets.TLS[0].Settings.TLSSkip)
 		})
 	}
 }
@@ -262,31 +262,29 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	assert.Equal(
 		t,
 		[]int{50},
-		rule.Settings.TLS.Split.ChunkSizes,
+		rule.Settings.TLSSplit.ChunkSizes,
 		"rule overrides the chunk size",
 	)
-	assert.True(t, rule.Settings.TLS.Skip, "rule sets skip explicitly")
+	assert.True(t, rule.Settings.TLSSkip, "rule sets skip explicitly")
 
 	// TOML inherited (rule didn't set, CLI didn't touch)
-	assert.Equal(t, 50*time.Millisecond, rule.Settings.TLS.SynAckTimeout,
+	assert.Equal(t, 50*time.Millisecond, rule.Settings.TLSSynAckTimeout,
 		"rule inherits syn-ack-timeout from static TOML")
 
 	// CLI inherited (rule didn't set, TOML didn't set) — the key claim
-	assert.Equal(t, uint8(10), rule.Settings.TLS.FakePreflight,
+	assert.Equal(t, uint8(10), rule.Settings.TLSFakePreflight,
 		"rule inherits fake-preflight from CLI override")
 
 	// Package default inherited (no one set it)
-	assert.False(t, rule.Settings.TLS.SplitDisorder,
+	assert.False(t, rule.Settings.TLSSplitDisorder,
 		"rule inherits split-disorder=false from package default")
 }
 
 func TestLoad_QUICDefaults(t *testing.T) {
 	cfg, warns := runWithTOML(t, "")
-	assert.Equal(
-		t,
-		QUICOptions{Skip: false, Mode: QUICModeFake, FakePreflight: 0},
-		cfg.Desync.QUIC,
-	)
+	assert.False(t, cfg.Desync.QUICSkip)
+	assert.Equal(t, QUICModeFake, cfg.Desync.QUICMode)
+	assert.Equal(t, uint8(0), cfg.Desync.QUICFakePreflight)
 	assert.Equal(t, "www.google.com", cfg.Desync.SafeSNI)
 	assert.False(t, cfg.IsSet("desync.safe-sni"), "picked at startup")
 	assert.Empty(t, warns)
@@ -301,15 +299,16 @@ quic-skip = true
 quic-mode = "drop"
 quic-fake-preflight = 4
 `)
-		assert.Equal(t,
-			QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 4}, cfg.Desync.QUIC)
+		assert.True(t, cfg.Desync.QUICSkip)
+		assert.Equal(t, QUICModeDrop, cfg.Desync.QUICMode)
+		assert.Equal(t, uint8(4), cfg.Desync.QUICFakePreflight)
 		assert.Equal(t, "example.org", cfg.Desync.SafeSNI)
 	})
 
 	t.Run("skip with drop is valid", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, "[desync]\nquic-skip = true\nquic-mode = \"drop\"\n")
-		assert.True(t, cfg.Desync.QUIC.Skip)
-		assert.False(t, cfg.Desync.QUIC.UsesFakes())
+		assert.True(t, cfg.Desync.QUICSkip)
+		assert.False(t, cfg.Desync.QUICUsesFakes())
 	})
 
 	for name, toml := range map[string]string{
@@ -347,17 +346,22 @@ quic-skip = false
 `)
 		rules := cfg.Rules.QUIC
 		require.Len(t, rules, 2)
-		assert.Equal(t, QUICOptions{Mode: QUICModeDrop, FakePreflight: 5},
-			rules[0].Settings.QUIC, "mode is inherited")
+		assert.False(t, rules[0].Settings.QUICSkip)
+		assert.Equal(t, QUICModeDrop, rules[0].Settings.QUICMode, "mode is inherited")
+		assert.Equal(t, uint8(5), rules[0].Settings.QUICFakePreflight)
 		assert.Equal(t, "rule.example", rules[0].Settings.SafeSNI)
-		assert.Equal(t, cfg.Desync.QUIC, rules[1].Settings.QUIC)
+		assert.Equal(t, cfg.Desync.QUICSkip, rules[1].Settings.QUICSkip)
+		assert.Equal(t, cfg.Desync.QUICMode, rules[1].Settings.QUICMode)
+		assert.Equal(t, cfg.Desync.QUICFakePreflight, rules[1].Settings.QUICFakePreflight)
 		assert.Equal(t, "base.example", rules[1].Settings.SafeSNI)
 	})
 }
 
 func TestResolveRuleSets_QUICSkipNotInheritedFromBase(t *testing.T) {
 	base := DefaultConfig().RuntimeConfig
-	base.Desync.QUIC = QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 2}
+	base.Desync.QUICSkip = true
+	base.Desync.QUICMode = QUICModeDrop
+	base.Desync.QUICFakePreflight = 2
 	match := map[string]any{"domains": []any{"example.com"}}
 
 	sets, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: {
@@ -366,9 +370,9 @@ func TestResolveRuleSets_QUICSkipNotInheritedFromBase(t *testing.T) {
 	}}, &base)
 	require.NoError(t, err)
 	require.Len(t, sets.QUIC, 2)
-	assert.False(t, sets.QUIC[0].Settings.QUIC.Skip)
-	assert.Equal(t, QUICModeDrop, sets.QUIC[0].Settings.QUIC.Mode)
-	assert.True(t, sets.QUIC[1].Settings.QUIC.Skip, "the rule's own skip applies")
+	assert.False(t, sets.QUIC[0].Settings.QUICSkip)
+	assert.Equal(t, QUICModeDrop, sets.QUIC[0].Settings.QUICMode)
+	assert.True(t, sets.QUIC[1].Settings.QUICSkip, "the rule's own skip applies")
 }
 
 func TestKindRulesFromMap(t *testing.T) {
@@ -471,11 +475,11 @@ tls-split-disorder = true
 			args: []string{"--desync-tls-fake-preflight", "4"},
 			assert: func(t *testing.T, cfg *Config) {
 				require.Len(t, cfg.Rules.TLS, 1)
-				s := cfg.Rules.TLS[0].Settings.TLS
-				assert.True(t, s.SplitDisorder)
-				assert.Equal(t, []int{20}, s.Split.ChunkSizes)
-				assert.Equal(t, uint8(4), s.FakePreflight)
-				assert.False(t, s.Skip)
+				s := cfg.Rules.TLS[0].Settings
+				assert.True(t, s.TLSSplitDisorder)
+				assert.Equal(t, []int{20}, s.TLSSplit.ChunkSizes)
+				assert.Equal(t, uint8(4), s.TLSFakePreflight)
+				assert.False(t, s.TLSSkip)
 			},
 		},
 		{

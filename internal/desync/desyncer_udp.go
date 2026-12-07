@@ -16,7 +16,8 @@ import (
 // for a flow that is not QUIC, DesyncQUIC for a QUIC flow. It decides whether
 // a flow gets fakes, what they carry and which TTL they get; the
 // udpFakeSender of the UDPStack's writer sends them. Both methods share the
-// readiness check, the gates and the TTL policy, and the hop registry.
+// readiness check, the gates, the fake TTL (see FakeTTL) and the hop
+// registry.
 type UDPDesyncer struct {
 	logger zerolog.Logger
 	fakes  udpFakeSender
@@ -56,45 +57,46 @@ func (d *UDPDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 }
 
 // DesyncPlain sends fake packets on the flow of rConn, the connection to the
-// server, for a flow that is not QUIC. It sends none when d is nil or
-// opts.Skip is set; the caller sends the real payload either way.
+// server, for a flow that is not QUIC, as the udp-* options of opts say,
+// at the TTL its fake-ttl options give. It sends none when d is nil or
+// opts.UDPSkip is set; the caller sends the real payload either way.
 func (d *UDPDesyncer) DesyncPlain(
 	ctx context.Context,
 	rConn net.Conn,
-	opts *config.UDPOptions,
-	fakeTTL *config.FakeTTLOptions,
+	opts *config.DesyncOptions,
 ) (int, error) {
-	if d == nil || opts.Skip {
+	if d == nil || opts.UDPSkip {
 		return 0, nil
 	}
 
 	logger := logging.WithLocalScope(ctx, d.logger, "udp_desync")
 
-	if opts.FakePreflight == 0 || !d.ready() {
+	if opts.UDPFakePreflight == 0 || !d.ready() {
 		return 0, nil
 	}
 
-	oTTL, est, ok := d.fakeTTL(logger, rConn, fakeTTL)
+	oTTL, est, ok := d.fakeTTL(logger, rConn, opts)
 	if !ok {
 		return 0, nil
 	}
 
 	return d.fakes.sendCopies(
-		logger, rConn, oTTL, est, opts.FakePreflight, opts.FakePreflightData,
+		logger, rConn, oTTL, est, opts.UDPFakePreflight, opts.UDPFakePreflightData,
 	), nil
 }
 
 // DesyncQUIC sends fake client Initials on the flow of rConn, the connection
-// to the server, before the caller forwards the real datagrams. It sends
-// none when d is nil or opts does not use fakes, and when the destination
-// fails the gates that DesyncPlain applies.
+// to the server, before the caller forwards the real datagrams, as the
+// quic-* options of opts say, at the TTL its fake-ttl options give. It sends
+// none when d is nil or opts does not use fakes for QUIC, and when the
+// destination fails the gates that DesyncPlain applies.
 //
 // spec describes the real flow: its version, connection ID lengths and first
 // datagram size. The fakes match them so that DPI parses a fake like the
 // real Initial and tracks them as the same kind of flow. DesyncQUIC sets
-// spec.SNI to safeSNI, so a fake never names the real destination.
+// spec.SNI to opts.SafeSNI, so a fake never names the real destination.
 //
-// The fake is built once and sent opts.FakePreflight times: reusing it saves
+// The fake is built once and sent opts.QUICFakePreflight times: reusing it saves
 // building and sealing a fake per copy, and DPI gains nothing from copies
 // that differ. It has its own random DCID, so a server that sees it, if the
 // TTL does not stop it, takes it for another connection and drops or
@@ -107,29 +109,27 @@ func (d *UDPDesyncer) DesyncQUIC(
 	ctx context.Context,
 	rConn net.Conn,
 	spec proto.QUICFakeSpec,
-	opts *config.QUICOptions,
-	safeSNI string,
-	fakeTTL *config.FakeTTLOptions,
+	opts *config.DesyncOptions,
 ) (int, error) {
-	if d == nil || !opts.UsesFakes() || !d.ready() {
+	if d == nil || !opts.QUICUsesFakes() || !d.ready() {
 		return 0, nil
 	}
 
 	logger := logging.WithLocalScope(ctx, d.logger, "quic_desync")
 
-	oTTL, est, ok := d.fakeTTL(logger, rConn, fakeTTL)
+	oTTL, est, ok := d.fakeTTL(logger, rConn, opts)
 	if !ok {
 		return 0, nil
 	}
 
-	spec.SNI = safeSNI
+	spec.SNI = opts.SafeSNI
 	fake, err := proto.NewQUICFakeInitial(spec)
 	if err != nil {
 		logger.Warn().Err(err).Msg("failed to build fake QUIC Initial")
 		return 0, nil
 	}
 
-	return d.fakes.sendCopies(logger, rConn, oTTL, est, opts.FakePreflight, fake), nil
+	return d.fakes.sendCopies(logger, rConn, oTTL, est, opts.QUICFakePreflight, fake), nil
 }
 
 // ready reports whether d can send fakes at all: it needs a hop registry
@@ -139,13 +139,13 @@ func (d *UDPDesyncer) ready() bool {
 }
 
 // fakeTTL applies the gates that every UDP fake shares and returns the
-// hop limit for fakes on the flow of rConn, with the hop estimate it comes
-// from. ok is false, after logging why at debug level, when fakes must not
-// be sent to the server.
+// hop limit for fakes on the flow of rConn under the fake-ttl options of
+// opts, with the hop estimate it comes from. ok is false, after logging why
+// at debug level, when fakes must not be sent to the server.
 func (d *UDPDesyncer) fakeTTL(
 	logger zerolog.Logger,
 	rConn net.Conn,
-	fakeTTL *config.FakeTTLOptions,
+	opts *config.DesyncOptions,
 ) (ttl uint8, est HopEstimate, ok bool) {
 	dstIP := rConn.RemoteAddr().(*net.UDPAddr).IP
 	// A link-scoped destination is reached without a router, so no DPI can
@@ -176,11 +176,5 @@ func (d *UDPDesyncer) fakeTTL(
 			Msg("server is on the local link, skipping fake packets")
 		return 0, HopEstimate{}, false
 	}
-	policy := FakeTTLPolicy{ //exhaustruct:enforce
-		Default: fakeTTL.Default,
-		Offset:  fakeTTL.Offset,
-		Min:     fakeTTL.Min,
-		Max:     fakeTTL.Max,
-	}
-	return policy.CalcFakeTTL(est), est, true
+	return FakeTTL(opts, est), est, true
 }

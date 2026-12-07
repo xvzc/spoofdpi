@@ -112,7 +112,7 @@ func startupConfig(mode startupMode, ipv6 bool) *config.Config {
 	cfg := config.DefaultConfig()
 	switch mode {
 	case proxyFakes:
-		cfg.Desync.TLS.FakePreflight = 1
+		cfg.Desync.TLSFakePreflight = 1
 	case tunMode:
 		cfg.App.Mode = config.AppModeTUN
 	}

@@ -198,11 +198,11 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 
 	connAddr := kindRule("addr", 10, cidrMatch(testDstCIDR), config.ConnSettings{})
 	connDomain := kindRule("domain", 20, domainMatch(sni), config.ConnSettings{})
-	tlsAddr := kindRule("addr", 10, cidrMatch(testDstCIDR), config.TLSSettings{})
-	tlsDomain := func(domain string, priority uint16) config.Rule[config.TLSSettings] {
-		return kindRule("domain", priority, domainMatch(domain), config.TLSSettings{})
+	tlsAddr := kindRule("addr", 10, cidrMatch(testDstCIDR), config.DesyncOptions{})
+	tlsDomain := func(domain string, priority uint16) config.Rule[config.DesyncOptions] {
+		return kindRule("domain", priority, domainMatch(domain), config.DesyncOptions{})
 	}
-	tlsRules := func(rules ...config.Rule[config.TLSSettings]) config.RuleSets {
+	tlsRules := func(rules ...config.Rule[config.DesyncOptions]) config.RuleSets {
 		return config.RuleSets{TLS: rules}
 	}
 
@@ -217,7 +217,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 			"tls: the connection rule of the address, then the tls rule",
 			config.RuleSets{
 				Conn: []config.Rule[config.ConnSettings]{connAddr},
-				TLS:  []config.Rule[config.TLSSettings]{tlsAddr},
+				TLS:  []config.Rule[config.DesyncOptions]{tlsAddr},
 			},
 			clientHello,
 			[]string{"connection/addr", "tls/addr"},
@@ -226,7 +226,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 			"plain tcp: no tls rule is selected",
 			config.RuleSets{
 				Conn: []config.Rule[config.ConnSettings]{connAddr},
-				TLS:  []config.Rule[config.TLSSettings]{tlsAddr},
+				TLS:  []config.Rule[config.DesyncOptions]{tlsAddr},
 			},
 			plain,
 			[]string{"connection/addr"},
@@ -434,10 +434,10 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 // after it, sends fakes. The SNI does not register it again.
 func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	sni := clientHelloSNI(t)
-	domainRule := kindRule("domain", 10, domainMatch(sni), config.TLSSettings{
-		TLS: config.HTTPSOptions{FakePreflight: 1},
+	domainRule := kindRule("domain", 10, domainMatch(sni), config.DesyncOptions{
+		TLSFakePreflight: 1,
 	})
-	rules := config.RuleSets{TLS: []config.Rule[config.TLSSettings]{domainRule}}
+	rules := config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{domainRule}}
 
 	hops := &hopRegistrar{}
 	// The global config sends no fakes.
@@ -513,7 +513,7 @@ func TestTCPHandler_Handle_FakesPerFamily(t *testing.T) {
 			hops := desync.NewHopEstimator()
 			cursors := &cursorStub{cursor: desync.TCPFlowCursor{Seq: 1001, Ack: 7001}}
 			cfg := config.DefaultConfig().RuntimeConfig
-			cfg.Desync.TLS.FakePreflight = 1
+			cfg.Desync.TLSFakePreflight = 1
 			cfg.Desync.SafeSNI = testSafeSNI
 			h := NewTCPHandler(
 				zerolog.Nop(),
@@ -740,10 +740,10 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 		},
 	}
 
-	sniSplit := config.TLSSettings{
-		TLS: config.HTTPSOptions{Split: config.TLSSplit{Mode: config.TLSSplitSNI}},
+	sniSplit := config.DesyncOptions{
+		TLSSplit: config.TLSSplit{Mode: config.TLSSplitSNI},
 	}
-	rules := config.RuleSets{TLS: []config.Rule[config.TLSSettings]{
+	rules := config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{
 		kindRule("addr", 10, cidrMatch(testDstCIDR), sniSplit),
 		kindRule("domain", 20, domainMatch(sni), sniSplit),
 	}}
@@ -860,11 +860,11 @@ func TestTCPHandler_Handle_AppliesTLSRule(t *testing.T) {
 	require.Greater(t, len(sniHello), chunkSize)
 	require.Greater(t, len(noSNIHello), chunkSize)
 
-	chunk := config.TLSSettings{TLS: config.HTTPSOptions{
-		Split: config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{chunkSize}},
-	}}
+	chunk := config.DesyncOptions{
+		TLSSplit: config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{chunkSize}},
+	}
 	tlsRules := func(match config.RuleMatch) config.RuleSets {
-		return config.RuleSets{TLS: []config.Rule[config.TLSSettings]{
+		return config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{
 			kindRule("chunk", 10, match, chunk),
 		}}
 	}

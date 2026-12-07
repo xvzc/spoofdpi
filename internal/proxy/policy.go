@@ -19,18 +19,16 @@ type Policy struct {
 	// base holds the settings that apply when no rule matches, taken when
 	// the policy was built.
 	base struct {
-		dns  config.DNSOptions
-		conn config.ConnSettings
-		tls  config.TLSSettings
-		quic config.QUICSettings
-		udp  config.UDPSettings
+		dns    config.DNSOptions
+		conn   config.ConnSettings
+		desync config.DesyncOptions
 	}
 	// The rule sets are nil for a kind without rules, which match nothing.
 	dns  *rule.Set[config.DNSOptions]
 	conn *rule.Set[config.ConnSettings]
-	tls  *rule.Set[config.TLSSettings]
-	quic *rule.Set[config.QUICSettings]
-	udp  *rule.Set[config.UDPSettings]
+	tls  *rule.Set[config.DesyncOptions]
+	quic *rule.Set[config.DesyncOptions]
+	udp  *rule.Set[config.DesyncOptions]
 }
 
 // NewPolicy returns the Policy of base and rules, which must hold their final
@@ -47,9 +45,7 @@ func NewPolicy(
 	p := &Policy{}
 	p.base.dns = base.DNS
 	p.base.conn = base.BaseConn()
-	p.base.tls = base.BaseTLS()
-	p.base.quic = base.BaseQUIC()
-	p.base.udp = base.BaseUDP()
+	p.base.desync = base.Desync
 
 	var err error
 	if p.dns, err = buildRuleSet("dns.rules", rules.DNS, translator); err != nil {
@@ -132,35 +128,38 @@ func (p *Policy) ConnFor(
 	return selectSettings(logger, "connection", p.conn, &p.base.conn, "", name, addrs)
 }
 
-// TLSFor returns the TLS desync settings for a destination. Domain rules are
-// matched against sni, the server name of the handshake, when it is a domain
-// name, else against name.
+// TLSFor returns the desync options of a TLS flow to a destination, of which
+// the tls-* and common options apply. Domain rules are matched against sni,
+// the server name of the handshake, when it is a domain name, else against
+// name.
 func (p *Policy) TLSFor(
 	logger zerolog.Logger,
 	sni, name string,
 	addrs []netip.Addr,
-) *config.TLSSettings {
-	return selectSettings(logger, "tls", p.tls, &p.base.tls, sni, name, addrs)
+) *config.DesyncOptions {
+	return selectSettings(logger, "tls", p.tls, &p.base.desync, sni, name, addrs)
 }
 
-// QUICFor returns the QUIC desync settings for a destination, matching sni
-// and name as TLSFor does.
+// QUICFor returns the desync options of a QUIC flow to a destination, of
+// which the quic-* and common options apply, matching sni and name as TLSFor
+// does.
 func (p *Policy) QUICFor(
 	logger zerolog.Logger,
 	sni, name string,
 	addrs []netip.Addr,
-) *config.QUICSettings {
-	return selectSettings(logger, "quic", p.quic, &p.base.quic, sni, name, addrs)
+) *config.DesyncOptions {
+	return selectSettings(logger, "quic", p.quic, &p.base.desync, sni, name, addrs)
 }
 
-// UDPFor returns the UDP desync settings for a destination given by its
-// name, its addresses, or both.
+// UDPFor returns the desync options of a UDP flow that is not QUIC to a
+// destination given by its name, its addresses, or both, of which the udp-*
+// and fake-ttl options apply.
 func (p *Policy) UDPFor(
 	logger zerolog.Logger,
 	name string,
 	addrs []netip.Addr,
-) *config.UDPSettings {
-	return selectSettings(logger, "udp", p.udp, &p.base.udp, "", name, addrs)
+) *config.DesyncOptions {
+	return selectSettings(logger, "udp", p.udp, &p.base.desync, "", name, addrs)
 }
 
 // The ways a rule can match a destination, as logged.

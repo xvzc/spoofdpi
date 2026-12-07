@@ -107,7 +107,7 @@ func TestSpoofdpiArgs_ServerParses(t *testing.T) {
 	}
 
 	cfg := parse(t, testCase{id: baselineID})
-	assert.Equal(t, int8(-2), cfg.Desync.FakeTTL.Offset)
+	assert.Equal(t, int8(-2), cfg.Desync.FakeTTLOffset)
 	assert.Equal(t, config.DNSModeHTTPS, cfg.DNS.Mode)
 
 	cfg = parse(t, testCase{id: "1", args: []string{
@@ -116,7 +116,7 @@ func TestSpoofdpiArgs_ServerParses(t *testing.T) {
 	assert.Equal(
 		t,
 		int8(0),
-		cfg.Desync.FakeTTL.Offset,
+		cfg.Desync.FakeTTLOffset,
 		"the case's option replaces the common one",
 	)
 	assert.Equal(t, config.DNSModeHTTPS, cfg.DNS.Mode, "the other common options stay")

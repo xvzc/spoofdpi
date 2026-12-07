@@ -160,27 +160,123 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 // │ DESYNC OPTIONS │
 // └────────────────┘
 
-// FakeTTLOptions sets the TTL of fake packets. The TTL is Default until the
-// hop count to the server is learned, and the learned hop count minus 1 plus
-// Offset after. Either way, it is then clamped to [Min, Max].
-type FakeTTLOptions struct {
-	Default uint8 // TTL while the hop count is unknown
-	Offset  int8  // added to a learned hop count minus 1
-	Min     uint8 // lower bound of the TTL
-	Max     uint8 // upper bound of the TTL
-}
-
-// DesyncOptions groups the options that desynchronize traffic from DPI.
+// DesyncOptions are the options that desynchronize traffic from DPI: those
+// of the [desync] table, or of a [[desync.rules]] entry on top of them. Each
+// field is the option of the same key, such as TLSFakeStutter for
+// tls-fake-stutter.
 type DesyncOptions struct {
-	FakeTTL FakeTTLOptions
-	TLS     HTTPSOptions
-	UDP     UDPOptions
-	QUIC    QUICOptions
 	// SafeSNI is the server name that fakes carry when they must not name
 	// the real destination, such as the fake QUIC Initials. When the user
 	// does not set it, serve picks one at startup and keeps the default if
 	// none verifies; see Config.SetSafeSNI.
 	SafeSNI string
+
+	// The fake-ttl options set the TTL of fake packets: FakeTTLDefault
+	// until the hop count to the server is learned, and the learned hop
+	// count minus 1 plus FakeTTLOffset after. Either way, it is then
+	// clamped to [FakeTTLMin, FakeTTLMax].
+	FakeTTLDefault uint8 // TTL while the hop count is unknown
+	FakeTTLOffset  int8  // added to a learned hop count minus 1
+	FakeTTLMin     uint8 // lower bound of the TTL
+	FakeTTLMax     uint8 // upper bound of the TTL
+
+	TLSSkip              bool
+	TLSSplit             TLSSplit
+	TLSSplitDisorder     bool
+	TLSFakePreflight     uint8
+	TLSFakePreflightData []byte
+	TLSFakeStutter       uint8
+	TLSFakeSeqOffset     int64
+	TLSFakeAckOffset     int64
+	TLSFakeBadMD5Sig     bool
+	TLSSynAckTimeout     time.Duration
+
+	// The quic-* options apply to the UDP flows whose first datagram is a
+	// QUIC client Initial, in place of the udp-* options.
+	QUICSkip          bool
+	QUICMode          QUICMode
+	QUICFakePreflight uint8
+
+	UDPSkip              bool
+	UDPFakePreflight     uint8
+	UDPFakePreflightData []byte
+}
+
+// TLSUsesFakes reports whether TLS flows get fake packets: before the
+// Client Hello (TLSFakePreflight) or as copies of each of its segments
+// (TLSFakeStutter). TLSSkip wins over both.
+func (o *DesyncOptions) TLSUsesFakes() bool {
+	return !o.TLSSkip && (o.TLSFakePreflight > 0 || o.TLSFakeStutter > 0)
+}
+
+// QUICUsesFakes reports whether QUIC flows get fake packets, which need the
+// raw packet sender. QUICSkip wins over QUICMode.
+func (o *DesyncOptions) QUICUsesFakes() bool {
+	return !o.QUICSkip && o.QUICMode == QUICModeFake && o.QUICFakePreflight > 0
+}
+
+// QUICDrops reports whether QUIC flows are dropped. QUICSkip wins over
+// QUICMode: a skipped QUIC flow is relayed as it is.
+func (o *DesyncOptions) QUICDrops() bool {
+	return !o.QUICSkip && o.QUICMode == QUICModeDrop
+}
+
+// UDPUsesFakes reports whether UDP flows that are not QUIC get fake packets,
+// which need the raw packet sender. UDPSkip wins over UDPFakePreflight.
+func (o *DesyncOptions) UDPUsesFakes() bool {
+	return !o.UDPSkip && o.UDPFakePreflight > 0
+}
+
+// MarshalJSON writes the options under their TOML keys. The fake preflight
+// data are written as their length in bytes, as the raw bytes, dumped as
+// base64, are noise in trace logs; TLSSplit and TLSSynAckTimeout are written
+// in the form the user writes them.
+func (o DesyncOptions) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		SafeSNI              string   `json:"safe-sni"`
+		FakeTTLDefault       uint8    `json:"fake-ttl-default"`
+		FakeTTLOffset        int8     `json:"fake-ttl-offset"`
+		FakeTTLMin           uint8    `json:"fake-ttl-min"`
+		FakeTTLMax           uint8    `json:"fake-ttl-max"`
+		TLSSkip              bool     `json:"tls-skip"`
+		TLSSplit             string   `json:"tls-split"`
+		TLSSplitDisorder     bool     `json:"tls-split-disorder"`
+		TLSFakePreflight     uint8    `json:"tls-fake-preflight"`
+		TLSFakePreflightData int      `json:"tls-fake-preflight-data"`
+		TLSFakeStutter       uint8    `json:"tls-fake-stutter"`
+		TLSFakeSeqOffset     int64    `json:"tls-fake-seq-offset"`
+		TLSFakeAckOffset     int64    `json:"tls-fake-ack-offset"`
+		TLSFakeBadMD5Sig     bool     `json:"tls-fake-bad-md5sig"`
+		TLSSynAckTimeout     string   `json:"tls-syn-ack-timeout"`
+		QUICSkip             bool     `json:"quic-skip"`
+		QUICMode             QUICMode `json:"quic-mode"`
+		QUICFakePreflight    uint8    `json:"quic-fake-preflight"`
+		UDPSkip              bool     `json:"udp-skip"`
+		UDPFakePreflight     uint8    `json:"udp-fake-preflight"`
+		UDPFakePreflightData int      `json:"udp-fake-preflight-data"`
+	}{
+		SafeSNI:              o.SafeSNI,
+		FakeTTLDefault:       o.FakeTTLDefault,
+		FakeTTLOffset:        o.FakeTTLOffset,
+		FakeTTLMin:           o.FakeTTLMin,
+		FakeTTLMax:           o.FakeTTLMax,
+		TLSSkip:              o.TLSSkip,
+		TLSSplit:             o.TLSSplit.String(),
+		TLSSplitDisorder:     o.TLSSplitDisorder,
+		TLSFakePreflight:     o.TLSFakePreflight,
+		TLSFakePreflightData: len(o.TLSFakePreflightData),
+		TLSFakeStutter:       o.TLSFakeStutter,
+		TLSFakeSeqOffset:     o.TLSFakeSeqOffset,
+		TLSFakeAckOffset:     o.TLSFakeAckOffset,
+		TLSFakeBadMD5Sig:     o.TLSFakeBadMD5Sig,
+		TLSSynAckTimeout:     o.TLSSynAckTimeout.String(),
+		QUICSkip:             o.QUICSkip,
+		QUICMode:             o.QUICMode,
+		QUICFakePreflight:    o.QUICFakePreflight,
+		UDPSkip:              o.UDPSkip,
+		UDPFakePreflight:     o.UDPFakePreflight,
+		UDPFakePreflightData: len(o.UDPFakePreflightData),
+	})
 }
 
 // UnmarshalTOML reads the options of the [desync] table, which holds the
@@ -192,68 +288,35 @@ func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 		return fmt.Errorf("'desync' must be table type")
 	}
 
-	if err = o.FakeTTL.UnmarshalTOML(m); err != nil {
+	if err = o.unmarshalFakeTTL(m); err != nil {
 		return err
 	}
-	if err = o.TLS.UnmarshalTOML(m); err != nil {
+	if err = o.unmarshalTLS(m); err != nil {
 		return err
 	}
-	if err = o.UDP.UnmarshalTOML(m); err != nil {
+	if err = o.unmarshalUDP(m); err != nil {
 		return err
 	}
-	if err = o.QUIC.UnmarshalTOML(m); err != nil {
+	if err = o.unmarshalQUIC(m); err != nil {
 		return err
 	}
+	return o.unmarshalSafeSNI(m)
+}
+
+// unmarshalSafeSNI reads the safe-sni key of a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
+func (o *DesyncOptions) unmarshalSafeSNI(m map[string]any) (err error) {
 	if p := findFrom(m, "safe-sni", parseStringFn(CheckHostname), &err); isOk(p, err) {
 		o.SafeSNI = *p
 	}
 	return err
 }
 
-// MarshalJSON nests FakeTTL under a fake-ttl key, as in TOML, and reuses
-// the TLS, UDP and QUIC marshalers.
-func (o DesyncOptions) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		FakeTTL FakeTTLOptions `json:"fake-ttl"`
-		TLS     HTTPSOptions   `json:"tls"`
-		UDP     UDPOptions     `json:"udp"`
-		QUIC    QUICOptions    `json:"quic"`
-		SafeSNI string         `json:"safe-sni"`
-	}{
-		FakeTTL: o.FakeTTL,
-		TLS:     o.TLS,
-		UDP:     o.UDP,
-		QUIC:    o.QUIC,
-		SafeSNI: o.SafeSNI,
-	})
-}
-
-// MarshalJSON writes the options under the names of their keys without
-// the fake-ttl- prefix.
-func (o FakeTTLOptions) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		Default uint8 `json:"default"`
-		Offset  int8  `json:"offset"`
-		Min     uint8 `json:"min"`
-		Max     uint8 `json:"max"`
-	}{
-		Default: o.Default,
-		Offset:  o.Offset,
-		Min:     o.Min,
-		Max:     o.Max,
-	})
-}
-
-// UnmarshalTOML reads the fake-ttl-* keys of a [desync] table or a
+// unmarshalFakeTTL reads the fake-ttl-* keys of a [desync] table or a
 // [[desync.rules]] entry, and ignores its other keys.
-func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
-	v, ok := data.(map[string]any)
-	if !ok {
-		return fmt.Errorf("'desync' must be table type")
-	}
-
+func (o *DesyncOptions) unmarshalFakeTTL(m map[string]any) (err error) {
 	if p := findFrom(
-		v,
+		m,
 		"fake-ttl-default",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
@@ -261,10 +324,10 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 		p,
 		err,
 	) {
-		o.Default = *p
+		o.FakeTTLDefault = *p
 	}
 	if p := findFrom(
-		v,
+		m,
 		"fake-ttl-min",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
@@ -272,18 +335,18 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 		p,
 		err,
 	) {
-		o.Min = *p
+		o.FakeTTLMin = *p
 	}
 	if p := findFrom(
-		v,
+		m,
 		"fake-ttl-max",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(p, err) {
-		o.Max = *p
+		o.FakeTTLMax = *p
 	}
 	if p := findFrom(
-		v,
+		m,
 		"fake-ttl-offset",
 		parseIntFn[int8](checkInt8),
 		&err,
@@ -291,7 +354,146 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 		p,
 		err,
 	) {
-		o.Offset = *p
+		o.FakeTTLOffset = *p
+	}
+
+	return err
+}
+
+// unmarshalTLS reads the tls-* keys of a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
+func (o *DesyncOptions) unmarshalTLS(m map[string]any) (err error) {
+	parseSplit := func(v any) (TLSSplit, error) {
+		s, err := parseStringFn(nil)(v)
+		if err != nil {
+			return TLSSplit{}, err
+		}
+		return ParseTLSSplit(s)
+	}
+	if p := findFrom(m, "tls-split", parseSplit, &err); isOk(p, err) {
+		o.TLSSplit = *p
+	}
+	if p := findFrom(m, "tls-split-disorder", parseBoolFn(), &err); isOk(p, err) {
+		o.TLSSplitDisorder = *p
+	}
+	if p := findFrom(
+		m,
+		"tls-fake-preflight",
+		parseIntFn[uint8](checkUint8),
+		&err,
+	); isOk(p, err) {
+		o.TLSFakePreflight = *p
+	}
+
+	if p := findFrom(
+		m,
+		"tls-fake-stutter",
+		parseIntFn[uint8](checkUint8),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.TLSFakeStutter = *p
+	}
+
+	if data := findSliceFrom(
+		m,
+		"tls-fake-preflight-data",
+		parseByteFn(nil),
+		&err,
+	); data != nil {
+		o.TLSFakePreflightData = data
+	}
+
+	if p := findFrom(
+		m,
+		"tls-fake-seq-offset",
+		parseIntFn[int64](checkSeqOffset),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.TLSFakeSeqOffset = *p
+	}
+	if p := findFrom(
+		m,
+		"tls-fake-ack-offset",
+		parseIntFn[int64](checkSeqOffset),
+		&err,
+	); isOk(
+		p,
+		err,
+	) {
+		o.TLSFakeAckOffset = *p
+	}
+	if p := findFrom(m, "tls-fake-bad-md5sig", parseBoolFn(), &err); isOk(p, err) {
+		o.TLSFakeBadMD5Sig = *p
+	}
+	if p := findFrom(
+		m,
+		"tls-syn-ack-timeout",
+		parseIntFn[uint16](checkUint16),
+		&err,
+	); isOk(p, err) {
+		o.TLSSynAckTimeout = time.Duration(*p) * time.Millisecond
+	}
+
+	if p := findFrom(m, "tls-skip", parseBoolFn(), &err); isOk(p, err) {
+		o.TLSSkip = *p
+	}
+
+	return err
+}
+
+// unmarshalUDP reads the udp-* keys of a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
+func (o *DesyncOptions) unmarshalUDP(m map[string]any) (err error) {
+	if p := findFrom(m, "udp-skip", parseBoolFn(), &err); isOk(p, err) {
+		o.UDPSkip = *p
+	}
+	if p := findFrom(
+		m,
+		"udp-fake-preflight",
+		parseIntFn[uint8](checkUint8),
+		&err,
+	); isOk(p, err) {
+		o.UDPFakePreflight = *p
+	}
+	if data := findSliceFrom(
+		m,
+		"udp-fake-preflight-data",
+		parseByteFn(nil),
+		&err,
+	); data != nil {
+		o.UDPFakePreflightData = data
+	}
+
+	return err
+}
+
+// unmarshalQUIC reads the quic-* keys of a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
+func (o *DesyncOptions) unmarshalQUIC(m map[string]any) (err error) {
+	if p := findFrom(m, "quic-skip", parseBoolFn(), &err); isOk(p, err) {
+		o.QUICSkip = *p
+	}
+	if p := findFrom(
+		m,
+		"quic-mode",
+		parseStringFn(checkOneOf(availableQUICModeValues...)),
+		&err,
+	); isOk(p, err) {
+		o.QUICMode = mustParseQUICMode(*p)
+	}
+	if p := findFrom(
+		m,
+		"quic-fake-preflight",
+		parseIntFn[uint8](checkUint8),
+		&err,
+	); isOk(p, err) {
+		o.QUICFakePreflight = *p
 	}
 
 	return err
@@ -423,9 +625,9 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 	return
 }
 
-// ┌───────────────┐
-// │ HTTPS OPTIONS │
-// └───────────────┘
+// ┌───────────┐
+// │ TLS SPLIT │
+// └───────────┘
 
 // TLSSplitMode is how the Client Hello is cut into pieces.
 type TLSSplitMode int
@@ -528,212 +730,9 @@ func formatRange(lo, hi int) string {
 	return strconv.Itoa(lo) + ".." + strconv.Itoa(hi)
 }
 
-type HTTPSOptions struct {
-	Split             TLSSplit      `toml:"split"`
-	SplitDisorder     bool          `toml:"split-disorder"`
-	FakePreflight     uint8         `toml:"fake-preflight"`
-	FakeStutter       uint8         `toml:"fake-stutter"`
-	FakePreflightData []byte        `toml:"fake-preflight-data"`
-	FakeSeqOffset     int64         `toml:"fake-seq-offset"`
-	FakeAckOffset     int64         `toml:"fake-ack-offset"`
-	FakeBadMD5Sig     bool          `toml:"fake-bad-md5sig"`
-	SynAckTimeout     time.Duration `toml:"syn-ack-timeout"`
-	Skip              bool          `toml:"skip"`
-}
-
-// UsesFakes reports whether fake packets are sent: before the Client
-// Hello (FakePreflight) or as copies of each of its segments (FakeStutter).
-// Skip wins over both.
-func (o HTTPSOptions) UsesFakes() bool {
-	return !o.Skip && (o.FakePreflight > 0 || o.FakeStutter > 0)
-}
-
-// MarshalJSON omits FakePreflightData (a 64-byte buffer that's noise in trace
-// logs), surfaces the fake-preflight-data length separately, and renders
-// Split in the form the user writes it.
-func (o HTTPSOptions) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		Split                string `json:"split"`
-		SplitDisorder        bool   `json:"split-disorder"`
-		FakePreflight        uint8  `json:"fake-preflight"`
-		FakeStutter          uint8  `json:"fake-stutter"`
-		FakePreflightDataLen int    `json:"fake-preflight-data-len,omitempty"`
-		FakeSeqOffset        int64  `json:"fake-seq-offset"`
-		FakeAckOffset        int64  `json:"fake-ack-offset"`
-		FakeBadMD5Sig        bool   `json:"fake-bad-md5sig"`
-		SynAckTimeout        string `json:"syn-ack-timeout"`
-		Skip                 bool   `json:"skip"`
-	}{
-		Split:                o.Split.String(),
-		SplitDisorder:        o.SplitDisorder,
-		FakePreflight:        o.FakePreflight,
-		FakeStutter:          o.FakeStutter,
-		FakePreflightDataLen: len(o.FakePreflightData),
-		FakeSeqOffset:        o.FakeSeqOffset,
-		FakeAckOffset:        o.FakeAckOffset,
-		FakeBadMD5Sig:        o.FakeBadMD5Sig,
-		SynAckTimeout:        o.SynAckTimeout.String(),
-		Skip:                 o.Skip,
-	})
-}
-
-// UnmarshalTOML reads the tls-* keys of a [desync] table or a
-// [[desync.rules]] entry, and ignores its other keys.
-func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
-	m, ok := data.(map[string]any)
-	if !ok {
-		return fmt.Errorf("'desync' must be table type")
-	}
-
-	parseSplit := func(v any) (TLSSplit, error) {
-		s, err := parseStringFn(nil)(v)
-		if err != nil {
-			return TLSSplit{}, err
-		}
-		return ParseTLSSplit(s)
-	}
-	if p := findFrom(m, "tls-split", parseSplit, &err); isOk(p, err) {
-		o.Split = *p
-	}
-	if p := findFrom(m, "tls-split-disorder", parseBoolFn(), &err); isOk(p, err) {
-		o.SplitDisorder = *p
-	}
-	if p := findFrom(
-		m,
-		"tls-fake-preflight",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(p, err) {
-		o.FakePreflight = *p
-	}
-
-	if p := findFrom(
-		m,
-		"tls-fake-stutter",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.FakeStutter = *p
-	}
-
-	if data := findSliceFrom(
-		m,
-		"tls-fake-preflight-data",
-		parseByteFn(nil),
-		&err,
-	); data != nil {
-		o.FakePreflightData = data
-	}
-
-	if p := findFrom(
-		m,
-		"tls-fake-seq-offset",
-		parseIntFn[int64](checkSeqOffset),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.FakeSeqOffset = *p
-	}
-	if p := findFrom(
-		m,
-		"tls-fake-ack-offset",
-		parseIntFn[int64](checkSeqOffset),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.FakeAckOffset = *p
-	}
-	if p := findFrom(m, "tls-fake-bad-md5sig", parseBoolFn(), &err); isOk(p, err) {
-		o.FakeBadMD5Sig = *p
-	}
-	if p := findFrom(
-		m,
-		"tls-syn-ack-timeout",
-		parseIntFn[uint16](checkUint16),
-		&err,
-	); isOk(p, err) {
-		o.SynAckTimeout = time.Duration(*p) * time.Millisecond
-	}
-
-	if p := findFrom(m, "tls-skip", parseBoolFn(), &err); isOk(p, err) {
-		o.Skip = *p
-	}
-
-	return err
-}
-
-// ┌─────────────┐
-// │ UDP OPTIONS │
-// └─────────────┘
-
-type UDPOptions struct {
-	Skip              bool   `toml:"skip"`
-	FakePreflight     uint8  `toml:"fake-preflight"`
-	FakePreflightData []byte `toml:"fake-preflight-data"`
-}
-
-// UsesFakes reports whether UDP flows that are not QUIC get fake packets,
-// which need the raw packet sender. Skip wins over FakePreflight.
-func (o UDPOptions) UsesFakes() bool {
-	return !o.Skip && o.FakePreflight > 0
-}
-
-// MarshalJSON omits the raw FakePreflightData bytes (default is 64 zeros,
-// dumped as base64 they're trace-log noise) but surfaces the length
-// so the user can tell whether a packet is configured.
-func (o UDPOptions) MarshalJSON() ([]byte, error) {
-	return json.Marshal(struct {
-		Skip                 bool  `json:"skip"`
-		FakePreflight        uint8 `json:"fake-preflight"`
-		FakePreflightDataLen int   `json:"fake-preflight-data-len,omitempty"`
-	}{
-		Skip:                 o.Skip,
-		FakePreflight:        o.FakePreflight,
-		FakePreflightDataLen: len(o.FakePreflightData),
-	})
-}
-
-// UnmarshalTOML reads the udp-* keys of a [desync] table or a
-// [[desync.rules]] entry, and ignores its other keys.
-func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
-	m, ok := data.(map[string]any)
-	if !ok {
-		return fmt.Errorf("'desync' must be table type")
-	}
-
-	if p := findFrom(m, "udp-skip", parseBoolFn(), &err); isOk(p, err) {
-		o.Skip = *p
-	}
-	if p := findFrom(
-		m,
-		"udp-fake-preflight",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(p, err) {
-		o.FakePreflight = *p
-	}
-	if data := findSliceFrom(
-		m,
-		"udp-fake-preflight-data",
-		parseByteFn(nil),
-		&err,
-	); data != nil {
-		o.FakePreflightData = data
-	}
-
-	return err
-}
-
-// ┌──────────────┐
-// │ QUIC OPTIONS │
-// └──────────────┘
+// ┌───────────┐
+// │ QUIC MODE │
+// └───────────┘
 
 // QUICMode is what spoofdpi does with a QUIC flow.
 type QUICMode uint8
@@ -764,57 +763,6 @@ func mustParseQUICMode(s string) QUICMode {
 	default:
 		panic(fmt.Sprintf("cannot parse %q to QUICMode", s))
 	}
-}
-
-// QUICOptions configures the UDP flows whose first datagram is a QUIC
-// client Initial. They use these options instead of UDPOptions.
-type QUICOptions struct {
-	Skip          bool     `toml:"skip"           json:"skip"`
-	Mode          QUICMode `toml:"mode"           json:"mode"`
-	FakePreflight uint8    `toml:"fake-preflight" json:"fake-preflight"`
-}
-
-// UsesFakes reports whether QUIC flows get fake packets, which need the
-// raw packet sender. Skip wins over Mode.
-func (o QUICOptions) UsesFakes() bool {
-	return !o.Skip && o.Mode == QUICModeFake && o.FakePreflight > 0
-}
-
-// Drops reports whether QUIC flows are dropped. Skip wins over Mode: a
-// skipped QUIC flow is relayed as it is.
-func (o QUICOptions) Drops() bool {
-	return !o.Skip && o.Mode == QUICModeDrop
-}
-
-// UnmarshalTOML reads the quic-* keys of a [desync] table or a
-// [[desync.rules]] entry, and ignores its other keys.
-func (o *QUICOptions) UnmarshalTOML(data any) (err error) {
-	m, ok := data.(map[string]any)
-	if !ok {
-		return fmt.Errorf("'desync' must be table type")
-	}
-
-	if p := findFrom(m, "quic-skip", parseBoolFn(), &err); isOk(p, err) {
-		o.Skip = *p
-	}
-	if p := findFrom(
-		m,
-		"quic-mode",
-		parseStringFn(checkOneOf(availableQUICModeValues...)),
-		&err,
-	); isOk(p, err) {
-		o.Mode = mustParseQUICMode(*p)
-	}
-	if p := findFrom(
-		m,
-		"quic-fake-preflight",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(p, err) {
-		o.FakePreflight = *p
-	}
-
-	return err
 }
 
 // ┌──────────────┐

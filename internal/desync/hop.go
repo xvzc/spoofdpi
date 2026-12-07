@@ -8,6 +8,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/cache"
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -288,29 +289,19 @@ func (s *HopEstimator) Lookup(p Proto, ip net.IP) HopEstimate {
 	return HopEstimate{Source: HopSourceDefault}
 }
 
-// FakeTTLPolicy turns a hop count estimate into the TTL of fake packets.
-//
-// It is in TTL units: Default is a TTL, and a learned hop count minus 1,
-// the TTL that dies at the last router before the server, plus Offset is
-// one. Min and Max bound the TTL that results either way.
-type FakeTTLPolicy struct {
-	Default uint8 // TTL while no hop count is learned
-	Offset  int8  // added to a learned hop count minus 1, not to Default
-	Min     uint8 // lower bound of the TTL
-	Max     uint8 // upper bound of the TTL
-}
-
-// CalcFakeTTL returns the TTL for fake packets to a server whose hop count
-// estimate is est: the learned hop count minus 1 plus Offset, or Default if
-// none was learned, clamped to [Min, Max]. The result is between 1 and 255
-// whatever the policy, since a TTL of 0 would never leave the host.
-func (p FakeTTLPolicy) CalcFakeTTL(est HopEstimate) uint8 {
+// FakeTTL returns the TTL of fake packets for est under the fake-ttl options
+// of opts: the learned hop count minus 1, the TTL that dies at the last
+// router before the server, plus opts.FakeTTLOffset, or opts.FakeTTLDefault
+// if none was learned, clamped to [opts.FakeTTLMin, opts.FakeTTLMax]. The
+// result is between 1 and 255 whatever the options, since a TTL of 0 would
+// never leave the host.
+func FakeTTL(opts *config.DesyncOptions, est HopEstimate) uint8 {
 	// int, so that a hop count of 0 minus 1 does not wrap around.
-	ttl := int(p.Default)
+	ttl := int(opts.FakeTTLDefault)
 	if est.Learned() {
-		ttl = int(est.Hops) - 1 + int(p.Offset)
+		ttl = int(est.Hops) - 1 + int(opts.FakeTTLOffset)
 	}
-	ttl = min(max(ttl, int(p.Min)), int(p.Max))
+	ttl = min(max(ttl, int(opts.FakeTTLMin)), int(opts.FakeTTLMax))
 
 	return uint8(min(max(ttl, 1), 255))
 }

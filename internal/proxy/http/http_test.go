@@ -1000,9 +1000,9 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 		Conn: []config.Rule[config.ConnSettings]{
 			kindRule("conn", 10, []string{host}, nil, config.ConnSettings{}),
 		},
-		TLS: []config.Rule[config.TLSSettings]{
-			kindRule("host rule", 10, []string{host}, nil, config.TLSSettings{}),
-			kindRule("sni rule", 10, []string{"www.google.com"}, nil, config.TLSSettings{}),
+		TLS: []config.Rule[config.DesyncOptions]{
+			kindRule("host rule", 10, []string{host}, nil, config.DesyncOptions{}),
+			kindRule("sni rule", 10, []string{"www.google.com"}, nil, config.DesyncOptions{}),
 		},
 	}
 	var logs bytes.Buffer
@@ -1092,7 +1092,7 @@ func TestProxy_HandleNewConnection_ConnectPreparesPassiveLearning(t *testing.T) 
 	hops := &hopRegistrar{}
 	echo, atAccept := startRegistrationEcho(t, hops)
 	base := &config.RuntimeConfig{}
-	base.Desync.TLS.Skip = true
+	base.Desync.TLSSkip = true
 	policy, err := proxy.NewPolicy(base, config.RuleSets{}, nil)
 	require.NoError(t, err)
 	listenAddr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}

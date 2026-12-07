@@ -15,7 +15,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/measure"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
@@ -458,15 +457,9 @@ func TestFakeDesyncer(t *testing.T) {
 			fake, err := proto.NewTLSFakeClientHello("safe.test", hello.Len())
 			require.NoError(t, err)
 			opts := fakeOpts(v)
-			opts.FakePreflightData = fake
-			_, err = d.Desync(
-				context.Background(),
-				client,
-				hello,
-				opts,
-				"safe.test",
-				&config.FakeTTLOptions{},
-			)
+			opts.TLSFakePreflightData = fake
+			opts.SafeSNI = "safe.test"
+			_, err = d.Desync(context.Background(), client, hello, opts)
 			require.NoError(t, err)
 
 			require.Len(t, w.sent, 1, "one fake, in one piece")

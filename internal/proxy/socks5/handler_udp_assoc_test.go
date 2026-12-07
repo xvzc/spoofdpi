@@ -644,15 +644,15 @@ func TestUdpAssociateHandler_Handle_RulePerFlow(t *testing.T) {
 		conn := func(timeout time.Duration) config.ConnSettings {
 			return config.ConnSettings{Conn: config.ConnOptions{UDPIdleTimeout: timeout}}
 		}
-		udp := func(fakes uint8) config.UDPSettings {
-			return config.UDPSettings{UDP: config.UDPOptions{FakePreflight: fakes}}
+		udp := func(fakes uint8) config.DesyncOptions {
+			return config.DesyncOptions{UDPFakePreflight: fakes}
 		}
 		return config.RuleSets{
 			Conn: []config.Rule[config.ConnSettings]{
 				kindRule(nameA, 10, domainMatch(nameA), conn(timeoutA)),
 				kindRule(nameB, 10, domainMatch(nameB), conn(timeoutB)),
 			},
-			UDP: []config.Rule[config.UDPSettings]{
+			UDP: []config.Rule[config.DesyncOptions]{
 				kindRule(nameA, 10, domainMatch(nameA), udp(fakesA)),
 				kindRule(nameB, 10, domainMatch(nameB), udp(fakesB)),
 			},
@@ -763,8 +763,8 @@ func TestUdpAssociateHandler_Handle_DesyncSelectedPerFlow(t *testing.T) {
 		Conn: []config.Rule[config.ConnSettings]{
 			kindRule("conn", 10, domainMatch(name), config.ConnSettings{}),
 		},
-		UDP: []config.Rule[config.UDPSettings]{
-			kindRule("udp", 10, domainMatch(name), config.UDPSettings{}),
+		UDP: []config.Rule[config.DesyncOptions]{
+			kindRule("udp", 10, domainMatch(name), config.DesyncOptions{}),
 		},
 	}
 	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules)
@@ -901,9 +901,9 @@ func TestUdpAssociateHandler_Handle_FullQueueDrops(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			fakesRule := config.RuleSets{UDP: []config.Rule[config.UDPSettings]{
+			fakesRule := config.RuleSets{UDP: []config.Rule[config.DesyncOptions]{
 				kindRule(name, 10, domainMatch(name),
-					config.UDPSettings{UDP: config.UDPOptions{FakePreflight: 1}}),
+					config.DesyncOptions{UDPFakePreflight: 1}),
 			}}
 			h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, fakesRule)
 			h.flowQueueBytes = tc.queueBytes
@@ -991,9 +991,9 @@ func TestUdpAssociateHandler_Handle_EndedFlowSendsNothing(t *testing.T) {
 	start := func(t *testing.T) (*udpAssociation, *net.UDPAddr, <-chan []byte, func()) {
 		t.Helper()
 
-		fakesRule := config.RuleSets{UDP: []config.Rule[config.UDPSettings]{
+		fakesRule := config.RuleSets{UDP: []config.Rule[config.DesyncOptions]{
 			kindRule(name, 10, domainMatch(name),
-				config.UDPSettings{UDP: config.UDPOptions{FakePreflight: 1}}),
+				config.DesyncOptions{UDPFakePreflight: 1}),
 		}}
 		h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, fakesRule)
 		h.maxFlows = 1
@@ -1381,7 +1381,7 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 	translator := nat64.NewTranslator([]nat64.Prefix{p})
 	hops := desync.NewHopEstimator()
 	base := &config.RuntimeConfig{}
-	base.Desync.UDP.FakePreflight = 1
+	base.Desync.UDPFakePreflight = 1
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, nil),
@@ -1416,12 +1416,16 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 func TestUdpAssociateHandler_Handle_PlainUDPRegistersOnlyWithFakes(t *testing.T) {
 	tcs := []struct {
 		name string
-		udp  config.UDPOptions
+		udp  config.DesyncOptions
 		want bool
 	}{
-		{"fakes", config.UDPOptions{FakePreflight: 1}, true},
-		{"skip wins over fakes", config.UDPOptions{Skip: true, FakePreflight: 1}, false},
-		{"no fakes", config.UDPOptions{}, false},
+		{"fakes", config.DesyncOptions{UDPFakePreflight: 1}, true},
+		{
+			"skip wins over fakes",
+			config.DesyncOptions{UDPSkip: true, UDPFakePreflight: 1},
+			false,
+		},
+		{"no fakes", config.DesyncOptions{}, false},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1441,7 +1445,7 @@ func TestUdpAssociateHandler_Handle_PlainUDPRegistersOnlyWithFakes(t *testing.T)
 
 			hops := desync.NewHopEstimator()
 			base := &config.RuntimeConfig{}
-			base.Desync.UDP = tc.udp
+			base.Desync = tc.udp
 			h := NewUdpAssociateHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(zerolog.Nop(), nil, hops, nil),
@@ -1625,7 +1629,7 @@ const quicTestSafeSNI = "safe.test"
 // quicConfig returns a config that sends fakes fake QUIC Initials.
 func quicConfig(fakes uint8) *config.RuntimeConfig {
 	cfg := &config.RuntimeConfig{}
-	cfg.Desync.QUIC.FakePreflight = fakes
+	cfg.Desync.QUICFakePreflight = fakes
 	cfg.Desync.SafeSNI = quicTestSafeSNI
 	return cfg
 }
@@ -1637,12 +1641,12 @@ func quicRule(
 	priority uint16,
 	match config.RuleMatch,
 	fakes uint8,
-) config.Rule[config.QUICSettings] {
-	return kindRule(name, priority, match, quicConfig(fakes).BaseQUIC())
+) config.Rule[config.DesyncOptions] {
+	return kindRule(name, priority, match, quicConfig(fakes).Desync)
 }
 
 // quicRules returns the rule sets of rules, quic rules alone.
-func quicRules(rules ...config.Rule[config.QUICSettings]) config.RuleSets {
+func quicRules(rules ...config.Rule[config.DesyncOptions]) config.RuleSets {
 	return config.RuleSets{QUIC: rules}
 }
 
@@ -1694,7 +1698,7 @@ func TestUdpAssociateHandler_Handle_QUICRule(t *testing.T) {
 
 		tcs := []struct {
 			name      string
-			sniRule   config.Rule[config.QUICSettings]
+			sniRule   config.Rule[config.DesyncOptions]
 			wantRules []string
 			wantFakes int32
 		}{
@@ -1790,7 +1794,7 @@ func TestUdpAssociateHandler_Handle_QUICDrop(t *testing.T) {
 	base := quicConfig(3)
 	base.Conn.UDPIdleTimeout = time.Hour
 	sniRule := quicRule("sni", 20, domainMatch("quic.test"), 3)
-	sniRule.Settings.QUIC.Mode = config.QUICModeDrop
+	sniRule.Settings.QUICMode = config.QUICModeDrop
 	rules := quicRules(sniRule)
 	rules.Conn = []config.Rule[config.ConnSettings]{
 		kindRule("addr", 10, cidrMatch("127.0.0.0/8"),
@@ -1822,8 +1826,8 @@ func TestUdpAssociateHandler_Handle_QUICDrop(t *testing.T) {
 func TestUdpAssociateHandler_Handle_QUICSkip(t *testing.T) {
 	// Skip wins over the drop mode and the fakes.
 	base := quicConfig(3)
-	base.Desync.QUIC.Skip = true
-	base.Desync.QUIC.Mode = config.QUICModeDrop
+	base.Desync.QUICSkip = true
+	base.Desync.QUICMode = config.QUICModeDrop
 	h, writer := newQUICUdpAssociateHandler(t, base, config.RuleSets{})
 	h.quicHelloWait = time.Hour
 	a := startUdpAssociation(t, h)
@@ -1843,7 +1847,7 @@ func TestUdpAssociateHandler_Handle_QUICSkip(t *testing.T) {
 // options, which other flows still get.
 func TestUdpAssociateHandler_Handle_QUICIgnoresUDPDesync(t *testing.T) {
 	base := quicConfig(0)
-	base.Desync.UDP.FakePreflight = 2
+	base.Desync.UDPFakePreflight = 2
 	h, writer := newQUICUdpAssociateHandler(t, base, config.RuleSets{})
 	h.quicHelloWait = time.Hour
 	a := startUdpAssociation(t, h)

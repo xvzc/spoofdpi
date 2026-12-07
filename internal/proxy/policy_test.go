@@ -20,8 +20,8 @@ func tlsRule(
 	name string,
 	priority uint16,
 	domains, cidrs []string,
-) config.Rule[config.TLSSettings] {
-	return kindRule(name, priority, domains, cidrs, config.TLSSettings{SafeSNI: name})
+) config.Rule[config.DesyncOptions] {
+	return kindRule(name, priority, domains, cidrs, config.DesyncOptions{SafeSNI: name})
 }
 
 func newTestPolicy(t *testing.T, rules config.RuleSets) *Policy {
@@ -42,7 +42,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 
 	tcs := []struct {
 		name     string
-		rules    []config.Rule[config.TLSSettings]
+		rules    []config.Rule[config.DesyncOptions]
 		sni      string
 		hostName string
 		addrs    []netip.Addr
@@ -50,7 +50,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 	}{
 		{
 			name: "name only",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("domain", 0, []string{host}, nil),
 			},
 			hostName: host,
@@ -58,7 +58,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "address only",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("addr", 0, nil, []string{cidr}),
 			},
 			addrs: inCIDR,
@@ -66,7 +66,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "both, the domain has the higher priority",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("domain", 2, []string{host}, nil),
 				tlsRule("addr", 1, nil, []string{cidr}),
 			},
@@ -76,7 +76,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "both, the address has the higher priority",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("domain", 1, []string{host}, nil),
 				tlsRule("addr", 2, nil, []string{cidr}),
 			},
@@ -86,7 +86,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "a tie goes to the address",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("domain", 1, []string{host}, nil),
 				tlsRule("addr", 1, nil, []string{cidr}),
 			},
@@ -96,7 +96,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "no rule matches",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("domain", 0, []string{host}, nil),
 			},
 			hostName: "other.test",
@@ -105,7 +105,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "the sni is matched before the name",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("by-sni", 0, []string{host}, nil),
 				tlsRule("by-name", 0, []string{"requested.test"}, nil),
 			},
@@ -115,7 +115,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an empty sni falls back to the name",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("by-name", 0, []string{host}, nil),
 			},
 			hostName: host,
@@ -123,7 +123,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal sni falls back to the name",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("by-name", 0, []string{host}, nil),
 			},
 			sni:      "192.0.2.7",
@@ -132,7 +132,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal name is the address",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("addr", 0, nil, []string{cidr}),
 			},
 			hostName: "192.0.2.7",
@@ -140,7 +140,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IPv4-mapped IPv6 name is the IPv4 address",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("addr", 0, nil, []string{cidr}),
 			},
 			hostName: "::ffff:192.0.2.7",
@@ -148,7 +148,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal name is not a domain",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("domain", 0, []string{"**"}, nil),
 			},
 			hostName: "192.0.2.7",
@@ -156,7 +156,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "a zoned IP-literal name is matched as a domain name",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("zoned", 0, []string{"fe80::1%en0"}, nil),
 			},
 			hostName: "fe80::1%en0",
@@ -164,7 +164,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "given addresses win over an IP-literal name",
-			rules: []config.Rule[config.TLSSettings]{
+			rules: []config.Rule[config.DesyncOptions]{
 				tlsRule("addr", 0, nil, []string{cidr}),
 			},
 			hostName: "192.0.2.7",
@@ -190,9 +190,9 @@ func TestNewPolicy_NoRules(t *testing.T) {
 
 	assert.Same(t, &p.base.dns, p.DNSFor(l, "example.com"))
 	assert.Same(t, &p.base.conn, p.ConnFor(l, "example.com", addrs))
-	assert.Same(t, &p.base.tls, p.TLSFor(l, "example.com", "example.com", addrs))
-	assert.Same(t, &p.base.quic, p.QUICFor(l, "example.com", "example.com", addrs))
-	assert.Same(t, &p.base.udp, p.UDPFor(l, "example.com", addrs))
+	assert.Same(t, &p.base.desync, p.TLSFor(l, "example.com", "example.com", addrs))
+	assert.Same(t, &p.base.desync, p.QUICFor(l, "example.com", "example.com", addrs))
+	assert.Same(t, &p.base.desync, p.UDPFor(l, "example.com", addrs))
 }
 
 func TestPolicy_ConnFor(t *testing.T) {
@@ -214,30 +214,30 @@ func TestPolicy_ConnFor(t *testing.T) {
 func TestPolicy_QUICFor(t *testing.T) {
 	l := zerolog.Nop()
 	p := newTestPolicy(t, config.RuleSets{
-		QUIC: []config.Rule[config.QUICSettings]{
+		QUIC: []config.Rule[config.DesyncOptions]{
 			kindRule("quic-domain", 0, []string{"example.com"}, nil,
-				config.QUICSettings{SafeSNI: "quic-domain"}),
+				config.DesyncOptions{SafeSNI: "quic-domain"}),
 			kindRule("quic-sni", 0, []string{"sni.test"}, nil,
-				config.QUICSettings{SafeSNI: "quic-sni"}),
+				config.DesyncOptions{SafeSNI: "quic-sni"}),
 		},
 	})
 
 	assert.Equal(t, "quic-domain", p.QUICFor(l, "", "example.com", nil).SafeSNI)
 	assert.Equal(t, "quic-sni", p.QUICFor(l, "sni.test", "example.com", nil).SafeSNI)
-	assert.Same(t, &p.base.quic, p.QUICFor(l, "", "other.test", nil))
+	assert.Same(t, &p.base.desync, p.QUICFor(l, "", "other.test", nil))
 }
 
 func TestPolicy_UDPFor(t *testing.T) {
 	l := zerolog.Nop()
 	p := newTestPolicy(t, config.RuleSets{
-		UDP: []config.Rule[config.UDPSettings]{
+		UDP: []config.Rule[config.DesyncOptions]{
 			kindRule("udp-addr", 0, nil, []string{"192.0.2.0/24"},
-				config.UDPSettings{UDP: config.UDPOptions{FakePreflight: 7}}),
+				config.DesyncOptions{UDPFakePreflight: 7}),
 		},
 	})
 
-	assert.Equal(t, uint8(7), p.UDPFor(l, "", ips("192.0.2.7")).UDP.FakePreflight)
-	assert.Same(t, &p.base.udp, p.UDPFor(l, "example.com", nil))
+	assert.Equal(t, uint8(7), p.UDPFor(l, "", ips("192.0.2.7")).UDPFakePreflight)
+	assert.Same(t, &p.base.desync, p.UDPFor(l, "example.com", nil))
 }
 
 func TestPolicy_DNSFor(t *testing.T) {
@@ -374,7 +374,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 // Of two rules with the same pattern and priority, the first one applies.
 func TestNewPolicy_samePatternAndPriority(t *testing.T) {
 	p := newTestPolicy(t, config.RuleSets{
-		TLS: []config.Rule[config.TLSSettings]{
+		TLS: []config.Rule[config.DesyncOptions]{
 			tlsRule("a", 1, []string{"example.com"}, nil),
 			tlsRule("b", 1, []string{"example.com"}, nil),
 		},
@@ -437,15 +437,15 @@ fake-ttl-offset = -1
 		"a rule with quic keys alone leaves tls and udp at the base",
 		func(t *testing.T) {
 			tls := p.TLSFor(log, "quic.example", "quic.example", nil)
-			assert.Same(t, &p.base.tls, tls)
-			assert.Equal(t, base.BaseTLS(), *tls)
-			assert.True(t, tls.TLS.Skip)
-			assert.Same(t, &p.base.udp, p.UDPFor(log, "quic.example", nil))
+			assert.Same(t, &p.base.desync, tls)
+			assert.Equal(t, base.Desync, *tls)
+			assert.True(t, tls.TLSSkip)
+			assert.Same(t, &p.base.desync, p.UDPFor(log, "quic.example", nil))
 
 			quic := p.QUICFor(log, "quic.example", "quic.example", nil)
-			assert.False(t, quic.QUIC.Skip)
-			assert.Equal(t, uint8(3), quic.QUIC.FakePreflight)
-			assert.Equal(t, int8(2), quic.FakeTTL.Offset)
+			assert.False(t, quic.QUICSkip)
+			assert.Equal(t, uint8(3), quic.QUICFakePreflight)
+			assert.Equal(t, int8(2), quic.FakeTTLOffset)
 		},
 	)
 
@@ -455,21 +455,23 @@ fake-ttl-offset = -1
 		quic := p.QUICFor(log, host, host, nil)
 		udp := p.UDPFor(log, host, nil)
 
-		assert.Equal(t, int8(-1), tls.FakeTTL.Offset)
-		assert.Equal(t, int8(-1), quic.FakeTTL.Offset)
-		assert.Equal(t, int8(-1), udp.FakeTTL.Offset)
-		assert.True(t, tls.TLS.Skip, "skip is not reset")
-		assert.True(t, quic.QUIC.Skip, "skip is not reset")
-		assert.True(t, udp.UDP.Skip, "skip is not reset")
-		assert.Equal(t, base.Desync.TLS, tls.TLS)
-		assert.Equal(t, base.Desync.QUIC, quic.QUIC)
-		assert.Equal(t, base.Desync.UDP, udp.UDP)
+		assert.Equal(t, int8(-1), tls.FakeTTLOffset)
+		assert.Equal(t, int8(-1), quic.FakeTTLOffset)
+		assert.Equal(t, int8(-1), udp.FakeTTLOffset)
+		assert.True(t, tls.TLSSkip, "skip is not reset")
+		assert.True(t, quic.QUICSkip, "skip is not reset")
+		assert.True(t, udp.UDPSkip, "skip is not reset")
+		want := base.Desync
+		want.FakeTTLOffset = -1
+		assert.Equal(t, want, *tls)
+		assert.Equal(t, want, *quic)
+		assert.Equal(t, want, *udp)
 	})
 }
 
 func TestNewPolicy_Translator(t *testing.T) {
 	rules := config.RuleSets{
-		TLS: []config.Rule[config.TLSSettings]{
+		TLS: []config.Rule[config.DesyncOptions]{
 			tlsRule("addr", 0, nil, []string{"192.0.2.0/24"}),
 		},
 	}
@@ -482,7 +484,7 @@ func TestNewPolicy_Translator(t *testing.T) {
 
 func TestPolicy_TLSFor_LogsMatch(t *testing.T) {
 	p := newTestPolicy(t, config.RuleSets{
-		TLS: []config.Rule[config.TLSSettings]{
+		TLS: []config.Rule[config.DesyncOptions]{
 			tlsRule("by-sni", 3, []string{"example.com"}, nil),
 			tlsRule("by-addr", 5, nil, []string{"192.0.2.0/24"}),
 		},

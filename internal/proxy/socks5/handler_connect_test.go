@@ -291,10 +291,10 @@ func TestConnectHandler_Handle_TLSRuleBySNI(t *testing.T) {
 				Conn: []config.Rule[config.ConnSettings]{
 					kindRule("conn", 10, domainMatch(name), config.ConnSettings{}),
 				},
-				TLS: []config.Rule[config.TLSSettings]{
-					kindRule("name rule", 10, domainMatch(name), config.TLSSettings{}),
+				TLS: []config.Rule[config.DesyncOptions]{
+					kindRule("name rule", 10, domainMatch(name), config.DesyncOptions{}),
 					kindRule("sni rule", 10, domainMatch("www.google.com"),
-						config.TLSSettings{}),
+						config.DesyncOptions{}),
 				},
 			}
 			var logs bytes.Buffer
@@ -384,7 +384,7 @@ func TestConnectHandler_Handle_PreparesPassiveLearning(t *testing.T) {
 	hops := &hopRegistrar{}
 	echo, atAccept := startRegistrationEcho(t, hops)
 	base := &config.RuntimeConfig{}
-	base.Desync.TLS.Skip = true
+	base.Desync.TLSSkip = true
 	h := NewConnectHandler(
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, hops, nil, nil),
@@ -787,7 +787,7 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 	var logs bytes.Buffer
 	base := &config.RuntimeConfig{}
 	base.Conn.TCPTimeout = 2 * time.Second
-	base.Desync.TLS.Skip = true
+	base.Desync.TLSSkip = true
 	h := NewConnectHandler(
 		zerolog.New(&logs),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),

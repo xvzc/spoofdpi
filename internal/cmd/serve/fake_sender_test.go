@@ -698,8 +698,8 @@ func TestSetupNetworkStack(t *testing.T) {
 	}
 	withStacks := func() *config.Config {
 		cfg := config.DefaultConfig()
-		cfg.Desync.TLS.FakePreflight = 1
-		cfg.Desync.UDP.FakePreflight = 1
+		cfg.Desync.TLSFakePreflight = 1
+		cfg.Desync.UDPFakePreflight = 1
 		return cfg
 	}
 	both := netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6)
@@ -848,7 +848,7 @@ func TestSetupNetworkStack(t *testing.T) {
 			startErrs: map[string][]error{"en0": {errRejected, errRejected}},
 		}
 		cfg := withStacks()
-		cfg.Desync.UDP.FakePreflight = 0
+		cfg.Desync.UDPFakePreflight = 0
 		var logs bytes.Buffer
 
 		tcp, _, fakesV4, fakesV6, err := setupNetworkStack(
@@ -1022,12 +1022,12 @@ func TestSetupNetworkStack_CaptureFailures(t *testing.T) {
 	}{
 		{"tcp", func() *config.Config {
 			cfg := config.DefaultConfig()
-			cfg.Desync.TLS.FakePreflight = 1
+			cfg.Desync.TLSFakePreflight = 1
 			return cfg
 		}},
 		{"udp", func() *config.Config {
 			cfg := config.DefaultConfig()
-			cfg.Desync.UDP.FakePreflight = 1
+			cfg.Desync.UDPFakePreflight = 1
 			return cfg
 		}},
 	}

@@ -181,9 +181,7 @@ func (c *httpsConn) desync(ctx context.Context) (bool, error) {
 		ctx,
 		c.rConn,
 		hello,
-		&tls.TLS,
-		tls.SafeSNI,
-		&tls.FakeTTL,
+		tls,
 	)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)

@@ -335,10 +335,10 @@ func TestConnMSS(t *testing.T) {
 
 func TestTCPFakeSender_BadMD5Sig(t *testing.T) {
 	t.Run("every fake carries the option", func(t *testing.T) {
-		events, _ := stutterRun(t, func(o *config.HTTPSOptions) {
-			o.FakePreflight = 1
-			o.FakeStutter = 1
-			o.FakeBadMD5Sig = true
+		events, _ := stutterRun(t, func(o *config.DesyncOptions) {
+			o.TLSFakePreflight = 1
+			o.TLSFakeStutter = 1
+			o.TLSFakeBadMD5Sig = true
 		})
 		var fakes int
 		for _, e := range events {
@@ -351,7 +351,7 @@ func TestTCPFakeSender_BadMD5Sig(t *testing.T) {
 	})
 
 	t.Run("off by default", func(t *testing.T) {
-		events, _ := stutterRun(t, func(o *config.HTTPSOptions) { o.FakeStutter = 1 })
+		events, _ := stutterRun(t, func(o *config.DesyncOptions) { o.TLSFakeStutter = 1 })
 		for _, e := range events {
 			assert.False(t, e.md5)
 		}

@@ -48,39 +48,35 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				Timeout:  5000 * time.Millisecond,
 			},
 			Desync: DesyncOptions{ //exhaustruct:enforce
-				FakeTTL: FakeTTLOptions{ //exhaustruct:enforce
-					Default: 8,
-					Offset:  0,
-					Min:     1,
-					Max:     255,
-				},
-				TLS: HTTPSOptions{ //exhaustruct:enforce
-					Split: TLSSplit{
-						Mode:       TLSSplitSNI,
-						ChunkSizes: nil,
-						Positions:  nil,
-					},
-					SplitDisorder:     false,
-					FakePreflight:     0,
-					FakeStutter:       0,
-					FakePreflightData: nil,
-					FakeSeqOffset:     0,
-					FakeAckOffset:     0,
-					FakeBadMD5Sig:     false,
-					SynAckTimeout:     100 * time.Millisecond,
-					Skip:              false,
-				},
-				UDP: UDPOptions{ //exhaustruct:enforce
-					Skip:              false,
-					FakePreflight:     0,
-					FakePreflightData: make([]byte, 64),
-				},
-				QUIC: QUICOptions{ //exhaustruct:enforce
-					Skip:          false,
-					Mode:          QUICModeFake,
-					FakePreflight: 0,
-				},
 				SafeSNI: "www.google.com",
+
+				FakeTTLDefault: 8,
+				FakeTTLOffset:  0,
+				FakeTTLMin:     1,
+				FakeTTLMax:     255,
+
+				TLSSkip: false,
+				TLSSplit: TLSSplit{
+					Mode:       TLSSplitSNI,
+					ChunkSizes: nil,
+					Positions:  nil,
+				},
+				TLSSplitDisorder:     false,
+				TLSFakePreflight:     0,
+				TLSFakePreflightData: nil,
+				TLSFakeStutter:       0,
+				TLSFakeSeqOffset:     0,
+				TLSFakeAckOffset:     0,
+				TLSFakeBadMD5Sig:     false,
+				TLSSynAckTimeout:     100 * time.Millisecond,
+
+				QUICSkip:          false,
+				QUICMode:          QUICModeFake,
+				QUICFakePreflight: 0,
+
+				UDPSkip:              false,
+				UDPFakePreflight:     0,
+				UDPFakePreflightData: make([]byte, 64),
 			},
 			IPv6: true,
 		},
@@ -155,14 +151,14 @@ func CreateCommand(
 				Usage: fmt.Sprintf(`
 				TTL of fake packets until the hop count to the server is learned.
 				(default: %v)`,
-					defaultCfg.Desync.FakeTTL.Default,
+					defaultCfg.Desync.FakeTTLDefault,
 				),
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.FakeTTL.Default = n
+						cfg.Desync.FakeTTLDefault = n
 						cfg.markSet("desync.fake-ttl-default")
 					})
 					return nil
@@ -173,14 +169,14 @@ func CreateCommand(
 				Name: "desync-fake-ttl-min",
 				Usage: fmt.Sprintf(`
 				Lower bound of the TTL of fake packets. (default: %v)`,
-					defaultCfg.Desync.FakeTTL.Min,
+					defaultCfg.Desync.FakeTTLMin,
 				),
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.FakeTTL.Min = n
+						cfg.Desync.FakeTTLMin = n
 						cfg.markSet("desync.fake-ttl-min")
 					})
 					return nil
@@ -191,14 +187,14 @@ func CreateCommand(
 				Name: "desync-fake-ttl-max",
 				Usage: fmt.Sprintf(`
 				Upper bound of the TTL of fake packets. (default: %v)`,
-					defaultCfg.Desync.FakeTTL.Max,
+					defaultCfg.Desync.FakeTTLMax,
 				),
 				OnlyOnce:  true,
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.FakeTTL.Max = n
+						cfg.Desync.FakeTTLMax = n
 						cfg.markSet("desync.fake-ttl-max")
 					})
 					return nil
@@ -212,14 +208,14 @@ func CreateCommand(
 				packets; not applied to --desync-fake-ttl-default. Use '--desync-fake-ttl-offset=-N' for
 				negative values.
 				(default: %v)`,
-					defaultCfg.Desync.FakeTTL.Offset,
+					defaultCfg.Desync.FakeTTLOffset,
 				),
 				OnlyOnce:  true,
 				Validator: checkInt8,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := int8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.FakeTTL.Offset = n
+						cfg.Desync.FakeTTLOffset = n
 						cfg.markSet("desync.fake-ttl-offset")
 					})
 					return nil
@@ -587,7 +583,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: fmt.Sprintf(`
 				Number of fake packets to be sent before the first datagram.
 				(default: %v)`,
-				defaultCfg.Desync.UDP.FakePreflight,
+				defaultCfg.Desync.UDPFakePreflight,
 			),
 			Value:     0,
 			OnlyOnce:  true,
@@ -595,7 +591,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
 				add(func(cfg *Config) {
-					cfg.Desync.UDP.FakePreflight = n
+					cfg.Desync.UDPFakePreflight = n
 					cfg.markSet("desync.udp-fake-preflight")
 				})
 				return nil
@@ -607,13 +603,13 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: `<byte_array>
 				Comma-separated hexadecimal byte array sent as the fake packets
 				before the first datagram. (default: 64 zero bytes)`,
-			Value:     MustParseHexCSV(defaultCfg.Desync.UDP.FakePreflightData),
+			Value:     MustParseHexCSV(defaultCfg.Desync.UDPFakePreflightData),
 			OnlyOnce:  true,
 			Validator: checkHexBytesStr,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				pkt := MustParseBytes(v)
 				add(func(cfg *Config) {
-					cfg.Desync.UDP.FakePreflightData = pkt
+					cfg.Desync.UDPFakePreflightData = pkt
 					cfg.markSet("desync.udp-fake-preflight-data")
 				})
 				return nil
@@ -625,13 +621,13 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: fmt.Sprintf(`
 				If set, UDP traffic will be processed without any DPI bypass techniques.
 				(default: %v)`,
-				defaultCfg.Desync.UDP.Skip,
+				defaultCfg.Desync.UDPSkip,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				skip := v
 				add(func(cfg *Config) {
-					cfg.Desync.UDP.Skip = skip
+					cfg.Desync.UDPSkip = skip
 					cfg.markSet("desync.udp-skip")
 				})
 				return nil
@@ -651,13 +647,13 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: fmt.Sprintf(`
 				If set, QUIC traffic will be processed without any DPI bypass techniques.
 				Takes precedence over '--desync-quic-mode'. (default: %v)`,
-				defaultCfg.Desync.QUIC.Skip,
+				defaultCfg.Desync.QUICSkip,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				skip := v
 				add(func(cfg *Config) {
-					cfg.Desync.QUIC.Skip = skip
+					cfg.Desync.QUICSkip = skip
 					cfg.markSet("desync.quic-skip")
 				})
 				return nil
@@ -671,15 +667,15 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				before the first datagram, 'drop' drops it so that browsers fall
 				back to TCP. (default: %q)`,
 				enumUsage(availableQUICModeValues),
-				defaultCfg.Desync.QUIC.Mode.String(),
+				defaultCfg.Desync.QUICMode.String(),
 			),
-			Value:     defaultCfg.Desync.QUIC.Mode.String(),
+			Value:     defaultCfg.Desync.QUICMode.String(),
 			OnlyOnce:  true,
 			Validator: checkOneOf(availableQUICModeValues...),
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				mode := mustParseQUICMode(v)
 				add(func(cfg *Config) {
-					cfg.Desync.QUIC.Mode = mode
+					cfg.Desync.QUICMode = mode
 					cfg.markSet("desync.quic-mode")
 				})
 				return nil
@@ -691,7 +687,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: fmt.Sprintf(`
 				Number of fake QUIC packets to be sent before the first datagram;
 				0 sends none. (default: %v)`,
-				defaultCfg.Desync.QUIC.FakePreflight,
+				defaultCfg.Desync.QUICFakePreflight,
 			),
 			Value:     0,
 			OnlyOnce:  true,
@@ -699,7 +695,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
 				add(func(cfg *Config) {
-					cfg.Desync.QUIC.FakePreflight = n
+					cfg.Desync.QUICFakePreflight = n
 					cfg.markSet("desync.quic-fake-preflight")
 				})
 				return nil
@@ -740,7 +736,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: fmt.Sprintf(`
 				Number of fake packets to be sent before the Client Hello.
 				(default: %v)`,
-				defaultCfg.Desync.TLS.FakePreflight,
+				defaultCfg.Desync.TLSFakePreflight,
 			),
 			Value:     0,
 			OnlyOnce:  true,
@@ -748,7 +744,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.FakePreflight = n
+					cfg.Desync.TLSFakePreflight = n
 					cfg.markSet("desync.tls-fake-preflight")
 				})
 				return nil
@@ -767,7 +763,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				pkt := MustParseBytes(v)
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.FakePreflightData = pkt
+					cfg.Desync.TLSFakePreflightData = pkt
 					cfg.markSet("desync.tls-fake-preflight-data")
 				})
 				return nil
@@ -781,13 +777,13 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				that they reach the server only when retransmitted: every other
 				piece of the first 10, from the first, and about 1 in 10 after them.
 				(default: %v)`,
-				defaultCfg.Desync.TLS.SplitDisorder,
+				defaultCfg.Desync.TLSSplitDisorder,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				disorder := v
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.SplitDisorder = disorder
+					cfg.Desync.TLSSplitDisorder = disorder
 					cfg.markSet("desync.tls-split-disorder")
 				})
 				return nil
@@ -804,9 +800,9 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				(default: %q)`,
 				enumUsage(availableTLSSplitModeValues),
 				DefaultChunkSize,
-				defaultCfg.Desync.TLS.Split.String(),
+				defaultCfg.Desync.TLSSplit.String(),
 			),
-			Value:    defaultCfg.Desync.TLS.Split.String(),
+			Value:    defaultCfg.Desync.TLSSplit.String(),
 			OnlyOnce: true,
 			Validator: func(v string) error {
 				_, err := ParseTLSSplit(v)
@@ -818,7 +814,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 					return err
 				}
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.Split = split
+					cfg.Desync.TLSSplit = split
 					cfg.markSet("desync.tls-split")
 				})
 				return nil
@@ -830,13 +826,13 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: fmt.Sprintf(`
 				If set, TLS traffic will be processed without any DPI bypass techniques. 
 				(default: %v)`,
-				defaultCfg.Desync.TLS.Skip,
+				defaultCfg.Desync.TLSSkip,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				skip := v
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.Skip = skip
+					cfg.Desync.TLSSkip = skip
 					cfg.markSet("desync.tls-skip")
 				})
 				return nil
@@ -851,14 +847,14 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				Number of fake copies of each segment of the Client Hello to
 				send with it; the real segment goes at a random position among
 				them. (default: %v)`,
-				defaultCfg.Desync.TLS.FakeStutter,
+				defaultCfg.Desync.TLSFakeStutter,
 			),
 			OnlyOnce:  true,
 			Validator: checkUint8,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.FakeStutter = n
+					cfg.Desync.TLSFakeStutter = n
 					cfg.markSet("desync.tls-fake-stutter")
 				})
 				return nil
@@ -870,13 +866,13 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: fmt.Sprintf(`
 				Offset added (mod 2^32) to the connection's real sequence number
 				in fake packets. (default: %v)`,
-				defaultCfg.Desync.TLS.FakeSeqOffset,
+				defaultCfg.Desync.TLSFakeSeqOffset,
 			),
 			OnlyOnce:  true,
 			Validator: checkSeqOffset,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.FakeSeqOffset = v
+					cfg.Desync.TLSFakeSeqOffset = v
 					cfg.markSet("desync.tls-fake-seq-offset")
 				})
 				return nil
@@ -888,13 +884,13 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Usage: fmt.Sprintf(`
 				Offset added (mod 2^32) to the connection's real acknowledgment
 				number in fake packets. (default: %v)`,
-				defaultCfg.Desync.TLS.FakeAckOffset,
+				defaultCfg.Desync.TLSFakeAckOffset,
 			),
 			OnlyOnce:  true,
 			Validator: checkSeqOffset,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.FakeAckOffset = v
+					cfg.Desync.TLSFakeAckOffset = v
 					cfg.markSet("desync.tls-fake-ack-offset")
 				})
 				return nil
@@ -907,12 +903,12 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				If set, fake packets carry a TCP MD5 signature option with a
 				random digest, so that a server they reach may drop them.
 				(default: %v)`,
-				defaultCfg.Desync.TLS.FakeBadMD5Sig,
+				defaultCfg.Desync.TLSFakeBadMD5Sig,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.FakeBadMD5Sig = v
+					cfg.Desync.TLSFakeBadMD5Sig = v
 					cfg.markSet("desync.tls-fake-bad-md5sig")
 				})
 				return nil
@@ -925,7 +921,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				Maximum time in milliseconds to wait for the server's SYN/ACK
 				to learn sequence numbers and the hop count before sending
 				fake packets. 0 disables waiting. (default: %v, max: %v)`,
-				defaultCfg.Desync.TLS.SynAckTimeout.Milliseconds(),
+				defaultCfg.Desync.TLSSynAckTimeout.Milliseconds(),
 				math.MaxUint16,
 			),
 			OnlyOnce:  true,
@@ -933,7 +929,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				dur := time.Duration(v) * time.Millisecond
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.SynAckTimeout = dur
+					cfg.Desync.TLSSynAckTimeout = dur
 					cfg.markSet("desync.tls-syn-ack-timeout")
 				})
 				return nil

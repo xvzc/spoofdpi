@@ -26,6 +26,6 @@ Order a function's parameters as follows, skipping the kinds it does not take:
    side first, as in `client, remote`.
 4. The data the call works on, such as `hello` or `pieces`.
 5. The state and helpers it uses or updates, such as `cursor`, `fakes` or `rng`.
-6. Options and configuration, such as `opts *config.HTTPSOptions`.
+6. Options and configuration, such as `opts *config.DesyncOptions`.
 
 When a function takes many parameters of the same kind, group them in a struct.

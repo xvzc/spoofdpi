@@ -185,9 +185,7 @@ func (c *connectConn) forwardFirstMessage(
 		ctx,
 		c.rConn,
 		hello,
-		&tls.TLS,
-		tls.SafeSNI,
-		&tls.FakeTTL,
+		tls,
 	)
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)

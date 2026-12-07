@@ -216,9 +216,7 @@ func (h *TCPHandler) handleTLS(
 		ctx,
 		rConn,
 		hello,
-		&tls.TLS,
-		tls.SafeSNI,
-		&tls.FakeTTL,
+		tls,
 	); err != nil {
 		return err
 	}
