@@ -141,21 +141,27 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 }
 
 func TestFakeTTLOptions_UnmarshalTOML(t *testing.T) {
-	t.Run("reads the fake-ttl table", func(t *testing.T) {
+	t.Run("reads the fake-ttl keys", func(t *testing.T) {
 		var o FakeTTLOptions
 		err := o.UnmarshalTOML(map[string]any{
-			"default": int64(64),
-			"min":     int64(3),
-			"max":     int64(20),
-			"offset":  int64(-2),
+			"fake-ttl-default": int64(64),
+			"fake-ttl-min":     int64(3),
+			"fake-ttl-max":     int64(20),
+			"fake-ttl-offset":  int64(-2),
 		})
 		assert.NoError(t, err)
 		assert.Equal(t, FakeTTLOptions{Default: 64, Min: 3, Max: 20, Offset: -2}, o)
 	})
 
+	t.Run("ignores the keys of other kinds", func(t *testing.T) {
+		o := FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1}
+		require.NoError(t, o.UnmarshalTOML(map[string]any{"tls-skip": "not read"}))
+		assert.Equal(t, FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1}, o)
+	})
+
 	t.Run("keeps the values of absent keys", func(t *testing.T) {
 		o := FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1}
-		require.NoError(t, o.UnmarshalTOML(map[string]any{"max": int64(20)}))
+		require.NoError(t, o.UnmarshalTOML(map[string]any{"fake-ttl-max": int64(20)}))
 		assert.Equal(t, FakeTTLOptions{Default: 8, Min: 1, Max: 20, Offset: -1}, o)
 	})
 
@@ -165,18 +171,18 @@ func TestFakeTTLOptions_UnmarshalTOML(t *testing.T) {
 			value   int64
 			wantErr bool
 		}{
-			{"default", 0, true},
-			{"default", 1, false},
-			{"default", 255, false},
-			{"default", 256, true},
-			{"min", 0, true},
-			{"min", 1, false},
-			{"max", 255, false},
-			{"max", 256, true},
-			{"offset", -128, false},
-			{"offset", 127, false},
-			{"offset", -129, true},
-			{"offset", 128, true},
+			{"fake-ttl-default", 0, true},
+			{"fake-ttl-default", 1, false},
+			{"fake-ttl-default", 255, false},
+			{"fake-ttl-default", 256, true},
+			{"fake-ttl-min", 0, true},
+			{"fake-ttl-min", 1, false},
+			{"fake-ttl-max", 255, false},
+			{"fake-ttl-max", 256, true},
+			{"fake-ttl-offset", -128, false},
+			{"fake-ttl-offset", 127, false},
+			{"fake-ttl-offset", -129, true},
+			{"fake-ttl-offset", 128, true},
 		} {
 			var o FakeTTLOptions
 			err := o.UnmarshalTOML(map[string]any{tc.key: tc.value})
@@ -191,7 +197,7 @@ func TestFakeTTLOptions_UnmarshalTOML(t *testing.T) {
 
 	t.Run("invalid type", func(t *testing.T) {
 		var o FakeTTLOptions
-		assert.EqualError(t, o.UnmarshalTOML("invalid"), "'fake-ttl' must be table type")
+		assert.EqualError(t, o.UnmarshalTOML("invalid"), "'desync' must be table type")
 	})
 }
 
@@ -294,11 +300,11 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid https options",
 			input: map[string]any{
-				"split-disorder":      true,
-				"fake-preflight":      int64(5),
-				"fake-preflight-data": []any{int64(0x01), int64(0x02)},
-				"split":               "mode=chunk:size=20",
-				"skip":                true,
+				"tls-split-disorder":      true,
+				"tls-fake-preflight":      int64(5),
+				"tls-fake-preflight-data": []any{int64(0x01), int64(0x02)},
+				"tls-split":               "mode=chunk:size=20",
+				"tls-skip":                true,
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o HTTPSOptions) {
@@ -310,8 +316,15 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 			},
 		},
 		{
+			name:  "keys of other kinds are ignored",
+			input: map[string]any{"skip": true, "quic-skip": true, "udp-skip": true},
+			assert: func(t *testing.T, o HTTPSOptions) {
+				assert.False(t, o.Skip)
+			},
+		},
+		{
 			name:  "custom split",
-			input: map[string]any{"split": "mode=custom:pos=2,sni"},
+			input: map[string]any{"tls-split": "mode=custom:pos=2,sni"},
 			assert: func(t *testing.T, o HTTPSOptions) {
 				assert.Equal(t, TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
 					{Anchor: SegmentAnchorStart, Min: 2, Max: 2},
@@ -321,17 +334,17 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 		},
 		{
 			name:    "invalid split",
-			input:   map[string]any{"split": "mode=custom"},
+			input:   map[string]any{"tls-split": "mode=custom"},
 			wantErr: true,
 		},
 		{
 			name:    "split not a string",
-			input:   map[string]any{"split": int64(1)},
+			input:   map[string]any{"tls-split": int64(1)},
 			wantErr: true,
 		},
 		{
 			name:    "split-disorder not a bool",
-			input:   map[string]any{"split-disorder": "yes"},
+			input:   map[string]any{"tls-split-disorder": "yes"},
 			wantErr: true,
 		},
 		{
@@ -590,9 +603,9 @@ func TestUDPOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid udp options",
 			input: map[string]any{
-				"skip":                true,
-				"fake-preflight":      int64(3),
-				"fake-preflight-data": []any{int64(0xAA), int64(0xBB)},
+				"udp-skip":                true,
+				"udp-fake-preflight":      int64(3),
+				"udp-fake-preflight-data": []any{int64(0xAA), int64(0xBB)},
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o UDPOptions) {
@@ -632,30 +645,38 @@ func TestQUICOptions_UnmarshalTOML(t *testing.T) {
 		want    QUICOptions
 	}{
 		{
-			name:  "all keys",
-			input: map[string]any{"skip": true, "mode": "drop", "fake-preflight": int64(255)},
-			want:  QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 255},
+			name: "all keys",
+			input: map[string]any{
+				"quic-skip":           true,
+				"quic-mode":           "drop",
+				"quic-fake-preflight": int64(255),
+			},
+			want: QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 255},
 		},
 		{
 			name:  "absent keys keep the defaults",
 			input: map[string]any{},
 			want:  DefaultConfig().Desync.QUIC,
 		},
-		{name: "mode fake", input: map[string]any{"mode": "fake"}, want: QUICOptions{}},
-		{name: "invalid mode", input: map[string]any{"mode": "block"}, wantErr: true},
+		{
+			name:  "mode fake",
+			input: map[string]any{"quic-mode": "fake"},
+			want:  QUICOptions{},
+		},
+		{name: "invalid mode", input: map[string]any{"quic-mode": "block"}, wantErr: true},
 		{
 			name:    "mode is not a string",
-			input:   map[string]any{"mode": int64(1)},
+			input:   map[string]any{"quic-mode": int64(1)},
 			wantErr: true,
 		},
 		{
 			name:    "fake-preflight above 255",
-			input:   map[string]any{"fake-preflight": int64(256)},
+			input:   map[string]any{"quic-fake-preflight": int64(256)},
 			wantErr: true,
 		},
 		{
 			name:    "negative fake-preflight",
-			input:   map[string]any{"fake-preflight": int64(-1)},
+			input:   map[string]any{"quic-fake-preflight": int64(-1)},
 			wantErr: true,
 		},
 		{name: "invalid type", input: "invalid", wantErr: true},
@@ -845,12 +866,12 @@ func TestDNSQueryType_followsIPv6(t *testing.T) {
 }
 
 func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
-	t.Run("reads the fake-ttl, tls and udp tables", func(t *testing.T) {
+	t.Run("reads the fake-ttl, tls and udp keys", func(t *testing.T) {
 		o := DefaultConfig().Desync
 		err := o.UnmarshalTOML(map[string]any{
-			"fake-ttl": map[string]any{"offset": int64(-3)},
-			"tls":      map[string]any{"split-disorder": true},
-			"udp":      map[string]any{"fake-preflight": int64(4)},
+			"fake-ttl-offset":    int64(-3),
+			"tls-split-disorder": true,
+			"udp-fake-preflight": int64(4),
 		})
 		require.NoError(t, err)
 		want := DefaultConfig().Desync.FakeTTL
@@ -860,11 +881,11 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 		assert.Equal(t, uint8(4), o.UDP.FakePreflight)
 	})
 
-	t.Run("reads the quic table and safe-sni", func(t *testing.T) {
+	t.Run("reads the quic keys and safe-sni", func(t *testing.T) {
 		o := DefaultConfig().Desync
 		require.NoError(t, o.UnmarshalTOML(map[string]any{
-			"quic":     map[string]any{"mode": "drop"},
-			"safe-sni": "example.org",
+			"quic-mode": "drop",
+			"safe-sni":  "example.org",
 		}))
 		assert.Equal(t, QUICModeDrop, o.QUIC.Mode)
 		assert.Equal(t, "example.org", o.SafeSNI)
@@ -878,17 +899,14 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 
 	t.Run("errors", func(t *testing.T) {
 		for name, in := range map[string]any{
-			"not a table":             "x",
-			"tls is not a table":      map[string]any{"tls": int64(1)},
-			"udp is not a table":      map[string]any{"udp": int64(1)},
-			"quic is not a table":     map[string]any{"quic": int64(1)},
-			"invalid quic mode":       map[string]any{"quic": map[string]any{"mode": "x"}},
-			"safe-sni is an IP":       map[string]any{"safe-sni": "1.1.1.1"},
-			"safe-sni is empty":       map[string]any{"safe-sni": ""},
-			"fake-ttl is not a table": map[string]any{"fake-ttl": int64(1)},
-			"invalid fake ttl": map[string]any{
-				"fake-ttl": map[string]any{"max": int64(0)},
-			},
+			"not a table":           "x",
+			"invalid tls split":     map[string]any{"tls-split": int64(1)},
+			"invalid udp skip":      map[string]any{"udp-skip": int64(1)},
+			"invalid quic mode":     map[string]any{"quic-mode": "x"},
+			"safe-sni is an IP":     map[string]any{"safe-sni": "1.1.1.1"},
+			"safe-sni is empty":     map[string]any{"safe-sni": ""},
+			"invalid fake ttl":      map[string]any{"fake-ttl-max": int64(0)},
+			"fake ttl not a number": map[string]any{"fake-ttl-min": "x"},
 		} {
 			o := DefaultConfig().Desync
 			assert.Error(t, o.UnmarshalTOML(in), name)

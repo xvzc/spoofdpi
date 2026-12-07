@@ -63,7 +63,7 @@ func TestFakeEgress_NonRoot(t *testing.T) {
 	default:
 		t.Logf("exit=%d", exitErr.ExitCode())
 	}
-	for _, want := range []string{"fake packets need root", "desync.tls.fake-preflight"} {
+	for _, want := range []string{"fake packets need root", "desync.tls-fake-preflight"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

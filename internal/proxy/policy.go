@@ -36,8 +36,9 @@ type Policy struct {
 // NewPolicy returns the Policy of base and rules, which must hold their final
 // values: the policy does not follow later changes, such as
 // Config.DisableIPv6 or Config.SetSafeSNI. The translator, which may be nil,
-// makes address matches cover the IPv4 addresses behind NAT64 addresses. It
-// fails when two rules of one kind conflict.
+// makes address matches cover the IPv4 addresses behind NAT64 addresses. The
+// TLS, QUIC and UDP selections each take the [[desync.rules]] entries that
+// rules holds for their kind. It fails on a rule that matches nothing.
 func NewPolicy(
 	base *config.RuntimeConfig,
 	rules config.RuleSets,
@@ -61,17 +62,13 @@ func NewPolicy(
 	); err != nil {
 		return nil, err
 	}
-	if p.tls, err = buildRuleSet("desync.tls.rules", rules.TLS, translator); err != nil {
+	if p.tls, err = buildRuleSet("desync.rules", rules.TLS, translator); err != nil {
 		return nil, err
 	}
-	if p.quic, err = buildRuleSet(
-		"desync.quic.rules",
-		rules.QUIC,
-		translator,
-	); err != nil {
+	if p.quic, err = buildRuleSet("desync.rules", rules.QUIC, translator); err != nil {
 		return nil, err
 	}
-	if p.udp, err = buildRuleSet("desync.udp.rules", rules.UDP, translator); err != nil {
+	if p.udp, err = buildRuleSet("desync.rules", rules.UDP, translator); err != nil {
 		return nil, err
 	}
 	return p, nil

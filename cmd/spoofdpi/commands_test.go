@@ -305,7 +305,7 @@ func TestBareInvocationEqualsRun(t *testing.T) {
 	toml := filepath.Join(t.TempDir(), "spoofdpi.toml")
 	require.NoError(
 		t,
-		os.WriteFile(toml, []byte("[desync.tls]\nsplit-disorder = true\n"), 0o644),
+		os.WriteFile(toml, []byte("[desync]\ntls-split-disorder = true\n"), 0o644),
 	)
 
 	for _, args := range [][]string{

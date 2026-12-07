@@ -139,7 +139,7 @@ func TestTUNIgnoresSettings(t *testing.T) {
 		},
 		{
 			"desync rule",
-			"[[desync.tls.rules]]\nmatch = { domains = [\"a.test\"] }\nskip = true\n",
+			"[[desync.rules]]\nmatch = { domains = [\"a.test\"] }\ntls-skip = true\n",
 			false,
 		},
 	}

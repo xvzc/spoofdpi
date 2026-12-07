@@ -183,33 +183,26 @@ type DesyncOptions struct {
 	SafeSNI string
 }
 
-// UnmarshalTOML reads the [desync] table: the safe-sni key and the
-// fake-ttl, tls, udp and quic sub-tables.
+// UnmarshalTOML reads the options of the [desync] table, which holds the
+// keys of every kind of flow side by side: safe-sni, fake-ttl-*, tls-*,
+// udp-* and quic-*.
 func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
 		return fmt.Errorf("'desync' must be table type")
 	}
 
-	if v, ok := m["fake-ttl"]; ok {
-		if err = o.FakeTTL.UnmarshalTOML(v); err != nil {
-			return err
-		}
+	if err = o.FakeTTL.UnmarshalTOML(m); err != nil {
+		return err
 	}
-	if v, ok := m["tls"]; ok {
-		if err = o.TLS.UnmarshalTOML(v); err != nil {
-			return err
-		}
+	if err = o.TLS.UnmarshalTOML(m); err != nil {
+		return err
 	}
-	if v, ok := m["udp"]; ok {
-		if err = o.UDP.UnmarshalTOML(v); err != nil {
-			return err
-		}
+	if err = o.UDP.UnmarshalTOML(m); err != nil {
+		return err
 	}
-	if v, ok := m["quic"]; ok {
-		if err = o.QUIC.UnmarshalTOML(v); err != nil {
-			return err
-		}
+	if err = o.QUIC.UnmarshalTOML(m); err != nil {
+		return err
 	}
 	if p := findFrom(m, "safe-sni", parseStringFn(CheckHostname), &err); isOk(p, err) {
 		o.SafeSNI = *p
@@ -235,8 +228,8 @@ func (o DesyncOptions) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// MarshalJSON writes the options under the key names of the
-// [desync.fake-ttl] table.
+// MarshalJSON writes the options under the names of their keys without
+// the fake-ttl- prefix.
 func (o FakeTTLOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Default uint8 `json:"default"`
@@ -251,16 +244,17 @@ func (o FakeTTLOptions) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalTOML reads the [desync.fake-ttl] table.
+// UnmarshalTOML reads the fake-ttl-* keys of a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
 func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	v, ok := data.(map[string]any)
 	if !ok {
-		return fmt.Errorf("'fake-ttl' must be table type")
+		return fmt.Errorf("'desync' must be table type")
 	}
 
 	if p := findFrom(
 		v,
-		"default",
+		"fake-ttl-default",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(
@@ -271,7 +265,7 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"min",
+		"fake-ttl-min",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(
@@ -282,7 +276,7 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"max",
+		"fake-ttl-max",
 		parseIntFn[uint8](checkUint8NonZero),
 		&err,
 	); isOk(p, err) {
@@ -290,7 +284,7 @@ func (o *FakeTTLOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		v,
-		"offset",
+		"fake-ttl-offset",
 		parseIntFn[int8](checkInt8),
 		&err,
 	); isOk(
@@ -583,10 +577,12 @@ func (o HTTPSOptions) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// UnmarshalTOML reads the tls-* keys of a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
 func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
-		return fmt.Errorf("'tls' must be table type")
+		return fmt.Errorf("'desync' must be table type")
 	}
 
 	parseSplit := func(v any) (TLSSplit, error) {
@@ -596,15 +592,15 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		}
 		return ParseTLSSplit(s)
 	}
-	if p := findFrom(m, "split", parseSplit, &err); isOk(p, err) {
+	if p := findFrom(m, "tls-split", parseSplit, &err); isOk(p, err) {
 		o.Split = *p
 	}
-	if p := findFrom(m, "split-disorder", parseBoolFn(), &err); isOk(p, err) {
+	if p := findFrom(m, "tls-split-disorder", parseBoolFn(), &err); isOk(p, err) {
 		o.SplitDisorder = *p
 	}
 	if p := findFrom(
 		m,
-		"fake-preflight",
+		"tls-fake-preflight",
 		parseIntFn[uint8](checkUint8),
 		&err,
 	); isOk(p, err) {
@@ -613,7 +609,7 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 
 	if p := findFrom(
 		m,
-		"fake-stutter",
+		"tls-fake-stutter",
 		parseIntFn[uint8](checkUint8),
 		&err,
 	); isOk(
@@ -625,7 +621,7 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 
 	if data := findSliceFrom(
 		m,
-		"fake-preflight-data",
+		"tls-fake-preflight-data",
 		parseByteFn(nil),
 		&err,
 	); data != nil {
@@ -634,7 +630,7 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 
 	if p := findFrom(
 		m,
-		"fake-seq-offset",
+		"tls-fake-seq-offset",
 		parseIntFn[int64](checkSeqOffset),
 		&err,
 	); isOk(
@@ -645,7 +641,7 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		m,
-		"fake-ack-offset",
+		"tls-fake-ack-offset",
 		parseIntFn[int64](checkSeqOffset),
 		&err,
 	); isOk(
@@ -654,19 +650,19 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 	) {
 		o.FakeAckOffset = *p
 	}
-	if p := findFrom(m, "fake-bad-md5sig", parseBoolFn(), &err); isOk(p, err) {
+	if p := findFrom(m, "tls-fake-bad-md5sig", parseBoolFn(), &err); isOk(p, err) {
 		o.FakeBadMD5Sig = *p
 	}
 	if p := findFrom(
 		m,
-		"syn-ack-timeout",
+		"tls-syn-ack-timeout",
 		parseIntFn[uint16](checkUint16),
 		&err,
 	); isOk(p, err) {
 		o.SynAckTimeout = time.Duration(*p) * time.Millisecond
 	}
 
-	if p := findFrom(m, "skip", parseBoolFn(), &err); isOk(p, err) {
+	if p := findFrom(m, "tls-skip", parseBoolFn(), &err); isOk(p, err) {
 		o.Skip = *p
 	}
 
@@ -704,18 +700,20 @@ func (o UDPOptions) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// UnmarshalTOML reads the udp-* keys of a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
 func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
-		return fmt.Errorf("'udp' must be table type")
+		return fmt.Errorf("'desync' must be table type")
 	}
 
-	if p := findFrom(m, "skip", parseBoolFn(), &err); isOk(p, err) {
+	if p := findFrom(m, "udp-skip", parseBoolFn(), &err); isOk(p, err) {
 		o.Skip = *p
 	}
 	if p := findFrom(
 		m,
-		"fake-preflight",
+		"udp-fake-preflight",
 		parseIntFn[uint8](checkUint8),
 		&err,
 	); isOk(p, err) {
@@ -723,7 +721,7 @@ func (o *UDPOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if data := findSliceFrom(
 		m,
-		"fake-preflight-data",
+		"udp-fake-preflight-data",
 		parseByteFn(nil),
 		&err,
 	); data != nil {
@@ -788,18 +786,20 @@ func (o QUICOptions) Drops() bool {
 	return !o.Skip && o.Mode == QUICModeDrop
 }
 
+// UnmarshalTOML reads the quic-* keys of a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
 func (o *QUICOptions) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
-		return fmt.Errorf("'quic' must be table type")
+		return fmt.Errorf("'desync' must be table type")
 	}
 
-	if p := findFrom(m, "skip", parseBoolFn(), &err); isOk(p, err) {
+	if p := findFrom(m, "quic-skip", parseBoolFn(), &err); isOk(p, err) {
 		o.Skip = *p
 	}
 	if p := findFrom(
 		m,
-		"mode",
+		"quic-mode",
 		parseStringFn(checkOneOf(availableQUICModeValues...)),
 		&err,
 	); isOk(p, err) {
@@ -807,7 +807,7 @@ func (o *QUICOptions) UnmarshalTOML(data any) (err error) {
 	}
 	if p := findFrom(
 		m,
-		"fake-preflight",
+		"quic-fake-preflight",
 		parseIntFn[uint8](checkUint8),
 		&err,
 	); isOk(p, err) {

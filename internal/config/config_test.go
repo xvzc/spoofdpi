@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,25 +98,47 @@ func TestConfig_UnmarshalTOML_unknownKeys(t *testing.T) {
 		{"[dns]", "[dns]\nadr = \"1.1.1.1:53\"\n", "unknown key 'dns.adr'"},
 		{"[desync]", "[desync]\nsafe-sn = \"a.com\"\n", "unknown key 'desync.safe-sn'"},
 		{
-			"[desync.tls]",
-			"[desync.tls]\ndisordr = true\n",
-			"unknown key 'desync.tls.disordr'",
+			"[desync] key with a typo after its prefix",
+			"[desync]\ntls-disordr = true\n",
+			"unknown key 'desync.tls-disordr'",
 		},
 		{
-			"[desync.quic]",
-			"[desync.quic]\nmod = \"drop\"\n",
-			"unknown key 'desync.quic.mod'",
+			"[desync] key without its prefix",
+			"[desync]\nsplit = \"mode=sni\"\n",
+			"unknown key 'desync.split'",
 		},
-		{"[desync.udp]", "[desync.udp]\nskp = true\n", "unknown key 'desync.udp.skp'"},
+		{"[desync.tls]", "[desync.tls]\nskip = true\n", "unknown key 'desync.tls'"},
+		{"[desync.quic]", "[desync.quic]\nmode = \"drop\"\n", "unknown key 'desync.quic'"},
+		{"[desync.udp]", "[desync.udp]\nskip = true\n", "unknown key 'desync.udp'"},
 		{
 			"[desync.fake-ttl]",
-			"[desync.fake-ttl]\nmx = 1\n",
-			"unknown key 'desync.fake-ttl.mx'",
+			"[desync.fake-ttl]\nmax = 1\n",
+			"unknown key 'desync.fake-ttl'",
 		},
 		{
 			"inline table",
-			"desync = { tls = { disordr = true } }\n",
-			"unknown key 'desync.tls.disordr'",
+			"desync = { tls = { skip = true } }\n",
+			"unknown key 'desync.tls'",
+		},
+		{
+			"[[desync.tls.rules]]",
+			"[[desync.tls.rules]]\nmatch = { domains = [\"a.com\"] }\n",
+			"unknown key 'desync.tls'",
+		},
+		{
+			"[[desync.quic.rules]]",
+			"[[desync.quic.rules]]\nmatch = { domains = [\"a.com\"] }\n",
+			"unknown key 'desync.quic'",
+		},
+		{
+			"[[desync.udp.rules]]",
+			"[[desync.udp.rules]]\nmatch = { domains = [\"a.com\"] }\n",
+			"unknown key 'desync.udp'",
+		},
+		{
+			"fake-ttl table in a rule",
+			"[[desync.rules]]\nmatch = { domains = [\"a.com\"] }\nfake-ttl = { min = 2 }\n",
+			"desync.rules[0]: unknown key 'fake-ttl'",
 		},
 		{"app.gateway", "[app]\ngateway = \"192.0.2.1\"\n", "unknown key 'app.gateway'"},
 		{"dns.cache", "[dns]\ncache = true\n", "unknown key 'dns.cache'"},
@@ -126,34 +149,34 @@ func TestConfig_UnmarshalTOML_unknownKeys(t *testing.T) {
 			"unknown key 'connection.default-fake-ttl'",
 		},
 		{
-			"desync.tls.fake-count",
-			"[desync.tls]\nfake-count = 1\n",
-			"unknown key 'desync.tls.fake-count'",
+			"desync.tls-fake-count",
+			"[desync]\ntls-fake-count = 1\n",
+			"unknown key 'desync.tls-fake-count'",
 		},
 		{
-			"desync.tls.fake-packet",
-			"[desync.tls]\nfake-packet = [1]\n",
-			"unknown key 'desync.tls.fake-packet'",
+			"desync.tls-fake-packet",
+			"[desync]\ntls-fake-packet = [1]\n",
+			"unknown key 'desync.tls-fake-packet'",
 		},
 		{
-			"desync.tls.chunk-size",
-			"[desync.tls]\nchunk-size = 1\n",
-			"unknown key 'desync.tls.chunk-size'",
+			"desync.tls-chunk-size",
+			"[desync]\ntls-chunk-size = 1\n",
+			"unknown key 'desync.tls-chunk-size'",
 		},
 		{
-			"desync.tls.custom-segments",
-			"[desync.tls]\ncustom-segments = []\n",
-			"unknown key 'desync.tls.custom-segments'",
+			"desync.tls-custom-segments",
+			"[desync]\ntls-custom-segments = []\n",
+			"unknown key 'desync.tls-custom-segments'",
 		},
 		{
-			"desync.udp.fake-count",
-			"[desync.udp]\nfake-count = 1\n",
-			"unknown key 'desync.udp.fake-count'",
+			"desync.udp-fake-count",
+			"[desync]\nudp-fake-count = 1\n",
+			"unknown key 'desync.udp-fake-count'",
 		},
 		{
-			"desync.udp.fake-packet",
-			"[desync.udp]\nfake-packet = [1]\n",
-			"unknown key 'desync.udp.fake-packet'",
+			"desync.udp-fake-packet",
+			"[desync]\nudp-fake-packet = [1]\n",
+			"unknown key 'desync.udp-fake-packet'",
 		},
 	}
 	for _, tc := range tcs {
@@ -169,43 +192,41 @@ func TestConfig_UnmarshalTOML_unknownKeys(t *testing.T) {
 match = { domains = ["a.com"] }
 [[connection.rules]]
 match = { domains = ["a.com"] }
-[[desync.tls.rules]]
+[[desync.rules]]
 match = { domains = ["a.com"] }
-[[desync.quic.rules]]
-match = { domains = ["a.com"] }
-[[desync.udp.rules]]
-match = { domains = ["a.com"] }
+tls-skip = true
 `)
 		assert.NoError(t, err)
 	})
 }
 
-// Every key of configKeys is read by its section parser: a key listed there
-// but not read, or read but not listed, fails here.
+// Every key of configKeys is read by its section parser: each key, set alone
+// to a value that differs from its default, changes the loaded config, and
+// each test value has a listed key. A key listed but not read, or read but
+// not listed, fails here.
 func TestConfig_UnmarshalTOML_acceptsEveryListedKey(t *testing.T) {
 	values := map[string]string{
 		"app.no-tui": "true", "app.log-level": `"debug"`, "app.silent": "true",
-		"app.auto-configure-network": "true", "app.mode": `"http"`,
+		"app.auto-configure-network": "true", "app.mode": `"socks5"`,
 		"app.listen-addr": `"127.0.0.1:9090"`, "app.freebsd-fib": "2",
-		"app.ipv6":               "true",
+		"app.ipv6":               "false",
 		"connection.tcp-timeout": "1000", "connection.udp-idle-timeout": "1000",
 		"connection.rules": "[]",
-		"dns.mode":         `"udp"`, "dns.addr": `"1.1.1.1:53"`,
+		"dns.mode":         `"https"`, "dns.addr": `"1.1.1.1:53"`,
 		"dns.https-url": `"https://1.1.1.1/dns-query"`, "dns.timeout": "1000",
 		"dns.rules":               "[]",
 		"desync.safe-sni":         `"example.org"`,
-		"desync.fake-ttl.default": "5", "desync.fake-ttl.offset": "-1",
-		"desync.fake-ttl.min": "2", "desync.fake-ttl.max": "20",
-		"desync.tls.split-disorder": "true", "desync.tls.fake-preflight": "1",
-		"desync.tls.fake-stutter": "1", "desync.tls.fake-preflight-data": "[0x16]",
-		"desync.tls.fake-seq-offset": "1", "desync.tls.fake-ack-offset": "1",
-		"desync.tls.fake-bad-md5sig": "true", "desync.tls.syn-ack-timeout": "10",
-		"desync.tls.split": `"mode=chunk:size=8"`, "desync.tls.skip": "true",
-		"desync.tls.rules": "[]",
-		"desync.udp.skip":  "true", "desync.udp.fake-preflight": "1",
-		"desync.udp.fake-preflight-data": "[0x01]", "desync.udp.rules": "[]",
-		"desync.quic.skip": "true", "desync.quic.mode": `"drop"`,
-		"desync.quic.fake-preflight": "1", "desync.quic.rules": "[]",
+		"desync.fake-ttl-default": "5", "desync.fake-ttl-offset": "-1",
+		"desync.fake-ttl-min": "2", "desync.fake-ttl-max": "20",
+		"desync.tls-split-disorder": "true", "desync.tls-fake-preflight": "1",
+		"desync.tls-fake-stutter": "1", "desync.tls-fake-preflight-data": "[0x16]",
+		"desync.tls-fake-seq-offset": "1", "desync.tls-fake-ack-offset": "1",
+		"desync.tls-fake-bad-md5sig": "true", "desync.tls-syn-ack-timeout": "10",
+		"desync.tls-split": `"mode=chunk:size=8"`, "desync.tls-skip": "true",
+		"desync.udp-skip": "true", "desync.udp-fake-preflight": "1",
+		"desync.udp-fake-preflight-data": "[0x01]",
+		"desync.quic-skip":               "true", "desync.quic-mode": `"drop"`,
+		"desync.quic-fake-preflight": "1", "desync.rules": "[]",
 	}
 
 	var paths []string
@@ -231,10 +252,17 @@ func TestConfig_UnmarshalTOML_acceptsEveryListedKey(t *testing.T) {
 
 	cfg, _, err := runCmd(t, src.String(), "--freebsd-fib", "2")
 	require.NoError(t, err)
+	defaults, _ := runWithTOML(t, "")
 	for _, path := range paths {
-		if !strings.HasSuffix(path, ".rules") {
-			assert.True(t, cfg.IsSet(path), "%s is read", path)
+		if strings.HasSuffix(path, ".rules") {
+			continue
 		}
+		assert.True(t, cfg.IsSet(path), "%s is marked", path)
+
+		alone, _ := runWithTOML(t, path+" = "+values[path]+"\n")
+		unmarked := *alone
+		unmarked.set = nil
+		assert.NotEqual(t, defaults, &unmarked, "%s is read", path)
 	}
 }
 
@@ -693,7 +721,7 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 		{
 			name: "a rule sets another option",
 			config: Config{Rules: RuleSets{TLS: []Rule[TLSSettings]{
-				tlsRule(map[string]bool{"fake-preflight": true}),
+				tlsRule(map[string]bool{"tls-fake-preflight": true}),
 			}}},
 			expect: true,
 		},
@@ -747,25 +775,20 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 
 func TestConfig_SetSafeSNI(t *testing.T) {
 	const rules = `
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "own"
 match = { domains = ["b.example"] }
 safe-sni = "rule.example"
 
-[[desync.quic.rules]]
-name = "own"
-match = { domains = ["b.example"] }
-safe-sni = "rule.example"
-
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "tls"
 match = { domains = ["c.example"] }
-split-disorder = true
+tls-split-disorder = true
 
-[[desync.quic.rules]]
+[[desync.rules]]
 name = "quic"
-match = { domains = ["c.example"] }
-safe-sni = "quic.example"
+match = { domains = ["d.example"] }
+quic-mode = "drop"
 `
 	defaultName := DefaultConfig().Desync.SafeSNI
 	// safeSNIs returns the safe-sni of each tls and quic rule, by name.
@@ -790,7 +813,7 @@ safe-sni = "quic.example"
 		assert.Equal(t, map[string]string{
 			"tls tls":   "picked.example",
 			"tls own":   "rule.example",
-			"quic quic": "quic.example",
+			"quic quic": "picked.example",
 			"quic own":  "rule.example",
 		}, safeSNIs(cfg))
 	})
@@ -835,32 +858,26 @@ mode = "https"
 [[connection.rules]]
 match = { domains = ["a.example"] }
 tcp-timeout = 100
-[[desync.tls.rules]]
+[[desync.rules]]
 match = { domains = ["a.example"] }
 safe-sni = "rule.example"
-[[desync.quic.rules]]
-match = { domains = ["a.example"] }
-mode = "drop"
-[[desync.udp.rules]]
-match = { domains = ["a.example"] }
-skip = true
+quic-mode = "drop"
+udp-skip = true
 `)
 		for _, key := range []string{
-			"dns", "connection", "desync", "desync.tls", "desync.quic", "desync.udp",
-			"desync.safe-sni",
+			"dns", "connection", "desync", "desync.rules", "desync.safe-sni",
+			"desync.quic-mode", "desync.udp-skip",
 		} {
 			assert.False(t, cfg.IsSet(key), key)
 		}
 	})
 
 	cfg, _ := runWithTOML(t, `
-[desync.quic]
-mode = "drop"
+[desync]
+quic-mode = "drop"
+fake-ttl-default = 5
 
-[desync.fake-ttl]
-default = 5
-
-[[desync.tls.rules]]
+[[desync.rules]]
 match = { domains = ["a.example"] }
 safe-sni = "rule.example"
 `, "--desync-tls-skip")
@@ -868,19 +885,20 @@ safe-sni = "rule.example"
 		key    string
 		expect bool
 	}{
-		{"desync.quic.mode", true},
-		{"desync.quic", true},
-		{"desync", true},
-		{"desync.qui", false},
-		{"desync.quicx", false},
-		{"desync.quic.mode.x", false},
-		{"desync.quic.skip", false},
-		{"desync.fake-ttl.default", true},
+		{"desync.quic-mode", true},
+		{"desync.quic", false},
+		{"desync", false},
+		{"desync.quic-mod", false},
+		{"desync.quic-modex", false},
+		{"desync.quic-mode.x", false},
+		{"desync.quic-skip", false},
+		{"desync.fake-ttl-default", true},
+		{"desync.fake-ttl", false},
 		{"connection", false},
-		{"desync.tls.skip", true},
-		{"desync.tls", true},
+		{"desync.tls-skip", true},
+		{"desync.tls", false},
 		{"desync.safe-sni", false},
-		{"desync.tls.rules", false},
+		{"desync.rules", false},
 		{"", false},
 	}
 	for _, tc := range tcs {
@@ -967,31 +985,30 @@ func TestConfig_RuleMethods(t *testing.T) {
 	}{
 		{
 			name:   "tls rule with fakes",
-			toml:   "[[desync.tls.rules]]\n" + match + "fake-preflight = 1\n",
+			toml:   "[[desync.rules]]\n" + match + "tls-fake-preflight = 1\n",
 			tcp:    true,
 			picked: true,
 		},
 		{
 			name: "tls rule with fakes and its own safe-sni",
-			toml: "[[desync.tls.rules]]\n" + match +
-				"fake-preflight = 1\nsafe-sni = \"a.example\"\n",
-			tcp: true,
+			toml: "[[desync.rules]]\n" + match + "tls-fake-preflight = 1\nsafe-sni = \"a.example\"\n",
+			tcp:  true,
 		},
 		{
 			name:   "quic rule with fakes",
-			toml:   "[[desync.quic.rules]]\n" + match + "fake-preflight = 1\n",
+			toml:   "[[desync.rules]]\n" + match + "quic-fake-preflight = 1\n",
 			args:   []string{"--app-mode", "socks5"},
 			udp:    true,
 			picked: true,
 		},
 		{
 			name: "quic rule with fakes in http mode",
-			toml: "[[desync.quic.rules]]\n" + match + "fake-preflight = 1\n",
+			toml: "[[desync.rules]]\n" + match + "quic-fake-preflight = 1\n",
 			udp:  true,
 		},
 		{
 			name: "udp rule with fakes",
-			toml: "[[desync.udp.rules]]\n" + match + "fake-preflight = 1\n",
+			toml: "[[desync.rules]]\n" + match + "udp-fake-preflight = 1\n",
 			udp:  true,
 		},
 		{
@@ -1175,7 +1192,7 @@ func TestFakePreflight(t *testing.T) {
 	t.Run("toml", func(t *testing.T) {
 		cfg, warns := runWithTOML(
 			t,
-			"[desync.tls]\nfake-preflight = 3\n[desync.udp]\nfake-preflight = 4\n",
+			"[desync]\ntls-fake-preflight = 3\nudp-fake-preflight = 4\n",
 		)
 		assert.Equal(t, uint8(3), cfg.Desync.TLS.FakePreflight)
 		assert.Equal(t, uint8(4), cfg.Desync.UDP.FakePreflight)
@@ -1184,10 +1201,9 @@ func TestFakePreflight(t *testing.T) {
 
 	t.Run("fake-preflight-data in toml", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync.tls]
-fake-preflight-data = [0x01]
-[desync.udp]
-fake-preflight-data = [0x02]
+[desync]
+tls-fake-preflight-data = [0x01]
+udp-fake-preflight-data = [0x02]
 `)
 		assert.Equal(t, []byte{1}, cfg.Desync.TLS.FakePreflightData)
 		assert.Equal(t, []byte{2}, cfg.Desync.UDP.FakePreflightData)
@@ -1195,10 +1211,10 @@ fake-preflight-data = [0x02]
 
 	t.Run("rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-fake-preflight = 3
+tls-fake-preflight = 3
 `)
 		require.Len(t, cfg.Rules.TLS, 1)
 		assert.Equal(t, uint8(3), cfg.Rules.TLS[0].Settings.TLS.FakePreflight)
@@ -1217,7 +1233,7 @@ func TestTLSSplitOption(t *testing.T) {
 	})
 
 	t.Run("toml sets the split", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "[desync.tls]\nsplit = \"mode=chunk:size=12\"\n")
+		cfg, _ := runWithTOML(t, "[desync]\ntls-split = \"mode=chunk:size=12\"\n")
 		assert.Equal(t, chunk(12), cfg.Desync.TLS.Split)
 	})
 
@@ -1233,25 +1249,25 @@ func TestTLSSplitOption(t *testing.T) {
 	})
 
 	t.Run("a split replaces the whole split it overrides", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "[desync.tls]\nsplit = \"mode=chunk\"\n")
+		cfg, _ := runWithTOML(t, "[desync]\ntls-split = \"mode=chunk\"\n")
 		assert.Equal(t, chunk(DefaultChunkSize), cfg.Desync.TLS.Split)
 
 		cfg, _ = runWithTOML(
 			t,
-			"[desync.tls]\nsplit = \"mode=chunk:size=12\"\n",
+			"[desync]\ntls-split = \"mode=chunk:size=12\"\n",
 			"--desync-tls-split",
 			"mode=chunk",
 		)
 		assert.Equal(t, chunk(DefaultChunkSize), cfg.Desync.TLS.Split, "not the TOML size")
 
 		cfg, _ = runWithTOML(t, `
-[desync.tls]
-split = "mode=chunk:size=1"
+[desync]
+tls-split = "mode=chunk:size=1"
 
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-split = "mode=chunk"
+tls-split = "mode=chunk"
 `)
 		require.Len(t, cfg.Rules.TLS, 1)
 		assert.Equal(
@@ -1269,19 +1285,19 @@ split = "mode=chunk"
 		} {
 			_, _, err := runCmd(t, "", "--desync-tls-split", v)
 			assert.Error(t, err, v)
-			_, _, err = runCmd(t, "[desync.tls]\nsplit = \""+v+"\"\n")
+			_, _, err = runCmd(t, "[desync]\ntls-split = \""+v+"\"\n")
 			assert.Error(t, err, v)
 		}
 	})
 
 	t.Run("removed names are not options", func(t *testing.T) {
 		for _, toml := range []string{
-			"[desync.tls]\nsplit-mode = \"chunk\"\n",
-			"[desync.tls]\ndisorder = true\n",
-			"[desync.tls]\ncustom-split = [{ from = \"head\", at = 1 }]\n",
-			"[desync.tls]\nchunk-size = 12\n",
-			"[desync.tls]\ncustom-segments = [{ from = \"head\", at = 1 }]\n",
-			"[[desync.tls.rules]]\nmatch = { domains = [\"example.com\"] }\nchunk-size = 12\n",
+			"[desync]\ntls-split-mode = \"chunk\"\n",
+			"[desync]\ntls-disorder = true\n",
+			"[desync]\ntls-custom-split = [{ from = \"head\", at = 1 }]\n",
+			"[desync]\ntls-chunk-size = 12\n",
+			"[desync]\ntls-custom-segments = [{ from = \"head\", at = 1 }]\n",
+			"[[desync.rules]]\nmatch = { domains = [\"example.com\"] }\ntls-chunk-size = 12\n",
 		} {
 			_, _, err := runCmd(t, toml)
 			assert.ErrorContains(t, err, "unknown key", toml)
@@ -1341,7 +1357,7 @@ func TestFakeTTLDefault(t *testing.T) {
 	})
 
 	t.Run("toml", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[desync.fake-ttl]\ndefault = 12\n")
+		cfg, warns := runWithTOML(t, "[desync]\nfake-ttl-default = 12\n")
 		assert.Equal(t, uint8(12), cfg.Desync.FakeTTL.Default)
 		assert.Empty(t, warns)
 	})
@@ -1422,18 +1438,14 @@ func TestTLSFlags(t *testing.T) {
 }
 
 func TestDesyncTOML(t *testing.T) {
-	t.Run("new sections", func(t *testing.T) {
+	t.Run("flat keys", func(t *testing.T) {
 		cfg, warns := runWithTOML(t, `
-[desync.fake-ttl]
-default = 12
-offset = -2
-
-[desync.tls]
-fake-preflight = 3
-
-[desync.udp]
-fake-preflight = 4
-skip = true
+[desync]
+fake-ttl-default = 12
+fake-ttl-offset = -2
+tls-fake-preflight = 3
+udp-fake-preflight = 4
+udp-skip = true
 
 [connection]
 tcp-timeout = 1000
@@ -1449,8 +1461,8 @@ tcp-timeout = 1000
 
 	t.Run("fake-ttl in dotted and inline forms", func(t *testing.T) {
 		for name, toml := range map[string]string{
-			"dotted": "desync.fake-ttl.offset = -3\ndesync.fake-ttl.max = 20\n",
-			"inline": "desync = { fake-ttl = { offset = -3, max = 20 } }\n",
+			"dotted": "desync.fake-ttl-offset = -3\ndesync.fake-ttl-max = 20\n",
+			"inline": "desync = { fake-ttl-offset = -3, fake-ttl-max = 20 }\n",
 		} {
 			t.Run(name, func(t *testing.T) {
 				cfg, warns := runWithTOML(t, toml)
@@ -1463,22 +1475,23 @@ tcp-timeout = 1000
 		}
 	})
 
-	t.Run("flat fake-ttl keys of [desync] are errors", func(t *testing.T) {
-		for _, key := range []string{
-			"fake-ttl-default", "fake-ttl-min", "fake-ttl-max", "fake-ttl-offset",
+	t.Run("nested fake-ttl keys are errors", func(t *testing.T) {
+		for _, toml := range []string{
+			"desync.fake-ttl.offset = -3\n",
+			"desync = { fake-ttl = { offset = -3 } }\n",
 		} {
-			_, _, err := runCmd(t, "[desync]\n"+key+" = 12\n")
-			assert.ErrorContains(t, err, "unknown key 'desync."+key+"'")
+			_, _, err := runCmd(t, toml)
+			assert.ErrorContains(t, err, "unknown key 'desync.fake-ttl'", toml)
 		}
 	})
 
 	t.Run("wrong types are errors", func(t *testing.T) {
 		for toml, want := range map[string]string{
-			"desync = 1\n":          "'desync' must be table type",
-			"desync.tls = 1\n":      "must be table type",
-			"desync.udp = 1\n":      "must be table type",
-			"connection = 1\n":      "non-table type connection config",
-			"desync.tls.skip = 1\n": "skip",
+			"desync = 1\n":                        "'desync' must be table type",
+			"connection = 1\n":                    "non-table type connection config",
+			"desync.tls-skip = 1\n":               `field "tls-skip"`,
+			"desync.udp-fake-preflight = \"x\"\n": `field "udp-fake-preflight"`,
+			"desync.fake-ttl-min = true\n":        `field "fake-ttl-min"`,
 		} {
 			_, _, err := runCmd(t, toml)
 			require.Error(t, err, toml)
@@ -1492,15 +1505,14 @@ func TestDesyncTOML_Rules(t *testing.T) {
 
 	t.Run("inherits from the base config", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync.fake-ttl]
-offset = -5
-[desync.tls]
-fake-preflight = 3
-split-disorder = true
+[desync]
+fake-ttl-offset = -5
+tls-fake-preflight = 3
+tls-split-disorder = true
 
-[[desync.tls.rules]]
+[[desync.rules]]
 `+match+`
-split-disorder = false
+tls-split-disorder = false
 `)
 		require.Len(t, cfg.Rules.TLS, 1)
 		got := cfg.Rules.TLS[0].Settings
@@ -1509,37 +1521,60 @@ split-disorder = false
 		assert.False(t, got.TLS.SplitDisorder)
 	})
 
-	t.Run("skip is not inherited", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, `
-[desync.tls]
-skip = true
-[desync.udp]
-skip = true
+	t.Run(
+		"skip is not inherited by a rule that sets keys of its kind",
+		func(t *testing.T) {
+			cfg, _ := runWithTOML(t, `
+[desync]
+tls-skip = true
+udp-skip = true
 
-[[desync.tls.rules]]
+[[desync.rules]]
 `+match+`
-
-[[desync.udp.rules]]
-`+match+`
+tls-split-disorder = true
+udp-fake-preflight = 1
 `)
-		assert.True(t, cfg.Desync.TLS.Skip)
-		assert.True(t, cfg.Desync.UDP.Skip)
-		assert.False(t, cfg.Rules.TLS[0].Settings.TLS.Skip)
-		assert.False(t, cfg.Rules.UDP[0].Settings.UDP.Skip)
+			assert.True(t, cfg.Desync.TLS.Skip)
+			assert.True(t, cfg.Desync.UDP.Skip)
+			require.Len(t, cfg.Rules.TLS, 1)
+			require.Len(t, cfg.Rules.UDP, 1)
+			assert.False(t, cfg.Rules.TLS[0].Settings.TLS.Skip)
+			assert.False(t, cfg.Rules.UDP[0].Settings.UDP.Skip)
+		},
+	)
+
+	t.Run("match as dotted keys or an inline table", func(t *testing.T) {
+		want := RuleMatch{
+			Domains: []string{"example.com"},
+			CIDRs:   []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		}
+		for name, rule := range map[string]string{
+			"dotted": "match.domains = [\"example.com\"]\nmatch.cidrs = [\"10.0.0.0/8\"]\n",
+			"inline": "match = { domains = [\"example.com\"], cidrs = [\"10.0.0.0/8\"] }\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				cfg, _ := runWithTOML(t, "[[desync.rules]]\n"+rule+"tls-skip = true\n")
+				require.Len(t, cfg.Rules.TLS, 1)
+				assert.Equal(t, want, cfg.Rules.TLS[0].Match)
+			})
+		}
 	})
 
 	t.Run("hop count range is validated per rule", func(t *testing.T) {
 		_, _, err := runCmd(
 			t,
-			"[[desync.tls.rules]]\n"+match+"\nfake-ttl = { min = 20, max = 10 }\n",
+			"[[desync.rules]]\n"+match+"\nfake-ttl-min = 20\nfake-ttl-max = 10\n",
 		)
 		assert.ErrorContains(t, err,
-			"desync.tls.rules[0]: fake TTL min (20) must not be greater than max (10)")
+			"desync.rules[0]: fake TTL min (20) must not be greater than max (10)")
 	})
 
 	t.Run("wrong types are errors", func(t *testing.T) {
-		for _, rule := range []string{"fake-ttl = 1", "split-disorder = 1", "split = 1"} {
-			_, _, err := runCmd(t, "[[desync.tls.rules]]\n"+match+"\n"+rule+"\n")
+		for _, rule := range []string{
+			"fake-ttl-min = true", "tls-split-disorder = 1", "tls-split = 1",
+			"quic-mode = 1", "udp-skip = 1",
+		} {
+			_, _, err := runCmd(t, "[[desync.rules]]\n"+match+"\n"+rule+"\n")
 			assert.Error(t, err, rule)
 		}
 	})
@@ -1559,13 +1594,13 @@ func TestFakeBadMD5SigOption(t *testing.T) {
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync.tls]
-fake-bad-md5sig = true
+[desync]
+tls-fake-bad-md5sig = true
 
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-fake-bad-md5sig = false
+tls-fake-bad-md5sig = false
 `)
 		assert.True(t, cfg.Desync.TLS.FakeBadMD5Sig)
 		require.Len(t, cfg.Rules.TLS, 1)
@@ -1575,14 +1610,14 @@ fake-bad-md5sig = false
 	t.Run("cli overrides toml", func(t *testing.T) {
 		cfg, _ := runWithTOML(
 			t,
-			"[desync.tls]\nfake-bad-md5sig = true\n",
+			"[desync]\ntls-fake-bad-md5sig = true\n",
 			"--desync-tls-fake-bad-md5sig=false",
 		)
 		assert.False(t, cfg.Desync.TLS.FakeBadMD5Sig)
 	})
 
 	t.Run("invalid values and no https alias", func(t *testing.T) {
-		_, _, err := runCmd(t, "[desync.tls]\nfake-bad-md5sig = 1\n")
+		_, _, err := runCmd(t, "[desync]\ntls-fake-bad-md5sig = 1\n")
 		assert.Error(t, err)
 		_, _, err = runCmd(t, "", "--https-fake-bad-md5sig")
 		assert.Error(t, err, "new option has no --https-* alias")
@@ -1607,13 +1642,13 @@ func TestFakeStutterOption(t *testing.T) {
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync.tls]
-fake-stutter = 2
+[desync]
+tls-fake-stutter = 2
 
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-fake-stutter = 3
+tls-fake-stutter = 3
 `)
 		assert.Equal(t, uint8(2), cfg.Desync.TLS.FakeStutter)
 		require.Len(t, cfg.Rules.TLS, 1)
@@ -1622,10 +1657,10 @@ fake-stutter = 3
 
 	t.Run("rule-only stutter needs packet capture", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-fake-stutter = 1
+tls-fake-stutter = 1
 `)
 		assert.True(t, cfg.NeedsTCPStack())
 	})
@@ -1664,15 +1699,15 @@ func TestFakeSeqOffsetOptions(t *testing.T) {
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync.tls]
-fake-seq-offset = 10
-fake-ack-offset = 66000
-syn-ack-timeout = 50
+[desync]
+tls-fake-seq-offset = 10
+tls-fake-ack-offset = 66000
+tls-syn-ack-timeout = 50
 
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-fake-seq-offset = -10000
+tls-fake-seq-offset = -10000
 `)
 		assert.Equal(t, int64(10), cfg.Desync.TLS.FakeSeqOffset)
 		assert.Equal(t, int64(66000), cfg.Desync.TLS.FakeAckOffset)
@@ -1699,9 +1734,9 @@ fake-seq-offset = -10000
 			_, _, err := runCmd(t, "", "--desync-tls-fake-seq-offset="+v)
 			assert.Error(t, err, v)
 		}
-		_, _, err := runCmd(t, "[desync.tls]\nfake-ack-offset = 4294967296\n")
+		_, _, err := runCmd(t, "[desync]\ntls-fake-ack-offset = 4294967296\n")
 		assert.Error(t, err)
-		_, _, err = runCmd(t, "[desync.tls]\nfake-ack-offset = \"offset:0\"\n")
+		_, _, err = runCmd(t, "[desync]\ntls-fake-ack-offset = \"offset:0\"\n")
 		assert.Error(t, err, "string values are rejected")
 		_, _, err = runCmd(t, "", "--desync-tls-syn-ack-timeout", "70000")
 		assert.Error(t, err)
@@ -1729,13 +1764,13 @@ func TestFakeTTLOptions(t *testing.T) {
 
 	t.Run("zero offset in a rule overrides the base offset", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync.fake-ttl]
-offset = 1
+[desync]
+fake-ttl-offset = 1
 
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-fake-ttl = { offset = 0 }
+fake-ttl-offset = 0
 `)
 		assert.Equal(t, int8(1), cfg.Desync.FakeTTL.Offset)
 		require.Len(t, cfg.Rules.TLS, 1)
@@ -1764,15 +1799,15 @@ fake-ttl = { offset = 0 }
 
 	t.Run("toml and rule", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
-[desync.fake-ttl]
-min = 3
-max = 20
-offset = -5
+[desync]
+fake-ttl-min = 3
+fake-ttl-max = 20
+fake-ttl-offset = -5
 
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-fake-ttl = { max = 12 }
+fake-ttl-max = 12
 `)
 		assert.Equal(t, uint8(3), cfg.Desync.FakeTTL.Min)
 		assert.Equal(t, uint8(20), cfg.Desync.FakeTTL.Max)
@@ -1800,7 +1835,7 @@ fake-ttl = { max = 12 }
 			_, _, err := runCmd(t, "", args...)
 			assert.Error(t, err, args)
 		}
-		_, _, err := runCmd(t, "[desync.fake-ttl]\nmin = 20\nmax = 10\n")
+		_, _, err := runCmd(t, "[desync]\nfake-ttl-min = 20\nfake-ttl-max = 10\n")
 		assert.ErrorContains(t, err, "fake TTL min (20) must not be greater than max (10)")
 	})
 }
@@ -1910,26 +1945,24 @@ func TestDesyncFlags(t *testing.T) {
 	// The TOML sets every option to a value that differs from the flags'
 	// (the booleans are false, the flags set true).
 	const toml = `
-[desync.fake-ttl]
-default = 99
-min = 2
-max = 90
-offset = -9
-[desync.tls]
-fake-preflight = 8
-fake-preflight-data = [0xaa]
-split-disorder = false
-split = "mode=sni"
-skip = false
-fake-stutter = 8
-fake-seq-offset = 8
-fake-ack-offset = 8
-fake-bad-md5sig = false
-syn-ack-timeout = 88
-[desync.udp]
-fake-preflight = 8
-fake-preflight-data = [0xaa]
-skip = false
+[desync]
+fake-ttl-default = 99
+fake-ttl-min = 2
+fake-ttl-max = 90
+fake-ttl-offset = -9
+tls-fake-preflight = 8
+tls-fake-preflight-data = [0xaa]
+tls-split-disorder = false
+tls-split = "mode=sni"
+tls-skip = false
+tls-fake-stutter = 8
+tls-fake-seq-offset = 8
+tls-fake-ack-offset = 8
+tls-fake-bad-md5sig = false
+tls-syn-ack-timeout = 88
+udp-fake-preflight = 8
+udp-fake-preflight-data = [0xaa]
+udp-skip = false
 `
 
 	for _, tc := range desyncFlagCases {

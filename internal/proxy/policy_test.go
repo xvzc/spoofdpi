@@ -2,8 +2,11 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -368,16 +371,100 @@ func TestPolicy_DNSFor(t *testing.T) {
 	}
 }
 
-func TestNewPolicy_Conflict(t *testing.T) {
-	_, err := NewPolicy(&config.RuntimeConfig{}, config.RuleSets{
+// Of two rules with the same pattern and priority, the first one applies.
+func TestNewPolicy_samePatternAndPriority(t *testing.T) {
+	p := newTestPolicy(t, config.RuleSets{
 		TLS: []config.Rule[config.TLSSettings]{
 			tlsRule("a", 1, []string{"example.com"}, nil),
 			tlsRule("b", 1, []string{"example.com"}, nil),
 		},
-	}, nil)
+	})
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "desync.tls.rules")
+	got := p.TLSFor(zerolog.Nop(), "", "example.com", nil)
+	assert.Equal(t, "a", got.SafeSNI)
+}
+
+// loadConfig loads the config of the TOML text src as the server does.
+func loadConfig(t *testing.T, src string) *config.Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "spoofdpi.toml")
+	require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
+
+	var cfg *config.Config
+	cmd := config.CreateCommand(
+		func(_ context.Context, _ string, c *config.Config) error {
+			cfg = c
+			return nil
+		},
+		"", "", "")
+	require.NoError(
+		t,
+		cmd.Run(context.Background(), []string{"spoofdpi", "--config", path}),
+	)
+	require.NotNil(t, cfg)
+	return cfg
+}
+
+// TestNewPolicy_desyncRules checks how the [[desync.rules]] entries apply to
+// each kind of flow: a rule applies to the kinds whose keys it sets, and to
+// every kind when it sets a common key, and a flow takes only the keys of its
+// kind and the common keys.
+func TestNewPolicy_desyncRules(t *testing.T) {
+	cfg := loadConfig(t, `
+[desync]
+tls-skip = true
+quic-skip = true
+udp-skip = true
+fake-ttl-offset = 2
+
+[[desync.rules]]
+name = "quic only"
+match.domains = ["quic.example"]
+quic-skip = false
+quic-fake-preflight = 3
+
+[[desync.rules]]
+name = "common only"
+match = { domains = ["common.example"] }
+fake-ttl-offset = -1
+`)
+	p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+	require.NoError(t, err)
+	log := zerolog.Nop()
+	base := &cfg.RuntimeConfig
+
+	t.Run(
+		"a rule with quic keys alone leaves tls and udp at the base",
+		func(t *testing.T) {
+			tls := p.TLSFor(log, "quic.example", "quic.example", nil)
+			assert.Same(t, &p.base.tls, tls)
+			assert.Equal(t, base.BaseTLS(), *tls)
+			assert.True(t, tls.TLS.Skip)
+			assert.Same(t, &p.base.udp, p.UDPFor(log, "quic.example", nil))
+
+			quic := p.QUICFor(log, "quic.example", "quic.example", nil)
+			assert.False(t, quic.QUIC.Skip)
+			assert.Equal(t, uint8(3), quic.QUIC.FakePreflight)
+			assert.Equal(t, int8(2), quic.FakeTTL.Offset)
+		},
+	)
+
+	t.Run("a rule with common keys alone applies to every kind", func(t *testing.T) {
+		const host = "common.example"
+		tls := p.TLSFor(log, host, host, nil)
+		quic := p.QUICFor(log, host, host, nil)
+		udp := p.UDPFor(log, host, nil)
+
+		assert.Equal(t, int8(-1), tls.FakeTTL.Offset)
+		assert.Equal(t, int8(-1), quic.FakeTTL.Offset)
+		assert.Equal(t, int8(-1), udp.FakeTTL.Offset)
+		assert.True(t, tls.TLS.Skip, "skip is not reset")
+		assert.True(t, quic.QUIC.Skip, "skip is not reset")
+		assert.True(t, udp.UDP.Skip, "skip is not reset")
+		assert.Equal(t, base.Desync.TLS, tls.TLS)
+		assert.Equal(t, base.Desync.QUIC, quic.QUIC)
+		assert.Equal(t, base.Desync.UDP, udp.UDP)
+	})
 }
 
 func TestNewPolicy_Translator(t *testing.T) {

@@ -16,9 +16,10 @@ const configNotFoundMsg = "config file not found"
 
 // Load assembles the effective Config from three sources, in precedence
 // order: defaults → TOML → CLI flags. After all layers are merged it
-// runs Finalize (cross-field defaults), resolveRuleSets (eager-resolve rules
-// on top of the finalized base RuntimeConfig) and the semantic checks of
-// Validate. Returns the resolved Config and the path of the TOML file that
+// runs Finalize (cross-field defaults), the semantic checks of Validate,
+// and resolveRuleSets (eager-resolve rules on top of the finalized base
+// RuntimeConfig), so an error of the base is reported before one of the
+// rules. Returns the resolved Config and the path of the TOML file that
 // was used (or "" if none).
 //
 // cliOverrides is the slice of closures appended by Flag.Action
@@ -43,6 +44,9 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 	if err := cfg.Finalize(); err != nil {
 		return nil, "", err
 	}
+	if err := cfg.Validate(); err != nil {
+		return nil, "", err
+	}
 
 	configDir := filepath.Dir(configPath)
 	for _, path := range ruleArrayPaths {
@@ -57,10 +61,6 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 	}
 
 	if cfg.Rules, err = resolveRuleSets(rawKindRules, &cfg.RuntimeConfig); err != nil {
-		return nil, "", err
-	}
-
-	if err := cfg.Validate(); err != nil {
 		return nil, "", err
 	}
 
@@ -114,7 +114,7 @@ func findConfigFile(explicitPath string) (string, error) {
 }
 
 // kindRulesFromMap extracts the raw entries of each rule array, such as
-// [[desync.tls.rules]], from an already-decoded TOML map, keyed by the
+// [[desync.rules]], from an already-decoded TOML map, keyed by the
 // array's path. An array may be written as [[...]] tables or as an inline
 // array of tables; anything else is an error.
 func kindRulesFromMap(m map[string]any) (map[string][]map[string]any, error) {

@@ -35,15 +35,16 @@ func addrQueries(t *nat64.Translator, addrs []netip.Addr) []query {
 	return queries
 }
 
-// Set stores the rules of one kind, such as [[desync.tls.rules]], and
-// resolves them by domain or CIDR.
+// Set stores the rules of one kind, such as the [[desync.rules]] entries
+// for TLS flows, and resolves them by domain or CIDR.
 //
 // Domain rules use specificity-based matching (exact > * > **). CIDR rules
-// use longest-prefix matching. Priority resolves conflicts at Add time and
-// breaks ties when both a domain and a CIDR rule match the same request.
+// use longest-prefix matching. Priority decides which rule keeps a pattern
+// that several rules list at Add time, and breaks ties when both a domain
+// and a CIDR rule match the same request.
 type Set[S any] struct {
 	mu sync.RWMutex
-	// kind names the rule array in conflict errors, such as "desync.tls.rules".
+	// kind names the rule array in errors, such as "desync.rules".
 	kind       string
 	domain     *domainTrie[*config.Rule[S]]
 	cidr       *cidrTrie[*config.Rule[S]]
@@ -75,8 +76,8 @@ func (s *Set[S]) SetTranslator(t *nat64.Translator) {
 }
 
 // Add stores r under each of its domains and CIDRs. When another rule holds
-// a pattern, the one with the higher priority keeps it, and two rules of the
-// same priority conflict.
+// a pattern, the one with the higher priority keeps it, and of two rules of
+// the same priority, the one added first keeps it.
 func (s *Set[S]) Add(r *config.Rule[S]) error {
 	if len(r.Match.Domains) == 0 && len(r.Match.CIDRs) == 0 {
 		return fmt.Errorf(
@@ -90,9 +91,6 @@ func (s *Set[S]) Add(r *config.Rule[S]) error {
 
 	for _, pattern := range r.Match.Domains {
 		if existing, ok := s.domainKeys[pattern]; ok {
-			if existing.Priority == r.Priority {
-				return s.conflict(existing, r, pattern)
-			}
 			if r.Priority <= existing.Priority {
 				continue
 			}
@@ -105,9 +103,6 @@ func (s *Set[S]) Add(r *config.Rule[S]) error {
 
 	for _, prefix := range r.Match.CIDRs {
 		if existing, ok := s.cidrKeys[prefix]; ok {
-			if existing.Priority == r.Priority {
-				return s.conflict(existing, r, prefix.String())
-			}
 			if r.Priority <= existing.Priority {
 				continue
 			}
@@ -117,13 +112,6 @@ func (s *Set[S]) Add(r *config.Rule[S]) error {
 	}
 
 	return nil
-}
-
-func (s *Set[S]) conflict(existing, r *config.Rule[S], pattern string) error {
-	return fmt.Errorf(
-		"rules '%s' and '%s' of %s conflict on '%s' (priority %d)",
-		existing.Name, r.Name, s.kind, pattern, r.Priority,
-	)
 }
 
 // search returns a copy of the best matching rule for the queries, and nil

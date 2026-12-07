@@ -19,15 +19,15 @@ var defaultSafeSNI = config.DefaultConfig().Desync.SafeSNI
 // safeSNITestTOML sends TLS preflight fakes, with a rule that inherits the
 // safe-sni and a rule that sets "rule.test".
 const safeSNITestTOML = `
-[desync.tls]
-fake-preflight = 1
+[desync]
+tls-fake-preflight = 1
 
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "inherits"
 match = { domains = ["a.test"] }
-split-disorder = true
+tls-split-disorder = true
 
-[[desync.tls.rules]]
+[[desync.rules]]
 name = "own"
 match = { domains = ["b.test"] }
 safe-sni = "rule.test"
@@ -97,7 +97,7 @@ func TestPickSafeSNI(t *testing.T) {
 	t.Run("keeps the default without a search when no fake uses it", func(t *testing.T) {
 		cfg := loadConfig(
 			t,
-			"[[desync.tls.rules]]\nmatch = { domains = [\"a.test\"] }\nsplit-disorder = true\n",
+			"[[desync.rules]]\nmatch = { domains = [\"a.test\"] }\ntls-split-disorder = true\n",
 		)
 		require.False(t, cfg.NeedsPickedSafeSNI())
 		var buf bytes.Buffer
