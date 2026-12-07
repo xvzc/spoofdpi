@@ -1,6 +1,6 @@
 # AGENTS.md
 
-## Project
+## Project Description
 
 spoofdpi is a proxy that bypasses Deep Packet Inspection (DPI), the technique many
 censorship systems use to inspect and block traffic. It fragments and desynchronizes
@@ -15,7 +15,7 @@ Read the document for a task before you start it, and follow it.
 | Document | What it covers | Read it when you |
 | --- | --- | --- |
 | `docs/developer-guide/build-and-run.md` | Prerequisites, running from source, building | build or run spoofdpi |
-| `docs/developer-guide/code-quality.md` | Formatting and linting with golangci-lint | finish a code change |
+| `docs/developer-guide/code-quality.md` | Formatting and linting with golangci-lint, coding conventions | start or finish a code change |
 | `docs/developer-guide/writing-tests.md` | Test conventions, including which file a test goes in | add, change or move a test |
 | `docs/developer-guide/running-tests.md` | Make targets, test kinds, root and end-to-end runs | run tests, above all as root |
 | `docs/developer-guide/commit-messages.md` | Conventional commit format | write a commit message |
@@ -25,7 +25,7 @@ Read the document for a task before you start it, and follow it.
 Do not change `docs/developer-guide/` unless the user asks for it. When you think it
 needs a change, ask the user first.
 
-## Writing the User Guide
+### Writing the User Guide
 
 Write `docs/user-guide/` for people who run spoofdpi, concisely and clearly.
 Cover what users need to use it: each option's default, effect and
