@@ -181,7 +181,7 @@ func (c *connectConn) forwardFirstMessage(
 		Int("len", tlsMsg.Len()).
 		Msgf("client hello received <- %s", c.conn.RemoteAddr())
 	tls := c.h.hosts.Policy.TLSFor(c.logger, sni, c.dst.Name, c.dst.RuleAddrs)
-	n, err := c.h.desyncer.Desync(
+	res, err := c.h.desyncer.Desync(
 		ctx,
 		c.rConn,
 		hello,
@@ -192,7 +192,9 @@ func (c *connectConn) forwardFirstMessage(
 	if err != nil {
 		return false, fmt.Errorf("failed to send client hello: %w", err)
 	}
-	c.logger.Debug().Int("len", n).Msgf("sent client hello -> %s", c.rConn.RemoteAddr())
+	c.logger.Debug().
+		Int("len", res.Written).
+		Msgf("sent client hello -> %s", c.rConn.RemoteAddr())
 
 	return true, nil
 }

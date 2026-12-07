@@ -170,12 +170,66 @@ func TestHelloAttempt_DisorderNeedsTTL(t *testing.T) {
 	p.dialTCP = func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
 		var d net.Dialer
 		conn, err := d.DialContext(ctx, "tcp4", addr.String())
-		// Not a *net.TCPConn, whose TTL can be set.
+		// Hides SyscallConn, so its TTL cannot be set.
 		return struct{ net.Conn }{conn}, err
 	}
 	got := p.dpiAttempts(server, "a.test")(context.Background(),
 		attempt{step: stepDisorder, size: 5, wait: time.Second})
 	assert.Equal(t, localAnswer("cannot set TTL"), got)
+}
+
+// resultSender is a helloSender that writes the ClientHello and reports
+// res.
+type resultSender struct{ res desync.TLSDesyncResult }
+
+func (s resultSender) Desync(
+	_ context.Context,
+	conn net.Conn,
+	hello *proto.TLSClientHello,
+	_ *config.HTTPSOptions,
+	_ string,
+	_ *config.FakeTTLOptions,
+) (desync.TLSDesyncResult, error) {
+	n, err := conn.Write(hello.Raw())
+	res := s.res
+	res.Written = n
+	return res, err
+}
+
+func TestHelloAttempt_DisorderNeedsDelayedPiece(t *testing.T) {
+	tcs := []struct {
+		name    string
+		step    dpiStep
+		delayed []int
+		want    measure.TLSAnswer
+	}{
+		{
+			name: "disorder delays no piece",
+			step: stepDisorder,
+			want: localAnswer("no piece delayed"),
+		},
+		{
+			name:    "disorder delays a piece",
+			step:    stepDisorder,
+			delayed: []int{0},
+			want:    pass,
+		},
+		{
+			name: "chunks need no delayed piece",
+			step: stepChunks,
+			want: pass,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			server := fakeTLSServer(t, serverHello)
+			p := attemptProber()
+			p.sender = resultSender{desync.TLSDesyncResult{Pieces: 2, Delayed: tc.delayed}}
+			got := p.dpiAttempts(server, "a.test")(context.Background(),
+				attempt{step: tc.step, size: 5, wait: time.Second})
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func tcpSeg(seq, ack uint32, payload int, ttl uint8) capture.TCPSegment {
@@ -238,14 +292,14 @@ func (s scriptedSender) Desync(
 	opts *config.HTTPSOptions,
 	safeSNI string,
 	_ *config.FakeTTLOptions,
-) (int, error) {
+) (desync.TLSDesyncResult, error) {
 	s.f.mu.Lock()
 	s.f.fakes = append(s.f.fakes, opts.FakePreflightData)
 	s.f.safeSNIs = append(s.f.safeSNIs, safeSNI)
 	s.f.helloLens = append(s.f.helloLens, hello.Len())
 	s.f.mu.Unlock()
 	if s.f.desyncErr != nil {
-		return 0, s.f.desyncErr
+		return desync.TLSDesyncResult{}, s.f.desyncErr
 	}
 	local := netip.MustParseAddrPort(conn.LocalAddr().String())
 	remote := netip.MustParseAddrPort(conn.RemoteAddr().String())
@@ -273,7 +327,7 @@ func (s scriptedSender) Desync(
 	}
 	n, err := conn.Write(hello.Raw())
 	s.f.src.frames <- seg(s.f.real, hello.Len())
-	return n, err
+	return desync.TLSDesyncResult{Written: n, Pieces: 1, Delayed: nil}, err
 }
 
 // echoServerHello answers with a ServerHello that echoes the session ID

@@ -66,7 +66,7 @@ func (p *Prober) helloSend(
 ) func(context.Context, net.Conn, *proto.TLSClientHello) (string, error) {
 	return func(ctx context.Context, conn net.Conn, hello *proto.TLSClientHello) (string, error) {
 		if err := sendHello(ctx, p.sender, conn, hello, opts); err != nil {
-			if errors.Is(err, errCannotSetTTL) {
+			if errors.Is(err, errCannotSetTTL) || errors.Is(err, errNoPieceDelayed) {
 				return err.Error(), nil
 			}
 			return "", err
@@ -246,7 +246,7 @@ type helloSender interface {
 		opts *config.HTTPSOptions,
 		safeSNI string,
 		fakeTTL *config.FakeTTLOptions,
-	) (int, error)
+	) (desync.TLSDesyncResult, error)
 }
 
 // newHelloSender returns spoofdpi's own desyncer, without fake packets.
@@ -264,7 +264,8 @@ func chunkOpts(size int) *config.HTTPSOptions {
 
 // disorderOpts is chunkOpts with spoofdpi's split disorder: every other
 // chunk of the first 10, from the first, and about 1 in 10 of the later
-// ones leave with TTL 1 and reach the server only when retransmitted.
+// ones leave with TTL 1 and reach the server only when retransmitted. The
+// desyncer reports which chunks it delayed.
 func disorderOpts(size int) *config.HTTPSOptions {
 	o := chunkOpts(size)
 	o.SplitDisorder = true
@@ -274,9 +275,14 @@ func disorderOpts(size int) *config.HTTPSOptions {
 // errCannotSetTTL is returned when the TTL of a connection cannot be set.
 var errCannotSetTTL = errors.New("cannot set TTL")
 
+// errNoPieceDelayed is returned when a disorder attempt delayed no piece,
+// so that it would not have tested disorder.
+var errNoPieceDelayed = errors.New("no piece delayed")
+
 // sendHello sends hello on conn with opts. For disorder, it first checks
 // that conn's TTL can be set: the desyncer ignores a failure to set it and
-// sends the chunks in order instead.
+// sends the chunks in order instead. It also fails when the desyncer
+// delayed no piece.
 func sendHello(
 	ctx context.Context,
 	s helloSender,
@@ -292,6 +298,12 @@ func sendHello(
 	}
 	// No fake packets are sent, so neither a safe SNI nor fake-ttl options
 	// are needed.
-	_, err := s.Desync(ctx, conn, hello, opts, "", &config.FakeTTLOptions{})
-	return err
+	res, err := s.Desync(ctx, conn, hello, opts, "", &config.FakeTTLOptions{})
+	if err != nil {
+		return err
+	}
+	if opts.SplitDisorder && len(res.Delayed) == 0 {
+		return errNoPieceDelayed
+	}
+	return nil
 }
