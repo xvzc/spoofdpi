@@ -41,9 +41,8 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
 				assert.True(t, cfg.App.IPv6)
 				assert.Equal(t, uint8(0), cfg.Desync.TLS.FakePreflight)
-				assert.False(t, cfg.Desync.TLS.Disorder)
-				assert.Equal(t, HTTPSSplitModeSNI, cfg.Desync.TLS.SplitMode)
-				assert.Equal(t, uint8(35), cfg.Desync.TLS.ChunkSize)
+				assert.False(t, cfg.Desync.TLS.SplitDisorder)
+				assert.Equal(t, TLSSplit{Mode: TLSSplitSNI}, cfg.Desync.TLS.Split)
 				assert.False(t, cfg.Desync.TLS.Skip)
 				assert.Equal(t, uint8(0), cfg.Desync.UDP.FakePreflight)
 				assert.Equal(t, 64, len(cfg.Desync.UDP.FakePreflightData))
@@ -69,8 +68,8 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--dns-https-url", "https://cloudflare-dns.com/dns-query",
 				"--desync-tls-fake-preflight", "10",
 				"--desync-tls-fake-preflight-data", "0x16, 0x03",
-				"--desync-tls-disorder",
-				"--desync-tls-split-mode", "chunk:50",
+				"--desync-tls-split-disorder",
+				"--desync-tls-split", "mode=chunk:size=50",
 				"--desync-tls-skip",
 				"--desync-udp-fake-preflight", "5",
 				"--desync-udp-fake-preflight-data", "0x01, 0x02",
@@ -102,9 +101,12 @@ func TestCreateCommand_Flags(t *testing.T) {
 				// HTTPS
 				assert.Equal(t, uint8(10), cfg.Desync.TLS.FakePreflight)
 				assert.Equal(t, []byte{0x16, 0x03}, cfg.Desync.TLS.FakePreflightData)
-				assert.True(t, cfg.Desync.TLS.Disorder)
-				assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
-				assert.Equal(t, uint8(50), cfg.Desync.TLS.ChunkSize)
+				assert.True(t, cfg.Desync.TLS.SplitDisorder)
+				assert.Equal(
+					t,
+					TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{50}},
+					cfg.Desync.TLS.Split,
+				)
 				assert.True(t, cfg.Desync.TLS.Skip)
 
 				// UDP
@@ -119,12 +121,12 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--clean",
 				"--log-level", "error",
 				"--dns-mode", "system",
-				"--desync-tls-split-mode", "random",
+				"--desync-tls-split", "mode=random",
 			},
 			assert: func(t *testing.T, cfg *Config) {
 				assert.Equal(t, zerolog.ErrorLevel, cfg.App.LogLevel)
 				assert.Equal(t, DNSModeSystem, cfg.DNS.Mode)
-				assert.Equal(t, HTTPSSplitModeRandom, cfg.Desync.TLS.SplitMode)
+				assert.Equal(t, TLSSplit{Mode: TLSSplitRandom}, cfg.Desync.TLS.Split)
 			},
 		},
 		{
@@ -276,10 +278,10 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
     timeout = 1000
 
 [desync.tls]
-    disorder = true
+    split-disorder = true
     fake-preflight = 5
     fake-preflight-data = [0x01, 0x02, 0x03]
-    split-mode = "chunk:20"
+    split = "mode=chunk:size=20"
     skip = true
 
 [[dns.rules]]
@@ -317,10 +319,10 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 		"--dns-addr", "1.1.1.1:53",
 		"--dns-mode", "udp",
 		"--dns-https-url", "https://8.8.8.8/dns-query",
-		"--desync-tls-disorder=false",
+		"--desync-tls-split-disorder=false",
 		"--desync-tls-fake-preflight", "10",
 		"--desync-tls-fake-preflight-data", "0xff,0xff",
-		"--desync-tls-split-mode", "chunk:10",
+		"--desync-tls-split", "mode=chunk:size=10",
 		"--desync-tls-skip=false",
 		"--desync-udp-fake-preflight", "20",
 		"--desync-udp-fake-preflight-data", "0xcc,0xdd",
@@ -349,11 +351,14 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	assert.Equal(t, "https://8.8.8.8/dns-query", capturedCfg.DNS.HTTPSURL)
 
 	// HTTPS
-	assert.False(t, capturedCfg.Desync.TLS.Disorder)
+	assert.False(t, capturedCfg.Desync.TLS.SplitDisorder)
 	assert.Equal(t, uint8(10), capturedCfg.Desync.TLS.FakePreflight)
 	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.Desync.TLS.FakePreflightData)
-	assert.Equal(t, HTTPSSplitModeChunk, capturedCfg.Desync.TLS.SplitMode)
-	assert.Equal(t, uint8(10), capturedCfg.Desync.TLS.ChunkSize)
+	assert.Equal(
+		t,
+		TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{10}},
+		capturedCfg.Desync.TLS.Split,
+	)
 	assert.False(t, capturedCfg.Desync.TLS.Skip)
 
 	// UDP
@@ -381,7 +386,7 @@ func TestCreateCommand_EnumUsageMatchesValidator(t *testing.T) {
 	}{
 		{flag: "app-mode", values: availableAppModeValues},
 		{flag: "dns-mode", values: availableDNSModeValues},
-		{flag: "desync-tls-split-mode", values: availableHTTPSModeValues},
+		{flag: "desync-tls-split", values: availableTLSSplitModeValues},
 		{flag: "desync-quic-mode", values: availableQUICModeValues},
 	}
 
@@ -566,12 +571,12 @@ func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 			[]string{"0x16,0x03"},
 			"desync.tls.fake-preflight-data", "[0x16, 0x03]",
 		},
-		{"desync-tls-disorder", nil, "desync.tls.disorder", "true"},
+		{"desync-tls-split-disorder", nil, "desync.tls.split-disorder", "true"},
 		{
-			"desync-tls-split-mode",
-			[]string{"chunk:50"},
-			"desync.tls.split-mode",
-			`"chunk:50"`,
+			"desync-tls-split",
+			[]string{"mode=custom:pos=1..3,sni-1..3,midsni,endsni+1,end-10"},
+			"desync.tls.split",
+			`"mode=custom:pos=1..3,sni-1..3,midsni,endsni+1,end-10"`,
 		},
 		{"desync-tls-skip", nil, "desync.tls.skip", "true"},
 		{"desync-tls-fake-stutter", []string{"2"}, "desync.tls.fake-stutter", "2"},

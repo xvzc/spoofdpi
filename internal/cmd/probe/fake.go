@@ -48,7 +48,7 @@ func ackVariant(m int64) fakeVariant {
 // crafted as v says. The fake's data is the caller's to set.
 func fakeOpts(v fakeVariant) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
-		SplitMode:     config.HTTPSSplitModeNone,
+		Split:         config.TLSSplit{Mode: config.TLSSplitNone},
 		FakePreflight: 1,
 		FakeSeqOffset: v.seqOffset,
 		FakeAckOffset: v.ackOffset,

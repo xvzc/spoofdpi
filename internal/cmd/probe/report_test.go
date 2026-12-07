@@ -272,8 +272,8 @@ func TestWriteReport_DPI(t *testing.T) {
 		"      disorder  ok\n"+
 		"      position  7\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:8\n"+
-		"    --desync-tls-split-mode chunk:11 --desync-tls-disorder\n",
+		"    --desync-tls-split mode=chunk:size=8\n"+
+		"    --desync-tls-split mode=chunk:size=11 --desync-tls-split-disorder\n",
 		block(DPIResult{
 			Measured: true,
 			Block:    BlockResult{State: StepDone, Kind: BlockRST},
@@ -305,7 +305,7 @@ func TestWriteReport_DPI(t *testing.T) {
 		"      disorder  x (blocked on out-of-order segments)\n"+
 		"      position  unknown (block is neither RST nor silent)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk\n",
+		"    --desync-tls-split mode=chunk:size=35\n",
 		block(DPIResult{
 			Measured: true,
 			Block:    BlockResult{State: StepDone, Kind: BlockOther, Reason: "TLS alert 40"},
@@ -421,7 +421,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      ack_offset   drops at every offset\n"+
 		"      bad_md5      breaks (bad sni)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
+		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n"+
 		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n"+
 		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-2048 --desync-fake-ttl-offset=1\n"+
 		"    --desync-tls-fake-preflight 2 --desync-tls-fake-ack-offset=-32768 --desync-fake-ttl-offset=1\n",
@@ -456,7 +456,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      ack_offset   unknown (seq not verified)\n"+
 		"      bad_md5      unknown (seq not learned)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
+		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n"+
 		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n",
 		block(noOffset, ServerResult{
 			Measured: true,
@@ -475,7 +475,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      fake      unknown (needs root)\n"+
 		"    server      unknown (needs root)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n",
+		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n",
 		block(needsRoot, ServerResult{
 			Measured: true, State: StepDone, Reason: "needs root",
 		}), "without root")
@@ -484,7 +484,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      fake      unknown (needs root)\n"+
 		"    server      unknown (server rejects unknown SNI)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n",
+		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n",
 		block(needsRoot, ServerResult{
 			Measured: true, State: StepDone,
 			BadSNI: "alert 112 (unrecognized_name)", Reason: "server rejects unknown SNI",
@@ -499,7 +499,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      note      residual block after the server check\n"+
 		"    server      ?\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n",
+		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n",
 		block(ttlFails, ServerResult{Measured: true, State: StepSkipped}),
 		"ttl x leaves out the other fakes; a residual block after the server check")
 
@@ -517,7 +517,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      bad_sni      answers\n"+
 		"      seq_offset   UNSTABLE\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
+		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n"+
 		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n",
 		block(partial, ServerResult{
 			Measured:  true,
@@ -542,7 +542,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      fake      ?\n"+
 		"    server      ?\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n",
+		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n",
 		block(skipped, ServerResult{Measured: true, State: StepSkipped}),
 		"residual block before the fake check")
 
@@ -811,7 +811,7 @@ func TestWriteReport_BothSections(t *testing.T) {
 		"    status      censored\n"+
 		"    hops(udp)   11 actual / 11 learned\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:2 --desync-tls-disorder\n"+
+		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n"+
 		"    --desync-tls-fake-preflight 2\n",
 		got)
 }
@@ -891,8 +891,8 @@ func TestWriteReport_Recommended(t *testing.T) {
 		"      fake      ok\n"+
 		"    server      ok\n"+
 		"  recommended\n"+
-		"    --desync-tls-split-mode chunk:8\n"+
-		"    --desync-tls-split-mode chunk:11 --desync-tls-disorder\n"+
+		"    --desync-tls-split mode=chunk:size=8\n"+
+		"    --desync-tls-split mode=chunk:size=11 --desync-tls-split-disorder\n"+
 		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n"+
 		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 "+
 		"--desync-fake-ttl-offset=1\n"+

@@ -95,9 +95,9 @@ var (
 	dnsRuleKeys  = []string{"mode", "addr", "https-url", "timeout"}
 	connRuleKeys = []string{"tcp-timeout", "udp-idle-timeout", "ipv6"}
 	tlsRuleKeys  = []string{
-		"disorder", "fake-preflight", "fake-stutter", "fake-preflight-data",
-		"fake-seq-offset", "fake-ack-offset", "fake-bad-md5sig", "syn-ack-timeout",
-		"split-mode", "skip", "custom-split", "fake-ttl", "safe-sni",
+		"split", "split-disorder", "fake-preflight", "fake-stutter",
+		"fake-preflight-data", "fake-seq-offset", "fake-ack-offset",
+		"fake-bad-md5sig", "syn-ack-timeout", "skip", "fake-ttl", "safe-sni",
 	}
 	quicRuleKeys = []string{"skip", "mode", "fake-preflight", "fake-ttl", "safe-sni"}
 	udpRuleKeys  = []string{

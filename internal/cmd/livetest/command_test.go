@@ -61,7 +61,7 @@ func TestCommand_Run(t *testing.T) {
 		"--add",
 		"--desync-tls-fake-preflight-data 0x16,0x03",
 		"--add",
-		"--desync-tls-disorder",
+		"--desync-tls-split-disorder",
 		"--out",
 		outDir,
 	)
@@ -70,7 +70,7 @@ func TestCommand_Run(t *testing.T) {
 	assert.Regexp(t, `(?m)^case default  warn 1\n`+
 		`  ok\.test       https  1/1\n`+
 		`  ok\.test:8443  https  1/1\n`, stdout)
-	assert.Regexp(t, `(?m)^case 2: --desync-tls-disorder  warn 1\n`+
+	assert.Regexp(t, `(?m)^case 2: --desync-tls-split-disorder  warn 1\n`+
 		`  ok\.test       https  1/1\n`+
 		`  ok\.test:8443  https  1/1\n`, stdout, "every case runs against every host")
 	assert.Contains(
@@ -78,14 +78,14 @@ func TestCommand_Run(t *testing.T) {
 		stdout,
 		"case 1: --desync-tls-fake-preflight-data 0x16,0x03  warn 1\n",
 	)
-	assert.Contains(t, stdout, "case 2: --desync-tls-disorder  warn 1\n")
+	assert.Contains(t, stdout, "case 2: --desync-tls-split-disorder  warn 1\n")
 	assert.Contains(t, readLog(t, outDir, "default"), "--clean\n")
 	assert.Contains(
 		t,
 		readLog(t, outDir, "1"),
 		"--clean --desync-tls-fake-preflight-data 0x16,0x03",
 	)
-	assert.Contains(t, readLog(t, outDir, "2"), "--clean --desync-tls-disorder")
+	assert.Contains(t, readLog(t, outDir, "2"), "--clean --desync-tls-split-disorder")
 }
 
 func TestCommand_QUICHost(t *testing.T) {
@@ -96,11 +96,11 @@ func TestCommand_QUICHost(t *testing.T) {
 		"--host", "ok.test",
 		"--host", "ok.test:8443",
 		"--quic-host", "ok.test:8443",
-		"--add", "--desync-tls-disorder",
+		"--add", "--desync-tls-split-disorder",
 	)
 	require.NoError(t, err, stderr)
 	assert.NotContains(t, stderr, "speak QUIC", "no server is checked for QUIC support")
-	assert.Regexp(t, `(?m)^case 1: --desync-tls-disorder  warn 1\n`+
+	assert.Regexp(t, `(?m)^case 1: --desync-tls-split-disorder  warn 1\n`+
 		`  ok\.test       https  1/1\n`+
 		`  ok\.test:8443  https  1/1\n`+
 		`                quic   0/1`, stdout, "only the --quic-host is checked over QUIC")
@@ -114,7 +114,7 @@ func TestCommand_CommonOptions(t *testing.T) {
 		"--repeat", "1",
 		"--dns-mode", "https",
 		"--desync-fake-ttl-offset", "-2",
-		"--desync-tls-disorder",
+		"--desync-tls-split-disorder",
 		"--host", "ok.test",
 		"--add", "--desync-fake-ttl-offset=-3",
 		"--out", outDir,
@@ -126,15 +126,18 @@ func TestCommand_CommonOptions(t *testing.T) {
 		stdout,
 	)
 
-	common := "--desync-fake-ttl-offset=-2 --dns-mode=https --desync-tls-disorder=true"
+	common := "--desync-fake-ttl-offset=-2 --dns-mode=https --desync-tls-split-disorder=true"
 	assert.Contains(t, stderr, "livetest: options of every case: "+common+"\n")
 	assert.Contains(t, stdout, "case default: "+common+"  warn 1\n",
 		"the baseline's header shows the common options")
 	assert.Contains(t, readLog(t, outDir, "default"), "--clean "+common+"\n",
 		"the baseline runs with the common options, written with =")
-	assert.Contains(t, readLog(t, outDir, "1"),
-		"--clean --dns-mode=https --desync-tls-disorder=true --desync-fake-ttl-offset=-3\n",
-		"the case's own option replaces the common one, which spoofdpi takes once")
+	assert.Contains(
+		t,
+		readLog(t, outDir, "1"),
+		"--clean --dns-mode=https --desync-tls-split-disorder=true --desync-fake-ttl-offset=-3\n",
+		"the case's own option replaces the common one, which spoofdpi takes once",
+	)
 	assert.NotContains(t, stderr, "livetest: case 1: --desync-fake-ttl-offset=-3\n",
 		"cases have no start line")
 }
@@ -150,7 +153,7 @@ func TestCommand_NoCommonOptions(t *testing.T) {
 		"--host",
 		"ok.test",
 		"--add",
-		"--desync-tls-disorder",
+		"--desync-tls-split-disorder",
 		"--out",
 		outDir,
 	)
@@ -206,7 +209,7 @@ func TestCommand_UserAgent(t *testing.T) {
 	bin := fakeSpoofdpi(t)
 	stdout, stderr, err := runCommandVia(t, binary(bin), fakeProxy(t, "foo"),
 		"--host", "ok.test",
-		"--add", "--desync-tls-disorder",
+		"--add", "--desync-tls-split-disorder",
 		"--repeat", "1",
 		"--user-agent", "foo",
 	)
@@ -219,7 +222,7 @@ func TestCommand_IgnoredFlagExitsZero(t *testing.T) {
 	stdout, stderr, err := runCommandVia(t, binary(bin), fakeProxy(t, DefaultUserAgent),
 		"--repeat", "1",
 		"--host", "ok.test",
-		"--add", "--app-mode socks5 --desync-tls-disorder",
+		"--add", "--app-mode socks5 --desync-tls-split-disorder",
 	)
 	require.NoError(t, err, stderr)
 	assert.Contains(
@@ -227,8 +230,8 @@ func TestCommand_IgnoredFlagExitsZero(t *testing.T) {
 		stderr,
 		"livetest: case 1: ignored --app-mode socks5 (set by livetest)",
 	)
-	assert.NotContains(t, stderr, "--app-mode socks5 --desync-tls-disorder")
-	assert.Contains(t, stdout, "case 1: --desync-tls-disorder  warn 1\n")
+	assert.NotContains(t, stderr, "--app-mode socks5 --desync-tls-split-disorder")
+	assert.Contains(t, stdout, "case 1: --desync-tls-split-disorder  warn 1\n")
 }
 
 func TestCommand_FailedCaseExitsZero(t *testing.T) {
@@ -236,7 +239,7 @@ func TestCommand_FailedCaseExitsZero(t *testing.T) {
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755))
 
 	stdout, _, err := runCommand(t, binary(bin),
-		"--host", "ok.test", "--add", "--desync-tls-disorder")
+		"--host", "ok.test", "--add", "--desync-tls-split-disorder")
 	assert.NoError(t, err)
 	assert.Contains(t, stdout, "  error: spoofdpi exited before starting")
 }
@@ -261,7 +264,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 			name: "quic host not a host",
 			args: []string{
 				"--host", "a.test", "--quic-host", "a.test:8443",
-				"--add", "--desync-tls-disorder",
+				"--add", "--desync-tls-split-disorder",
 			},
 			wantErr: `--quic-host: "a.test:8443" is not a --host`,
 		},
@@ -269,7 +272,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 			name: "quic host twice",
 			args: []string{
 				"--host", "a.test", "--quic-host", "a.test", "--quic-host", "a.test:443",
-				"--add", "--desync-tls-disorder",
+				"--add", "--desync-tls-split-disorder",
 			},
 			wantErr: `--quic-host: "a.test:443" is given twice`,
 		},
@@ -277,7 +280,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 			name: "quic hosts in one value",
 			args: []string{
 				"--host", "a.test", "--host", "b.test", "--quic-host", "a.test,b.test",
-				"--add", "--desync-tls-disorder",
+				"--add", "--desync-tls-split-disorder",
 			},
 			wantErr: `--quic-host: "a.test,b.test": give one host per flag`,
 		},
@@ -287,7 +290,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--app-mode",
 				"socks5",
 			},
@@ -299,7 +302,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--listen-addr",
 				"127.0.0.1:1",
 			},
@@ -311,7 +314,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--clean",
 			},
 			wantErr: "flag provided but not defined: -clean",
@@ -322,7 +325,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--no-tui",
 			},
 			wantErr: "flag provided but not defined: -no-tui",
@@ -333,7 +336,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--auto-configure-network=false",
 			},
 			wantErr: "flag provided but not defined: -auto-configure-network",
@@ -344,7 +347,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--freebsd-fib",
 				"1",
 			},
@@ -356,7 +359,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--version",
 			},
 			wantErr: "flag provided but not defined: -version",
@@ -367,7 +370,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--dns-mode",
 				"carrier-pigeon",
 			},
@@ -379,7 +382,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--log-level",
 				"info",
 			},
@@ -396,7 +399,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--config",
 				"spoofdpi.toml",
 			},
@@ -408,30 +411,45 @@ func TestCommand_UsageErrors(t *testing.T) {
 			wantErr: `--add "": give the options of the case`,
 		},
 		{
-			name:    "host with a scheme",
-			args:    []string{"--host", "https://a.test/", "--add", "--desync-tls-disorder"},
+			name: "host with a scheme",
+			args: []string{
+				"--host",
+				"https://a.test/",
+				"--add",
+				"--desync-tls-split-disorder",
+			},
 			wantErr: `--host: "https://a.test/": give host[:port], without a scheme`,
 		},
 		{
 			name:    "host with a bad port",
-			args:    []string{"--host", "a.test:0", "--add", "--desync-tls-disorder"},
+			args:    []string{"--host", "a.test:0", "--add", "--desync-tls-split-disorder"},
 			wantErr: `--host: "a.test:0": the port must be from 1 to 65535`,
 		},
 		{
 			name:    "ipv6 host without brackets",
-			args:    []string{"--host", "::1", "--add", "--desync-tls-disorder"},
+			args:    []string{"--host", "::1", "--add", "--desync-tls-split-disorder"},
 			wantErr: `--host: "::1": put an IPv6 address in brackets`,
 		},
 		{
 			name: "same host twice",
 			args: []string{
-				"--host", "a.test", "--host", "a.test:443", "--add", "--desync-tls-disorder",
+				"--host",
+				"a.test",
+				"--host",
+				"a.test:443",
+				"--add",
+				"--desync-tls-split-disorder",
 			},
 			wantErr: `--host: "a.test:443" is given twice`,
 		},
 		{
-			name:    "comma in a host is not a separator",
-			args:    []string{"--host", "a.test,b.test", "--add", "--desync-tls-disorder"},
+			name: "comma in a host is not a separator",
+			args: []string{
+				"--host",
+				"a.test,b.test",
+				"--add",
+				"--desync-tls-split-disorder",
+			},
 			wantErr: `--host: "a.test,b.test": give one host per flag`,
 		},
 		{
@@ -440,7 +458,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--user-agent",
 				"",
 			},
@@ -452,7 +470,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--repeat",
 				"0",
 			},
@@ -464,7 +482,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--listen",
 				"127.0.0.1:1",
 			},
@@ -476,7 +494,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--mode",
 				"http",
 			},
@@ -488,7 +506,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--start-timeout",
 				"1s",
 			},
@@ -500,7 +518,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--no-baseline",
 			},
 			wantErr: "flag provided but not defined: -no-baseline",
@@ -511,7 +529,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--tries",
 				"1",
 			},
@@ -523,15 +541,21 @@ func TestCommand_UsageErrors(t *testing.T) {
 				"--host",
 				"a.test",
 				"--add",
-				"--desync-tls-disorder",
+				"--desync-tls-split-disorder",
 				"--timeout",
 				"0s",
 			},
 			wantErr: "--timeout",
 		},
 		{
-			name:    "extra argument",
-			args:    []string{"--host", "a.test", "--add", "--desync-tls-disorder", "extra"},
+			name: "extra argument",
+			args: []string{
+				"--host",
+				"a.test",
+				"--add",
+				"--desync-tls-split-disorder",
+				"extra",
+			},
 			wantErr: "unexpected arguments",
 		},
 		{
@@ -556,7 +580,7 @@ func TestCommand_UsageErrors(t *testing.T) {
 func TestCommand_ExecutableError(t *testing.T) {
 	_, _, err := runCommand(t,
 		func() (string, error) { return "", errors.New("no such file") },
-		"--host", "a.test", "--add", "--desync-tls-disorder",
+		"--host", "a.test", "--add", "--desync-tls-split-disorder",
 	)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "find the spoofdpi executable: no such file")
@@ -649,7 +673,7 @@ func TestCaseFlagsFromServer_ServerFlags(t *testing.T) {
 		"desync-tls-fake-stutter":        true,
 		"desync-tls-fake-seq-offset":     true,
 		"desync-tls-fake-preflight-data": true,
-		"desync-tls-disorder":            false,
+		"desync-tls-split-disorder":      false,
 		"desync-udp-skip":                false,
 		"desync-udp-fake-preflight":      true,
 		"desync-fake-ttl-default":        true,

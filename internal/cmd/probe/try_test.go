@@ -42,11 +42,11 @@ func TestRecommendedCases(t *testing.T) {
 
 	assert.Equal(t, []livetest.Case{
 		{
-			Args:  []string{"--desync-tls-split-mode", "chunk:8"},
+			Args:  []string{"--desync-tls-split", "mode=chunk:size=8"},
 			Hosts: []string{"a.test", "c.test"},
 		},
 		{
-			Args:  []string{"--desync-tls-split-mode", "chunk:5"},
+			Args:  []string{"--desync-tls-split", "mode=chunk:size=5"},
 			Hosts: []string{"b.test:8443"},
 		},
 	}, got, "each set of options once, in the order they first appear, against the "+

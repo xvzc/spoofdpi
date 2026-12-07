@@ -196,14 +196,13 @@ func TestConfig_UnmarshalTOML_acceptsEveryListedKey(t *testing.T) {
 		"desync.safe-sni":         `"example.org"`,
 		"desync.fake-ttl.default": "5", "desync.fake-ttl.offset": "-1",
 		"desync.fake-ttl.min": "2", "desync.fake-ttl.max": "20",
-		"desync.tls.disorder": "true", "desync.tls.fake-preflight": "1",
+		"desync.tls.split-disorder": "true", "desync.tls.fake-preflight": "1",
 		"desync.tls.fake-stutter": "1", "desync.tls.fake-preflight-data": "[0x16]",
 		"desync.tls.fake-seq-offset": "1", "desync.tls.fake-ack-offset": "1",
 		"desync.tls.fake-bad-md5sig": "true", "desync.tls.syn-ack-timeout": "10",
-		"desync.tls.split-mode": `"sni"`, "desync.tls.skip": "true",
-		"desync.tls.custom-split": `[{ from = "head", at = 1 }]`,
-		"desync.tls.rules":        "[]",
-		"desync.udp.skip":         "true", "desync.udp.fake-preflight": "1",
+		"desync.tls.split": `"mode=chunk:size=8"`, "desync.tls.skip": "true",
+		"desync.tls.rules": "[]",
+		"desync.udp.skip":  "true", "desync.udp.fake-preflight": "1",
 		"desync.udp.fake-preflight-data": "[0x01]", "desync.udp.rules": "[]",
 		"desync.quic.skip": "true", "desync.quic.mode": `"drop"`,
 		"desync.quic.fake-preflight": "1", "desync.quic.rules": "[]",
@@ -761,7 +760,7 @@ safe-sni = "rule.example"
 [[desync.tls.rules]]
 name = "tls"
 match = { domains = ["c.example"] }
-disorder = true
+split-disorder = true
 
 [[desync.quic.rules]]
 name = "quic"
@@ -1206,101 +1205,96 @@ fake-preflight = 3
 	})
 }
 
-func TestSplitModeChunkSize(t *testing.T) {
-	t.Run("chunk:N sets the size", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--desync-tls-split-mode", "chunk:12")
-		assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
-		assert.Equal(t, uint8(12), cfg.Desync.TLS.ChunkSize)
+func TestTLSSplitOption(t *testing.T) {
+	chunk := func(sizes ...int) TLSSplit {
+		return TLSSplit{Mode: TLSSplitChunk, ChunkSizes: sizes}
+	}
+
+	t.Run("flag sets the split", func(t *testing.T) {
+		cfg, warns := runWithTOML(t, "", "--desync-tls-split", "mode=chunk:size=12..13")
+		assert.Equal(t, chunk(12, 13), cfg.Desync.TLS.Split)
 		assert.Empty(t, warns)
 	})
 
-	t.Run("toml chunk:N", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "[desync.tls]\nsplit-mode = \"chunk:12\"\n")
-		assert.Equal(t, uint8(12), cfg.Desync.TLS.ChunkSize)
+	t.Run("toml sets the split", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "[desync.tls]\nsplit = \"mode=chunk:size=12\"\n")
+		assert.Equal(t, chunk(12), cfg.Desync.TLS.Split)
 	})
 
-	t.Run("chunk alone always uses the default size", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "[desync.tls]\nsplit-mode = \"chunk\"\n")
-		assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
-		assert.Equal(t, DefaultChunkSize, cfg.Desync.TLS.ChunkSize)
+	t.Run("custom positions", func(t *testing.T) {
+		cfg, _ := runWithTOML(
+			t, "", "--desync-tls-split", "mode=custom:pos=1..3,sni-1..3,end-10",
+		)
+		assert.Equal(t, TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
+			{Anchor: SegmentAnchorStart, Min: 1, Max: 3},
+			{Anchor: SegmentAnchorSNI, Min: -3, Max: -1},
+			{Anchor: SegmentAnchorEnd, Min: -10, Max: -10},
+		}}, cfg.Desync.TLS.Split)
+	})
+
+	t.Run("a split replaces the whole split it overrides", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "[desync.tls]\nsplit = \"mode=chunk\"\n")
+		assert.Equal(t, chunk(DefaultChunkSize), cfg.Desync.TLS.Split)
 
 		cfg, _ = runWithTOML(
 			t,
-			"[desync.tls]\nsplit-mode = \"chunk:12\"\n",
-			"--desync-tls-split-mode",
-			"chunk",
+			"[desync.tls]\nsplit = \"mode=chunk:size=12\"\n",
+			"--desync-tls-split",
+			"mode=chunk",
 		)
-		assert.Equal(t, DefaultChunkSize, cfg.Desync.TLS.ChunkSize, "not the TOML size")
+		assert.Equal(t, chunk(DefaultChunkSize), cfg.Desync.TLS.Split, "not the TOML size")
 
 		cfg, _ = runWithTOML(t, `
 [desync.tls]
-split-mode = "chunk:1"
+split = "mode=chunk:size=1"
 
 [[desync.tls.rules]]
 name = "r"
 match = { domains = ["example.com"] }
-split-mode = "chunk"
+split = "mode=chunk"
 `)
 		require.Len(t, cfg.Rules.TLS, 1)
 		assert.Equal(
 			t,
-			DefaultChunkSize,
-			cfg.Rules.TLS[0].Settings.TLS.ChunkSize,
+			chunk(DefaultChunkSize),
+			cfg.Rules.TLS[0].Settings.TLS.Split,
 			"not the base size",
 		)
 	})
 
 	t.Run("invalid values are rejected", func(t *testing.T) {
-		for _, v := range []string{"chunk:0", "chunk:256", "chunk:abc", "chunk:", "chunk=12", "sni:3"} {
-			_, _, err := runCmd(t, "", "--desync-tls-split-mode", v)
+		for _, v := range []string{
+			"chunk", "mode=chunk:size=0", "mode=chunk:size=256", "mode=chunk:size=abc",
+			"mode=sni:size=3", "mode=custom", "mode=custom:pos=-10", "mode=first-byte",
+		} {
+			_, _, err := runCmd(t, "", "--desync-tls-split", v)
 			assert.Error(t, err, v)
-			_, _, err = runCmd(t, "[desync.tls]\nsplit-mode = \""+v+"\"\n")
+			_, _, err = runCmd(t, "[desync.tls]\nsplit = \""+v+"\"\n")
 			assert.Error(t, err, v)
 		}
 	})
 
-	t.Run("chunk-size is not an option", func(t *testing.T) {
+	t.Run("removed names are not options", func(t *testing.T) {
 		for _, toml := range []string{
-			"[desync.tls]\nsplit-mode = \"chunk\"\nchunk-size = 12\n",
+			"[desync.tls]\nsplit-mode = \"chunk\"\n",
+			"[desync.tls]\ndisorder = true\n",
+			"[desync.tls]\ncustom-split = [{ from = \"head\", at = 1 }]\n",
+			"[desync.tls]\nchunk-size = 12\n",
+			"[desync.tls]\ncustom-segments = [{ from = \"head\", at = 1 }]\n",
 			"[[desync.tls.rules]]\nmatch = { domains = [\"example.com\"] }\nchunk-size = 12\n",
 		} {
 			_, _, err := runCmd(t, toml)
-			assert.ErrorContains(t, err, "chunk-size", toml)
+			assert.ErrorContains(t, err, "unknown key", toml)
 		}
-		_, _, err := runCmd(t, "", "--https-chunk-size", "12")
-		assert.Error(t, err)
-	})
-
-	t.Run("--desync-tls-chunk-size does not exist", func(t *testing.T) {
-		_, _, err := runCmd(t, "", "--desync-tls-chunk-size", "12")
-		assert.Error(t, err)
-	})
-}
-
-func TestCustomSplit(t *testing.T) {
-	const plans = `{ from = "head", at = 1 }, { from = "sni", at = 2, lazy = true }`
-
-	t.Run("custom-split", func(t *testing.T) {
-		cfg, warns := runWithTOML(
-			t,
-			"[desync.tls]\nsplit-mode = \"custom\"\ncustom-split = ["+plans+"]\n",
-		)
-		assert.Len(t, cfg.Desync.TLS.CustomSplit, 2)
-		assert.Empty(t, warns)
-	})
-
-	t.Run("custom-segments is not an option", func(t *testing.T) {
-		_, _, err := runCmd(
-			t,
-			"[desync.tls]\nsplit-mode = \"custom\"\ncustom-segments = ["+plans+"]\n",
-		)
-		assert.ErrorContains(t, err, "desync.tls.custom-segments")
-	})
-
-	t.Run("custom without custom-split is an error", func(t *testing.T) {
-		_, _, err := runCmd(t, "[desync.tls]\nsplit-mode = \"custom\"\n")
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "custom-split must be provided")
+		for _, args := range [][]string{
+			{"--desync-tls-split-mode", "chunk"},
+			{"--desync-tls-disorder"},
+			{"--desync-tls-chunk-size", "12"},
+			{"--https-chunk-size", "12"},
+		} {
+			_, _, err := runCmd(t, "", args...)
+			assert.Error(t, err, args)
+		}
 	})
 }
 
@@ -1317,7 +1311,7 @@ func TestHelpListsCurrentFlagsOnly(t *testing.T) {
 		"--desync-fake-ttl-default", "--desync-fake-ttl-offset",
 		"--desync-fake-ttl-min", "--desync-fake-ttl-max",
 		"--desync-tls-fake-preflight", "--desync-tls-fake-preflight-data",
-		"--desync-tls-disorder", "--desync-tls-split-mode", "--desync-tls-skip",
+		"--desync-tls-split", "--desync-tls-split-disorder", "--desync-tls-skip",
 		"--desync-tls-fake-stutter", "--desync-tls-fake-seq-offset",
 		"--desync-tls-fake-ack-offset", "--desync-tls-fake-bad-md5sig",
 		"--desync-tls-syn-ack-timeout",
@@ -1331,11 +1325,12 @@ func TestHelpListsCurrentFlagsOnly(t *testing.T) {
 		"--https-split-mode", "--https-skip", "--https-chunk-size",
 		"--udp-fake-count", "--udp-fake-packet", "--udp-skip",
 		"--default-fake-ttl", "--dns-cache", "--dns-qtype", "--gateway",
+		"--desync-tls-split-mode", "--desync-tls-disorder",
 	} {
 		assert.NotContains(t, out.String(), name)
 	}
 	assert.NotContains(t, out.String(), "--desync-udp-idle-timeout")
-	assert.Contains(t, out.String(), "chunk:N")
+	assert.Contains(t, out.String(), "size=N..M")
 }
 
 func TestFakeTTLDefault(t *testing.T) {
@@ -1501,17 +1496,17 @@ func TestDesyncTOML_Rules(t *testing.T) {
 offset = -5
 [desync.tls]
 fake-preflight = 3
-disorder = true
+split-disorder = true
 
 [[desync.tls.rules]]
 `+match+`
-disorder = false
+split-disorder = false
 `)
 		require.Len(t, cfg.Rules.TLS, 1)
 		got := cfg.Rules.TLS[0].Settings
 		assert.Equal(t, int8(-5), got.FakeTTL.Offset)
 		assert.Equal(t, uint8(3), got.TLS.FakePreflight)
-		assert.False(t, got.TLS.Disorder)
+		assert.False(t, got.TLS.SplitDisorder)
 	})
 
 	t.Run("skip is not inherited", func(t *testing.T) {
@@ -1543,7 +1538,7 @@ skip = true
 	})
 
 	t.Run("wrong types are errors", func(t *testing.T) {
-		for _, rule := range []string{"fake-ttl = 1", "disorder = 1"} {
+		for _, rule := range []string{"fake-ttl = 1", "split-disorder = 1", "split = 1"} {
 			_, _, err := runCmd(t, "[[desync.tls.rules]]\n"+match+"\n"+rule+"\n")
 			assert.Error(t, err, rule)
 		}
@@ -1827,16 +1822,19 @@ var desyncFlagCases = []struct {
 		check:   func(t *testing.T, c *Config) { assert.Equal(t, []byte{1, 2}, c.Desync.TLS.FakePreflightData) },
 	},
 	{
-		name:    "tls disorder",
-		newArgs: []string{"--desync-tls-disorder"},
-		check:   func(t *testing.T, c *Config) { assert.True(t, c.Desync.TLS.Disorder) },
+		name:    "tls split-disorder",
+		newArgs: []string{"--desync-tls-split-disorder"},
+		check:   func(t *testing.T, c *Config) { assert.True(t, c.Desync.TLS.SplitDisorder) },
 	},
 	{
-		name:    "tls split-mode",
-		newArgs: []string{"--desync-tls-split-mode", "chunk:7"},
+		name:    "tls split",
+		newArgs: []string{"--desync-tls-split", "mode=chunk:size=7"},
 		check: func(t *testing.T, c *Config) {
-			assert.Equal(t, HTTPSSplitModeChunk, c.Desync.TLS.SplitMode)
-			assert.Equal(t, uint8(7), c.Desync.TLS.ChunkSize)
+			assert.Equal(
+				t,
+				TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{7}},
+				c.Desync.TLS.Split,
+			)
 		},
 	},
 	{
@@ -1920,8 +1918,8 @@ offset = -9
 [desync.tls]
 fake-preflight = 8
 fake-preflight-data = [0xaa]
-disorder = false
-split-mode = "sni"
+split-disorder = false
+split = "mode=sni"
 skip = false
 fake-stutter = 8
 fake-seq-offset = 8
@@ -1957,7 +1955,7 @@ func TestDesyncFlagsRemoved(t *testing.T) {
 		"--tls-split-mode", "--tls-skip", "--tls-fake-stutter",
 		"--tls-fake-seq-offset", "--tls-fake-ack-offset", "--tls-fake-bad-md5sig",
 		"--tls-syn-ack-timeout", "--tls-fake-count", "--udp-fake-preflight",
-		"--desync-udp-idle-timeout",
+		"--desync-udp-idle-timeout", "--desync-tls-split-mode", "--desync-tls-disorder",
 		// Flags that were renamed or removed before 2.0.0.
 		"--https-fake-count", "--https-fake-packet", "--https-disorder",
 		"--https-split-mode", "--https-skip", "--https-chunk-size",

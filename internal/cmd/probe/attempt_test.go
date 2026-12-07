@@ -661,7 +661,7 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 			_, err := io.ReadFull(server, got)
 			require.NoError(t, err)
 			assert.Equal(t, hello.Raw(), got)
-			if tc.opts.Disorder {
+			if tc.opts.SplitDisorder {
 				assert.Equal(t, 64, socketTTL(t, client), "the TTL is restored")
 			}
 		})
@@ -682,9 +682,12 @@ func TestSendHello_DisorderNeedsTTL(t *testing.T) {
 
 func TestChunkOpts(t *testing.T) {
 	o := chunkOpts(20)
-	assert.Equal(t, config.HTTPSSplitModeChunk, o.SplitMode)
-	assert.Equal(t, uint8(20), o.ChunkSize)
-	assert.False(t, o.Disorder)
+	assert.Equal(
+		t,
+		config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{20}},
+		o.Split,
+	)
+	assert.False(t, o.SplitDisorder)
 	assert.False(t, o.UsesFakes())
-	assert.True(t, disorderOpts(20).Disorder)
+	assert.True(t, disorderOpts(20).SplitDisorder)
 }

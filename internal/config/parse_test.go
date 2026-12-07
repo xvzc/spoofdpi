@@ -6,6 +6,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMustParseBytes(t *testing.T) {
@@ -157,30 +158,137 @@ func TestMustParseDNSModeType(t *testing.T) {
 	}
 }
 
-func TestMustParseHTTPSSplitModeType(t *testing.T) {
-	tcs := []struct {
-		name      string
-		input     string
-		expected  HTTPSSplitModeType
-		wantPanic bool
-	}{
-		{"sni", "sni", HTTPSSplitModeSNI, false},
-		{"random", "random", HTTPSSplitModeRandom, false},
-		{"chunk", "chunk", HTTPSSplitModeChunk, false},
-		{"first-byte", "first-byte", HTTPSSplitModeFirstByte, false},
-		{"none", "none", HTTPSSplitModeNone, false},
-		{"invalid", "invalid", 0, true},
+func TestParseTLSSplit(t *testing.T) {
+	plan := func(a SegmentAnchor, lo, hi int) SegmentPlan {
+		return SegmentPlan{Anchor: a, Min: lo, Max: hi}
+	}
+	custom := func(plans ...SegmentPlan) TLSSplit {
+		return TLSSplit{Mode: TLSSplitCustom, Positions: plans}
 	}
 
+	tcs := []struct {
+		name  string
+		input string
+		want  TLSSplit
+	}{
+		{"sni", "mode=sni", TLSSplit{Mode: TLSSplitSNI}},
+		{"random", "mode=random", TLSSplit{Mode: TLSSplitRandom}},
+		{"none", "mode=none", TLSSplit{Mode: TLSSplitNone}},
+		{
+			"bare chunk is the default size", "mode=chunk",
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{DefaultChunkSize}},
+		},
+		{
+			"chunk size", "mode=chunk:size=8",
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{8}},
+		},
+		{
+			"chunk size range", "mode=chunk:size=35..40",
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{35, 36, 37, 38, 39, 40}},
+		},
+		{
+			"chunk size bounds", "mode=chunk:size=1..1",
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{1}},
+		},
+		{
+			"chunk largest size", "mode=chunk:size=255",
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{255}},
+		},
+		{"number", "mode=custom:pos=1", custom(plan(SegmentAnchorStart, 1, 1))},
+		{"zero", "mode=custom:pos=0", custom(plan(SegmentAnchorStart, 0, 0))},
+		{"number range", "mode=custom:pos=1..3", custom(plan(SegmentAnchorStart, 1, 3))},
+		{"anchor", "mode=custom:pos=sni", custom(plan(SegmentAnchorSNI, 0, 0))},
+		{"anchor plus", "mode=custom:pos=sni+1", custom(plan(SegmentAnchorSNI, 1, 1))},
+		{
+			"anchor plus range", "mode=custom:pos=sni+1..3",
+			custom(plan(SegmentAnchorSNI, 1, 3)),
+		},
+		{
+			"anchor minus range: the sign applies to the whole range",
+			"mode=custom:pos=sni-1..3",
+			custom(plan(SegmentAnchorSNI, -3, -1)),
+		},
+		{"midsni", "mode=custom:pos=midsni", custom(plan(SegmentAnchorMidSNI, 0, 0))},
+		{
+			"endsni minus",
+			"mode=custom:pos=endsni-1",
+			custom(plan(SegmentAnchorEndSNI, -1, -1)),
+		},
+		{"end minus", "mode=custom:pos=end-10", custom(plan(SegmentAnchorEnd, -10, -10))},
+		{
+			"list in the order written",
+			"mode=custom:pos=1..3,5..6,7,sni-1..3,sni+1,midsni,endsni-1,endsni+1",
+			custom(
+				plan(SegmentAnchorStart, 1, 3),
+				plan(SegmentAnchorStart, 5, 6),
+				plan(SegmentAnchorStart, 7, 7),
+				plan(SegmentAnchorSNI, -3, -1),
+				plan(SegmentAnchorSNI, 1, 1),
+				plan(SegmentAnchorMidSNI, 0, 0),
+				plan(SegmentAnchorEndSNI, -1, -1),
+				plan(SegmentAnchorEndSNI, 1, 1),
+			),
+		},
+		{
+			"unordered list is kept", "mode=custom:pos=end-1,1",
+			custom(plan(SegmentAnchorEnd, -1, -1), plan(SegmentAnchorStart, 1, 1)),
+		},
+	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.wantPanic {
-				assert.Panics(t, func() {
-					mustParseHTTPSSplitModeType(tc.input)
-				})
-			} else {
-				assert.Equal(t, tc.expected, mustParseHTTPSSplitModeType(tc.input))
-			}
+			got, err := ParseTLSSplit(tc.input)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	errs := []struct {
+		name  string
+		input string
+	}{
+		{"empty", ""},
+		{"no mode", "chunk"},
+		{"mode not first", "size=8:mode=chunk"},
+		{"unknown mode", "mode=first-byte"},
+		{"empty mode", "mode="},
+		{"unknown key", "mode=chunk:count=3"},
+		{"option without value", "mode=chunk:size"},
+		{"trailing colon", "mode=sni:"},
+		{"repeated key", "mode=chunk:size=8:size=9"},
+		{"size on sni", "mode=sni:size=8"},
+		{"size on custom", "mode=custom:pos=1:size=8"},
+		{"pos on chunk", "mode=chunk:pos=1"},
+		{"pos on none", "mode=none:pos=1"},
+		{"custom without pos", "mode=custom"},
+		{"empty pos", "mode=custom:pos="},
+		{"empty item", "mode=custom:pos=1,,2"},
+		{"trailing comma", "mode=custom:pos=1,"},
+		{"chunk size 0", "mode=chunk:size=0"},
+		{"chunk size 256", "mode=chunk:size=256"},
+		{"chunk size reversed", "mode=chunk:size=40..35"},
+		{"chunk size not a number", "mode=chunk:size=a"},
+		{"chunk size signed", "mode=chunk:size=+8"},
+		{"chunk size open range", "mode=chunk:size=8.."},
+		{"bare negative", "mode=custom:pos=-10"},
+		{"bare plus", "mode=custom:pos=+10"},
+		{"sign inside a range", "mode=custom:pos=sni-3..-1"},
+		{"plus inside a range", "mode=custom:pos=sni+1..+3"},
+		{"reversed range", "mode=custom:pos=3..1"},
+		{"reversed anchor range", "mode=custom:pos=sni-3..1"},
+		{"unknown anchor", "mode=custom:pos=start+1"},
+		{"upper-case anchor", "mode=custom:pos=SNI"},
+		{"anchor without offset", "mode=custom:pos=sni+"},
+		{"anchor with a number", "mode=custom:pos=sni1"},
+		{"double sign", "mode=custom:pos=sni+-1"},
+		{"three dots", "mode=custom:pos=1...3"},
+		{"too large", "mode=custom:pos=65536"},
+		{"overflow", "mode=custom:pos=end-99999999999999999999"},
+		{"space", "mode=custom:pos=1, 2"},
+	}
+	for _, tc := range errs {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			_, err := ParseTLSSplit(tc.input)
+			assert.Error(t, err)
 		})
 	}
 }

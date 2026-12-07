@@ -1428,7 +1428,7 @@ func TestRun_TryRecommended(t *testing.T) {
 	assert.Equal(t, []string{"a.test", "b.test:8443", "clear.test"}, lt.hosts,
 		"every host, with its port, except c.test, whose residual block did not clear")
 	assert.Equal(t, []livetest.Case{{
-		Args:  []string{"--desync-tls-split-mode", "chunk:8"},
+		Args:  []string{"--desync-tls-split", "mode=chunk:size=8"},
 		Hosts: []string{"a.test", "b.test:8443"},
 	}}, lt.cases, "each recommended set of options once, against the hosts left that "+
 		"recommend it; c.test's case has none left")

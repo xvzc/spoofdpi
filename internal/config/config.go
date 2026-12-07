@@ -51,10 +51,9 @@ var configKeys = keyTree{
 	"desync": {
 		"safe-sni": nil,
 		"fake-ttl": leafKeys("default", "offset", "min", "max"),
-		"tls": leafKeys("disorder", "fake-preflight", "fake-stutter",
+		"tls": leafKeys("split", "split-disorder", "fake-preflight", "fake-stutter",
 			"fake-preflight-data", "fake-seq-offset", "fake-ack-offset",
-			"fake-bad-md5sig", "syn-ack-timeout", "split-mode", "skip",
-			"custom-split", "rules"),
+			"fake-bad-md5sig", "syn-ack-timeout", "skip", "rules"),
 		"udp":  leafKeys("skip", "fake-preflight", "fake-preflight-data", "rules"),
 		"quic": leafKeys("skip", "mode", "fake-preflight", "rules"),
 	},

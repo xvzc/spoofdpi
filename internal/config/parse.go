@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -103,67 +104,160 @@ func MustParseDNSModeType(s string) DNSModeType {
 	}
 }
 
-// DefaultChunkSize is the chunk size of split-mode "chunk" without a size.
-const DefaultChunkSize uint8 = 35
+// DefaultChunkSize is the chunk size of "mode=chunk" without a size.
+const DefaultChunkSize = 35
 
-// parseSplitMode parses a split-mode value: one of the modes, or
-// "chunk:N" for chunks of N bytes (1-255). Bare "chunk" means chunks of
-// DefaultChunkSize bytes. size is 0 for modes other than chunk.
-func parseSplitMode(s string) (mode HTTPSSplitModeType, size uint8, err error) {
-	if s == "chunk" {
-		return HTTPSSplitModeChunk, DefaultChunkSize, nil
+// maxSplitPosition bounds the numbers of a pos item. A Client Hello is far
+// shorter, and the bound keeps Max-Min+1 from overflowing when a position
+// is drawn.
+const maxSplitPosition = math.MaxUint16
+
+// ParseTLSSplit parses a split value: "mode=<mode>" followed by
+// ":key=value" pairs, such as "mode=chunk:size=35..40" or
+// "mode=custom:pos=1,sni-1..3,end-10". chunk takes size (1-255, default
+// DefaultChunkSize), and custom takes pos, a comma-separated list of
+// positions it requires.
+func ParseTLSSplit(s string) (TLSSplit, error) {
+	modeField, params, hasParams := strings.Cut(s, ":")
+	name, ok := strings.CutPrefix(modeField, "mode=")
+	if !ok {
+		return TLSSplit{}, fmt.Errorf("split '%s' must start with 'mode='", s)
 	}
-	if n, ok := strings.CutPrefix(s, "chunk:"); ok {
-		v, perr := strconv.ParseInt(n, 10, 64)
-		if perr != nil || v < 1 || v > math.MaxUint8 {
-			return 0, 0, fmt.Errorf(
-				"value '%s' has an invalid chunk size (allowed: 1-%d)", s, math.MaxUint8,
+	mode := slices.Index(availableTLSSplitModeValues, name)
+	if mode < 0 {
+		return TLSSplit{}, fmt.Errorf(
+			"split mode '%s' is invalid (allowed: %s)",
+			name, strings.Join(availableTLSSplitModeValues, ", "),
+		)
+	}
+	split := TLSSplit{Mode: TLSSplitMode(mode)}
+
+	values := map[string]string{}
+	if hasParams {
+		for pair := range strings.SplitSeq(params, ":") {
+			key, value, ok := strings.Cut(pair, "=")
+			if !ok {
+				return TLSSplit{}, fmt.Errorf("split option '%s' must be key=value", pair)
+			}
+			switch {
+			case key == "size" && split.Mode == TLSSplitChunk:
+			case key == "pos" && split.Mode == TLSSplitCustom:
+			default:
+				return TLSSplit{}, fmt.Errorf(
+					"split option '%s' is invalid for mode '%s'", key, name,
+				)
+			}
+			if _, dup := values[key]; dup {
+				return TLSSplit{}, fmt.Errorf("split option '%s' is given twice", key)
+			}
+			values[key] = value
+		}
+	}
+
+	switch split.Mode {
+	case TLSSplitChunk:
+		lo, hi := DefaultChunkSize, DefaultChunkSize
+		if size, ok := values["size"]; ok {
+			var err error
+			if lo, hi, err = parseRange(size, 1, math.MaxUint8); err != nil {
+				return TLSSplit{}, fmt.Errorf("split size '%s': %w", size, err)
+			}
+		}
+		for n := lo; n <= hi; n++ {
+			split.ChunkSizes = append(split.ChunkSizes, n)
+		}
+	case TLSSplitCustom:
+		pos, ok := values["pos"]
+		if !ok {
+			return TLSSplit{}, fmt.Errorf("split mode 'custom' needs pos")
+		}
+		for item := range strings.SplitSeq(pos, ",") {
+			plan, err := parseSegmentPlan(item)
+			if err != nil {
+				return TLSSplit{}, fmt.Errorf("split pos '%s': %w", item, err)
+			}
+			split.Positions = append(split.Positions, plan)
+		}
+	}
+	return split, nil
+}
+
+// parseSegmentPlan parses one pos item: "N", "N..M", "<anchor>", or
+// "<anchor><+|-><N|N..M>". The sign applies to the whole range.
+func parseSegmentPlan(item string) (SegmentPlan, error) {
+	nameLen := strings.IndexFunc(item, func(r rune) bool { return r < 'a' || r > 'z' })
+	if nameLen < 0 {
+		nameLen = len(item)
+	}
+	if nameLen == 0 {
+		if strings.HasPrefix(item, "-") {
+			return SegmentPlan{}, fmt.Errorf(
+				"a negative position needs an anchor, such as end%s", item,
 			)
 		}
-		return HTTPSSplitModeChunk, uint8(v), nil
+		lo, hi, err := parseRange(item, 0, maxSplitPosition)
+		return SegmentPlan{Anchor: SegmentAnchorStart, Min: lo, Max: hi}, err
 	}
-	if err := checkOneOf(availableHTTPSModeValues...)(s); err != nil {
+
+	// The start has no name: a bare number counts from it.
+	anchor := slices.Index(availableSegmentAnchorValues, item[:nameLen])
+	if anchor <= int(SegmentAnchorStart) {
+		return SegmentPlan{}, fmt.Errorf(
+			"anchor '%s' is invalid (allowed: %s)",
+			item[:nameLen], strings.Join(availableSegmentAnchorValues[1:], ", "),
+		)
+	}
+	plan := SegmentPlan{Anchor: SegmentAnchor(anchor)}
+	offset := item[nameLen:]
+	if offset == "" {
+		return plan, nil
+	}
+
+	sign := offset[0]
+	if sign != '+' && sign != '-' {
+		return SegmentPlan{}, fmt.Errorf("anchor must be followed by + or -")
+	}
+	lo, hi, err := parseRange(offset[1:], 0, maxSplitPosition)
+	if err != nil {
+		return SegmentPlan{}, err
+	}
+	if sign == '-' {
+		lo, hi = -hi, -lo
+	}
+	plan.Min, plan.Max = lo, hi
+	return plan, nil
+}
+
+// parseRange parses "N" or "N..M" of unsigned decimal numbers within
+// [mini, maxi], with N <= M. "N" is the range N..N.
+func parseRange(s string, mini, maxi int) (lo, hi int, err error) {
+	loStr, hiStr, isRange := strings.Cut(s, "..")
+	if lo, err = parseBoundedUint(loStr, mini, maxi); err != nil {
 		return 0, 0, err
 	}
-	return mustParseHTTPSSplitModeType(s), 0, nil
+	if !isRange {
+		return lo, lo, nil
+	}
+	if hi, err = parseBoundedUint(hiStr, mini, maxi); err != nil {
+		return 0, 0, err
+	}
+	if lo > hi {
+		return 0, 0, fmt.Errorf("range %d..%d is reversed", lo, hi)
+	}
+	return lo, hi, nil
 }
 
-func mustParseSplitMode(s string) (HTTPSSplitModeType, uint8) {
-	mode, size, err := parseSplitMode(s)
-	if err != nil {
-		panic(err)
+// parseBoundedUint parses s, digits only, as a number within [mini, maxi].
+func parseBoundedUint(s string, mini, maxi int) (int, error) {
+	if s == "" ||
+		strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		return 0, fmt.Errorf("'%s' is not an unsigned number", s)
 	}
-	return mode, size
-}
-
-func mustParseHTTPSSplitModeType(s string) HTTPSSplitModeType {
-	switch s {
-	case "sni":
-		return HTTPSSplitModeSNI
-	case "random":
-		return HTTPSSplitModeRandom
-	case "chunk":
-		return HTTPSSplitModeChunk
-	case "first-byte":
-		return HTTPSSplitModeFirstByte
-	case "none":
-		return HTTPSSplitModeNone
-	case "custom":
-		return HTTPSSplitModeCustom
-	default:
-		panic(fmt.Sprintf("cannot parse %q to HTTPSSplitModeType", s))
+	v, err := strconv.Atoi(s)
+	if err != nil || v < mini || v > maxi {
+		return 0, fmt.Errorf("'%s' is out of range (allowed: %d-%d)", s, mini, maxi)
 	}
-}
-
-func mustParseSegmentFromType(s string) SegmentFromType {
-	switch s {
-	case "sni":
-		return SegmentFromSNI
-	case "head":
-		return SegmentFromHead
-	default:
-		panic(fmt.Sprintf("cannot parse %q to SegmentFromType", s))
-	}
+	return v, nil
 }
 
 type Integer interface {

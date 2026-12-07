@@ -132,45 +132,6 @@ func findStructFrom[T any, PT interface {
 	return &item
 }
 
-func findStructSliceFrom[T any, PT interface {
-	*T
-	toml.Unmarshaler
-}](m map[string]any, key string, errPtr *error) []T {
-	if errPtr != nil && *errPtr != nil {
-		return nil
-	}
-
-	val, ok := m[key]
-	if !ok {
-		return nil
-	}
-
-	rawList, ok := val.([]any)
-	if !ok {
-		if mapList, ok := val.([]map[string]any); ok {
-			rawList = make([]any, len(mapList))
-			for i, v := range mapList {
-				rawList[i] = v
-			}
-		} else {
-			*errPtr = fmt.Errorf("field '%s' is not a list", key)
-			return nil
-		}
-	}
-
-	res := make([]T, 0, len(rawList))
-	for i, raw := range rawList {
-		var item T
-		if err := PT(&item).UnmarshalTOML(raw); err != nil {
-			*errPtr = fmt.Errorf("failed to decode '%s' item [%d]: %w", key, i, err)
-			return nil
-		}
-		res = append(res, item)
-	}
-
-	return res
-}
-
 func findSliceFrom[T any](
 	data map[string]any,
 	key string,

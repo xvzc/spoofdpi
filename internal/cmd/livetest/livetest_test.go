@@ -37,8 +37,15 @@ import (
 func TestOptionsParse(t *testing.T) {
 	valid := func() Options {
 		return Options{
-			Hosts: []string{"a.test", "b.test:8443"}, Adds: []string{"--desync-tls-disorder"},
-			Repeat: 1, Timeout: time.Second, UserAgent: "ua", CaseFlags: testCaseFlags,
+			Hosts: []string{
+				"a.test",
+				"b.test:8443",
+			},
+			Adds:      []string{"--desync-tls-split-disorder"},
+			Repeat:    1,
+			Timeout:   time.Second,
+			UserAgent: "ua",
+			CaseFlags: testCaseFlags,
 		}
 	}
 
@@ -50,7 +57,7 @@ func TestOptionsParse(t *testing.T) {
 	assert.Equal(t, "default", cases[0].id, "baseline runs first")
 	assert.Empty(t, cases[0].args)
 	assert.Equal(t, "1", cases[1].id)
-	assert.Equal(t, []string{"--desync-tls-disorder"}, cases[1].args)
+	assert.Equal(t, []string{"--desync-tls-split-disorder"}, cases[1].args)
 
 	for name, tc := range map[string]struct {
 		change  func(*Options)
@@ -93,7 +100,7 @@ func TestOptionsParse(t *testing.T) {
 			`--quic-host: "a.test,b.test:8443": give one host per flag`,
 		},
 		"empty add": {
-			func(o *Options) { o.Adds = []string{"--desync-tls-disorder", " "} },
+			func(o *Options) { o.Adds = []string{"--desync-tls-split-disorder", " "} },
 			`--add " ": give the options of the case`,
 		},
 	} {
@@ -232,7 +239,7 @@ func testOptions(bin, listen string) Options {
 	return Options{
 		Bin:          bin,
 		Hosts:        []string{"ok.test"},
-		Adds:         []string{"--desync-tls-disorder"},
+		Adds:         []string{"--desync-tls-split-disorder"},
 		Repeat:       2,
 		Timeout:      5 * time.Second,
 		startTimeout: 10 * time.Second,
@@ -374,16 +381,16 @@ func TestRun_SitesInParallel(t *testing.T) {
 	opts := testOptions(fakeSpoofdpi(t), listen)
 	opts.Repeat = 3
 	opts.Hosts = []string{"a.test", "b.test"}
-	opts.Adds = []string{"--desync-tls-disorder", "--desync-tls-disorder"}
+	opts.Adds = []string{"--desync-tls-split-disorder", "--desync-tls-split-disorder"}
 
 	var stdout, stderr bytes.Buffer
 	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr), stderr.String())
 	assert.Contains(t, stdout.String(), ""+
-		"case 1: --desync-tls-disorder  warn 1\n"+
+		"case 1: --desync-tls-split-disorder  warn 1\n"+
 		"  a.test  https  3/3\n"+
 		"  b.test  https  3/3\n"+
 		"\n"+
-		"case 2: --desync-tls-disorder  warn 1\n"+
+		"case 2: --desync-tls-split-disorder  warn 1\n"+
 		"  a.test  https  3/3\n"+
 		"  b.test  https  3/3\n")
 }
@@ -410,7 +417,7 @@ func TestRun_QUIC(t *testing.T) {
 		return quicAt("ok.test")(ctx, s)
 	}
 	opts.Hosts = []string{"ok.test", "ok.test:8080", "other.test"}
-	opts.Adds = []string{"--desync-tls-disorder", "--desync-tls-fake-stutter 1"}
+	opts.Adds = []string{"--desync-tls-split-disorder", "--desync-tls-fake-stutter 1"}
 
 	var stdout, stderr bytes.Buffer
 	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr), stderr.String())
@@ -428,7 +435,7 @@ func TestRun_QUIC(t *testing.T) {
 		"                quic   0/2  UNK(2)\n"+
 		"  other.test    https  2/2\n"+
 		"\n"+
-		"case 1: --desync-tls-disorder  warn 1\n"+passed+
+		"case 1: --desync-tls-split-disorder  warn 1\n"+passed+
 		"\n"+
 		"case 2: --desync-tls-fake-stutter 1  warn 1\n"+passed+
 		"\n"+
@@ -483,7 +490,7 @@ func TestRun_QUICSupportOnHostPort(t *testing.T) {
 	assert.Contains(t, stderr.String(), "livetest: servers that speak QUIC: "+host+"\n")
 	assert.NotEmpty(t, snis(), "the support check went to the host's port")
 	assert.Contains(t, stdout.String(), ""+
-		"case 1: --desync-tls-disorder  warn 1\n"+
+		"case 1: --desync-tls-split-disorder  warn 1\n"+
 		"  "+host+"  https  1/1\n"+
 		"  "+strings.Repeat(" ", len(host))+"  quic   1/1\n")
 	server.mu.Lock()
@@ -515,7 +522,7 @@ func TestRun_NoQUIC(t *testing.T) {
 	assert.Contains(
 		t,
 		stdout.String(),
-		"case 1: --desync-tls-disorder  warn 1\n  ok.test  https  2/2",
+		"case 1: --desync-tls-split-disorder  warn 1\n  ok.test  https  2/2",
 	)
 	assert.NotContains(t, stdout.String(), "quic", "a host without QUIC has no quic row")
 }
@@ -577,7 +584,7 @@ func TestRun_CancelMidQUIC(t *testing.T) {
 	opts := testOptions(fakeSpoofdpi(t), server.start(t))
 	opts.Repeat = 3
 	opts.supportsQUIC = quicAt("ok.test")
-	opts.Adds = []string{"--desync-tls-disorder", "--desync-tls-disorder"}
+	opts.Adds = []string{"--desync-tls-split-disorder", "--desync-tls-split-disorder"}
 
 	var stdout, stderr bytes.Buffer
 	start := time.Now()
@@ -646,7 +653,7 @@ func TestRun_SpoofdpiExitsEarly(t *testing.T) {
 		"case default\n"+
 		"  error: spoofdpi exited before starting: FTL bad flag\n"+
 		"\n"+
-		"case 1: --desync-tls-disorder\n"+
+		"case 1: --desync-tls-split-disorder\n"+
 		"  error: spoofdpi exited before starting: FTL bad flag\n"+
 		"\n",
 		stdout.String(), "a failed case still has its block, and there is no best")
@@ -916,7 +923,7 @@ func TestRun_CancelMidCase(t *testing.T) {
 	opts := testOptions(bin, listen)
 	opts.Repeat = 3
 	opts.Hosts = []string{"ok.test", "hold.test"}
-	opts.Adds = []string{"--desync-tls-disorder", "--desync-tls-disorder"}
+	opts.Adds = []string{"--desync-tls-split-disorder", "--desync-tls-split-disorder"}
 
 	var stdout, stderr bytes.Buffer
 	err := Run(ctx, opts, &stdout, &stderr)

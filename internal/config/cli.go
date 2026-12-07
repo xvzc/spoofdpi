@@ -55,7 +55,12 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 					Max:     255,
 				},
 				TLS: HTTPSOptions{ //exhaustruct:enforce
-					Disorder:          false,
+					Split: TLSSplit{
+						Mode:       TLSSplitSNI,
+						ChunkSizes: nil,
+						Positions:  nil,
+					},
+					SplitDisorder:     false,
 					FakePreflight:     0,
 					FakeStutter:       0,
 					FakePreflightData: nil,
@@ -63,9 +68,6 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 					FakeAckOffset:     0,
 					FakeBadMD5Sig:     false,
 					SynAckTimeout:     100 * time.Millisecond,
-					SplitMode:         HTTPSSplitModeSNI,
-					ChunkSize:         DefaultChunkSize,
-					CustomSplit:       nil,
 					Skip:              false,
 				},
 				UDP: UDPOptions{ //exhaustruct:enforce
@@ -773,43 +775,51 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 		},
 
 		&cli.BoolFlag{
-			Name: prefix + "disorder",
+			Name: prefix + "split-disorder",
 			Usage: fmt.Sprintf(`
-				If set, sends fragmented Client Hello packets out-of-order. (default: %v)`,
-				defaultCfg.Desync.TLS.Disorder,
+				If set, sends some pieces of the split Client Hello with TTL 1, so
+				that they reach the server only when retransmitted: every other
+				piece of the first 10, from the first, and about 1 in 10 after them.
+				(default: %v)`,
+				defaultCfg.Desync.TLS.SplitDisorder,
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				disorder := v
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.Disorder = disorder
-					cfg.markSet("desync.tls.disorder")
+					cfg.Desync.TLS.SplitDisorder = disorder
+					cfg.markSet("desync.tls.split-disorder")
 				})
 				return nil
 			},
 		},
 
 		&cli.StringFlag{
-			Name: prefix + "split-mode",
-			Usage: fmt.Sprintf(`%s
-				Specifies the default packet fragmentation strategy to use.
-				'chunk:N' splits into chunks of N bytes; 'chunk' alone uses %v.
+			Name: prefix + "split",
+			Usage: fmt.Sprintf(`<mode=MODE[:KEY=VALUE]...>
+				Specifies how the Client Hello is split. MODE is one of %s.
+				'chunk' takes size=N or size=N..M (1-255, default %d); 'custom'
+				takes pos=ITEM,..., where ITEM is N, N..M, or an anchor (sni,
+				midsni, endsni, end) optionally followed by +N, -N, +N..M or -N..M.
 				(default: %q)`,
-				enumUsage(availableHTTPSModeValues),
-				defaultCfg.Desync.TLS.ChunkSize,
-				defaultCfg.Desync.TLS.SplitMode.String(),
+				enumUsage(availableTLSSplitModeValues),
+				DefaultChunkSize,
+				defaultCfg.Desync.TLS.Split.String(),
 			),
-			Value:     "chunk",
-			OnlyOnce:  true,
-			Validator: checkHTTPSSplitMode,
+			Value:    defaultCfg.Desync.TLS.Split.String(),
+			OnlyOnce: true,
+			Validator: func(v string) error {
+				_, err := ParseTLSSplit(v)
+				return err
+			},
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
-				mode, size := mustParseSplitMode(v)
+				split, err := ParseTLSSplit(v)
+				if err != nil {
+					return err
+				}
 				add(func(cfg *Config) {
-					cfg.Desync.TLS.SplitMode = mode
-					if size > 0 {
-						cfg.Desync.TLS.ChunkSize = size
-					}
-					cfg.markSet("desync.tls.split-mode")
+					cfg.Desync.TLS.Split = split
+					cfg.markSet("desync.tls.split")
 				})
 				return nil
 			},

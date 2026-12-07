@@ -164,7 +164,7 @@ func newCommand(
 			},
 			&cli.StringSliceFlag{
 				Name: "add",
-				Usage: `spoofdpi options of a case, such as "--desync-tls-split-mode chunk:8" ` +
+				Usage: `spoofdpi options of a case, such as "--desync-tls-split mode=chunk:size=8" ` +
 					`(repeatable, at least one, run in order)`,
 			},
 			&cli.IntFlag{
