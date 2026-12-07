@@ -14,8 +14,9 @@ import (
 //   - Rules holds the rules of each kind, such as [[desync.rules]].
 //     Load resolves them with resolveRuleSets after defaults+TOML+CLI are
 //     merged, so each rule's Settings are pre-filled from the base
-//     RuntimeConfig and consumers can use rule.Settings.X directly without
-//     re-merging at request time.
+//     RuntimeConfig and overlaid with the rule's own options, of which
+//     only those in Rule.Keys are read. The rules that match a flow are
+//     merged over the base with RuleOptions.Merge.
 //   - The embedded RuntimeConfig is the base per-request configuration. Its
 //     sections are promoted, so they are accessed as cfg.Conn, cfg.Desync, etc.
 type Config struct {
@@ -128,38 +129,127 @@ func (c *Config) IsSet(key string) bool {
 	return c != nil && c.set[key]
 }
 
-// NeedsTCPStack reports whether any TCP fake-packet feature is enabled —
-// either in the base config or in any tls rule. The TCP raw packet IO
-// (sniffer + writer) is only set up when this returns true.
+// NeedsTCPStack reports whether a TLS flow can get fake packets, by the base
+// config and the tls rules that can apply to it (see
+// flowFeature.possible). The TCP raw packet IO (sniffer + writer) is only
+// set up when this returns true.
 func (c *Config) NeedsTCPStack() bool {
-	if c.Desync.TLSUsesFakes() {
-		return true
-	}
-	for _, r := range c.Rules.TLS {
-		if r.Settings.TLSUsesFakes() {
-			return true
-		}
-	}
-	return false
+	return tlsPreflightFakes.possible(&c.Desync, c.Rules.TLS) ||
+		tlsStutterFakes.possible(&c.Desync, c.Rules.TLS)
 }
 
 // NeedsUDPStack is the UDP counterpart of NeedsTCPStack. It also counts the
 // fake packets of QUIC flows; dropping them needs no raw socket.
 func (c *Config) NeedsUDPStack() bool {
-	if c.Desync.UDPUsesFakes() || c.Desync.QUICUsesFakes() {
+	return udpFakes.possible(&c.Desync, c.Rules.UDP) ||
+		quicFakes.possible(&c.Desync, c.Rules.QUIC)
+}
+
+// flowFeature is a feature of the desync options of a flow of one kind,
+// such as sending fake packets: the options have it when their skip is off
+// and every one of conds holds.
+type flowFeature struct {
+	options *RuleOptions[DesyncOptions]
+	conds   []optionCond
+}
+
+// optionCond is a condition on the option key of a flowFeature.
+type optionCond struct {
+	key   string
+	holds func(o *DesyncOptions) bool
+}
+
+// The features that need the raw packet IO or a safe-sni, as
+// DesyncOptions.TLSUsesFakes, QUICUsesFakes and UDPUsesFakes give them.
+var (
+	tlsPreflightFakes = flowFeature{
+		&TLSRuleOptions,
+		[]optionCond{
+			{
+				"tls-fake-preflight",
+				func(o *DesyncOptions) bool { return o.TLSFakePreflight > 0 },
+			},
+		},
+	}
+	tlsStutterFakes = flowFeature{&TLSRuleOptions, []optionCond{
+		{"tls-fake-stutter", func(o *DesyncOptions) bool { return o.TLSFakeStutter > 0 }},
+	}}
+	// tlsClientHelloFakes are preflight fakes without their own data, which
+	// are a Client Hello for the safe-sni.
+	tlsClientHelloFakes = flowFeature{
+		&TLSRuleOptions,
+		[]optionCond{
+			{
+				"tls-fake-preflight",
+				func(o *DesyncOptions) bool { return o.TLSFakePreflight > 0 },
+			},
+			{"tls-fake-preflight-data", func(o *DesyncOptions) bool {
+				return len(o.TLSFakePreflightData) == 0
+			}},
+		},
+	}
+	quicFakes = flowFeature{
+		&QUICRuleOptions,
+		[]optionCond{
+			{"quic-mode", func(o *DesyncOptions) bool { return o.QUICMode == QUICModeFake }},
+			{
+				"quic-fake-preflight",
+				func(o *DesyncOptions) bool { return o.QUICFakePreflight > 0 },
+			},
+		},
+	}
+	udpFakes = flowFeature{
+		&UDPRuleOptions,
+		[]optionCond{
+			{
+				"udp-fake-preflight",
+				func(o *DesyncOptions) bool { return o.UDPFakePreflight > 0 },
+			},
+		},
+	}
+)
+
+// has reports whether o has the feature.
+func (f flowFeature) has(o *DesyncOptions) bool {
+	if *f.options.skip(o) {
+		return false
+	}
+	for _, c := range f.conds {
+		if !c.holds(o) {
+			return false
+		}
+	}
+	return true
+}
+
+// possible reports whether a flow can get the feature from base and any of
+// rules, the rules of its kind, merged by f.options. Which rules match a flow
+// together depends on the flow, so it checks each condition, and the skip,
+// on its own: it may report a feature that no flow gets, never miss one that
+// a flow gets. A condition can hold when it holds in base or in a rule that
+// sets its option. The skip can be off when it is off in base, when a rule
+// sets it off, or when a rule sets an option of the kind without setting the
+// skip.
+func (f flowFeature) possible(base *DesyncOptions, rules []Rule[DesyncOptions]) bool {
+	if f.has(base) {
 		return true
 	}
-	for _, r := range c.Rules.UDP {
-		if r.Settings.UDPUsesFakes() {
-			return true
+	for _, c := range f.conds {
+		holds := c.holds(base) ||
+			slices.ContainsFunc(rules, func(r Rule[DesyncOptions]) bool {
+				return r.IsSet(c.key) && c.holds(&r.Settings)
+			})
+		if !holds {
+			return false
 		}
 	}
-	for _, r := range c.Rules.QUIC {
-		if r.Settings.QUICUsesFakes() {
-			return true
-		}
-	}
-	return false
+	return !*f.options.skip(base) ||
+		slices.ContainsFunc(rules, func(r Rule[DesyncOptions]) bool {
+			if r.IsSet(f.options.skipKey) {
+				return !*f.options.skip(&r.Settings)
+			}
+			return r.setsKeyWithPrefix(f.options.prefix)
+		})
 }
 
 // NeedsNetworkStack reports whether the TCP or UDP network stack (raw
@@ -188,19 +278,16 @@ func (c *Config) IPv6Enabled() bool {
 
 // DisableIPv6 turns IPv6 off for this run, as if the ipv6 option were off
 // everywhere: the global option and the ipv6 that the base config and every
-// connection rule apply become false, and the DNS record types follow, as
-// Finalize and resolveRuleSets derive them. IPv4Only is kept, so a rule that
-// sets ipv6 = false still keeps its connections on IPv4.
+// connection rule apply become false, and the base's DNS record types
+// follow, as Finalize derives them; the dns rules take the base's. IPv4Only
+// is kept, so a rule that sets ipv6 = false still keeps its connections on
+// IPv4.
 func (c *Config) DisableIPv6() {
 	c.App.IPv6 = false
 	c.IPv6 = false
 	c.DNS.QType = dnsQueryType(c.IPv6)
 	for i := range c.Rules.Conn {
 		c.Rules.Conn[i].Settings.IPv6 = false
-	}
-	// The dns rules take the record types of the base config.
-	for i := range c.Rules.DNS {
-		c.Rules.DNS[i].Settings.QType = c.DNS.QType
 	}
 }
 
@@ -212,60 +299,37 @@ const (
 )
 
 // NeedsPickedSafeSNI reports whether a safe-sni must be picked at startup:
-// the base config, a tls rule or a quic rule leaves safe-sni unset and sends
-// fakes that carry it. Those are TLS preflight fakes without
-// fake-preflight-data, which are a Client Hello for it, and fake QUIC
-// packets, outside HTTP mode, which has no UDP path. A safe-sni set for the
-// base config is set for every rule without its own too, as they inherit it.
+// the base config leaves safe-sni unset and a flow that no rule with its own
+// safe-sni matches can send fakes that carry it. Those are TLS preflight
+// fakes without fake-preflight-data, which are a Client Hello for it, and
+// fake QUIC packets, outside HTTP mode, which has no UDP path. A safe-sni
+// set for the base config is set for every flow without a rule of its own,
+// as the rules inherit it.
 func (c *Config) NeedsPickedSafeSNI() bool {
 	if c.IsSet(safeSNIKey) {
 		return false
 	}
-	quic := c.App.Mode != AppModeHTTP
-	if sendsClientHelloFakes(&c.Desync) || (quic && c.Desync.QUICUsesFakes()) {
+	// A flow that a rule with its own safe-sni matches carries a set one.
+	withoutSafeSNI := func(rules []Rule[DesyncOptions]) []Rule[DesyncOptions] {
+		return slices.DeleteFunc(slices.Clone(rules), func(r Rule[DesyncOptions]) bool {
+			return r.IsSet(safeSNIRuleKey)
+		})
+	}
+	if tlsClientHelloFakes.possible(&c.Desync, withoutSafeSNI(c.Rules.TLS)) {
 		return true
 	}
-	for _, r := range c.Rules.TLS {
-		if !r.IsSet(safeSNIRuleKey) && sendsClientHelloFakes(&r.Settings) {
-			return true
-		}
-	}
-	if !quic {
-		return false
-	}
-	for _, r := range c.Rules.QUIC {
-		if !r.IsSet(safeSNIRuleKey) && r.Settings.QUICUsesFakes() {
-			return true
-		}
-	}
-	return false
+	return c.App.Mode != AppModeHTTP &&
+		quicFakes.possible(&c.Desync, withoutSafeSNI(c.Rules.QUIC))
 }
 
-// sendsClientHelloFakes reports whether o sends TLS preflight fakes that are
-// a Client Hello for the safe-sni.
-func sendsClientHelloFakes(o *DesyncOptions) bool {
-	return !o.TLSSkip && o.TLSFakePreflight > 0 && len(o.TLSFakePreflightData) == 0
-}
-
-// SetSafeSNI sets the safe-sni to name where the user left it unset: in the
-// base config, unless it is set there, and then in every tls rule and quic
-// rule without its own. A safe-sni the user set, for the base config or a
-// rule, is kept.
+// SetSafeSNI sets the safe-sni of the base config to name, unless the user
+// set it. A flow that no rule with its own safe-sni matches takes the
+// base's; a safe-sni the user set, for the base config or a rule, is kept.
 func (c *Config) SetSafeSNI(name string) {
 	if c.IsSet(safeSNIKey) {
 		return
 	}
 	c.Desync.SafeSNI = name
-	for i := range c.Rules.TLS {
-		if !c.Rules.TLS[i].IsSet(safeSNIRuleKey) {
-			c.Rules.TLS[i].Settings.SafeSNI = name
-		}
-	}
-	for i := range c.Rules.QUIC {
-		if !c.Rules.QUIC[i].IsSet(safeSNIRuleKey) {
-			c.Rules.QUIC[i].Settings.SafeSNI = name
-		}
-	}
 }
 
 // NeedsRoute reports whether the IPv4 egress, or the IPv6 one on an

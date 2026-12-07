@@ -2,7 +2,6 @@ package rule
 
 import (
 	"encoding/binary"
-	"net"
 	"net/netip"
 
 	"github.com/kentik/patricia"
@@ -10,7 +9,7 @@ import (
 )
 
 // cidrTrie matches IPs against CIDR prefixes using a patricia trie.
-// Search returns the longest-prefix (most specific) match.
+// SearchAll returns the values of every prefix that contains an address.
 type cidrTrie[T any] struct {
 	values []T
 	trie4  *uint32_tree.TreeV4
@@ -41,24 +40,27 @@ func (t *cidrTrie[T]) Add(prefix netip.Prefix, value T) {
 	}
 }
 
-// Search returns the value for the longest-prefix CIDR matching the given IP string.
-func (t *cidrTrie[T]) Search(key string) (T, bool) {
-	ip := net.ParseIP(key)
-	if ip == nil {
-		var zero T
-		return zero, false
+// SearchAll returns the values of every prefix that contains addr, from the
+// shortest prefix to the longest. An IPv4-mapped address is matched as its
+// IPv4 address, and a zone is ignored.
+func (t *cidrTrie[T]) SearchAll(addr netip.Addr) []T {
+	var tags []uint32
+	switch addr = addr.Unmap(); {
+	case addr.Is4():
+		ip4 := addr.As4()
+		tags = t.trie4.FindTagsAppend(
+			nil, patricia.NewIPv4Address(binary.BigEndian.Uint32(ip4[:]), 32),
+		)
+	case addr.Is6():
+		ip16 := addr.As16()
+		tags = t.trie6.FindTagsAppend(nil, patricia.NewIPv6Address(ip16[:], 128))
 	}
-	if ip4 := ip.To4(); ip4 != nil {
-		addr := patricia.NewIPv4AddressFromBytes(ip4, 32)
-		if found, idx := t.trie4.FindDeepestTag(addr); found {
-			return t.values[idx], true
-		}
-	} else if ip16 := ip.To16(); ip16 != nil {
-		addr := patricia.NewIPv6Address(ip16, 128)
-		if found, idx := t.trie6.FindDeepestTag(addr); found {
-			return t.values[idx], true
-		}
+	if len(tags) == 0 {
+		return nil
 	}
-	var zero T
-	return zero, false
+	values := make([]T, len(tags))
+	for i, idx := range tags {
+		values[i] = t.values[idx]
+	}
+	return values
 }

@@ -212,16 +212,16 @@ func getRequest(host string, port int, path string) string {
 func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 	rules := config.RuleSets{
 		DNS: []config.Rule[config.DNSOptions]{
-			kindRule("domain rule", 10, []string{"rule.test"}, nil,
+			kindRule("domain rule", []string{"rule.test"}, nil,
 				config.DNSOptions{HTTPSURL: "rule"}),
 		},
 		Conn: []config.Rule[config.ConnSettings]{
-			kindRule("addr rule", 10, nil, []string{"127.0.0.0/8"}, config.ConnSettings{}),
+			kindRule("addr rule", nil, []string{"127.0.0.0/8"}, config.ConnSettings{}),
 		},
 	}
 	// Every request goes to the proxy's own port at a loopback address, so
 	// it is refused with a 403 after its rules are selected, and nothing is
-	// dialed. The trace "match" summary names the selected rule.
+	// dialed. The trace "match" summary names the matched rules.
 	self := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
 
 	tcs := []struct {
@@ -247,7 +247,7 @@ func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 			addrs:       []netip.Addr{netip.MustParseAddr("::1")},
 			wantReply:   "HTTP/1.1 403",
 			wantLookup:  "rule",
-			wantLogPart: `"summary":{"kind":"dns","by":"domain","name":"domain rule"`,
+			wantLogPart: `"rules":[{"rule":"","name":"domain rule","by":"domain"`,
 		},
 		{
 			name:        "address rule is selected for a resolved name",
@@ -255,7 +255,7 @@ func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 			addrs:       []netip.Addr{netip.MustParseAddr("127.0.0.7")},
 			wantReply:   "HTTP/1.1 403",
 			wantLookup:  "base",
-			wantLogPart: `"summary":{"kind":"connection","by":"addr","name":"addr rule"`,
+			wantLogPart: `"rules":[{"rule":"","name":"addr rule","by":"addr"`,
 		},
 		{
 			name:        "empty host is a bad gateway",
@@ -629,7 +629,7 @@ func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
-		kindRule("second", 10, []string{"second.test"}, nil, config.ConnSettings{}),
+		kindRule("second", []string{"second.test"}, nil, config.ConnSettings{}),
 	}}
 	var logs bytes.Buffer
 	p := newTestProxy(
@@ -697,7 +697,7 @@ func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
 	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
-		kindRule("second", 10, []string{"second.test"}, nil, config.ConnSettings{}),
+		kindRule("second", []string{"second.test"}, nil, config.ConnSettings{}),
 	}}
 	var logs bytes.Buffer
 	p := newTestProxy(
@@ -811,7 +811,7 @@ func TestProxy_HandleNewConnection_PlainDialTimeoutFromRule(t *testing.T) {
 	unreachable := startUnreachableTCP(t)
 	const ruleTimeout = 100 * time.Millisecond
 	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
-		kindRule("slow", 10, []string{"slow.test"}, nil,
+		kindRule("slow", []string{"slow.test"}, nil,
 			config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: ruleTimeout}}),
 	}}
 	p := newTestProxy(
@@ -998,11 +998,11 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 	const host = "origin.test" // the SNI of clientHelloRecord is www.google.com
 	rules := config.RuleSets{
 		Conn: []config.Rule[config.ConnSettings]{
-			kindRule("conn", 10, []string{host}, nil, config.ConnSettings{}),
+			kindRule("conn", []string{host}, nil, config.ConnSettings{}),
 		},
 		TLS: []config.Rule[config.DesyncOptions]{
-			kindRule("host rule", 10, []string{host}, nil, config.DesyncOptions{}),
-			kindRule("sni rule", 10, []string{"www.google.com"}, nil, config.DesyncOptions{}),
+			kindRule("host rule", []string{host}, nil, config.DesyncOptions{}),
+			kindRule("sni rule", []string{"www.google.com"}, nil, config.DesyncOptions{}),
 		},
 	}
 	var logs bytes.Buffer
@@ -1029,7 +1029,7 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 	<-done
 
 	out := logs.String()
-	assert.Contains(t, out, `"summary":{"kind":"tls","by":"sni","name":"sni rule"`)
+	assert.Contains(t, out, `"rules":[{"rule":"","name":"sni rule","by":"sni"`)
 	assert.NotContains(t, out, `"name":"host rule"`)
 	assert.Equal(t, 1, strings.Count(out, `"kind":"connection"`),
 		"the connection rule is selected once")
@@ -1161,10 +1161,10 @@ func startDualEcho(t *testing.T) (port int, v4, v6 *atomic.Int32) {
 	return port, v4, v6
 }
 
-// kindRule returns a rule of settings s that matches domains and CIDRs.
+// kindRule returns a rule of settings s that matches domains and CIDRs and
+// sets every option of its kind, so that it applies s whole.
 func kindRule[S any](
 	name string,
-	priority uint16,
 	domains, cidrs []string,
 	s S,
 ) config.Rule[S] {
@@ -1172,7 +1172,39 @@ func kindRule[S any](
 	for _, c := range cidrs {
 		match.CIDRs = append(match.CIDRs, netip.MustParsePrefix(c))
 	}
-	return config.Rule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+	return config.Rule[S]{Name: name, Match: match, Settings: s, Keys: allRuleKeys[S]()}
+}
+
+// allRuleKeys returns the key of every option of the rules of settings S.
+func allRuleKeys[S any]() map[string]bool {
+	var options [][]string
+	switch any(*new(S)).(type) {
+	case config.DNSOptions:
+		options = append(options, optionKeys(config.DNSRuleOptions.Options))
+	case config.ConnSettings:
+		options = append(options, optionKeys(config.ConnRuleOptions.Options))
+	case config.DesyncOptions:
+		options = append(options,
+			optionKeys(config.TLSRuleOptions.Options),
+			optionKeys(config.QUICRuleOptions.Options),
+			optionKeys(config.UDPRuleOptions.Options),
+		)
+	}
+	set := map[string]bool{}
+	for _, keys := range options {
+		for _, key := range keys {
+			set[key] = true
+		}
+	}
+	return set
+}
+
+func optionKeys[S any](options []config.RuleOption[S]) []string {
+	keys := make([]string, len(options))
+	for i, opt := range options {
+		keys[i] = opt.Key
+	}
+	return keys
 }
 
 // ipv6Rule returns the rule sets of one connection rule matching domains
@@ -1183,9 +1215,11 @@ func ipv6Rule(domains, cidrs []string, ipv6 *bool) config.RuleSets {
 	if ipv6 != nil {
 		s.IPv6, s.IPv4Only = *ipv6, !*ipv6
 	}
-	return config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
-		kindRule("rule", 10, domains, cidrs, s),
-	}}
+	r := kindRule("rule", domains, cidrs, s)
+	if ipv6 == nil {
+		delete(r.Keys, "ipv6")
+	}
+	return config.RuleSets{Conn: []config.Rule[config.ConnSettings]{r}}
 }
 
 // A connection rule that sets ipv6 = false itself keeps its connections to

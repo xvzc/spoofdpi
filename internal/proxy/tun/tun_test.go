@@ -927,7 +927,7 @@ func (r *traceRecorder) trace(msg string) (string, bool) {
 // trace ID.
 func TestProxy_TCPDialSharesTraceID(t *testing.T) {
 	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
-		kindRule("addr", 10, cidrMatch(testDstCIDR), config.ConnSettings{}),
+		kindRule("addr", cidrMatch(testDstCIDR), config.ConnSettings{}),
 	}}
 	recorder := &traceRecorder{traces: map[string]string{}}
 	h := NewTCPHandler(
@@ -991,7 +991,8 @@ func TestProxy_TCPShutdownDuringHandshake(t *testing.T) {
 }
 
 // matchedRules returns the kinds and names of the rules in the trace
-// "match" summaries of logs, as "kind/name", in the order they were logged.
+// "match" summaries of logs, as "kind/name,name" with the names in the
+// order the rules apply, in the order they were logged.
 func matchedRules(t *testing.T, logs string) []string {
 	t.Helper()
 
@@ -1003,13 +1004,19 @@ func matchedRules(t *testing.T, logs string) []string {
 		var entry struct {
 			Message string `json:"message"`
 			Summary struct {
-				Kind string `json:"kind"`
-				Name string `json:"name"`
+				Kind  string `json:"kind"`
+				Rules []struct {
+					Name string `json:"name"`
+				} `json:"rules"`
 			} `json:"summary"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(line), &entry))
 		if entry.Message == "match" {
-			rules = append(rules, entry.Summary.Kind+"/"+entry.Summary.Name)
+			var names []string
+			for _, r := range entry.Summary.Rules {
+				names = append(names, r.Name)
+			}
+			rules = append(rules, entry.Summary.Kind+"/"+strings.Join(names, ","))
 		}
 	}
 	return rules
@@ -1027,14 +1034,46 @@ func newPolicy(
 	return p
 }
 
-// kindRule returns a rule of settings s that matches match.
+// kindRule returns a rule of settings s that matches match and sets every
+// option of its kind, so that it applies s whole.
 func kindRule[S any](
 	name string,
-	priority uint16,
 	match config.RuleMatch,
 	s S,
 ) config.Rule[S] {
-	return config.Rule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+	return config.Rule[S]{Name: name, Match: match, Settings: s, Keys: allRuleKeys[S]()}
+}
+
+// allRuleKeys returns the key of every option of the rules of settings S.
+func allRuleKeys[S any]() map[string]bool {
+	var options [][]string
+	switch any(*new(S)).(type) {
+	case config.DNSOptions:
+		options = append(options, optionKeys(config.DNSRuleOptions.Options))
+	case config.ConnSettings:
+		options = append(options, optionKeys(config.ConnRuleOptions.Options))
+	case config.DesyncOptions:
+		options = append(options,
+			optionKeys(config.TLSRuleOptions.Options),
+			optionKeys(config.QUICRuleOptions.Options),
+			optionKeys(config.UDPRuleOptions.Options),
+		)
+	}
+	set := map[string]bool{}
+	for _, keys := range options {
+		for _, key := range keys {
+			set[key] = true
+		}
+	}
+	return set
+}
+
+func optionKeys[S any](options []config.RuleOption[S]) []string {
+	keys := make([]string, len(options))
+	for i, opt := range options {
+		keys[i] = opt.Key
+	}
+	return keys
 }
 
 // domainMatch returns a match of domains.

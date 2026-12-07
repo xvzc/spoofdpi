@@ -53,8 +53,14 @@ func resolveHost(
 	return hosts.Resolve(context.Background(), logger, host)
 }
 
+// ipv6Only returns r that sets the ipv6 option alone.
+func ipv6Only(r config.Rule[config.ConnSettings]) config.Rule[config.ConnSettings] {
+	r.Keys = map[string]bool{"ipv6": true}
+	return r
+}
+
 func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
-	v4 := connRule(time.Second, 10, nil, []string{"1.2.3.0/24"}, false)
+	v4 := connRule(time.Second, nil, []string{"1.2.3.0/24"}, false)
 	tcs := []struct {
 		name        string
 		host        string
@@ -114,7 +120,7 @@ func TestHostResolver_Resolve_NAT64Name(t *testing.T) {
 
 	res, err := resolveHost(
 		t, zerolog.Nop(),
-		connRules(connRule(time.Second, 10, nil, []string{"1.2.3.0/24"}, false)),
+		connRules(connRule(time.Second, nil, []string{"1.2.3.0/24"}, false)),
 		resolver, translator, &config.RuntimeConfig{}, "v4only.test",
 	)
 	require.NoError(t, err)
@@ -128,8 +134,8 @@ func TestHostResolver_Resolve_NAT64Name(t *testing.T) {
 // dialed; on a network with IPv4, the answer is dialed as it is.
 func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 	answer := ips("2001:db8::5", "1.2.3.5")
-	v4 := connRule(time.Second, 10, nil, []string{"1.2.3.0/24"}, false)
-	v4Only := connRule(2*time.Second, 10, []string{"dual.test"}, nil, true)
+	v4 := connRule(time.Second, nil, []string{"1.2.3.0/24"}, false)
+	v4Only := connRule(2*time.Second, []string{"dual.test"}, nil, true)
 
 	tcs := []struct {
 		name        string
@@ -251,7 +257,7 @@ func TestHostResolver_Resolve_LiteralWithTranslator(t *testing.T) {
 func TestHostResolver_Resolve_NameRules(t *testing.T) {
 	const host = "a.test"
 	answer := ips("192.0.2.1")
-	dnsRule := kindRule("dns", 10, []string{host}, nil,
+	dnsRule := kindRule("dns", []string{host}, nil,
 		config.DNSOptions{HTTPSURL: "rule-url", QType: config.DNSQueryIPv4})
 
 	tcs := []struct {
@@ -268,16 +274,25 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		{
 			name: "the name's connection rule gives the types",
 			conn: []config.Rule[config.ConnSettings]{
-				connRule(time.Second, 10, []string{host}, nil, false),
+				connRule(time.Second, []string{host}, nil, false),
 			},
 			wantQType:   config.DNSQueryAll,
 			wantTimeout: time.Second,
 		},
 		{
-			name: "an address rule of higher priority wins after the lookup",
+			name: "the name's rule is more specific than an address rule",
 			conn: []config.Rule[config.ConnSettings]{
-				connRule(time.Second, 10, []string{host}, nil, false),
-				connRule(2*time.Second, 20, nil, []string{"192.0.2.0/24"}, false),
+				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, false),
+				connRule(time.Second, []string{host}, nil, false),
+			},
+			wantQType:   config.DNSQueryAll,
+			wantTimeout: time.Second,
+		},
+		{
+			name: "an address rule matched after the lookup applies too",
+			conn: []config.Rule[config.ConnSettings]{
+				ipv6Only(connRule(time.Second, []string{host}, nil, false)),
+				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, false),
 			},
 			wantQType:   config.DNSQueryAll,
 			wantTimeout: 2 * time.Second,
@@ -352,11 +367,11 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 			translator := wellKnownTranslator(t)
 			rules := config.RuleSets{
 				DNS: []config.Rule[config.DNSOptions]{
-					kindRule("dns", 10, []string{"v4.test"}, nil, config.DNSOptions{}),
+					kindRule("dns", []string{"v4.test"}, nil, config.DNSOptions{}),
 				},
 				Conn: []config.Rule[config.ConnSettings]{
-					connRule(time.Second, 10, []string{"v4.test"}, nil, false),
-					connRule(2*time.Second, 10, nil, []string{"1.2.3.0/24"}, false),
+					connRule(time.Second, []string{"v4.test"}, nil, false),
+					connRule(2*time.Second, nil, []string{"1.2.3.0/24"}, false),
 				},
 			}
 			var logs bytes.Buffer

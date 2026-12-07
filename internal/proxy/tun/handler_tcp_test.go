@@ -196,11 +196,11 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 	ipLiteralHello := bytes.Replace(clientHello, []byte(sni), []byte(ipLiteral), 1)
 	require.NotEqual(t, clientHello, ipLiteralHello)
 
-	connAddr := kindRule("addr", 10, cidrMatch(testDstCIDR), config.ConnSettings{})
-	connDomain := kindRule("domain", 20, domainMatch(sni), config.ConnSettings{})
-	tlsAddr := kindRule("addr", 10, cidrMatch(testDstCIDR), config.DesyncOptions{})
-	tlsDomain := func(domain string, priority uint16) config.Rule[config.DesyncOptions] {
-		return kindRule("domain", priority, domainMatch(domain), config.DesyncOptions{})
+	connAddr := kindRule("addr", cidrMatch(testDstCIDR), config.ConnSettings{})
+	connDomain := kindRule("domain", domainMatch(sni), config.ConnSettings{})
+	tlsAddr := kindRule("addr", cidrMatch(testDstCIDR), config.DesyncOptions{})
+	tlsDomain := func(domain string) config.Rule[config.DesyncOptions] {
+		return kindRule("domain", domainMatch(domain), config.DesyncOptions{})
 	}
 	tlsRules := func(rules ...config.Rule[config.DesyncOptions]) config.RuleSets {
 		return config.RuleSets{TLS: rules}
@@ -210,7 +210,8 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 		name      string
 		rules     config.RuleSets
 		firstData []byte
-		// wantRules are the rules selected by Dial, then by Handle for TLS.
+		// wantRules are the rules selected by Dial, then by Handle for TLS,
+		// each as matchedRules gives them.
 		wantRules []string
 	}{
 		{
@@ -239,43 +240,37 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 		},
 		{
 			"tls without a domain match: the address rule",
-			tlsRules(tlsAddr, tlsDomain("other.test", 20)),
+			tlsRules(tlsAddr, tlsDomain("other.test")),
 			clientHello,
 			[]string{"tls/addr"},
 		},
 		{
 			"tls: the domain rule by sni",
-			tlsRules(tlsDomain(sni, 5)),
+			tlsRules(tlsDomain(sni)),
 			clientHello,
 			[]string{"tls/domain"},
 		},
 		{
-			"higher-priority sni domain rule overrides an address rule",
-			tlsRules(tlsAddr, tlsDomain(sni, 20)),
+			"an sni domain rule applies over an address rule",
+			tlsRules(tlsAddr, tlsDomain(sni)),
 			clientHello,
-			[]string{"tls/domain"},
+			[]string{"tls/addr,domain"},
 		},
 		{
-			"lower-priority sni domain rule loses to an address rule",
-			tlsRules(tlsAddr, tlsDomain(sni, 5)),
+			"an sni domain rule applies over an address rule listed after it",
+			tlsRules(tlsDomain(sni), tlsAddr),
 			clientHello,
-			[]string{"tls/addr"},
-		},
-		{
-			"address rule wins a priority tie with an sni domain rule",
-			tlsRules(tlsAddr, tlsDomain(sni, 10)),
-			clientHello,
-			[]string{"tls/addr"},
+			[]string{"tls/addr,domain"},
 		},
 		{
 			"tls: an ip literal sni is not matched as a domain",
-			tlsRules(tlsAddr, tlsDomain(ipLiteral, 20)),
+			tlsRules(tlsAddr, tlsDomain(ipLiteral)),
 			ipLiteralHello,
 			[]string{"tls/addr"},
 		},
 		{
 			"tls without sni: the address rule",
-			tlsRules(tlsAddr, tlsDomain(sni, 20)),
+			tlsRules(tlsAddr, tlsDomain(sni)),
 			noSNIHello,
 			[]string{"tls/addr"},
 		},
@@ -287,7 +282,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 		},
 		{
 			"plain tcp: a domain rule does not apply, there is no name",
-			tlsRules(tlsDomain(sni, 20)),
+			tlsRules(tlsDomain(sni)),
 			plain, nil,
 		},
 	}
@@ -358,16 +353,15 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 
 	connRule := func(
 		name string,
-		priority uint16,
 		match config.RuleMatch,
 		timeout time.Duration,
 	) config.Rule[config.ConnSettings] {
-		return kindRule(name, priority, match, config.ConnSettings{
+		return kindRule(name, match, config.ConnSettings{
 			Conn: config.ConnOptions{TCPTimeout: timeout},
 		})
 	}
-	addrRule := connRule("addr", 10, cidrMatch(testDstCIDR), addrRuleTCPTimeout)
-	domainRule := connRule("domain", 20, domainMatch(sni), domainRuleTCPTimeout)
+	addrRule := connRule("addr", cidrMatch(testDstCIDR), addrRuleTCPTimeout)
+	domainRule := connRule("domain", domainMatch(sni), domainRuleTCPTimeout)
 
 	tcs := []struct {
 		name      string
@@ -388,7 +382,7 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 			plain, addrRuleTCPTimeout,
 		},
 		{
-			"tls: the address rule, though a higher domain rule matches the sni",
+			"tls: the address rule, though a more specific domain rule matches the sni",
 			[]config.Rule[config.ConnSettings]{addrRule, domainRule},
 			clientHello, addrRuleTCPTimeout,
 		},
@@ -434,7 +428,7 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 // after it, sends fakes. The SNI does not register it again.
 func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	sni := clientHelloSNI(t)
-	domainRule := kindRule("domain", 10, domainMatch(sni), config.DesyncOptions{
+	domainRule := kindRule("domain", domainMatch(sni), config.DesyncOptions{
 		TLSFakePreflight: 1,
 	})
 	rules := config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{domainRule}}
@@ -736,7 +730,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 		{
 			"client hello with sni",
 			clientHelloRecord(t),
-			[]string{"tls/domain"},
+			[]string{"tls/addr,domain"},
 		},
 	}
 
@@ -744,8 +738,8 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 		TLSSplit: config.TLSSplit{Mode: config.TLSSplitSNI},
 	}
 	rules := config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{
-		kindRule("addr", 10, cidrMatch(testDstCIDR), sniSplit),
-		kindRule("domain", 20, domainMatch(sni), sniSplit),
+		kindRule("addr", cidrMatch(testDstCIDR), sniSplit),
+		kindRule("domain", domainMatch(sni), sniSplit),
 	}}
 
 	for _, tc := range tcs {
@@ -865,7 +859,7 @@ func TestTCPHandler_Handle_AppliesTLSRule(t *testing.T) {
 	}
 	tlsRules := func(match config.RuleMatch) config.RuleSets {
 		return config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{
-			kindRule("chunk", 10, match, chunk),
+			kindRule("chunk", match, chunk),
 		}}
 	}
 

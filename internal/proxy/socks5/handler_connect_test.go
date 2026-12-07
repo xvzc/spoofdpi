@@ -160,12 +160,8 @@ func TestConnectHandler_Handle(t *testing.T) {
 	echo, accepted := startTCPEcho(t)
 
 	timeout := config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: 2 * time.Second}}
-	domainRule := func(priority uint16) config.Rule[config.ConnSettings] {
-		return kindRule("domain", priority, domainMatch(name), timeout)
-	}
-	addrRule := func(priority uint16) config.Rule[config.ConnSettings] {
-		return kindRule("addr", priority, cidrMatch("127.0.0.0/8"), timeout)
-	}
+	domainRule := kindRule("domain", domainMatch(name), timeout)
+	addrRule := kindRule("addr", cidrMatch("127.0.0.0/8"), timeout)
 
 	byName := &proto.SOCKS5Request{
 		Cmd:  proto.SOCKS5CmdConnect,
@@ -184,7 +180,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 		name        string
 		req         *proto.SOCKS5Request
 		rules       []config.Rule[config.ConnSettings]
-		wantRule    string // the name of the selected rule, "" for none
+		wantRule    string // the names of the matched rules, "" for none
 		wantLookups int32  // through the base DNS options
 	}{
 		{"address, no rule", byAddr, nil, "", 0},
@@ -192,36 +188,29 @@ func TestConnectHandler_Handle(t *testing.T) {
 		{
 			"address rule",
 			byAddr,
-			[]config.Rule[config.ConnSettings]{addrRule(10)},
+			[]config.Rule[config.ConnSettings]{addrRule},
 			"addr",
 			0,
 		},
 		{
 			"domain rule",
 			byName,
-			[]config.Rule[config.ConnSettings]{domainRule(10)},
+			[]config.Rule[config.ConnSettings]{domainRule},
 			"domain",
 			1,
 		},
 		{
-			"higher-priority domain rule overrides an address rule",
+			"a domain rule applies over an address rule",
 			byName,
-			[]config.Rule[config.ConnSettings]{addrRule(10), domainRule(20)},
-			"domain",
+			[]config.Rule[config.ConnSettings]{addrRule, domainRule},
+			"addr,domain",
 			1,
 		},
 		{
-			"higher-priority address rule overrides a domain rule",
+			"a domain rule applies over an address rule listed after it",
 			byName,
-			[]config.Rule[config.ConnSettings]{addrRule(20), domainRule(10)},
-			"addr",
-			1,
-		},
-		{
-			"address rule wins a priority tie with a domain rule",
-			byName,
-			[]config.Rule[config.ConnSettings]{addrRule(10), domainRule(10)},
-			"addr",
+			[]config.Rule[config.ConnSettings]{domainRule, addrRule},
+			"addr,domain",
 			1,
 		},
 	}
@@ -289,11 +278,11 @@ func TestConnectHandler_Handle_TLSRuleBySNI(t *testing.T) {
 			echo, _ := startTCPEcho(t)
 			rules := config.RuleSets{
 				Conn: []config.Rule[config.ConnSettings]{
-					kindRule("conn", 10, domainMatch(name), config.ConnSettings{}),
+					kindRule("conn", domainMatch(name), config.ConnSettings{}),
 				},
 				TLS: []config.Rule[config.DesyncOptions]{
-					kindRule("name rule", 10, domainMatch(name), config.DesyncOptions{}),
-					kindRule("sni rule", 10, domainMatch("www.google.com"),
+					kindRule("name rule", domainMatch(name), config.DesyncOptions{}),
+					kindRule("sni rule", domainMatch("www.google.com"),
 						config.DesyncOptions{}),
 				},
 			}
@@ -426,7 +415,7 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	base.Conn.TCPTimeout = 2 * time.Second
 
 	rules := config.RuleSets{DNS: []config.Rule[config.DNSOptions]{
-		kindRule("override dns", 10, domainMatch(name), dnsOptionsFor(ruleDNS)),
+		kindRule("override dns", domainMatch(name), dnsOptionsFor(ruleDNS)),
 	}}
 
 	h := NewConnectHandler(
@@ -521,7 +510,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	// A domain rule for the literal doesn't apply: an address sent as a
 	// name is matched only as an address.
 	rules := connRules(
-		kindRule("literal as domain", 10, domainMatch(literal), config.ConnSettings{}),
+		kindRule("literal as domain", domainMatch(literal), config.ConnSettings{}),
 	)
 
 	var logs bytes.Buffer
@@ -874,8 +863,9 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 	assert.NotContains(t, logs.String(), "TLS alert")
 }
 
-// matchedRules returns the names of the rules in the trace "match"
-// summaries of logs, in the order they were logged.
+// matchedRules returns the names of the rules in each trace "match"
+// summary of logs, joined by commas in the order the rules apply, in the
+// order they were logged.
 func matchedRules(t *testing.T, logs string) []string {
 	t.Helper()
 
@@ -887,12 +877,18 @@ func matchedRules(t *testing.T, logs string) []string {
 		var entry struct {
 			Message string `json:"message"`
 			Summary struct {
-				Name string `json:"name"`
+				Rules []struct {
+					Name string `json:"name"`
+				} `json:"rules"`
 			} `json:"summary"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(line), &entry))
 		if entry.Message == "match" {
-			names = append(names, entry.Summary.Name)
+			var rules []string
+			for _, r := range entry.Summary.Rules {
+				rules = append(rules, r.Name)
+			}
+			names = append(names, strings.Join(rules, ","))
 		}
 	}
 	return names
@@ -1425,7 +1421,7 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 	})
 
 	t.Run("UDP: ipv6 = false dials the NAT64 form", func(t *testing.T) {
-		v4Only := kindRule("v4 only", 10, domainMatch("dual.test"),
+		v4Only := kindRule("v4 only", domainMatch("dual.test"),
 			config.ConnSettings{IPv4Only: true})
 		translator := wellKnownTranslator(t)
 		h := NewUdpAssociateHandler(

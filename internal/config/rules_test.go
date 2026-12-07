@@ -52,18 +52,18 @@ func TestResolveRuleSets(t *testing.T) {
 		{
 			name: "dns rule overlays the base dns",
 			raw: map[string][]map[string]any{dnsRulesPath: {{
-				"name": "d", "priority": int64(7), "match": domains, "mode": "udp",
+				"name": "d", "match": domains, "mode": "udp",
 			}}},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.DNS, 1)
 				r := sets.DNS[0]
 				assert.Equal(t, "d", r.Name)
-				assert.Equal(t, uint16(7), r.Priority)
+				assert.Equal(t, "dns.rules[0]", r.Origin)
 				assert.Equal(t, []string{"a.example"}, r.Match.Domains)
 				assert.Equal(t, DNSModeUDP, r.Settings.Mode)
 				assert.Equal(t, base.DNS.Addr, r.Settings.Addr)
 				assert.Equal(t, base.DNS.Timeout, r.Settings.Timeout)
-				assert.Equal(t, map[string]bool{"mode": true}, r.set)
+				assert.Equal(t, map[string]bool{"mode": true}, r.Keys)
 			},
 		},
 		{
@@ -92,7 +92,7 @@ func TestResolveRuleSets(t *testing.T) {
 					ConnSettings{Conn: base.Conn, IPv6: false, IPv4Only: true},
 					sets.Conn[0].Settings,
 				)
-				assert.Equal(t, map[string]bool{"ipv6": true}, sets.Conn[0].set)
+				assert.Equal(t, map[string]bool{"ipv6": true}, sets.Conn[0].Keys)
 			},
 		},
 		{
@@ -118,7 +118,7 @@ func TestResolveRuleSets(t *testing.T) {
 				assert.Equal(t, "rule.example", r.Settings.SafeSNI)
 				assert.Equal(t, map[string]bool{
 					"tls-fake-preflight": true, "fake-ttl-min": true, "safe-sni": true,
-				}, r.set)
+				}, r.Keys)
 
 				// The common keys make it a rule of the other kinds too,
 				// which keep their own options, skip included.
@@ -411,7 +411,7 @@ func TestResolveRuleSets_errors(t *testing.T) {
 		{
 			name:    "no desync option",
 			path:    desyncRulesPath,
-			rule:    map[string]any{"name": "r", "match": domains, "priority": int64(1)},
+			rule:    map[string]any{"name": "r", "match": domains},
 			wantErr: "desync.rules[0]: sets no desync option",
 		},
 		{
@@ -507,10 +507,16 @@ func TestResolveRuleSets_errors(t *testing.T) {
 			wantErr: "invalid cidr",
 		},
 		{
-			name:    "invalid priority",
+			name:    "priority is an unknown key",
 			path:    connRulesPath,
-			rule:    map[string]any{"match": domains, "priority": int64(-1)},
-			wantErr: `field "priority"`,
+			rule:    map[string]any{"match": domains, "priority": int64(1)},
+			wantErr: "connection.rules[0]: unknown key 'priority'",
+		},
+		{
+			name:    "priority is an unknown key of a desync rule",
+			path:    desyncRulesPath,
+			rule:    map[string]any{"match": domains, "tls-skip": true, "priority": int64(1)},
+			wantErr: "desync.rules[0]: unknown key 'priority'",
 		},
 		{
 			name:    "name is not a string",
@@ -682,6 +688,193 @@ func TestRule_IsSet(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.expect, rule.IsSet(tc.key))
 		})
+	}
+}
+
+// resolvedDesyncRules resolves the [[desync.rules]] entries raw over base.
+func resolvedDesyncRules(
+	t *testing.T,
+	base *RuntimeConfig,
+	raw ...map[string]any,
+) RuleSets {
+	t.Helper()
+	for _, item := range raw {
+		item["match"] = map[string]any{"domains": []any{"a.example"}}
+	}
+	sets, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: raw}, base)
+	require.NoError(t, err)
+	return sets
+}
+
+// pointers returns a pointer to each of rules.
+func pointers[S any](rules []Rule[S]) []*Rule[S] {
+	out := make([]*Rule[S], len(rules))
+	for i := range rules {
+		out[i] = &rules[i]
+	}
+	return out
+}
+
+// mergedFrom returns the key of each option of options whose value from
+// gives a rule, mapped to the index of that rule.
+func mergedFrom[S any](options *RuleOptions[S], from []int) map[string]int {
+	got := map[string]int{}
+	for i, opt := range options.Options {
+		if from[i] >= 0 {
+			got[opt.Key] = from[i]
+		}
+	}
+	return got
+}
+
+func TestRuleOptions_Merge(t *testing.T) {
+	base := ruleTestBase()
+
+	t.Run("no rules give the base", func(t *testing.T) {
+		merged, from := TLSRuleOptions.Merge(&base.Desync, nil)
+		assert.Equal(t, base.Desync, merged)
+		assert.Empty(t, mergedFrom(&TLSRuleOptions, from))
+	})
+
+	t.Run("each option comes from the last rule that sets it", func(t *testing.T) {
+		sets := resolvedDesyncRules(t, &base,
+			map[string]any{"tls-split": "mode=chunk:size=35", "tls-fake-preflight": int64(7)},
+			map[string]any{"tls-split-disorder": true, "tls-fake-preflight": int64(1)},
+		)
+		merged, from := TLSRuleOptions.Merge(&base.Desync, pointers(sets.TLS))
+
+		want := base.Desync
+		want.TLSSplit = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{35}}
+		want.TLSSplitDisorder = true
+		want.TLSFakePreflight = 1
+		want.TLSSkip = false
+		assert.Equal(t, want, merged)
+		assert.Equal(t, map[string]int{
+			"tls-split": 0, "tls-split-disorder": 1, "tls-fake-preflight": 1, "tls-skip": 1,
+		}, mergedFrom(&TLSRuleOptions, from))
+	})
+
+	tcs := []struct {
+		name    string
+		options *RuleOptions[DesyncOptions]
+		rules   []map[string]any
+		// pick picks the rules to merge from the resolved ones.
+		pick     func(sets RuleSets) []Rule[DesyncOptions]
+		skip     func(o *DesyncOptions) bool
+		wantSkip bool
+		// wantFrom is the index of the rule that the skip comes from, -1
+		// for the base.
+		wantFrom int
+	}{
+		{
+			name:    "a rule with a key of the kind clears the skip",
+			options: &TLSRuleOptions,
+			rules: []map[string]any{
+				{"tls-split-disorder": true},
+				{"fake-ttl-min": int64(3)},
+			},
+			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.TLS },
+			skip:     func(o *DesyncOptions) bool { return o.TLSSkip },
+			wantSkip: false,
+			wantFrom: 0,
+		},
+		{
+			name:     "a rule with common keys only keeps the skip",
+			options:  &TLSRuleOptions,
+			rules:    []map[string]any{{"fake-ttl-min": int64(3), "safe-sni": "a.example"}},
+			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.TLS },
+			skip:     func(o *DesyncOptions) bool { return o.TLSSkip },
+			wantSkip: true,
+			wantFrom: -1,
+		},
+		{
+			name:     "a rule with keys of another kind keeps the skip",
+			options:  &TLSRuleOptions,
+			rules:    []map[string]any{{"quic-fake-preflight": int64(3)}},
+			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.QUIC },
+			skip:     func(o *DesyncOptions) bool { return o.TLSSkip },
+			wantSkip: true,
+			wantFrom: -1,
+		},
+		{
+			name:    "a rule's own skip wins over a later rule of the kind",
+			options: &QUICRuleOptions,
+			rules: []map[string]any{
+				{"quic-skip": true},
+				{"quic-fake-preflight": int64(3)},
+			},
+			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.QUIC },
+			skip:     func(o *DesyncOptions) bool { return o.QUICSkip },
+			wantSkip: true,
+			wantFrom: 0,
+		},
+		{
+			name:    "the most specific skip wins",
+			options: &UDPRuleOptions,
+			rules: []map[string]any{
+				{"udp-skip": false},
+				{"udp-skip": true},
+			},
+			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.UDP },
+			skip:     func(o *DesyncOptions) bool { return o.UDPSkip },
+			wantSkip: true,
+			wantFrom: 1,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := tc.pick(resolvedDesyncRules(t, &base, tc.rules...))
+			require.Len(t, rules, len(tc.rules))
+			merged, from := tc.options.Merge(&base.Desync, pointers(rules))
+			assert.Equal(t, tc.wantSkip, tc.skip(&merged))
+			skipFrom, ok := mergedFrom(tc.options, from)[tc.options.skipKey]
+			if !ok {
+				skipFrom = -1
+			}
+			assert.Equal(t, tc.wantFrom, skipFrom)
+		})
+	}
+
+	t.Run("ipv6 sets ipv4-only too", func(t *testing.T) {
+		sets, err := resolveRuleSets(map[string][]map[string]any{connRulesPath: {
+			{"match": map[string]any{"domains": []any{"a.example"}}, "ipv6": false},
+			{"match": map[string]any{"domains": []any{"a.example"}}, "tcp-timeout": int64(7)},
+		}}, &base)
+		require.NoError(t, err)
+		baseConn := base.BaseConn()
+		merged, from := ConnRuleOptions.Merge(&baseConn, pointers(sets.Conn))
+		assert.Equal(t, ConnSettings{
+			Conn: ConnOptions{
+				TCPTimeout:     7 * time.Millisecond,
+				UDPIdleTimeout: base.Conn.UDPIdleTimeout,
+			},
+			IPv6:     false,
+			IPv4Only: true,
+		}, merged)
+		assert.Equal(t, map[string]int{"ipv6": 0, "tcp-timeout": 1},
+			mergedFrom(&ConnRuleOptions, from))
+	})
+}
+
+// The options of the kinds list every option that a rule takes.
+func TestRuleOptions_keys(t *testing.T) {
+	assert.ElementsMatch(t, []string{"mode", "addr", "https-url", "timeout"}, dnsRuleKeys)
+	assert.ElementsMatch(
+		t,
+		[]string{"tcp-timeout", "udp-idle-timeout", "ipv6"},
+		connRuleKeys,
+	)
+	assert.ElementsMatch(t, []string{
+		"safe-sni",
+		"fake-ttl-default", "fake-ttl-offset", "fake-ttl-min", "fake-ttl-max",
+		"tls-skip", "tls-split", "tls-split-disorder", "tls-fake-preflight",
+		"tls-fake-preflight-data", "tls-fake-stutter", "tls-fake-seq-offset",
+		"tls-fake-ack-offset", "tls-fake-bad-md5sig", "tls-syn-ack-timeout",
+		"quic-skip", "quic-mode", "quic-fake-preflight",
+		"udp-skip", "udp-fake-preflight", "udp-fake-preflight-data",
+	}, desyncKeys)
+	for _, opt := range UDPRuleOptions.Options {
+		assert.NotEqual(t, "safe-sni", opt.Key, "safe-sni does not apply to UDP")
 	}
 }
 

@@ -307,9 +307,9 @@ func proxyLogChecks(
 	return checks
 }
 
-// checkRule checks the trace `match` lines of c, which name the rule each
-// request selected: they name the rule of c, and c that matches no rule has
-// none.
+// checkRule checks the trace `match` lines of c, which name the rules each
+// request matched: the most specific of them, which applies last, is the
+// rule of c, and c that matches no rule has none.
 func checkRule(lc *logCheck, c proxyCase, cl []string) {
 	matches := linesWith(cl, " match; summary=")
 	if c.rule != "" && len(matches) == 0 {
@@ -320,16 +320,23 @@ func checkRule(lc *logCheck, c proxyCase, cl []string) {
 		// "1 items", so it is decoded from the rest of the line.
 		_, rest, _ := strings.Cut(line, " summary=")
 		var summary struct {
-			Name string `json:"name"`
+			Rules []struct {
+				Name string `json:"name"`
+			} `json:"rules"`
 		}
 		if err := json.NewDecoder(strings.NewReader(rest)).Decode(&summary); err != nil {
 			lc.fail("bad match summary (%v): %s", err, line)
 			continue
 		}
-		if summary.Name != c.rule {
-			lc.fail("%s matched the rule %q, want %q", c.host, summary.Name, c.rule)
+		if len(summary.Rules) == 0 {
+			lc.fail("match summary without rules: %s", line)
+			continue
 		}
-		lc.evidence = append(lc.evidence, "rule="+summary.Name)
+		name := summary.Rules[len(summary.Rules)-1].Name
+		if name != c.rule {
+			lc.fail("%s matched the rule %q, want %q", c.host, name, c.rule)
+		}
+		lc.evidence = append(lc.evidence, "rule="+name)
 	}
 }
 

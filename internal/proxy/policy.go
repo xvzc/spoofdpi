@@ -11,8 +11,10 @@ import (
 )
 
 // Policy answers which settings apply to a destination, for each kind of
-// rule. A kind without a matching rule gets the base settings. Build it with
-// NewPolicy.
+// rule: the base settings with every rule that matches applied over them,
+// from the least specific to the most specific (see rule.Set.Match and
+// config.RuleOptions.Merge). A kind without a matching rule gets the base
+// settings. Build it with NewPolicy.
 //
 // The settings that a method returns are shared and must not be modified.
 type Policy struct {
@@ -23,12 +25,20 @@ type Policy struct {
 		conn   config.ConnSettings
 		desync config.DesyncOptions
 	}
-	// The rule sets are nil for a kind without rules, which match nothing.
-	dns  *rule.Set[config.DNSOptions]
-	conn *rule.Set[config.ConnSettings]
-	tls  *rule.Set[config.DesyncOptions]
-	quic *rule.Set[config.DesyncOptions]
-	udp  *rule.Set[config.DesyncOptions]
+	dns  policyKind[config.DNSOptions]
+	conn policyKind[config.ConnSettings]
+	tls  policyKind[config.DesyncOptions]
+	quic policyKind[config.DesyncOptions]
+	udp  policyKind[config.DesyncOptions]
+}
+
+// policyKind is one kind of rule of a Policy.
+type policyKind[S any] struct {
+	// name names the kind in the trace log, such as "tls".
+	name    string
+	set     *rule.Set[S]
+	base    *S
+	options *config.RuleOptions[S]
 }
 
 // NewPolicy returns the Policy of base and rules, which must hold their final
@@ -48,65 +58,71 @@ func NewPolicy(
 	p.base.desync = base.Desync
 
 	var err error
-	if p.dns, err = buildRuleSet("dns.rules", rules.DNS, translator); err != nil {
-		return nil, err
-	}
-	if p.conn, err = buildRuleSet(
-		"connection.rules",
-		rules.Conn,
-		translator,
+	if p.dns, err = newPolicyKind(
+		"dns", "dns.rules", rules.DNS, translator, &p.base.dns, &config.DNSRuleOptions,
 	); err != nil {
 		return nil, err
 	}
-	if p.tls, err = buildRuleSet("desync.rules", rules.TLS, translator); err != nil {
+	if p.conn, err = newPolicyKind(
+		"connection", "connection.rules", rules.Conn, translator,
+		&p.base.conn, &config.ConnRuleOptions,
+	); err != nil {
 		return nil, err
 	}
-	if p.quic, err = buildRuleSet("desync.rules", rules.QUIC, translator); err != nil {
+	if p.tls, err = newPolicyKind(
+		"tls", "desync.rules", rules.TLS, translator,
+		&p.base.desync, &config.TLSRuleOptions,
+	); err != nil {
 		return nil, err
 	}
-	if p.udp, err = buildRuleSet("desync.rules", rules.UDP, translator); err != nil {
+	if p.quic, err = newPolicyKind(
+		"quic", "desync.rules", rules.QUIC, translator,
+		&p.base.desync, &config.QUICRuleOptions,
+	); err != nil {
+		return nil, err
+	}
+	if p.udp, err = newPolicyKind(
+		"udp", "desync.rules", rules.UDP, translator,
+		&p.base.desync, &config.UDPRuleOptions,
+	); err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-// buildRuleSet returns the Set of rules, the rule array named kind, and nil
-// for no rules, which a nil Set matches as an empty one does.
-func buildRuleSet[S any](
-	kind string,
+// newPolicyKind returns the policyKind named name of rules, the rule array
+// at path, over base.
+func newPolicyKind[S any](
+	name, path string,
 	rules []config.Rule[S],
 	translator *nat64.Translator,
-) (*rule.Set[S], error) {
-	if len(rules) == 0 {
-		return nil, nil
+	base *S,
+	options *config.RuleOptions[S],
+) (policyKind[S], error) {
+	set, err := rule.NewSet(path, rules, translator)
+	if err != nil {
+		return policyKind[S]{}, err
 	}
-	set := rule.NewSet[S](kind)
-	set.SetTranslator(translator)
-	for i := range rules {
-		if err := set.Add(&rules[i]); err != nil {
-			return nil, err
-		}
-	}
-	return set, nil
+	return policyKind[S]{name: name, set: set, base: base, options: options}, nil
 }
 
 // DNSFor returns the DNS options to look name, a domain name, up with: those
-// of the dns rule it matches, else the base's. The record types follow the
-// ipv6 of the connection rule that name alone matches, else they are the
+// of the dns rules it matches over the base's. The record types follow the
+// ipv6 of the connection rules that name alone matches, else they are the
 // options' own.
 func (p *Policy) DNSFor(logger zerolog.Logger, name string) *config.DNSOptions {
 	// Only a domain name is looked up, and rules match it by name alone.
 	if _, isIP := ipLiteral(name); isIP {
 		name = ""
 	}
-	dns := selectSettings(logger, "dns", p.dns, &p.base.dns, "", name, nil)
+	dns, _ := p.dns.settingsFor(logger, "", name, nil)
 
-	connRule, _ := selectRule(p.conn, "", name, nil)
-	if connRule == nil {
+	conn, matched := p.conn.settingsFor(zerolog.Nop(), "", name, nil)
+	if !matched {
 		return dns
 	}
 	qType := config.DNSQueryIPv4
-	if connRule.Settings.IPv6 {
+	if conn.IPv6 {
 		qType = config.DNSQueryAll
 	}
 	if qType == dns.QType {
@@ -125,7 +141,8 @@ func (p *Policy) ConnFor(
 	name string,
 	addrs []netip.Addr,
 ) *config.ConnSettings {
-	return selectSettings(logger, "connection", p.conn, &p.base.conn, "", name, addrs)
+	settings, _ := p.conn.settingsFor(logger, "", name, addrs)
+	return settings
 }
 
 // TLSFor returns the desync options of a TLS flow to a destination, of which
@@ -137,7 +154,8 @@ func (p *Policy) TLSFor(
 	sni, name string,
 	addrs []netip.Addr,
 ) *config.DesyncOptions {
-	return selectSettings(logger, "tls", p.tls, &p.base.desync, sni, name, addrs)
+	settings, _ := p.tls.settingsFor(logger, sni, name, addrs)
+	return settings
 }
 
 // QUICFor returns the desync options of a QUIC flow to a destination, of
@@ -148,7 +166,8 @@ func (p *Policy) QUICFor(
 	sni, name string,
 	addrs []netip.Addr,
 ) *config.DesyncOptions {
-	return selectSettings(logger, "quic", p.quic, &p.base.desync, sni, name, addrs)
+	settings, _ := p.quic.settingsFor(logger, sni, name, addrs)
+	return settings
 }
 
 // UDPFor returns the desync options of a UDP flow that is not QUIC to a
@@ -159,7 +178,8 @@ func (p *Policy) UDPFor(
 	name string,
 	addrs []netip.Addr,
 ) *config.DesyncOptions {
-	return selectSettings(logger, "udp", p.udp, &p.base.desync, "", name, addrs)
+	settings, _ := p.udp.settingsFor(logger, "", name, addrs)
+	return settings
 }
 
 // The ways a rule can match a destination, as logged.
@@ -169,58 +189,59 @@ const (
 	byAddr   = "addr"
 )
 
-// selectSettings returns the settings of the rule of set that matches the
-// destination, which it logs at trace level, else base.
-func selectSettings[S any](
-	logger zerolog.Logger,
-	kind string,
-	set *rule.Set[S],
-	base *S,
-	sni, name string,
-	addrs []netip.Addr,
-) *S {
-	r, by := selectRule(set, sni, name, addrs)
-	if r == nil {
-		return base
-	}
-	logMatch(logger, kind, by, r)
-	return &r.Settings
+// target is a destination as the rules match it.
+type target struct {
+	// sni and name are the destination as given.
+	sni, name string
+	// domain is what domain rules match, and by how: bySNI or byDomain.
+	domain, by string
+	addrs      []netip.Addr
 }
 
-// selectRule returns the rule of set for a destination, and how it matched
-// (byDomain, bySNI or byAddr); nil when none does. Domain rules are matched
+// newTarget returns the target of a destination. Domain rules are matched
 // against sni when it is a domain name, else against name; address rules
-// against addrs. The higher priority wins and a tie goes to the address.
-//
-// A name that is an IP literal without a zone is not a domain name; it is
-// the address when addrs is empty.
-func selectRule[S any](
-	set *rule.Set[S],
-	sni, name string,
-	addrs []netip.Addr,
-) (*config.Rule[S], string) {
+// against addrs. A name that is an IP literal without a zone is not a
+// domain name; it is the address when addrs is empty.
+func newTarget(sni, name string, addrs []netip.Addr) target {
+	t := target{sni: sni, name: name, domain: name, by: byDomain, addrs: addrs}
 	if ip, ok := ipLiteral(name); ok {
 		if len(addrs) == 0 {
-			addrs = []netip.Addr{ip.Unmap()}
+			t.addrs = []netip.Addr{ip.Unmap()}
 		}
-		name = ""
+		t.domain = ""
 	}
-
-	domain, by := name, byDomain
 	if _, isIP := ipLiteral(sni); sni != "" && !isIP {
-		domain, by = sni, bySNI
+		t.domain, t.by = sni, bySNI
 	}
+	return t
+}
 
-	byAddress := set.MatchAddrs(addrs)
-	byName := set.MatchName(domain)
-	switch matched := rule.HigherPriority(byAddress, byName); matched {
-	case nil:
-		return nil, ""
-	case byAddress:
-		return matched, byAddr
-	default:
-		return matched, by
+// settingsFor returns the settings of k for a destination, which it logs at
+// trace level, and whether a rule matches it; the base when none does.
+func (k *policyKind[S]) settingsFor(
+	logger zerolog.Logger,
+	sni, name string,
+	addrs []netip.Addr,
+) (*S, bool) {
+	t := newTarget(sni, name, addrs)
+	matches := k.set.Match(t.domain, t.addrs)
+	if len(matches) == 0 {
+		return k.base, false
 	}
+	merged, from := k.options.Merge(k.base, matchedRules(matches))
+	if logger.GetLevel() == zerolog.TraceLevel {
+		k.logMatch(logger, t, matches, &merged, from)
+	}
+	return &merged, true
+}
+
+// matchedRules returns the rules of matches.
+func matchedRules[S any](matches []rule.Match[S]) []*config.Rule[S] {
+	rules := make([]*config.Rule[S], len(matches))
+	for i, m := range matches {
+		rules[i] = m.Rule
+	}
+	return rules
 }
 
 // ipLiteral parses s as an IP address without a zone.
@@ -229,37 +250,69 @@ func ipLiteral(s string) (netip.Addr, bool) {
 	return ip, err == nil && ip.Zone() == ""
 }
 
-// matchSummary is the trace line of a matched rule.
+// matchSummary is the trace line of the rules that match a destination.
 type matchSummary struct {
-	Kind     string `json:"kind"`
-	By       string `json:"by"`
-	Name     string `json:"name"`
-	Priority uint16 `json:"priority"`
-	Match    struct {
-		Domains int `json:"domains"`
-		CIDRs   int `json:"cidrs"`
-	} `json:"match"`
-	Settings any `json:"settings"`
+	Kind   string `json:"kind"`
+	Target struct {
+		Name  string   `json:"name"`
+		SNI   string   `json:"sni"`
+		Addrs []string `json:"addrs"`
+	} `json:"target"`
+	// Rules are the matched rules in the order they apply.
+	Rules    []matchedRule            `json:"rules"`
+	Settings map[string]settingSource `json:"settings"`
 }
 
-// logMatch logs the matched rule r of a kind at trace level.
-func logMatch[S any](
+// matchedRule is a rule of a matchSummary.
+type matchedRule struct {
+	Rule    string `json:"rule"`
+	Name    string `json:"name"`
+	By      string `json:"by"`
+	Pattern string `json:"pattern"`
+}
+
+// settingSource is an option of a matchSummary: its value, and the origin of
+// the rule it comes from, or "base".
+type settingSource struct {
+	Value any    `json:"value"`
+	From  string `json:"from"`
+}
+
+// logMatch logs the rules of k that match the destination t, and the
+// settings that they merge into, whose options come from the rules that
+// from gives (see config.RuleOptions.Merge).
+func (k *policyKind[S]) logMatch(
 	logger zerolog.Logger,
-	kind, by string,
-	r *config.Rule[S],
+	t target,
+	matches []rule.Match[S],
+	merged *S,
+	from []int,
 ) {
-	if logger.GetLevel() != zerolog.TraceLevel {
-		return
+	summary := matchSummary{Kind: k.name}
+	summary.Target.Name, summary.Target.SNI = t.name, t.sni
+	summary.Target.Addrs = make([]string, len(t.addrs))
+	for i, a := range t.addrs {
+		summary.Target.Addrs[i] = a.String()
 	}
-	summary := matchSummary{
-		Kind:     kind,
-		By:       by,
-		Name:     r.Name,
-		Priority: r.Priority,
-		Settings: r.Settings,
+	summary.Rules = make([]matchedRule, len(matches))
+	for i, m := range matches {
+		by := byAddr
+		if m.ByName {
+			by = t.by
+		}
+		summary.Rules[i] = matchedRule{
+			Rule: m.Rule.Origin, Name: m.Rule.Name, By: by, Pattern: m.Pattern,
+		}
 	}
-	summary.Match.Domains = len(r.Match.Domains)
-	summary.Match.CIDRs = len(r.Match.CIDRs)
+	summary.Settings = make(map[string]settingSource, len(k.options.Options))
+	for i, opt := range k.options.Options {
+		source := settingSource{Value: opt.Value(merged), From: "base"}
+		if from[i] >= 0 {
+			source.From = matches[from[i]].Rule.Origin
+		}
+		summary.Settings[opt.Key] = source
+	}
+
 	raw, err := json.Marshal(summary)
 	if err != nil {
 		logger.Trace().Err(err).Msg("match")

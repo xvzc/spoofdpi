@@ -52,13 +52,11 @@ const (
 	// request selects it once without changing what the request does.
 	ruleConfig = `[[connection.rules]]
 name = "` + cidrsRuleName + `"
-priority = 100
 match = { cidrs = ["104.16.0.0/12", "1.0.0.0/24"] }
 tcp-timeout = 10000
 
 [[connection.rules]]
 name = "` + domainRuleName + `"
-priority = 101
 match = { domains = ["` + ruleDomain + `"] }
 tcp-timeout = 10000
 `

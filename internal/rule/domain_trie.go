@@ -19,7 +19,7 @@ func newDomainNode[T any]() *domainNode[T] {
 
 // domainTrie is a trie keyed by reversed domain segments.
 // It supports exact, single-wildcard (*), and globstar (**) patterns.
-// Search returns the most specific match: exact > * > **.
+// SearchAll returns every match.
 type domainTrie[T any] struct {
 	root *domainNode[T]
 }
@@ -61,61 +61,40 @@ func (t *domainTrie[T]) Add(pattern string, value T) error {
 	return nil
 }
 
-// Search returns the value for the most specific pattern matching domain.
-// Specificity order: exact > * > **.
-// * and ** also match the apex domain (zero trailing segments).
-func (t *domainTrie[T]) Search(domain string) (T, bool) {
-	segments := splitDomain(domain)
-	return t.search(t.root, segments)
+// SearchAll returns the value of every pattern that matches domain. A value
+// whose pattern matches in several ways, as one with ** can, is returned once
+// for each. * and ** also match the apex domain (zero trailing segments).
+func (t *domainTrie[T]) SearchAll(domain string) []T {
+	var values []T
+	t.collect(t.root, splitDomain(domain), &values)
+	return values
 }
 
-func (t *domainTrie[T]) search(n *domainNode[T], segments []string) (T, bool) {
+func (t *domainTrie[T]) collect(n *domainNode[T], segments []string, values *[]T) {
 	if len(segments) == 0 {
-		if n.hasValue {
-			return n.value, true
-		}
-		if n.wildcardChild != nil && n.wildcardChild.hasValue {
-			return n.wildcardChild.value, true
-		}
-		if n.globstarChild != nil && n.globstarChild.hasValue {
-			return n.globstarChild.value, true
-		}
-		var zero T
-		return zero, false
-	}
-
-	seg := segments[0]
-	rest := segments[1:]
-
-	// 1. Exact match (most specific).
-	if child, ok := n.children[seg]; ok {
-		if v, found := t.search(child, rest); found {
-			return v, true
-		}
-	}
-
-	// 2. Single wildcard (*).
-	if n.wildcardChild != nil {
-		if v, found := t.search(n.wildcardChild, rest); found {
-			return v, true
-		}
-	}
-
-	// 3. Globstar (**).
-	if n.globstarChild != nil {
-		ng := n.globstarChild
-		if ng.hasValue {
-			return ng.value, true
-		}
-		for i := 0; i <= len(segments); i++ {
-			if v, found := t.search(ng, segments[i:]); found {
-				return v, true
+		for _, end := range []*domainNode[T]{n, n.wildcardChild, n.globstarChild} {
+			if end != nil && end.hasValue {
+				*values = append(*values, end.value)
 			}
 		}
+		return
 	}
 
-	var zero T
-	return zero, false
+	if child, ok := n.children[segments[0]]; ok {
+		t.collect(child, segments[1:], values)
+	}
+	if n.wildcardChild != nil {
+		t.collect(n.wildcardChild, segments[1:], values)
+	}
+	if ng := n.globstarChild; ng != nil {
+		// A trailing ** takes every remaining segment.
+		if ng.hasValue {
+			*values = append(*values, ng.value)
+		}
+		for i := 0; i <= len(segments); i++ {
+			t.collect(ng, segments[i:], values)
+		}
+	}
 }
 
 func splitPattern(pattern string) ([]string, error) {
