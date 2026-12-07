@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 
@@ -37,26 +36,18 @@ func decodeTomlFile(dir string) (map[string]any, error) {
 	return m, nil
 }
 
-// tomlKeyPaths returns the dotted path of every key that the raw table m, a
-// top-level or a rule table, sets. desync is m's 'desync' table as
-// legacyDesyncTable returns it, so that a deprecated key gives its new path,
-// or none when it sets no option (see legacyKeyPaths). Header tables, inline tables and dotted keys give the
+// tomlKeyPaths returns the dotted path of every key that the raw top-level
+// table m sets. Header tables, inline tables and dotted keys give the
 // same paths. Tables are walked down to their keys, while an array, even of
-// tables, is a single key. 'rules' and the rule arrays of the sections, such
-// as 'desync.tls.rules', are left out: each rule has its own paths.
-func tomlKeyPaths(m map[string]any, desync any) map[string]bool {
+// tables, is a single key. The rule arrays of the sections, such as
+// 'desync.tls.rules', are left out: each rule has its own paths.
+func tomlKeyPaths(m map[string]any) map[string]bool {
 	paths := map[string]bool{}
 	var walk func(prefix string, table map[string]any)
 	walk = func(prefix string, table map[string]any) {
 		for k, v := range table {
 			path := prefix + k
 			if slices.Contains(ruleArrayPaths, path) {
-				continue
-			}
-			if newPath, renamed := legacyKeyPaths[path]; renamed {
-				if newPath != "" {
-					paths[newPath] = true
-				}
 				continue
 			}
 			if sub, isTable := v.(map[string]any); isTable {
@@ -67,10 +58,7 @@ func tomlKeyPaths(m map[string]any, desync any) map[string]bool {
 		}
 	}
 
-	top := maps.Clone(m)
-	delete(top, "rules")
-	top["desync"] = desync
-	walk("", top)
+	walk("", m)
 	return paths
 }
 

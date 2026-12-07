@@ -59,7 +59,6 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--no-tui",
 				"--auto-configure-network",
 				"--listen-addr", "127.0.0.1:9090",
-				"--gateway", "192.168.1.1",
 				"--ipv6",
 				"--desync-fake-ttl-default", "128",
 				"--dns-timeout", "6000",
@@ -68,8 +67,6 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--dns-addr", "1.1.1.1:53",
 				"--dns-mode", "https",
 				"--dns-https-url", "https://cloudflare-dns.com/dns-query",
-				"--dns-qtype", "ipv6",
-				"--dns-cache",
 				"--desync-tls-fake-preflight", "10",
 				"--desync-tls-fake-preflight-data", "0x16, 0x03",
 				"--desync-tls-disorder",
@@ -264,51 +261,34 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 [app]
     log-level = "debug"
     silent = true
-    system-proxy = true
 
 [connection]
-    listen-addr = "127.0.0.1:8080"
     tcp-timeout = 1000
     udp-idle-timeout = 1000
-    fake-ttl-default = 100
+
+[desync.fake-ttl]
+    default = 100
 
 [dns]
     addr = "8.8.8.8:53"
-    cache = true
     mode = "https"
     https-url = "https://1.1.1.1/dns-query"
-    qtype = "ipv4"
     timeout = 1000
 
-[tls]
+[desync.tls]
     disorder = true
     fake-preflight = 5
     fake-preflight-data = [0x01, 0x02, 0x03]
     split-mode = "chunk:20"
     skip = true
 
-[[rules]]
+[[dns.rules]]
     name = "test-rule"
     priority = 100
-    match = {
-        domains = ["example.com"],
-        cidrs = ["192.168.1.0/24"],
-    }
-    dns = {
-        mode = "udp",
-        addr = "8.8.4.4:53",
-        https-url = "https://8.8.8.8/dns-query",
-        qtype = "ipv6",
-        block = true,
-        cache = false,
-    }
-    tls = {
-        disorder = false,
-        fake-preflight = 2,
-        fake-preflight-data = [0xAA, 0xBB],
-        split-mode = "chunk:10",
-        skip = true,
-    }
+    match = { domains = ["example.com"] }
+    mode = "udp"
+    addr = "8.8.4.4:53"
+    https-url = "https://8.8.8.8/dns-query"
 `
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "spoofdpi.toml")
@@ -335,10 +315,8 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 		"--udp-idle-timeout", "2000",
 		"--desync-fake-ttl-default", "200",
 		"--dns-addr", "1.1.1.1:53",
-		"--dns-cache=false",
 		"--dns-mode", "udp",
 		"--dns-https-url", "https://8.8.8.8/dns-query",
-		"--dns-qtype", "ipv6",
 		"--desync-tls-disorder=false",
 		"--desync-tls-fake-preflight", "10",
 		"--desync-tls-fake-preflight-data", "0xff,0xff",
@@ -549,12 +527,8 @@ fake-preflight = 1
 // TOML decoder reads would leave the Config at its defaults and fail.
 func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 	// flagsWithoutKey are the flags that set no option of the TOML config:
-	// they choose the config file, print the version, or are deprecated
-	// and ignored.
-	flagsWithoutKey := []string{
-		"clean", "config", "version",
-		"dns-cache", "dns-qtype", "gateway", "https-chunk-size",
-	}
+	// they choose the config file or print the version.
+	flagsWithoutKey := []string{"clean", "config", "version"}
 	tcs := []struct {
 		flag string
 		args []string
@@ -579,8 +553,6 @@ func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 		},
 		{"dns-timeout", []string{"6000"}, "dns.timeout", "6000"},
 		{"desync-fake-ttl-default", []string{"20"}, "desync.fake-ttl.default", "20"},
-		// The deprecated flag's hop count 5 gives the TTL 4.
-		{"default-fake-ttl", []string{"5"}, "desync.fake-ttl.default", "4"},
 		{"desync-fake-ttl-min", []string{"2"}, "desync.fake-ttl.min", "2"},
 		{"desync-fake-ttl-max", []string{"200"}, "desync.fake-ttl.max", "200"},
 		{
@@ -617,15 +589,6 @@ func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 		},
 		{"desync-tls-fake-bad-md5sig", nil, "desync.tls.fake-bad-md5sig", "true"},
 		{"desync-tls-syn-ack-timeout", []string{"50"}, "desync.tls.syn-ack-timeout", "50"},
-		{"https-fake-count", []string{"3"}, "desync.tls.fake-preflight", "3"},
-		{
-			"https-fake-packet",
-			[]string{"0x16,0x03"},
-			"desync.tls.fake-preflight-data", "[0x16, 0x03]",
-		},
-		{"https-disorder", nil, "desync.tls.disorder", "true"},
-		{"https-split-mode", []string{"chunk:50"}, "desync.tls.split-mode", `"chunk:50"`},
-		{"https-skip", nil, "desync.tls.skip", "true"},
 		{"desync-udp-fake-preflight", []string{"5"}, "desync.udp.fake-preflight", "5"},
 		{
 			"desync-udp-fake-preflight-data",
@@ -633,13 +596,6 @@ func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 			"desync.udp.fake-preflight-data", "[0x01, 0x02]",
 		},
 		{"desync-udp-skip", nil, "desync.udp.skip", "true"},
-		{"udp-fake-count", []string{"5"}, "desync.udp.fake-preflight", "5"},
-		{
-			"udp-fake-packet",
-			[]string{"0x01,0x02"},
-			"desync.udp.fake-preflight-data", "[0x01, 0x02]",
-		},
-		{"udp-skip", nil, "desync.udp.skip", "true"},
 		{"desync-quic-skip", nil, "desync.quic.skip", "true"},
 		{"desync-quic-mode", []string{"drop"}, "desync.quic.mode", `"drop"`},
 		{"desync-quic-fake-preflight", []string{"7"}, "desync.quic.fake-preflight", "7"},
@@ -670,10 +626,6 @@ func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 				t.Skip("--clean is always given; --version exits")
 			case "config":
 				args = nil // runCmd gives --config with a TOML
-			case "dns-qtype", "gateway":
-				args = append(args, "ipv4")
-			case "https-chunk-size":
-				args = append(args, "10")
 			}
 			toml := ""
 			if flag == "config" {

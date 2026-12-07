@@ -48,20 +48,19 @@ const (
 	cidrsRuleName  = "e2e-cidrs"
 	domainRuleName = "e2e-domain"
 
-	// Each rule sets the default tcp-timeout, so that it is a connection
-	// rule, which every request selects once, without changing what the
-	// request does.
-	ruleConfig = `[[rules]]
+	// Each connection rule sets the default tcp-timeout, so that every
+	// request selects it once without changing what the request does.
+	ruleConfig = `[[connection.rules]]
 name = "` + cidrsRuleName + `"
 priority = 100
 match = { cidrs = ["104.16.0.0/12", "1.0.0.0/24"] }
-connection = { tcp-timeout = 10000 }
+tcp-timeout = 10000
 
-[[rules]]
+[[connection.rules]]
 name = "` + domainRuleName + `"
 priority = 101
 match = { domains = ["` + ruleDomain + `"] }
-connection = { tcp-timeout = 10000 }
+tcp-timeout = 10000
 `
 )
 

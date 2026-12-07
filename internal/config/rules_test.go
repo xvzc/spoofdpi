@@ -229,7 +229,7 @@ func TestResolveRuleSets_errors(t *testing.T) {
 			wantErr: "desync.tls.rules[0]: unknown key 'disorderr'",
 		},
 		{
-			name:    "legacy section table",
+			name:    "section table in a rule",
 			path:    tlsRulesPath,
 			rule:    map[string]any{"match": domains, "desync": map[string]any{}},
 			wantErr: "unknown key 'desync'",
@@ -401,113 +401,66 @@ func TestResolveRuleSets_customSplit(t *testing.T) {
 	}
 }
 
-func TestResolveRuleSets_deprecatedNames(t *testing.T) {
+// The names that were deprecated before 2.0.0 are unknown keys.
+func TestResolveRuleSets_removedNames(t *testing.T) {
 	domains := map[string]any{"domains": []any{"a.example"}}
 
 	tcs := []struct {
-		name    string
-		path    string
-		rule    map[string]any
-		warns   []string
-		set     map[string]bool
-		applied func(t *testing.T, sets RuleSets)
+		path string
+		key  string
 	}{
-		{
-			name: "renamed tls keys",
-			path: tlsRulesPath,
-			rule: map[string]any{
-				"match": domains, "fake-count": int64(2), "fake-packet": []any{int64(0x16)},
-			},
-			warns: []string{
-				"desync.tls.rules[0]: 'fake-count' is deprecated; rename to 'fake-preflight'",
-				"desync.tls.rules[0]: 'fake-packet' is deprecated; " +
-					"rename to 'fake-preflight-data'",
-			},
-			set: map[string]bool{"fake-preflight": true, "fake-preflight-data": true},
-			applied: func(t *testing.T, sets RuleSets) {
-				assert.Equal(t, uint8(2), sets.TLS[0].Settings.TLS.FakePreflight)
-				assert.Equal(t, []byte{0x16}, sets.TLS[0].Settings.TLS.FakePreflightData)
-			},
-		},
-		{
-			name: "ignored tls key",
-			path: tlsRulesPath,
-			rule: map[string]any{"match": domains, "chunk-size": int64(10)},
-			warns: []string{
-				"desync.tls.rules[0]: 'chunk-size' is no longer supported and is ignored; " +
-					"use 'split-mode = \"chunk:N\"'",
-			},
-			set: map[string]bool{},
-		},
-		{
-			name: "renamed udp key",
-			path: udpRulesPath,
-			rule: map[string]any{"match": domains, "fake-count": int64(2)},
-			warns: []string{
-				"desync.udp.rules[0]: 'fake-count' is deprecated; rename to 'fake-preflight'",
-			},
-			set: map[string]bool{"fake-preflight": true},
-			applied: func(t *testing.T, sets RuleSets) {
-				assert.Equal(t, uint8(2), sets.UDP[0].Settings.UDP.FakePreflight)
-			},
-		},
-		{
-			name: "qtype in a dns rule",
-			path: dnsRulesPath,
-			rule: map[string]any{"match": domains, "qtype": "ipv4", "mode": "udp"},
-			warns: []string{
-				"dns.rules[0]: 'dns.qtype' is deprecated and ignored; set 'ipv6 = false' " +
-					"in [app], or in [[connection.rules]], to resolve IPv4 addresses only",
-			},
-			set: map[string]bool{"mode": true},
-			applied: func(t *testing.T, sets RuleSets) {
-				assert.Equal(t, DNSModeUDP, sets.DNS[0].Settings.Mode)
-			},
-		},
-		{
-			name: "ignored dns key",
-			path: dnsRulesPath,
-			rule: map[string]any{"match": domains, "cache": true},
-			warns: []string{
-				"dns.rules[0]: 'dns.cache' is deprecated and ignored; " +
-					"DNS answers are always cached",
-			},
-			set: map[string]bool{},
-		},
+		{tlsRulesPath, "fake-count"},
+		{tlsRulesPath, "fake-packet"},
+		{tlsRulesPath, "custom-segments"},
+		{tlsRulesPath, "chunk-size"},
+		{udpRulesPath, "fake-count"},
+		{udpRulesPath, "fake-packet"},
+		{dnsRulesPath, "qtype"},
+		{dnsRulesPath, "cache"},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.path+" "+tc.key, func(t *testing.T) {
+			base := ruleTestBase()
+			_, err := resolveRuleSets(
+				map[string][]map[string]any{tc.path: {{"match": domains, tc.key: int64(1)}}},
+				&base,
+			)
+			assert.ErrorContains(t, err, tc.path+"[0]: unknown key '"+tc.key+"'")
+		})
+	}
+}
+
+func TestRule_IsSet(t *testing.T) {
+	t.Run("nil receiver", func(t *testing.T) {
+		var r *Rule[TLSSettings]
+		assert.False(t, r.IsSet("safe-sni"))
+	})
+
+	base := ruleTestBase()
+	sets, err := resolveRuleSets(map[string][]map[string]any{tlsRulesPath: {{
+		"match":    map[string]any{"domains": []any{"a.example"}},
+		"safe-sni": "a.example",
+		"fake-ttl": map[string]any{"min": int64(2)},
+	}}}, &base)
+	require.NoError(t, err)
+	rule := sets.TLS[0]
+
+	tcs := []struct {
+		name   string
+		key    string
+		expect bool
+	}{
+		{"own key", "safe-sni", true},
+		{"own key in a table", "fake-ttl.min", true},
+		{"table above an own key", "fake-ttl", true},
+		{"key that only shares a prefix", "fake", false},
+		{"deeper than an own key", "safe-sni.x", false},
+		{"match is not an option", "match", false},
+		{"inherited from the base", "disorder", false},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			warnMu.Lock()
-			WarnMsgs = nil
-			warnMu.Unlock()
-			t.Cleanup(func() {
-				warnMu.Lock()
-				WarnMsgs = nil
-				warnMu.Unlock()
-			})
-
-			base := ruleTestBase()
-			sets, err := resolveRuleSets(
-				map[string][]map[string]any{tc.path: {tc.rule}}, &base,
-			)
-			require.NoError(t, err)
-
-			warnMu.Lock()
-			assert.Equal(t, tc.warns, WarnMsgs)
-			warnMu.Unlock()
-			var set map[string]bool
-			switch tc.path {
-			case tlsRulesPath:
-				set = sets.TLS[0].set
-			case udpRulesPath:
-				set = sets.UDP[0].set
-			case dnsRulesPath:
-				set = sets.DNS[0].set
-			}
-			assert.Equal(t, tc.set, set)
-			if tc.applied != nil {
-				tc.applied(t, sets)
-			}
+			assert.Equal(t, tc.expect, rule.IsSet(tc.key))
 		})
 	}
 }

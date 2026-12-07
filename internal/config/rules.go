@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
-	"strings"
 )
 
 // Rule is one entry of a rule array, such as [[desync.tls.rules]]: the
@@ -19,8 +18,7 @@ type Rule[S any] struct {
 	// rule's own keys, so a key the rule leaves unset is inherited.
 	Settings S `json:"settings"`
 	// set holds the dotted path, relative to the rule, such as "safe-sni"
-	// or "fake-ttl.min", of every option that the rule's own TOML sets. A
-	// deprecated name counts under its new name.
+	// or "fake-ttl.min", of every option that the rule's own TOML sets.
 	set map[string]bool
 }
 
@@ -92,21 +90,18 @@ var ruleArrayPaths = []string{
 	dnsRulesPath, connRulesPath, tlsRulesPath, quicRulesPath, udpRulesPath,
 }
 
-// The keys each kind of rule takes besides name, priority and match,
-// deprecated names included.
+// The keys each kind of rule takes besides name, priority and match.
 var (
-	dnsRuleKeys  = []string{"mode", "addr", "https-url", "timeout", "qtype", "cache"}
+	dnsRuleKeys  = []string{"mode", "addr", "https-url", "timeout"}
 	connRuleKeys = []string{"tcp-timeout", "udp-idle-timeout", "ipv6"}
 	tlsRuleKeys  = []string{
 		"disorder", "fake-preflight", "fake-stutter", "fake-preflight-data",
 		"fake-seq-offset", "fake-ack-offset", "fake-bad-md5sig", "syn-ack-timeout",
 		"split-mode", "skip", "custom-split", "fake-ttl", "safe-sni",
-		"fake-count", "fake-packet", "custom-segments", "chunk-size",
 	}
 	quicRuleKeys = []string{"skip", "mode", "fake-preflight", "fake-ttl", "safe-sni"}
 	udpRuleKeys  = []string{
 		"skip", "fake-preflight", "fake-preflight-data", "fake-ttl",
-		"fake-count", "fake-packet",
 	}
 	fakeTTLKeys = []string{"default", "offset", "min", "max"}
 )
@@ -155,9 +150,8 @@ func resolveRuleSets(
 	raw map[string][]map[string]any,
 	base *RuntimeConfig,
 ) (RuleSets, error) {
-	// skip is not inherited, as for [[rules]] (see resolveRules): a global
-	// skip = true leaves unmatched traffic alone without turning the rules
-	// into no-ops.
+	// skip is not inherited: a global skip = true leaves unmatched traffic
+	// alone without turning the rules into no-ops.
 	tls, quic, udp := base.BaseTLS(), base.BaseQUIC(), base.BaseUDP()
 	tls.TLS.Skip, quic.QUIC.Skip, udp.UDP.Skip = false, false, false
 
@@ -165,7 +159,7 @@ func resolveRuleSets(
 	var err error
 	if sets.DNS, err = resolveKindRules(ruleKind[DNSOptions]{
 		path: dnsRulesPath, keys: dnsRuleKeys, cidrs: false, base: base.DNS,
-		apply: applyDNSRule,
+		apply: func(s *DNSOptions, m map[string]any) error { return s.UnmarshalTOML(m) },
 	}, raw[dnsRulesPath]); err != nil {
 		return RuleSets{}, err
 	}
@@ -210,7 +204,7 @@ func kindRuleLabel(path string, i int) string {
 
 // resolveKindRules resolves the raw entries of one kind's rule array. Each
 // rule's settings start from k.base and are overlaid with the rule's own
-// keys; the warnings this adds are prefixed with the rule's label.
+// keys.
 func resolveKindRules[S any](
 	k ruleKind[S],
 	raw []map[string]any,
@@ -218,7 +212,7 @@ func resolveKindRules[S any](
 	rules := make([]Rule[S], 0, len(raw))
 	for i, item := range raw {
 		label := kindRuleLabel(k.path, i)
-		r, err := k.resolve(label, item)
+		r, err := k.resolve(item)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", label, err)
 		}
@@ -227,7 +221,7 @@ func resolveKindRules[S any](
 	return rules, nil
 }
 
-func (k ruleKind[S]) resolve(label string, item map[string]any) (Rule[S], error) {
+func (k ruleKind[S]) resolve(item map[string]any) (Rule[S], error) {
 	r := Rule[S]{
 		Name:     "",
 		Priority: 0,
@@ -266,10 +260,7 @@ func (k ruleKind[S]) resolve(label string, item map[string]any) (Rule[S], error)
 		return r, fmt.Errorf("match: %w", err)
 	}
 
-	if err := scopeWarnings(
-		label,
-		func() error { return k.apply(&r.Settings, item) },
-	); err != nil {
+	if err := k.apply(&r.Settings, item); err != nil {
 		return r, err
 	}
 	r.set = k.keyPaths(item)
@@ -326,20 +317,11 @@ func checkTableKeys(name string, v any, allowed []string) error {
 }
 
 // keyPaths returns the rule-relative path of every option that item sets.
-// A deprecated name gives its new path, or none when it sets no option (see
-// legacyKeyPaths).
 func (k ruleKind[S]) keyPaths(item map[string]any) map[string]bool {
-	section := strings.TrimSuffix(k.path, "rules")
 	paths := map[string]bool{}
 	for key, v := range item {
 		switch key {
 		case "name", "priority", "match":
-			continue
-		}
-		if newPath, renamed := legacyKeyPaths[section+key]; renamed {
-			if newPath != "" {
-				paths[strings.TrimPrefix(newPath, section)] = true
-			}
 			continue
 		}
 		if sub, isTable := v.(map[string]any); isTable {
@@ -375,17 +357,6 @@ func newRuleMatch(attrs MatchAttrs) (RuleMatch, error) {
 		match.CIDRs = append(match.CIDRs, prefix)
 	}
 	return match, nil
-}
-
-// applyDNSRule overlays a [[dns.rules]] entry m on s. A dns rule takes no
-// ipv6, so the 'qtype' warning points to [[connection.rules]] instead.
-func applyDNSRule(s *DNSOptions, m map[string]any) error {
-	if _, ok := m["qtype"]; ok {
-		warnQTypeDeprecated("[[" + connRulesPath + "]]")
-		m = maps.Clone(m)
-		delete(m, "qtype")
-	}
-	return s.UnmarshalTOML(m)
 }
 
 // applyConnRule overlays a [[connection.rules]] entry m on s.

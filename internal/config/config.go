@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"strings"
 )
 
@@ -14,8 +16,7 @@ import (
 //     Load resolves them with resolveRuleSets after defaults+TOML+CLI are
 //     merged, so each rule's Settings are pre-filled from the base
 //     RuntimeConfig and consumers can use rule.Settings.X directly without
-//     re-merging at request time. They are followed by those that
-//     appendLegacyRules makes of the [[rules]] entries.
+//     re-merging at request time.
 //   - The embedded RuntimeConfig is the base per-request configuration. Its
 //     sections are promoted, so they are accessed as cfg.Conn, cfg.Desync, etc.
 type Config struct {
@@ -40,10 +41,66 @@ type RuntimeConfig struct {
 	IPv6 bool `json:"ipv6"`
 }
 
+// configKeys is the tree of keys that the config file accepts. A key whose
+// value is nil is an option, or an array of rules that Load resolves itself.
+var configKeys = keyTree{
+	"app": leafKeys("no-tui", "log-level", "silent", "auto-configure-network",
+		"mode", "listen-addr", "freebsd-fib", "ipv6"),
+	"connection": leafKeys("tcp-timeout", "udp-idle-timeout", "rules"),
+	"dns":        leafKeys("mode", "addr", "https-url", "timeout", "rules"),
+	"desync": {
+		"safe-sni": nil,
+		"fake-ttl": leafKeys("default", "offset", "min", "max"),
+		"tls": leafKeys("disorder", "fake-preflight", "fake-stutter",
+			"fake-preflight-data", "fake-seq-offset", "fake-ack-offset",
+			"fake-bad-md5sig", "syn-ack-timeout", "split-mode", "skip",
+			"custom-split", "rules"),
+		"udp":  leafKeys("skip", "fake-preflight", "fake-preflight-data", "rules"),
+		"quic": leafKeys("skip", "mode", "fake-preflight", "rules"),
+	},
+}
+
+// keyTree maps the keys of a table to the keys of the tables below them.
+type keyTree map[string]keyTree
+
+func leafKeys(keys ...string) keyTree {
+	tree := keyTree{}
+	for _, key := range keys {
+		tree[key] = nil
+	}
+	return tree
+}
+
+// checkKeys returns an error naming the dotted path of the first key of v, a
+// table at path ("" for the top level), that tree does not list. A v that is
+// not a table is left to its parser to report.
+func checkKeys(path string, v any, tree keyTree) error {
+	table, ok := v.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for _, key := range slices.Sorted(maps.Keys(table)) {
+		sub, known := tree[key]
+		if !known {
+			return fmt.Errorf("unknown key '%s%s'", path, key)
+		}
+		if sub == nil {
+			continue
+		}
+		if err := checkKeys(path+key+".", table[key], sub); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Config) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
 		return fmt.Errorf("non-table type config file")
+	}
+	if err := checkKeys("", m, configKeys); err != nil {
+		return err
 	}
 
 	if v, ok := m["app"]; ok && err == nil {
@@ -55,11 +112,10 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 	if v, ok := m["dns"]; ok && err == nil {
 		err = c.DNS.UnmarshalTOML(v)
 	}
-	desync, hasDesync := legacyDesyncTable(m, true)
-	if hasDesync && err == nil {
-		err = c.Desync.UnmarshalTOML(desync)
+	if v, ok := m["desync"]; ok && err == nil {
+		err = c.Desync.UnmarshalTOML(v)
 	}
-	for key := range tomlKeyPaths(m, desync) {
+	for key := range tomlKeyPaths(m) {
 		c.markSet(key)
 	}
 
@@ -77,9 +133,8 @@ func (c *Config) markSet(key string) {
 // IsSet reports whether the TOML or a flag set the option at the dotted
 // TOML path key, such as "desync.safe-sni", or any option below it:
 // "desync.quic" is set when "desync.quic.mode" is. An option left at its
-// default is not set, whatever its value. A deprecated key or flag counts
-// under its new path, and one that is ignored sets nothing. The rules' own
-// options are not counted.
+// default is not set, whatever its value. The rules' own options are not
+// counted.
 func (c *Config) IsSet(key string) bool {
 	return c != nil && hasKeyPath(c.set, key)
 }
@@ -250,7 +305,7 @@ func (c *Config) NeedsRoute() bool {
 // Finalize applies defaults that depend on other fields (e.g. ListenAddr
 // per Mode). Called after defaults+TOML+CLI layers are merged, before
 // Validate. Rule resolution is handled separately by Load via
-// resolveRules so Config doesn't need to carry load-time scratch
+// resolveRuleSets so Config doesn't need to carry load-time scratch
 // state into the runtime config.
 func (c *Config) Finalize() error {
 	if c.App.ListenAddr.IP == nil && c.App.ListenAddr.Port == 0 {
