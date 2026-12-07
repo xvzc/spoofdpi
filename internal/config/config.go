@@ -5,14 +5,13 @@ import (
 	"maps"
 	"net"
 	"slices"
-	"strings"
 )
 
 // Config is the fully-loaded configuration.
 //
 //   - App is read once at boot (logger setup, mode selection, network
 //     setup) and is not needed at request time.
-//   - Rules holds the rules of each kind, such as [[desync.tls.rules]].
+//   - Rules holds the rules of each kind, such as [[desync.rules]].
 //     Load resolves them with resolveRuleSets after defaults+TOML+CLI are
 //     merged, so each rule's Settings are pre-filled from the base
 //     RuntimeConfig and consumers can use rule.Settings.X directly without
@@ -48,15 +47,7 @@ var configKeys = keyTree{
 		"mode", "listen-addr", "freebsd-fib", "ipv6"),
 	"connection": leafKeys("tcp-timeout", "udp-idle-timeout", "rules"),
 	"dns":        leafKeys("mode", "addr", "https-url", "timeout", "rules"),
-	"desync": {
-		"safe-sni": nil,
-		"fake-ttl": leafKeys("default", "offset", "min", "max"),
-		"tls": leafKeys("split", "split-disorder", "fake-preflight", "fake-stutter",
-			"fake-preflight-data", "fake-seq-offset", "fake-ack-offset",
-			"fake-bad-md5sig", "syn-ack-timeout", "skip", "rules"),
-		"udp":  leafKeys("skip", "fake-preflight", "fake-preflight-data", "rules"),
-		"quic": leafKeys("skip", "mode", "fake-preflight", "rules"),
-	},
+	"desync":     leafKeys(append(slices.Clone(desyncKeys), "rules")...),
 }
 
 // keyTree maps the keys of a table to the keys of the tables below them.
@@ -130,27 +121,11 @@ func (c *Config) markSet(key string) {
 }
 
 // IsSet reports whether the TOML or a flag set the option at the dotted
-// TOML path key, such as "desync.safe-sni", or any option below it:
-// "desync.quic" is set when "desync.quic.mode" is. An option left at its
-// default is not set, whatever its value. The rules' own options are not
-// counted.
+// TOML path key, such as "desync.safe-sni". A table, such as "desync", is
+// not an option and is never set. An option left at its default is not
+// set, whatever its value. The rules' own options are not counted.
 func (c *Config) IsSet(key string) bool {
-	return c != nil && hasKeyPath(c.set, key)
-}
-
-// hasKeyPath reports whether set holds the dotted path key or a path below
-// it.
-func hasKeyPath(set map[string]bool, key string) bool {
-	if set[key] {
-		return true
-	}
-	prefix := key + "."
-	for path := range set {
-		if strings.HasPrefix(path, prefix) {
-			return true
-		}
-	}
-	return false
+	return c != nil && c.set[key]
 }
 
 // NeedsTCPStack reports whether any TCP fake-packet feature is enabled —
@@ -230,7 +205,7 @@ func (c *Config) DisableIPv6() {
 }
 
 // safeSNIKey is the TOML path of the safe-sni option, and safeSNIRuleKey
-// its path in a tls or quic rule.
+// its key in a [[desync.rules]] entry.
 const (
 	safeSNIKey     = "desync.safe-sni"
 	safeSNIRuleKey = "safe-sni"

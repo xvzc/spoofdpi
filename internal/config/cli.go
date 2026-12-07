@@ -163,7 +163,7 @@ func CreateCommand(
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
 						cfg.Desync.FakeTTL.Default = n
-						cfg.markSet("desync.fake-ttl.default")
+						cfg.markSet("desync.fake-ttl-default")
 					})
 					return nil
 				},
@@ -181,7 +181,7 @@ func CreateCommand(
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
 						cfg.Desync.FakeTTL.Min = n
-						cfg.markSet("desync.fake-ttl.min")
+						cfg.markSet("desync.fake-ttl-min")
 					})
 					return nil
 				},
@@ -199,7 +199,7 @@ func CreateCommand(
 					n := uint8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
 						cfg.Desync.FakeTTL.Max = n
-						cfg.markSet("desync.fake-ttl.max")
+						cfg.markSet("desync.fake-ttl-max")
 					})
 					return nil
 				},
@@ -220,7 +220,7 @@ func CreateCommand(
 					n := int8(v)
 					cliOverrides = append(cliOverrides, func(cfg *Config) {
 						cfg.Desync.FakeTTL.Offset = n
-						cfg.markSet("desync.fake-ttl.offset")
+						cfg.markSet("desync.fake-ttl-offset")
 					})
 					return nil
 				},
@@ -568,15 +568,15 @@ func dnsFlags(override func(key string, apply func(*DNSOptions))) []cli.Flag {
 	}
 }
 
-// Prefixes of the flags for the [desync.tls], [desync.udp] and
-// [desync.quic] sections.
+// Prefixes of the flags for the tls-*, udp-* and quic-* keys of the
+// [desync] table.
 const (
 	desyncTLSFlagPrefix  = "desync-tls-"
 	desyncUDPFlagPrefix  = "desync-udp-"
 	desyncQUICFlagPrefix = "desync-quic-"
 )
 
-// udpFlags builds the --desync-udp-* flags for the [desync.udp] section.
+// udpFlags builds the --desync-udp-* flags for the udp-* keys of [desync].
 func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 	const prefix = desyncUDPFlagPrefix
 	add := func(fn func(*Config)) { *overrides = append(*overrides, fn) }
@@ -596,7 +596,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				n := uint8(v)
 				add(func(cfg *Config) {
 					cfg.Desync.UDP.FakePreflight = n
-					cfg.markSet("desync.udp.fake-preflight")
+					cfg.markSet("desync.udp-fake-preflight")
 				})
 				return nil
 			},
@@ -614,7 +614,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				pkt := MustParseBytes(v)
 				add(func(cfg *Config) {
 					cfg.Desync.UDP.FakePreflightData = pkt
-					cfg.markSet("desync.udp.fake-preflight-data")
+					cfg.markSet("desync.udp-fake-preflight-data")
 				})
 				return nil
 			},
@@ -632,7 +632,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				skip := v
 				add(func(cfg *Config) {
 					cfg.Desync.UDP.Skip = skip
-					cfg.markSet("desync.udp.skip")
+					cfg.markSet("desync.udp-skip")
 				})
 				return nil
 			},
@@ -640,7 +640,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 	}
 }
 
-// quicFlags builds the --desync-quic-* flags for the [desync.quic] section
+// quicFlags builds the --desync-quic-* flags for the quic-* keys of [desync]
 // and --desync-safe-sni.
 func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 	add := func(fn func(*Config)) { *overrides = append(*overrides, fn) }
@@ -658,7 +658,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				skip := v
 				add(func(cfg *Config) {
 					cfg.Desync.QUIC.Skip = skip
-					cfg.markSet("desync.quic.skip")
+					cfg.markSet("desync.quic-skip")
 				})
 				return nil
 			},
@@ -680,7 +680,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				mode := mustParseQUICMode(v)
 				add(func(cfg *Config) {
 					cfg.Desync.QUIC.Mode = mode
-					cfg.markSet("desync.quic.mode")
+					cfg.markSet("desync.quic-mode")
 				})
 				return nil
 			},
@@ -700,7 +700,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				n := uint8(v)
 				add(func(cfg *Config) {
 					cfg.Desync.QUIC.FakePreflight = n
-					cfg.markSet("desync.quic.fake-preflight")
+					cfg.markSet("desync.quic-fake-preflight")
 				})
 				return nil
 			},
@@ -729,7 +729,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 	}
 }
 
-// tlsFlags builds the --desync-tls-* flags for the [desync.tls] section.
+// tlsFlags builds the --desync-tls-* flags for the tls-* keys of [desync].
 func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 	const prefix = desyncTLSFlagPrefix
 	add := func(fn func(*Config)) { *overrides = append(*overrides, fn) }
@@ -749,7 +749,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				n := uint8(v)
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.FakePreflight = n
-					cfg.markSet("desync.tls.fake-preflight")
+					cfg.markSet("desync.tls-fake-preflight")
 				})
 				return nil
 			},
@@ -768,7 +768,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				pkt := MustParseBytes(v)
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.FakePreflightData = pkt
-					cfg.markSet("desync.tls.fake-preflight-data")
+					cfg.markSet("desync.tls-fake-preflight-data")
 				})
 				return nil
 			},
@@ -788,7 +788,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				disorder := v
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.SplitDisorder = disorder
-					cfg.markSet("desync.tls.split-disorder")
+					cfg.markSet("desync.tls-split-disorder")
 				})
 				return nil
 			},
@@ -819,7 +819,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				}
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.Split = split
-					cfg.markSet("desync.tls.split")
+					cfg.markSet("desync.tls-split")
 				})
 				return nil
 			},
@@ -837,7 +837,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				skip := v
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.Skip = skip
-					cfg.markSet("desync.tls.skip")
+					cfg.markSet("desync.tls-skip")
 				})
 				return nil
 			},
@@ -859,7 +859,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				n := uint8(v)
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.FakeStutter = n
-					cfg.markSet("desync.tls.fake-stutter")
+					cfg.markSet("desync.tls-fake-stutter")
 				})
 				return nil
 			},
@@ -877,7 +877,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.FakeSeqOffset = v
-					cfg.markSet("desync.tls.fake-seq-offset")
+					cfg.markSet("desync.tls-fake-seq-offset")
 				})
 				return nil
 			},
@@ -895,7 +895,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.FakeAckOffset = v
-					cfg.markSet("desync.tls.fake-ack-offset")
+					cfg.markSet("desync.tls-fake-ack-offset")
 				})
 				return nil
 			},
@@ -913,7 +913,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.FakeBadMD5Sig = v
-					cfg.markSet("desync.tls.fake-bad-md5sig")
+					cfg.markSet("desync.tls-fake-bad-md5sig")
 				})
 				return nil
 			},
@@ -934,7 +934,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				dur := time.Duration(v) * time.Millisecond
 				add(func(cfg *Config) {
 					cfg.Desync.TLS.SynAckTimeout = dur
-					cfg.markSet("desync.tls.syn-ack-timeout")
+					cfg.markSet("desync.tls-syn-ack-timeout")
 				})
 				return nil
 			},

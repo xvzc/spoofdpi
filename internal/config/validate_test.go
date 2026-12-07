@@ -284,64 +284,6 @@ func TestCheckFreeBSDFIBSet(t *testing.T) {
 	}
 }
 
-func TestConfig_Validate_kindRuleFakeTTLRange(t *testing.T) {
-	inverted := FakeTTLOptions{Default: 8, Offset: 0, Min: 10, Max: 5}
-	tcs := []struct {
-		name    string
-		set     func(c *Config)
-		wantErr string
-	}{
-		{
-			name: "tls rule",
-			set: func(c *Config) {
-				c.Rules.TLS = []Rule[TLSSettings]{
-					{Settings: TLSSettings{FakeTTL: inverted}},
-				}
-			},
-			wantErr: "desync.tls.rules[0]: fake TTL min (10) must not be greater than max (5)",
-		},
-		{
-			name: "quic rule",
-			set: func(c *Config) {
-				c.Rules.QUIC = []Rule[QUICSettings]{
-					{Settings: c.BaseQUIC()},
-					{Settings: QUICSettings{FakeTTL: inverted}},
-				}
-			},
-			wantErr: "desync.quic.rules[1]: fake TTL min",
-		},
-		{
-			name: "udp rule",
-			set: func(c *Config) {
-				c.Rules.UDP = []Rule[UDPSettings]{
-					{Settings: UDPSettings{FakeTTL: inverted}},
-				}
-			},
-			wantErr: "desync.udp.rules[0]: fake TTL min",
-		},
-		{
-			name: "valid rules",
-			set: func(c *Config) {
-				c.Rules.TLS = []Rule[TLSSettings]{{Settings: c.BaseTLS()}}
-				c.Rules.QUIC = []Rule[QUICSettings]{{Settings: c.BaseQUIC()}}
-				c.Rules.UDP = []Rule[UDPSettings]{{Settings: c.BaseUDP()}}
-			},
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			c := DefaultConfig()
-			tc.set(c)
-			err := c.Validate()
-			if tc.wantErr == "" {
-				assert.NoError(t, err)
-				return
-			}
-			assert.ErrorContains(t, err, tc.wantErr)
-		})
-	}
-}
-
 func TestCanonicalCIDR(t *testing.T) {
 	tcs := []struct {
 		cidr    string

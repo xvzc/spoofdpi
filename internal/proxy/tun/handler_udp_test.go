@@ -508,8 +508,8 @@ func TestUDPHandler_Handle_QUICSkip(t *testing.T) {
 	assert.Empty(t, sender.Packets())
 }
 
-// A flow that is not QUIC gets the fakes of [desync.udp], and a QUIC flow
-// those of [desync.quic] only.
+// A flow that is not QUIC gets the fakes of the udp-* options, and a QUIC
+// flow those of the quic-* options only.
 func TestUDPHandler_Handle_UDPOrQUICOptions(t *testing.T) {
 	udpFake := []byte("udp fake")
 	tcs := []struct {

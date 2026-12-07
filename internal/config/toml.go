@@ -40,7 +40,7 @@ func decodeTomlFile(dir string) (map[string]any, error) {
 // table m sets. Header tables, inline tables and dotted keys give the
 // same paths. Tables are walked down to their keys, while an array, even of
 // tables, is a single key. The rule arrays of the sections, such as
-// 'desync.tls.rules', are left out: each rule has its own paths.
+// 'desync.rules', are left out: each rule has its own keys.
 func tomlKeyPaths(m map[string]any) map[string]bool {
 	paths := map[string]bool{}
 	var walk func(prefix string, table map[string]any)

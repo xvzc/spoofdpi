@@ -398,11 +398,10 @@ func fakesState(fakesOff error) string {
 func fakeSenderError(err error) error {
 	if errors.Is(err, inject.ErrNeedsRoot) {
 		return fmt.Errorf(
-			"fake packet sender: %w; run as root, or set desync.tls.fake-preflight, "+
-				"desync.tls.fake-stutter, desync.udp.fake-preflight and "+
-				"desync.quic.fake-preflight to 0, globally and in every "+
-				"[[desync.tls.rules]], [[desync.udp.rules]] and [[desync.quic.rules]] "+
-				"entry that sets them",
+			"fake packet sender: %w; run as root, or set desync.tls-fake-preflight, "+
+				"desync.tls-fake-stutter, desync.udp-fake-preflight and "+
+				"desync.quic-fake-preflight to 0, globally and in every "+
+				"[[desync.rules]] entry that sets them",
 			err,
 		)
 	}

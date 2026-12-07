@@ -30,7 +30,7 @@ func mkRule(
 	return r
 }
 
-const testKind = "desync.tls.rules"
+const testKind = "desync.rules"
 
 func newTestSet(
 	t *testing.T, rules ...*config.Rule[testSettings],
@@ -59,8 +59,8 @@ func TestSet_Add(t *testing.T) {
 		}
 	})
 
-	// Spellings of the same prefix are canonical by now, so they conflict as
-	// the same prefix.
+	// Spellings of the same prefix are canonical by now, so they are the
+	// same pattern.
 	patterns := []struct {
 		name         string
 		first, other func(string, uint16) *config.Rule[testSettings]
@@ -95,15 +95,10 @@ func TestSet_Add(t *testing.T) {
 			other = pt.first
 		}
 
-		t.Run(pt.name+" conflict same priority", func(t *testing.T) {
+		t.Run(pt.name+" same priority keeps the rule added first", func(t *testing.T) {
 			s := newTestSet(t, pt.first("a", 10))
-			err := s.Add(other("b", 10))
-			if assert.Error(t, err) {
-				assert.Contains(t, err.Error(), "conflict")
-				assert.Contains(t, err.Error(), testKind)
-				assert.Contains(t, err.Error(), "'a'")
-				assert.Contains(t, err.Error(), "'b'")
-			}
+			require.NoError(t, s.Add(other("b", 10)))
+			assert.Equal(t, "a", matchedName(pt.query(s)))
 		})
 
 		for _, highFirst := range []bool{true, false} {

@@ -331,21 +331,19 @@ func TestFromTomlFile(t *testing.T) {
 				tcp-timeout = 1000
 				udp-idle-timeout = 1000
 
-			[desync.fake-ttl]
-				default = 100
-
 			[dns]
 				addr = "8.8.8.8:53"
 				mode = "https"
 				https-url = "https://1.1.1.1/dns-query"
 				timeout = 1000
 
-			[desync.tls]
-				split-disorder = true
-				fake-preflight = 5
-				fake-preflight-data = [0x01, 0x02, 0x03]
-				split = "mode=chunk:size=20"
-				skip = true
+			[desync]
+				fake-ttl-default = 100
+				tls-split-disorder = true
+				tls-fake-preflight = 5
+				tls-fake-preflight-data = [0x01, 0x02, 0x03]
+				tls-split = "mode=chunk:size=20"
+				tls-skip = true
 
 			[[dns.rules]]
 				name = "dns-rule"
@@ -354,18 +352,18 @@ func TestFromTomlFile(t *testing.T) {
 				addr = "8.8.4.4:53"
 				https-url = "https://8.8.8.8/dns-query"
 
-			[[desync.tls.rules]]
+			[[desync.rules]]
 				name = "test-rule"
 				priority = 100
 				match = {
 					domains = ["example.com"],
 					cidrs = ["192.168.1.0/24"]
 				}
-				split-disorder = false
-				fake-preflight = 2
-				fake-preflight-data = [0xAA, 0xBB]
-				split = "mode=chunk:size=10"
-				skip = true
+				tls-split-disorder = false
+				tls-fake-preflight = 2
+				tls-fake-preflight-data = [0xAA, 0xBB]
+				tls-split = "mode=chunk:size=10"
+				tls-skip = true
 		`
 		tmpDir := t.TempDir()
 		configPath := filepath.Join(tmpDir, "config.toml")
@@ -452,50 +450,51 @@ func TestTomlKeyPaths(t *testing.T) {
 	}{
 		{
 			name:   "header tables",
-			toml:   "[desync.quic]\nmode = \"drop\"\n[app]\nno-tui = true\n",
-			expect: map[string]bool{"desync.quic.mode": true, "app.no-tui": true},
+			toml:   "[desync]\nquic-mode = \"drop\"\n[app]\nno-tui = true\n",
+			expect: map[string]bool{"desync.quic-mode": true, "app.no-tui": true},
 		},
 		{
 			name:   "inline tables",
-			toml:   "desync = { quic = { mode = \"drop\" } }\napp = { no-tui = true }\n",
-			expect: map[string]bool{"desync.quic.mode": true, "app.no-tui": true},
+			toml:   "desync = { quic-mode = \"drop\" }\napp = { no-tui = true }\n",
+			expect: map[string]bool{"desync.quic-mode": true, "app.no-tui": true},
 		},
 		{
 			name:   "dotted keys",
-			toml:   "desync.quic.mode = \"drop\"\napp.no-tui = true\n",
-			expect: map[string]bool{"desync.quic.mode": true, "app.no-tui": true},
+			toml:   "desync.quic-mode = \"drop\"\napp.no-tui = true\n",
+			expect: map[string]bool{"desync.quic-mode": true, "app.no-tui": true},
+		},
+		{
+			name:   "nested tables are walked down to their keys",
+			toml:   "[a.b]\nc = 1\n",
+			expect: map[string]bool{"a.b.c": true},
 		},
 		{
 			name:   "an empty table sets nothing",
-			toml:   "[desync.quic]\n",
+			toml:   "[desync]\n",
 			expect: map[string]bool{},
 		},
 		{
 			name: "arrays are keys",
 			toml: `
-[desync.tls]
-fake-preflight-data = [0x16]
+[desync]
+tls-fake-preflight-data = [0x16]
 tables = [{ a = 1 }]
 `,
 			expect: map[string]bool{
-				"desync.tls.fake-preflight-data": true,
-				"desync.tls.tables":              true,
+				"desync.tls-fake-preflight-data": true,
+				"desync.tables":                  true,
 			},
 		},
 		{
 			name: "rule arrays of the sections are left out",
 			toml: `
-desync.udp.rules = [{ skip = true }]
+desync.rules = [{ safe-sni = "a.example" }]
 [dns]
 mode = "https"
 [[dns.rules]]
 mode = "udp"
 [[connection.rules]]
 tcp-timeout = 100
-[[desync.tls.rules]]
-safe-sni = "a.example"
-[[desync.quic.rules]]
-mode = "drop"
 `,
 			expect: map[string]bool{"dns.mode": true},
 		},

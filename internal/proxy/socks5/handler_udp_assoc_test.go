@@ -1839,8 +1839,8 @@ func TestUdpAssociateHandler_Handle_QUICSkip(t *testing.T) {
 	assert.Zero(t, writer.writes.Load())
 }
 
-// A QUIC flow gets the fakes of [desync.quic], never those of [desync.udp],
-// which other flows still get.
+// A QUIC flow gets the fakes of the quic-* options, never those of the udp-*
+// options, which other flows still get.
 func TestUdpAssociateHandler_Handle_QUICIgnoresUDPDesync(t *testing.T) {
 	base := quicConfig(0)
 	base.Desync.UDP.FakePreflight = 2

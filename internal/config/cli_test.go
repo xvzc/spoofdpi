@@ -268,21 +268,19 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
     tcp-timeout = 1000
     udp-idle-timeout = 1000
 
-[desync.fake-ttl]
-    default = 100
-
 [dns]
     addr = "8.8.8.8:53"
     mode = "https"
     https-url = "https://1.1.1.1/dns-query"
     timeout = 1000
 
-[desync.tls]
-    split-disorder = true
-    fake-preflight = 5
-    fake-preflight-data = [0x01, 0x02, 0x03]
-    split = "mode=chunk:size=20"
-    skip = true
+[desync]
+    fake-ttl-default = 100
+    tls-split-disorder = true
+    tls-fake-preflight = 5
+    tls-fake-preflight-data = [0x01, 0x02, 0x03]
+    tls-split = "mode=chunk:size=20"
+    tls-skip = true
 
 [[dns.rules]]
     name = "test-rule"
@@ -497,10 +495,8 @@ func TestCreateCommand_QUICFlags(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
 [desync]
 safe-sni = "toml.example"
-
-[desync.quic]
-mode = "drop"
-fake-preflight = 1
+quic-mode = "drop"
+quic-fake-preflight = 1
 `,
 			"--desync-quic-mode", "fake",
 			"--desync-quic-fake-preflight", "9",
@@ -557,53 +553,53 @@ func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 			"dns.https-url", `"https://1.1.1.1/dns-query"`,
 		},
 		{"dns-timeout", []string{"6000"}, "dns.timeout", "6000"},
-		{"desync-fake-ttl-default", []string{"20"}, "desync.fake-ttl.default", "20"},
-		{"desync-fake-ttl-min", []string{"2"}, "desync.fake-ttl.min", "2"},
-		{"desync-fake-ttl-max", []string{"200"}, "desync.fake-ttl.max", "200"},
+		{"desync-fake-ttl-default", []string{"20"}, "desync.fake-ttl-default", "20"},
+		{"desync-fake-ttl-min", []string{"2"}, "desync.fake-ttl-min", "2"},
+		{"desync-fake-ttl-max", []string{"200"}, "desync.fake-ttl-max", "200"},
 		{
 			"desync-fake-ttl-offset",
 			[]string{"--desync-fake-ttl-offset=-3"},
-			"desync.fake-ttl.offset", "-3",
+			"desync.fake-ttl-offset", "-3",
 		},
-		{"desync-tls-fake-preflight", []string{"3"}, "desync.tls.fake-preflight", "3"},
+		{"desync-tls-fake-preflight", []string{"3"}, "desync.tls-fake-preflight", "3"},
 		{
 			"desync-tls-fake-preflight-data",
 			[]string{"0x16,0x03"},
-			"desync.tls.fake-preflight-data", "[0x16, 0x03]",
+			"desync.tls-fake-preflight-data", "[0x16, 0x03]",
 		},
-		{"desync-tls-split-disorder", nil, "desync.tls.split-disorder", "true"},
+		{"desync-tls-split-disorder", nil, "desync.tls-split-disorder", "true"},
 		{
 			"desync-tls-split",
 			[]string{"mode=custom:pos=1..3,sni-1..3,midsni,endsni+1,end-10"},
-			"desync.tls.split",
+			"desync.tls-split",
 			`"mode=custom:pos=1..3,sni-1..3,midsni,endsni+1,end-10"`,
 		},
-		{"desync-tls-skip", nil, "desync.tls.skip", "true"},
-		{"desync-tls-fake-stutter", []string{"2"}, "desync.tls.fake-stutter", "2"},
+		{"desync-tls-skip", nil, "desync.tls-skip", "true"},
+		{"desync-tls-fake-stutter", []string{"2"}, "desync.tls-fake-stutter", "2"},
 		{
 			"desync-tls-fake-seq-offset",
 			[]string{"100"},
-			"desync.tls.fake-seq-offset",
+			"desync.tls-fake-seq-offset",
 			"100",
 		},
 		{
 			"desync-tls-fake-ack-offset",
 			[]string{"200"},
-			"desync.tls.fake-ack-offset",
+			"desync.tls-fake-ack-offset",
 			"200",
 		},
-		{"desync-tls-fake-bad-md5sig", nil, "desync.tls.fake-bad-md5sig", "true"},
-		{"desync-tls-syn-ack-timeout", []string{"50"}, "desync.tls.syn-ack-timeout", "50"},
-		{"desync-udp-fake-preflight", []string{"5"}, "desync.udp.fake-preflight", "5"},
+		{"desync-tls-fake-bad-md5sig", nil, "desync.tls-fake-bad-md5sig", "true"},
+		{"desync-tls-syn-ack-timeout", []string{"50"}, "desync.tls-syn-ack-timeout", "50"},
+		{"desync-udp-fake-preflight", []string{"5"}, "desync.udp-fake-preflight", "5"},
 		{
 			"desync-udp-fake-preflight-data",
 			[]string{"0x01,0x02"},
-			"desync.udp.fake-preflight-data", "[0x01, 0x02]",
+			"desync.udp-fake-preflight-data", "[0x01, 0x02]",
 		},
-		{"desync-udp-skip", nil, "desync.udp.skip", "true"},
-		{"desync-quic-skip", nil, "desync.quic.skip", "true"},
-		{"desync-quic-mode", []string{"drop"}, "desync.quic.mode", `"drop"`},
-		{"desync-quic-fake-preflight", []string{"7"}, "desync.quic.fake-preflight", "7"},
+		{"desync-udp-skip", nil, "desync.udp-skip", "true"},
+		{"desync-quic-skip", nil, "desync.quic-skip", "true"},
+		{"desync-quic-mode", []string{"drop"}, "desync.quic-mode", `"drop"`},
+		{"desync-quic-fake-preflight", []string{"7"}, "desync.quic-fake-preflight", "7"},
 		{"desync-safe-sni", []string{"example.org"}, "desync.safe-sni", `"example.org"`},
 	}
 

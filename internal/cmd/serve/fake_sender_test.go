@@ -55,10 +55,9 @@ func TestFakeSenderError(t *testing.T) {
 	err := fakeSenderError(needsRoot)
 	assert.ErrorIs(t, err, inject.ErrNeedsRoot)
 	assert.Contains(t, err.Error(), "fake packet sender: ")
-	assert.Contains(t, err.Error(), "run as root, or set desync.tls.fake-preflight, "+
-		"desync.tls.fake-stutter, desync.udp.fake-preflight and desync.quic.fake-preflight "+
-		"to 0, globally and in every [[desync.tls.rules]], [[desync.udp.rules]] and "+
-		"[[desync.quic.rules]] entry that sets them")
+	assert.Contains(t, err.Error(), "run as root, or set desync.tls-fake-preflight, "+
+		"desync.tls-fake-stutter, desync.udp-fake-preflight and desync.quic-fake-preflight "+
+		"to 0, globally and in every [[desync.rules]] entry that sets them")
 
 	other := errors.New("on eth0: network is unreachable")
 	err = fakeSenderError(other)

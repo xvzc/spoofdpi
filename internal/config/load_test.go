@@ -112,7 +112,7 @@ func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 	base.Desync.TLS.FakePreflight = 5
 	base.Desync.TLS.Split = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{99}}
 
-	raw := map[string][]map[string]any{tlsRulesPath: {
+	raw := map[string][]map[string]any{desyncRulesPath: {
 		{
 			"name": "rule1",
 			"match": map[string]any{
@@ -120,7 +120,7 @@ func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 			},
 			// Only override fake-preflight; other TLS fields should
 			// inherit from the base RuntimeConfig (eager-resolve at load).
-			"fake-preflight": int64(2),
+			"tls-fake-preflight": int64(2),
 		},
 	}}
 
@@ -142,11 +142,12 @@ func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 }
 
 // TestResolveRuleSets_skipNotInheritedFromBase pins the rule that
-// desync.tls.skip is NEVER inherited from base into a rule:
-// the override starts at skip=false regardless of what the static
-// config or CLI set, and only the rule's own TOML can flip it back
-// on. This keeps a global desync.tls.skip=true from silently turning
-// otherwise-tuned override rules into no-ops.
+// desync.tls-skip is not inherited from base into a rule that sets a tls-*
+// key: the override starts at skip=false regardless of what the static
+// config or CLI set, and only the rule's own TOML can flip it back on. This
+// keeps a global desync.tls-skip=true from silently turning otherwise-tuned
+// override rules into no-ops. A rule that sets only common keys changes no
+// TLS option, so it keeps the base skip.
 func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 	tcs := []struct {
 		name      string
@@ -157,37 +158,37 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 		{
 			name:      "base true, rule omits skip → false",
 			baseSkip:  true,
-			ruleHTTPS: map[string]any{"split-disorder": true},
+			ruleHTTPS: map[string]any{"tls-split-disorder": true},
 			wantSkip:  false,
 		},
 		{
-			name:      "base true, rule has no tls section → false",
+			name:      "base true, rule sets only common keys → true",
 			baseSkip:  true,
-			ruleHTTPS: nil,
-			wantSkip:  false,
+			ruleHTTPS: map[string]any{"fake-ttl-offset": int64(-1)},
+			wantSkip:  true,
 		},
 		{
 			name:      "base true, rule explicitly skip=true → true",
 			baseSkip:  true,
-			ruleHTTPS: map[string]any{"skip": true},
+			ruleHTTPS: map[string]any{"tls-skip": true},
 			wantSkip:  true,
 		},
 		{
 			name:      "base true, rule explicitly skip=false → false",
 			baseSkip:  true,
-			ruleHTTPS: map[string]any{"skip": false},
+			ruleHTTPS: map[string]any{"tls-skip": false},
 			wantSkip:  false,
 		},
 		{
 			name:      "base false, rule omits skip → false",
 			baseSkip:  false,
-			ruleHTTPS: map[string]any{"split-disorder": true},
+			ruleHTTPS: map[string]any{"tls-split-disorder": true},
 			wantSkip:  false,
 		},
 		{
 			name:      "base false, rule explicitly skip=true → true",
 			baseSkip:  false,
-			ruleHTTPS: map[string]any{"skip": true},
+			ruleHTTPS: map[string]any{"tls-skip": true},
 			wantSkip:  true,
 		},
 	}
@@ -204,7 +205,7 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 			maps.Copy(item, tc.ruleHTTPS)
 
 			sets, err := resolveRuleSets(
-				map[string][]map[string]any{tlsRulesPath: {item}}, &base,
+				map[string][]map[string]any{desyncRulesPath: {item}}, &base,
 			)
 			require.NoError(t, err)
 			require.Len(t, sets.TLS, 1)
@@ -222,15 +223,15 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 // so a regression that broke base→rule plumbing could slip through.
 func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	tomlContent := `
-[desync.tls]
-    split = "mode=chunk:size=20"
-    syn-ack-timeout = 50
+[desync]
+    tls-split = "mode=chunk:size=20"
+    tls-syn-ack-timeout = 50
 
-[[desync.tls.rules]]
+[[desync.rules]]
     name = "partial-rule"
     match = { domains = ["example.com"] }
-    split = "mode=chunk:size=50"
-    skip = true
+    tls-split = "mode=chunk:size=50"
+    tls-skip = true
 `
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "spoofdpi.toml")
@@ -296,11 +297,9 @@ func TestLoad_QUICTOML(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
 [desync]
 safe-sni = "example.org"
-
-[desync.quic]
-skip = true
-mode = "drop"
-fake-preflight = 4
+quic-skip = true
+quic-mode = "drop"
+quic-fake-preflight = 4
 `)
 		assert.Equal(t,
 			QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 4}, cfg.Desync.QUIC)
@@ -308,21 +307,21 @@ fake-preflight = 4
 	})
 
 	t.Run("skip with drop is valid", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "[desync.quic]\nskip = true\nmode = \"drop\"\n")
+		cfg, _ := runWithTOML(t, "[desync]\nquic-skip = true\nquic-mode = \"drop\"\n")
 		assert.True(t, cfg.Desync.QUIC.Skip)
 		assert.False(t, cfg.Desync.QUIC.UsesFakes())
 	})
 
 	for name, toml := range map[string]string{
-		"invalid mode":       "[desync.quic]\nmode = \"block\"\n",
-		"fake-preflight 256": "[desync.quic]\nfake-preflight = 256\n",
+		"invalid mode":       "[desync]\nquic-mode = \"block\"\n",
+		"fake-preflight 256": "[desync]\nquic-fake-preflight = 256\n",
 		"safe-sni IP":        "[desync]\nsafe-sni = \"192.0.2.1\"\n",
 		"safe-sni empty":     "[desync]\nsafe-sni = \"\"\n",
 		"safe-sni too long": "[desync]\nsafe-sni = \"" +
 			strings.Repeat("a.", 127) + "\"\n",
 		"safe-sni bad label":      "[desync]\nsafe-sni = \"-a.com\"\n",
-		"rule invalid mode":       "[[desync.quic.rules]]\nmatch = { domains = [\"a.com\"] }\nmode = \"x\"\n",
-		"rule safe-sni bad label": "[[desync.quic.rules]]\nmatch = { domains = [\"a.com\"] }\nsafe-sni = \"a_b\"\n",
+		"rule invalid mode":       "[[desync.rules]]\nmatch = { domains = [\"a.com\"] }\nquic-mode = \"x\"\n",
+		"rule safe-sni bad label": "[[desync.rules]]\nmatch = { domains = [\"a.com\"] }\nsafe-sni = \"a_b\"\n",
 	} {
 		t.Run("rejects "+name, func(t *testing.T) {
 			_, _, err := runCmd(t, toml)
@@ -330,22 +329,21 @@ fake-preflight = 4
 		})
 	}
 
-	t.Run("a rule overrides desync.quic and desync.safe-sni", func(t *testing.T) {
+	t.Run("a rule overrides desync.quic-* and desync.safe-sni", func(t *testing.T) {
 		cfg, _ := runWithTOML(t, `
 [desync]
 safe-sni = "base.example"
+quic-mode = "drop"
+quic-fake-preflight = 1
 
-[desync.quic]
-mode = "drop"
-fake-preflight = 1
-
-[[desync.quic.rules]]
+[[desync.rules]]
 match = { domains = ["a.com"] }
-fake-preflight = 5
+quic-fake-preflight = 5
 safe-sni = "rule.example"
 
-[[desync.quic.rules]]
+[[desync.rules]]
 match = { domains = ["b.com"] }
+quic-skip = false
 `)
 		rules := cfg.Rules.QUIC
 		require.Len(t, rules, 2)
@@ -362,9 +360,9 @@ func TestResolveRuleSets_QUICSkipNotInheritedFromBase(t *testing.T) {
 	base.Desync.QUIC = QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 2}
 	match := map[string]any{"domains": []any{"example.com"}}
 
-	sets, err := resolveRuleSets(map[string][]map[string]any{quicRulesPath: {
-		{"match": match},
-		{"match": match, "skip": true},
+	sets, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: {
+		{"match": match, "quic-fake-preflight": int64(2)},
+		{"match": match, "quic-skip": true},
 	}}, &base)
 	require.NoError(t, err)
 	require.Len(t, sets.QUIC, 2)
@@ -394,25 +392,19 @@ func TestKindRulesFromMap(t *testing.T) {
 match = { domains = ["a.example"] }
 [[connection.rules]]
 match = { domains = ["a.example"] }
-[[desync.tls.rules]]
-match = { domains = ["a.example"] }
-[[desync.quic.rules]]
-match = { domains = ["a.example"] }
-[[desync.udp.rules]]
+[[desync.rules]]
 match = { domains = ["a.example"] }
 `,
 			want: map[string][]map[string]any{
-				dnsRulesPath:  {rule},
-				connRulesPath: {rule},
-				tlsRulesPath:  {rule},
-				quicRulesPath: {rule},
-				udpRulesPath:  {rule},
+				dnsRulesPath:    {rule},
+				connRulesPath:   {rule},
+				desyncRulesPath: {rule},
 			},
 		},
 		{
 			name: "inline array of tables",
-			toml: "[desync.tls]\nrules = [{ match = { domains = [\"a.example\"] } }]\n",
-			want: map[string][]map[string]any{tlsRulesPath: {rule}},
+			toml: "[desync]\nrules = [{ match = { domains = [\"a.example\"] } }]\n",
+			want: map[string][]map[string]any{desyncRulesPath: {rule}},
 		},
 		{
 			name: "empty inline array",
@@ -426,8 +418,8 @@ match = { domains = ["a.example"] }
 		},
 		{
 			name:    "a table",
-			toml:    "[desync.quic.rules]\nmode = \"drop\"\n",
-			wantErr: "'desync.quic.rules' must be an array of tables",
+			toml:    "[desync.rules]\nquic-mode = \"drop\"\n",
+			wantErr: "'desync.rules' must be an array of tables",
 		},
 		{
 			name:    "a string",
@@ -469,12 +461,12 @@ func TestLoad_kindRules(t *testing.T) {
 		{
 			name: "rules inherit from TOML and flags",
 			toml: `
-[desync.tls]
-split = "mode=chunk:size=20"
-skip = true
-[[desync.tls.rules]]
+[desync]
+tls-split = "mode=chunk:size=20"
+tls-skip = true
+[[desync.rules]]
 match = { domains = ["a.example"] }
-split-disorder = true
+tls-split-disorder = true
 `,
 			args: []string{"--desync-tls-fake-preflight", "4"},
 			assert: func(t *testing.T, cfg *Config) {
@@ -489,8 +481,9 @@ split-disorder = true
 		{
 			name: "file lists are expanded",
 			toml: `
-[[desync.udp.rules]]
+[[desync.rules]]
 match = { domains = ["file:` + domainsFile + `"], cidrs = ["file:` + cidrsFile + `"] }
+udp-skip = true
 `,
 			assert: func(t *testing.T, cfg *Config) {
 				require.Len(t, cfg.Rules.UDP, 1)
@@ -524,20 +517,21 @@ match = { domains = ["file:` + dir + `"] }
 		{
 			name: "an invalid rule",
 			toml: `
-[[desync.quic.rules]]
+[[desync.rules]]
 match = { domains = ["a.example"] }
 ipv6 = false
 `,
-			wantErr: "desync.quic.rules[0]: 'ipv6' is not allowed here",
+			wantErr: "desync.rules[0]: 'ipv6' is not allowed here",
 		},
 		{
 			name: "fake-ttl range is validated",
 			toml: `
-[[desync.tls.rules]]
+[[desync.rules]]
 match = { domains = ["a.example"] }
-fake-ttl = { min = 10, max = 5 }
+fake-ttl-min = 10
+fake-ttl-max = 5
 `,
-			wantErr: "desync.tls.rules[0]: fake TTL min (10) must not be greater than max (5)",
+			wantErr: "desync.rules[0]: fake TTL min (10) must not be greater than max (5)",
 		},
 	}
 	for _, tc := range tcs {
@@ -556,13 +550,14 @@ fake-ttl = { min = 10, max = 5 }
 // An error of the base config is reported before one of the rules.
 func TestLoad_validatesBaseBeforeRules(t *testing.T) {
 	_, _, err := runCmd(t, `
-[desync.fake-ttl]
-min = 20
-max = 10
+[desync]
+fake-ttl-min = 20
+fake-ttl-max = 10
 
-[[desync.tls.rules]]
+[[desync.rules]]
 match = { domains = ["a.example"] }
-fake-ttl = { min = 30, max = 10 }
+fake-ttl-min = 30
+fake-ttl-max = 10
 `)
 
 	require.Error(t, err)
