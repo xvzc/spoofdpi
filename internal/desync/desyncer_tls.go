@@ -49,9 +49,11 @@ type TLSDesyncer struct {
 	cursors TCPFlowCursorSource
 	caps    FakeCapability
 
-	// realPosition returns where, among the n sends of a stuttered
-	// segment, the real one goes: a number in [0, n).
-	realPosition func(n int) int
+	// newRand returns the source of the random choices of one Client Hello.
+	// A *rand.Rand is not safe for concurrent use and a desyncer is shared
+	// by all connections, so each Desync makes its own; tests replace it to
+	// fix the choices.
+	newRand func() *rand.Rand
 }
 
 // NewTLSDesyncer returns a desyncer that sends fake packets with writer,
@@ -70,7 +72,9 @@ func NewTLSDesyncer(
 		cursors: cursors,
 		caps:    caps,
 
-		realPosition: rand.IntN,
+		newRand: func() *rand.Rand {
+			return rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
+		},
 	}
 }
 
@@ -103,6 +107,7 @@ func (d *TLSDesyncer) Desync(
 	}
 
 	logger := logging.WithLocalScope(ctx, d.logger, "tls_desync")
+	rng := d.newRand()
 
 	if httpsOpts.Skip {
 		logger.Trace().Msg("skip desync for this request")
@@ -114,6 +119,7 @@ func (d *TLSDesyncer) Desync(
 			nil,
 			nil,
 			httpsOpts,
+			rng,
 		)
 	}
 
@@ -124,7 +130,7 @@ func (d *TLSDesyncer) Desync(
 
 	// The fakes sent before the Client Hello are cut where it is, so its
 	// cuts are planned once, before them.
-	cuts, segments := split(logger, hello, httpsOpts)
+	cuts, segments := split(logger, hello, httpsOpts, rng)
 
 	// cursor tracks the connection's next sequence numbers while segments
 	// are sent; fakes sends the fake packets. Both are nil when no fake
@@ -139,7 +145,7 @@ func (d *TLSDesyncer) Desync(
 			logger.Debug().
 				Str("dst", dstIP.String()).
 				Msg("link-local or multicast destination, skipping fake packets")
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts, rng)
 		}
 		if d.caps != nil {
 			if err := d.caps.Check(dstIP); err != nil {
@@ -147,7 +153,7 @@ func (d *TLSDesyncer) Desync(
 					Str("dst", dstIP.String()).
 					Err(err).
 					Msg("skipping fake packets")
-				return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
+				return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts, rng)
 			}
 		}
 
@@ -163,7 +169,7 @@ func (d *TLSDesyncer) Desync(
 			logger.Debug().
 				Str("dst", dstIP.String()).
 				Msg("server is on the local link, skipping fake packets")
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts)
+			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts, rng)
 		}
 		cursor = &real
 		policy := FakeTTLPolicy{ //exhaustruct:enforce
@@ -207,7 +213,7 @@ func (d *TLSDesyncer) Desync(
 		}
 	}
 
-	return d.sendSegments(ctx, conn, logger, segments, cursor, fakes, httpsOpts)
+	return d.sendSegments(ctx, conn, logger, segments, cursor, fakes, httpsOpts, rng)
 }
 
 // learnCursor returns the connection's next cursor, learned from its
@@ -254,6 +260,7 @@ func (d *TLSDesyncer) sendSegments(
 	cursor *TCPFlowCursor,
 	fakes *tcpFakeSender,
 	opts *config.HTTPSOptions,
+	rng *rand.Rand,
 ) (int, error) {
 	var isIPv4 bool
 	if tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr); ok {
@@ -294,7 +301,7 @@ func (d *TLSDesyncer) sendSegments(
 		var before, after int
 		if stuttering {
 			copies := int(opts.FakeStutter)
-			before = d.realPosition(copies + 1)
+			before = rng.IntN(copies + 1)
 			after = copies - before
 		}
 		var start TCPFlowCursor
@@ -405,10 +412,11 @@ func split(
 	logger zerolog.Logger,
 	hello *proto.TLSClientHello,
 	opts *config.HTTPSOptions,
+	rng *rand.Rand,
 ) ([]cut, []Segment) {
 	raw := hello.Raw()
 	mode := opts.SplitMode
-	cuts, err := planCuts(hello, opts)
+	cuts, err := planCuts(hello, opts, rng)
 	if errors.Is(err, errUnsupportedSplitMode) {
 		logger.Debug().Msgf("unsupprted split mode '%s'. proceed without split", mode)
 		err = nil
@@ -443,7 +451,11 @@ var errNoSNI = errors.New("client hello has no sni")
 // planCuts returns where the real Client Hello is cut as opts.SplitMode
 // says. The cuts depend on hello only: random choices, such as the mask of
 // the random mode and the noise of the custom one, are drawn here, once.
-func planCuts(hello *proto.TLSClientHello, opts *config.HTTPSOptions) ([]cut, error) {
+func planCuts(
+	hello *proto.TLSClientHello,
+	opts *config.HTTPSOptions,
+	rng *rand.Rand,
+) ([]cut, error) {
 	switch opts.SplitMode {
 	case config.HTTPSSplitModeSNI:
 		start, end, ok := hello.SNIOffset()
@@ -452,13 +464,13 @@ func planCuts(hello *proto.TLSClientHello, opts *config.HTTPSOptions) ([]cut, er
 		}
 		return sniCuts(hello.Len(), start, end, opts.Disorder)
 	case config.HTTPSSplitModeRandom:
-		return maskCuts(hello.Len(), genPatternMask(), opts.Disorder)
+		return maskCuts(hello.Len(), genPatternMask(rng), opts.Disorder)
 	case config.HTTPSSplitModeChunk:
 		return chunkCuts(hello.Len(), int(opts.ChunkSize), opts.Disorder)
 	case config.HTTPSSplitModeFirstByte:
 		return firstByteCuts(hello.Len(), opts.Disorder)
 	case config.HTTPSSplitModeCustom:
-		return customCuts(hello, opts.CustomSplit)
+		return customCuts(hello, opts.CustomSplit, rng)
 	case config.HTTPSSplitModeNone:
 		return nil, nil
 	default:
@@ -584,6 +596,7 @@ func (d *TLSDesyncer) String() string {
 func customCuts(
 	hello *proto.TLSClientHello,
 	plans []config.SegmentPlan,
+	rng *rand.Rand,
 ) ([]cut, error) {
 	sniStart, _, ok := hello.SNIOffset()
 	if !ok {
@@ -604,7 +617,7 @@ func customCuts(
 
 		at := base + s.At
 		if s.Noise > 0 {
-			at += rand.IntN(s.Noise*2+1) - s.Noise
+			at += rng.IntN(s.Noise*2+1) - s.Noise
 		}
 		at = max(0, min(at, hello.Len()))
 
@@ -647,10 +660,9 @@ func getDefaultTTL() uint8 {
 // it utilizes a lightweight Xorshift algorithm to mutate the seed for each byte.
 // This ensures a high-performance, non-deterministic pattern distribution
 // where at least one bit is set in every 8-bit block.
-func genPatternMask() uint64 {
-	// Initialize the seed using the default PRNG.
+func genPatternMask(rng *rand.Rand) uint64 {
 	// This is called once per generation, so the cost is negligible.
-	seed := rand.Uint()
+	seed := rng.Uint64()
 
 	var ret uint64 = 0
 

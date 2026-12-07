@@ -8,10 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -100,17 +103,21 @@ func TestPlanCuts_NoSNI(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, hello.SNI())
 
-	_, err = planCuts(hello, &config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI})
+	_, err = planCuts(
+		hello, &config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI}, seededRand(),
+	)
 	assert.ErrorIs(t, err, errNoSNI)
 
 	_, err = customCuts(
 		hello,
 		[]config.SegmentPlan{{From: config.SegmentFromHead, At: 5}},
+		seededRand(),
 	)
 	assert.ErrorIs(t, err, errNoSNI)
 
 	_, segments := split(
 		zerolog.Nop(), hello, &config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI},
+		seededRand(),
 	)
 	require.Len(t, segments, 1)
 	assert.Equal(t, hello.Raw(), segments[0].Packet)
@@ -132,7 +139,7 @@ func TestCustomCuts(t *testing.T) {
 		hello *proto.TLSClientHello,
 		plans []config.SegmentPlan,
 	) ([]Segment, error) {
-		cuts, err := customCuts(hello, plans)
+		cuts, err := customCuts(hello, plans, seededRand())
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +321,7 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 	w := &recordingWriter{}
 	opts := tlsOpts(2, 100)
 	f := newTCPFakeSender(w, newStubConn("203.0.113.1"), 8, fallbackMSS, false)
-	cuts, _ := split(zerolog.Nop(), realHello(), opts)
+	cuts, _ := split(zerolog.Nop(), realHello(), opts, seededRand())
 
 	d := &TLSDesyncer{}
 	_, err := d.sendPreflight(
@@ -826,6 +833,7 @@ func TestSendSegments_AdvancesSeq(t *testing.T) {
 		cursor,
 		nil,
 		&config.HTTPSOptions{},
+		seededRand(),
 	)
 	require.NoError(t, err)
 	assert.Equal(t, 8, n)
@@ -1290,8 +1298,43 @@ func (c eventConn) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// seededRand returns a fixed random source, for tests that do not depend on
+// the choices drawn from it.
+func seededRand() *rand.Rand { return rand.New(rand.NewPCG(1, 2)) }
+
+// pinnedSource is a rand.Source whose every draw is the one that makes
+// rand.Rand.IntN(n) return pick(n); it pins where the real segment of a
+// stuttered one goes.
+type pinnedSource struct {
+	n    int
+	pick func(n int) int
+}
+
+func (s *pinnedSource) Uint64() uint64 {
+	k := uint64(s.pick(s.n))
+	if s.n&(s.n-1) == 0 {
+		// IntN masks the low bits of a power of two.
+		return k
+	}
+	// IntN scales the draw to [0, n): the middle of the k-th bucket.
+	bucket := math.MaxUint64 / uint64(s.n)
+	return k*bucket + bucket/2
+}
+
 // realLast puts the real segment after all of its copies.
 func realLast(n int) int { return n - 1 }
+
+// TestPinnedSource guards the stutter tests: pinnedSource relies on how
+// rand.Rand.IntN maps a draw to [0, n), so it fails here first, not as a
+// confusing order mismatch, if that mapping changes.
+func TestPinnedSource(t *testing.T) {
+	for n := 2; n <= 8; n++ {
+		for k := range n {
+			r := rand.New(&pinnedSource{n: n, pick: func(int) int { return k }})
+			assert.Equal(t, k, r.IntN(n), "n=%d k=%d", n, k)
+		}
+	}
+}
 
 // stutterRun runs Desync over the built-in Client Hello split into
 // 100-byte chunks, with the real numbers learned as {1000, 5000}, a
@@ -1352,13 +1395,15 @@ func desyncRun(
 		cursorSource(cursors, ipv4Only),
 		nil,
 	)
-	d.realPosition = realPosition
 	sc := newStubConn("203.0.113.1")
 	cursors.Put(TCPFlowCursorKey(sc.local, sc.remote), real)
 
 	opts := tlsOpts(0, 100)
 	opts.FakePreflightData = bytes.Repeat([]byte{0xAB}, 300)
 	mutate(opts)
+	d.newRand = func() *rand.Rand {
+		return rand.New(&pinnedSource{n: int(opts.FakeStutter) + 1, pick: realPosition})
+	}
 
 	_, err := d.Desync(
 		context.Background(),
@@ -1676,4 +1721,39 @@ func TestStutter_SeqWrapAround(t *testing.T) {
 		assert.Equal(t, start+uint32(100*k)-10, rest[2*k].cursor.Seq, "segment %d", k)
 	}
 	assert.Equal(t, uint32(0x24-10), rest[2].cursor.Seq, "wraps past 2^32")
+}
+
+// TestDesync_ConcurrentUse checks that the desyncer shared by all connections
+// runs Desync in parallel; under -race, a random source shared between
+// the calls fails it.
+func TestDesync_ConcurrentUse(t *testing.T) {
+	d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+	hello := realHello()
+
+	var wg sync.WaitGroup
+	for _, mode := range []config.HTTPSSplitModeType{
+		config.HTTPSSplitModeRandom,
+		config.HTTPSSplitModeCustom,
+	} {
+		for range 8 {
+			wg.Go(func() {
+				opts := tlsOpts(0, 100)
+				opts.SplitMode = mode
+				opts.CustomSplit = []config.SegmentPlan{
+					{From: config.SegmentFromHead, At: 10, Noise: 5},
+				}
+				n, err := d.Desync(
+					context.Background(),
+					newStubConn("203.0.113.1"),
+					hello,
+					opts,
+					"",
+					baseFakeTTL(),
+				)
+				assert.NoError(t, err)
+				assert.Equal(t, hello.Len(), n)
+			})
+		}
+	}
+	wg.Wait()
 }
