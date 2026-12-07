@@ -326,25 +326,25 @@ func TestHostResolver_FilterIPv6Destinations_ConnRule(t *testing.T) {
 	}{
 		{
 			name:  "matched by name",
-			match: connRule(0, 10, []string{"a.test"}, nil, true),
+			match: connRule(0, []string{"a.test"}, nil, true),
 			host:  "a.test",
 			want:  ips("192.0.2.1"),
 		},
 		{
 			name:  "matched by an address of the answer",
-			match: connRule(0, 10, nil, []string{"2001:db8::/32"}, true),
+			match: connRule(0, nil, []string{"2001:db8::/32"}, true),
 			host:  "a.test",
 			want:  ips("192.0.2.1"),
 		},
 		{
 			name:    "an IPv6 literal matched by address",
-			match:   connRule(0, 10, nil, []string{"2001:db8::/32"}, true),
+			match:   connRule(0, nil, []string{"2001:db8::/32"}, true),
 			host:    "2001:db8::1",
 			wantErr: ErrIPv4Only,
 		},
 		{
 			name:  "another name keeps IPv6",
-			match: connRule(0, 10, []string{"a.test"}, nil, true),
+			match: connRule(0, []string{"a.test"}, nil, true),
 			host:  "b.test",
 			want:  answer,
 		},

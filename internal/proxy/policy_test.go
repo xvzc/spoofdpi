@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -18,10 +19,9 @@ import (
 // tlsRule returns a tls rule that tags its settings with its name, as SafeSNI.
 func tlsRule(
 	name string,
-	priority uint16,
 	domains, cidrs []string,
 ) config.Rule[config.DesyncOptions] {
-	return kindRule(name, priority, domains, cidrs, config.DesyncOptions{SafeSNI: name})
+	return kindRule(name, domains, cidrs, config.DesyncOptions{SafeSNI: name})
 }
 
 func newTestPolicy(t *testing.T, rules config.RuleSets) *Policy {
@@ -51,7 +51,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "name only",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("domain", 0, []string{host}, nil),
+				tlsRule("domain", []string{host}, nil),
 			},
 			hostName: host,
 			want:     "domain",
@@ -59,45 +59,35 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "address only",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("addr", 0, nil, []string{cidr}),
+				tlsRule("addr", nil, []string{cidr}),
 			},
 			addrs: inCIDR,
 			want:  "addr",
 		},
 		{
-			name: "both, the domain has the higher priority",
+			name: "both: the domain is more specific",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("domain", 2, []string{host}, nil),
-				tlsRule("addr", 1, nil, []string{cidr}),
+				tlsRule("domain", []string{host}, nil),
+				tlsRule("addr", nil, []string{cidr}),
 			},
 			hostName: host,
 			addrs:    inCIDR,
 			want:     "domain",
 		},
 		{
-			name: "both, the address has the higher priority",
+			name: "both: the domain is more specific whatever the order",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("domain", 1, []string{host}, nil),
-				tlsRule("addr", 2, nil, []string{cidr}),
+				tlsRule("addr", nil, []string{cidr}),
+				tlsRule("domain", []string{host}, nil),
 			},
 			hostName: host,
 			addrs:    inCIDR,
-			want:     "addr",
-		},
-		{
-			name: "a tie goes to the address",
-			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("domain", 1, []string{host}, nil),
-				tlsRule("addr", 1, nil, []string{cidr}),
-			},
-			hostName: host,
-			addrs:    inCIDR,
-			want:     "addr",
+			want:     "domain",
 		},
 		{
 			name: "no rule matches",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("domain", 0, []string{host}, nil),
+				tlsRule("domain", []string{host}, nil),
 			},
 			hostName: "other.test",
 			addrs:    ips("198.51.100.1"),
@@ -106,8 +96,8 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "the sni is matched before the name",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("by-sni", 0, []string{host}, nil),
-				tlsRule("by-name", 0, []string{"requested.test"}, nil),
+				tlsRule("by-sni", []string{host}, nil),
+				tlsRule("by-name", []string{"requested.test"}, nil),
 			},
 			sni:      host,
 			hostName: "requested.test",
@@ -116,7 +106,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "an empty sni falls back to the name",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("by-name", 0, []string{host}, nil),
+				tlsRule("by-name", []string{host}, nil),
 			},
 			hostName: host,
 			want:     "by-name",
@@ -124,7 +114,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "an IP-literal sni falls back to the name",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("by-name", 0, []string{host}, nil),
+				tlsRule("by-name", []string{host}, nil),
 			},
 			sni:      "192.0.2.7",
 			hostName: host,
@@ -133,7 +123,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "an IP-literal name is the address",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("addr", 0, nil, []string{cidr}),
+				tlsRule("addr", nil, []string{cidr}),
 			},
 			hostName: "192.0.2.7",
 			want:     "addr",
@@ -141,7 +131,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "an IPv4-mapped IPv6 name is the IPv4 address",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("addr", 0, nil, []string{cidr}),
+				tlsRule("addr", nil, []string{cidr}),
 			},
 			hostName: "::ffff:192.0.2.7",
 			want:     "addr",
@@ -149,7 +139,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "an IP-literal name is not a domain",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("domain", 0, []string{"**"}, nil),
+				tlsRule("domain", []string{"**"}, nil),
 			},
 			hostName: "192.0.2.7",
 			want:     "base",
@@ -157,7 +147,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "a zoned IP-literal name is matched as a domain name",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("zoned", 0, []string{"fe80::1%en0"}, nil),
+				tlsRule("zoned", []string{"fe80::1%en0"}, nil),
 			},
 			hostName: "fe80::1%en0",
 			want:     "zoned",
@@ -165,7 +155,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		{
 			name: "given addresses win over an IP-literal name",
 			rules: []config.Rule[config.DesyncOptions]{
-				tlsRule("addr", 0, nil, []string{cidr}),
+				tlsRule("addr", nil, []string{cidr}),
 			},
 			hostName: "192.0.2.7",
 			addrs:    ips("198.51.100.1"),
@@ -200,13 +190,15 @@ func TestPolicy_ConnFor(t *testing.T) {
 	cidr, host := []string{"192.0.2.0/24"}, []string{"example.com"}
 	p := newTestPolicy(t, config.RuleSets{
 		Conn: []config.Rule[config.ConnSettings]{
-			kindRule("conn-domain", 1, host, nil, config.ConnSettings{IPv6: true}),
-			kindRule("conn-addr", 1, nil, cidr, config.ConnSettings{IPv4Only: true}),
+			kindRule("conn-domain", host, nil, config.ConnSettings{IPv6: true}),
+			kindRule("conn-addr", nil, cidr, config.ConnSettings{IPv4Only: true}),
 		},
 	})
 
-	// The address wins the tie.
-	assert.True(t, p.ConnFor(l, "example.com", ips("192.0.2.7")).IPv4Only)
+	// The domain rule is the more specific.
+	assert.Equal(t, config.ConnSettings{IPv6: true},
+		*p.ConnFor(l, "example.com", ips("192.0.2.7")))
+	assert.True(t, p.ConnFor(l, "other.test", ips("192.0.2.7")).IPv4Only)
 	assert.True(t, p.ConnFor(l, "example.com", nil).IPv6)
 	assert.Same(t, &p.base.conn, p.ConnFor(l, "other.test", nil))
 }
@@ -215,9 +207,9 @@ func TestPolicy_QUICFor(t *testing.T) {
 	l := zerolog.Nop()
 	p := newTestPolicy(t, config.RuleSets{
 		QUIC: []config.Rule[config.DesyncOptions]{
-			kindRule("quic-domain", 0, []string{"example.com"}, nil,
+			kindRule("quic-domain", []string{"example.com"}, nil,
 				config.DesyncOptions{SafeSNI: "quic-domain"}),
-			kindRule("quic-sni", 0, []string{"sni.test"}, nil,
+			kindRule("quic-sni", []string{"sni.test"}, nil,
 				config.DesyncOptions{SafeSNI: "quic-sni"}),
 		},
 	})
@@ -231,7 +223,7 @@ func TestPolicy_UDPFor(t *testing.T) {
 	l := zerolog.Nop()
 	p := newTestPolicy(t, config.RuleSets{
 		UDP: []config.Rule[config.DesyncOptions]{
-			kindRule("udp-addr", 0, nil, []string{"192.0.2.0/24"},
+			kindRule("udp-addr", nil, []string{"192.0.2.0/24"},
 				config.DesyncOptions{UDPFakePreflight: 7}),
 		},
 	})
@@ -244,12 +236,13 @@ func TestPolicy_DNSFor(t *testing.T) {
 	const host = "example.com"
 	connRule := func(domain string, s config.ConnSettings) []config.Rule[config.ConnSettings] {
 		return []config.Rule[config.ConnSettings]{
-			kindRule("c", 0, []string{domain}, nil, s),
+			kindRule("c", []string{domain}, nil, s),
 		}
 	}
-	// dnsRule has the record types opposite to the base's (A and AAAA).
+	// dnsRule has the record types qType, which are not an option: the
+	// merged options keep the base's.
 	dnsRule := func(domain string, qType config.DNSQueryType) config.Rule[config.DNSOptions] {
-		return kindRule("dns", 0, []string{domain}, nil,
+		return kindRule("dns", []string{domain}, nil,
 			config.DNSOptions{HTTPSURL: "rule-url", QType: qType})
 	}
 
@@ -270,13 +263,13 @@ func TestPolicy_DNSFor(t *testing.T) {
 			wantShare: true,
 		},
 		{
-			name: "a dns rule alone gives its own options and types",
+			name: "a dns rule alone gives its own options and the base types",
 			dns: []config.Rule[config.DNSOptions]{
 				dnsRule(host, config.DNSQueryAll),
 			},
 			query:     host,
 			wantURL:   "rule-url",
-			wantQType: config.DNSQueryAll,
+			wantQType: config.DNSQueryIPv4,
 		},
 		{
 			name: "an IP-literal name is not matched as a domain",
@@ -326,9 +319,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		{
 			name: "an address rule is not matched by name",
 			conn: []config.Rule[config.ConnSettings]{
-				kindRule(
-					"c",
-					0,
+				kindRule("c",
 					nil,
 					[]string{"192.0.2.0/24"},
 					config.ConnSettings{IPv6: true},
@@ -371,17 +362,17 @@ func TestPolicy_DNSFor(t *testing.T) {
 	}
 }
 
-// Of two rules with the same pattern and priority, the first one applies.
-func TestNewPolicy_samePatternAndPriority(t *testing.T) {
+// Of two rules with the same pattern, the later one wins.
+func TestNewPolicy_samePattern(t *testing.T) {
 	p := newTestPolicy(t, config.RuleSets{
 		TLS: []config.Rule[config.DesyncOptions]{
-			tlsRule("a", 1, []string{"example.com"}, nil),
-			tlsRule("b", 1, []string{"example.com"}, nil),
+			tlsRule("a", []string{"example.com"}, nil),
+			tlsRule("b", []string{"example.com"}, nil),
 		},
 	})
 
 	got := p.TLSFor(zerolog.Nop(), "", "example.com", nil)
-	assert.Equal(t, "a", got.SafeSNI)
+	assert.Equal(t, "b", got.SafeSNI)
 }
 
 // loadConfig loads the config of the TOML text src as the server does.
@@ -472,7 +463,7 @@ fake-ttl-offset = -1
 func TestNewPolicy_Translator(t *testing.T) {
 	rules := config.RuleSets{
 		TLS: []config.Rule[config.DesyncOptions]{
-			tlsRule("addr", 0, nil, []string{"192.0.2.0/24"}),
+			tlsRule("addr", nil, []string{"192.0.2.0/24"}),
 		},
 	}
 	p, err := NewPolicy(&config.RuntimeConfig{}, rules, wellKnownTranslator(t))
@@ -482,12 +473,220 @@ func TestNewPolicy_Translator(t *testing.T) {
 	assert.Equal(t, "addr", got.SafeSNI)
 }
 
+// mergeConfig is the [desync] table of the merge examples, before its
+// rules.
+const mergeConfig = `
+[desync]
+tls-split           = "mode=sni"
+tls-split-disorder  = false
+quic-fake-preflight = 0
+`
+
+// mergeRules are the rules of mergeConfig, which a test writes in either
+// order.
+var mergeRules = [2]string{`
+[[desync.rules]]
+match.domains      = ["example.ru"]
+tls-split-disorder = true
+`, `
+[[desync.rules]]
+match.domains       = ["*.ru"]
+tls-split           = "mode=chunk:size=35"
+quic-fake-preflight = 3
+`}
+
+// Every rule that matches applies, the more specific over the less, whatever
+// their order in the file.
+func TestNewPolicy_mergesRules(t *testing.T) {
+	for _, reversed := range []bool{false, true} {
+		name := "exact rule first"
+		rules := mergeRules[0] + mergeRules[1]
+		if reversed {
+			name = "exact rule last"
+			rules = mergeRules[1] + mergeRules[0]
+		}
+		t.Run(name, func(t *testing.T) {
+			cfg := loadConfig(t, mergeConfig+rules)
+			p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+			require.NoError(t, err)
+			log := zerolog.Nop()
+
+			tls := p.TLSFor(log, "example.ru", "example.ru", nil)
+			assert.Equal(t, "mode=chunk:size=35", tls.TLSSplit.String())
+			assert.True(t, tls.TLSSplitDisorder)
+			quic := p.QUICFor(log, "example.ru", "example.ru", nil)
+			assert.Equal(t, uint8(3), quic.QUICFakePreflight)
+
+			other := p.TLSFor(log, "other.ru", "other.ru", nil)
+			assert.Equal(t, "mode=chunk:size=35", other.TLSSplit.String())
+			assert.False(t, other.TLSSplitDisorder)
+		})
+	}
+}
+
+// The dns and connection rules merge as the desync rules do.
+func TestNewPolicy_mergesDNSAndConnRules(t *testing.T) {
+	cfg := loadConfig(t, `
+[[dns.rules]]
+match.domains = ["a.example.com"]
+timeout = 300
+
+[[dns.rules]]
+match.domains = ["*.example.com"]
+mode = "https"
+timeout = 200
+
+[[connection.rules]]
+match.domains = ["a.example.com"]
+tcp-timeout = 300
+
+[[connection.rules]]
+match.cidrs = ["192.0.2.0/24"]
+tcp-timeout = 100
+udp-idle-timeout = 100
+
+[[connection.rules]]
+match.domains = ["**.example.com"]
+tcp-timeout = 200
+`)
+	p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+	require.NoError(t, err)
+	log := zerolog.Nop()
+
+	dns := p.DNSFor(log, "a.example.com")
+	assert.Equal(t, config.DNSModeHTTPS, dns.Mode)
+	assert.Equal(t, 300*time.Millisecond, dns.Timeout)
+	assert.Equal(t, 200*time.Millisecond, p.DNSFor(log, "b.example.com").Timeout)
+
+	conn := p.ConnFor(log, "a.example.com", ips("192.0.2.7"))
+	assert.Equal(t, 300*time.Millisecond, conn.Conn.TCPTimeout)
+	assert.Equal(t, 100*time.Millisecond, conn.Conn.UDPIdleTimeout)
+	conn = p.ConnFor(log, "b.example.com", ips("192.0.2.7"))
+	assert.Equal(t, 200*time.Millisecond, conn.Conn.TCPTimeout)
+	assert.Equal(t, 100*time.Millisecond, conn.Conn.UDPIdleTimeout)
+}
+
+// A kind's skip is off when a matched rule sets a key of the kind and none
+// sets the skip, and otherwise comes from the rules or the base.
+func TestNewPolicy_skip(t *testing.T) {
+	cfg := loadConfig(t, `
+[desync]
+tls-skip = true
+quic-skip = true
+udp-skip = true
+
+[[desync.rules]]
+name = "tls"
+match.domains = ["*.example.com"]
+tls-split-disorder = true
+
+[[desync.rules]]
+name = "tls skip"
+match.domains = ["skip.example.com"]
+tls-skip = true
+
+[[desync.rules]]
+name = "quic"
+match.domains = ["quic.example.org"]
+quic-fake-preflight = 2
+
+[[desync.rules]]
+name = "common"
+match.domains = ["**.example.org"]
+fake-ttl-offset = 1
+`)
+	p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+	require.NoError(t, err)
+	log := zerolog.Nop()
+
+	tcs := []struct {
+		name               string
+		host               string
+		tls, quic, udpSkip bool
+	}{
+		{"a tls rule clears tls-skip alone", "a.example.com", false, true, true},
+		{"a more specific tls-skip wins", "skip.example.com", true, true, true},
+		{"a quic rule does not clear tls-skip", "quic.example.org", true, false, true},
+		{"a common-key rule clears no skip", "a.example.org", true, true, true},
+		{"no rule keeps the base", "other.test", true, true, true},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.tls, p.TLSFor(log, tc.host, tc.host, nil).TLSSkip)
+			assert.Equal(t, tc.quic, p.QUICFor(log, tc.host, tc.host, nil).QUICSkip)
+			assert.Equal(t, tc.udpSkip, p.UDPFor(log, tc.host, nil).UDPSkip)
+		})
+	}
+}
+
+// traceLine is a trace "match" line.
+type traceLine struct {
+	Message string `json:"message"`
+	Summary struct {
+		Kind   string `json:"kind"`
+		Target struct {
+			Name  string   `json:"name"`
+			SNI   string   `json:"sni"`
+			Addrs []string `json:"addrs"`
+		} `json:"target"`
+		Rules []struct {
+			Rule    string `json:"rule"`
+			Name    string `json:"name"`
+			By      string `json:"by"`
+			Pattern string `json:"pattern"`
+		} `json:"rules"`
+		Settings map[string]struct {
+			Value any    `json:"value"`
+			From  string `json:"from"`
+		} `json:"settings"`
+	} `json:"summary"`
+}
+
 func TestPolicy_TLSFor_LogsMatch(t *testing.T) {
-	p := newTestPolicy(t, config.RuleSets{
-		TLS: []config.Rule[config.DesyncOptions]{
-			tlsRule("by-sni", 3, []string{"example.com"}, nil),
-			tlsRule("by-addr", 5, nil, []string{"192.0.2.0/24"}),
-		},
+	cfg := loadConfig(t, mergeConfig+mergeRules[0]+mergeRules[1]+`
+[[desync.rules]]
+name = "addr"
+match.cidrs = ["203.0.113.0/24"]
+quic-fake-preflight = 1
+`)
+	p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+	require.NoError(t, err)
+
+	t.Run("summary", func(t *testing.T) {
+		var buf bytes.Buffer
+		l := zerolog.New(&buf).Level(zerolog.TraceLevel)
+		p.TLSFor(l, "example.ru", "example.ru", ips("203.0.113.7"))
+
+		var line traceLine
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &line))
+		assert.Equal(t, "match", line.Message)
+		sum := line.Summary
+		assert.Equal(t, "tls", sum.Kind)
+		assert.Equal(t, "example.ru", sum.Target.Name)
+		assert.Equal(t, "example.ru", sum.Target.SNI)
+		assert.Equal(t, []string{"203.0.113.7"}, sum.Target.Addrs)
+
+		// The quic-only address rule is not a tls rule.
+		type ruleLine struct{ Rule, Name, By, Pattern string }
+		var rules []ruleLine
+		for _, r := range sum.Rules {
+			rules = append(rules, ruleLine{r.Rule, r.Name, r.By, r.Pattern})
+		}
+		assert.Equal(t, []ruleLine{
+			{"desync.rules[1]", "", "sni", "*.ru"},
+			{"desync.rules[0]", "", "sni", "example.ru"},
+		}, rules)
+
+		assert.Len(t, sum.Settings, len(config.TLSRuleOptions.Options))
+		assert.Equal(t, "mode=chunk:size=35", sum.Settings["tls-split"].Value)
+		assert.Equal(t, "desync.rules[1]", sum.Settings["tls-split"].From)
+		assert.Equal(t, true, sum.Settings["tls-split-disorder"].Value)
+		assert.Equal(t, "desync.rules[0]", sum.Settings["tls-split-disorder"].From)
+		// The skip that the rules clear comes from the last of them.
+		assert.Equal(t, false, sum.Settings["tls-skip"].Value)
+		assert.Equal(t, "desync.rules[0]", sum.Settings["tls-skip"].From)
+		assert.Equal(t, "base", sum.Settings["fake-ttl-min"].From)
+		assert.NotContains(t, sum.Settings, "quic-fake-preflight")
 	})
 
 	tcs := []struct {
@@ -496,14 +695,26 @@ func TestPolicy_TLSFor_LogsMatch(t *testing.T) {
 		sni      string
 		hostName string
 		addrs    []netip.Addr
-		wantBy   string
-		wantName string
+		wantBy   []string
 	}{
-		{"sni", zerolog.TraceLevel, "example.com", "requested.test", nil, "sni", "by-sni"},
-		{"domain", zerolog.TraceLevel, "", "example.com", nil, "domain", "by-sni"},
-		{"addr", zerolog.TraceLevel, "", "", ips("192.0.2.7"), "addr", "by-addr"},
-		{"base logs nothing", zerolog.TraceLevel, "", "other.test", nil, "", ""},
-		{"not at debug level", zerolog.DebugLevel, "", "example.com", nil, "", ""},
+		{
+			"by sni",
+			zerolog.TraceLevel,
+			"example.ru",
+			"requested.test",
+			nil,
+			[]string{"sni", "sni"},
+		},
+		{
+			"by domain",
+			zerolog.TraceLevel,
+			"",
+			"example.ru",
+			nil,
+			[]string{"domain", "domain"},
+		},
+		{"no rule logs nothing", zerolog.TraceLevel, "", "other.test", nil, nil},
+		{"not at debug level", zerolog.DebugLevel, "", "example.ru", nil, nil},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -511,24 +722,73 @@ func TestPolicy_TLSFor_LogsMatch(t *testing.T) {
 			l := zerolog.New(&buf).Level(tc.level)
 			p.TLSFor(l, tc.sni, tc.hostName, tc.addrs)
 
-			if tc.wantBy == "" {
+			if tc.wantBy == nil {
 				assert.Empty(t, buf.String())
 				return
 			}
-			var line struct {
-				Message string `json:"message"`
-				Summary struct {
-					Kind     string `json:"kind"`
-					By       string `json:"by"`
-					Name     string `json:"name"`
-					Priority uint16 `json:"priority"`
-				} `json:"summary"`
-			}
+			var line traceLine
 			require.NoError(t, json.Unmarshal(buf.Bytes(), &line))
-			assert.Equal(t, "match", line.Message)
-			assert.Equal(t, "tls", line.Summary.Kind)
-			assert.Equal(t, tc.wantBy, line.Summary.By)
-			assert.Equal(t, tc.wantName, line.Summary.Name)
+			var by []string
+			for _, r := range line.Summary.Rules {
+				by = append(by, r.By)
+			}
+			assert.Equal(t, tc.wantBy, by)
 		})
 	}
+
+	t.Run("by addr, with the rule's name", func(t *testing.T) {
+		var buf bytes.Buffer
+		l := zerolog.New(&buf).Level(zerolog.TraceLevel)
+		p.QUICFor(l, "", "", ips("203.0.113.7"))
+
+		var line traceLine
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &line))
+		assert.Equal(t, "quic", line.Summary.Kind)
+		require.Len(t, line.Summary.Rules, 1)
+		assert.Equal(t, "addr", line.Summary.Rules[0].Name)
+		assert.Equal(t, "addr", line.Summary.Rules[0].By)
+		assert.Equal(t, "203.0.113.0/24", line.Summary.Rules[0].Pattern)
+		assert.Equal(t, float64(1), line.Summary.Settings["quic-fake-preflight"].Value)
+		assert.Equal(
+			t,
+			"desync.rules[2]",
+			line.Summary.Settings["quic-fake-preflight"].From,
+		)
+	})
+}
+
+// The connection and dns rules log their own options.
+func TestPolicy_ConnFor_LogsMatch(t *testing.T) {
+	cfg := loadConfig(t, `
+[[connection.rules]]
+match.domains = ["example.com"]
+ipv6 = false
+
+[[dns.rules]]
+match.domains = ["example.com"]
+timeout = 300
+`)
+	p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	l := zerolog.New(&buf).Level(zerolog.TraceLevel)
+	p.ConnFor(l, "example.com", nil)
+	var line traceLine
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &line))
+	assert.Equal(t, "connection", line.Summary.Kind)
+	assert.Equal(t, []string{}, line.Summary.Target.Addrs)
+	assert.Len(t, line.Summary.Settings, 3)
+	assert.Equal(t, false, line.Summary.Settings["ipv6"].Value)
+	assert.Equal(t, "connection.rules[0]", line.Summary.Settings["ipv6"].From)
+	assert.Equal(t, "base", line.Summary.Settings["tcp-timeout"].From)
+
+	buf.Reset()
+	p.DNSFor(l, "example.com")
+	line = traceLine{}
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &line))
+	assert.Equal(t, "dns", line.Summary.Kind)
+	assert.Len(t, line.Summary.Settings, 4)
+	assert.Equal(t, "300ms", line.Summary.Settings["timeout"].Value)
+	assert.Equal(t, "dns.rules[0]", line.Summary.Settings["timeout"].From)
 }

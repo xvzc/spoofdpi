@@ -284,7 +284,6 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 
 [[dns.rules]]
     name = "test-rule"
-    priority = 100
     match = { domains = ["example.com"] }
     mode = "udp"
     addr = "8.8.4.4:53"

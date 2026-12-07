@@ -86,9 +86,7 @@ func (t *Translator) embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
 // then each IPv4 address that DialAddr translates, then the IPv4 address
 // that each NAT64 address among addrs embeds. A rule for an IPv4 range
 // thus applies to the NAT64 addresses of that range, and a rule for a
-// NAT64 prefix to the IPv4 addresses that it reaches; as the NAT64 forms
-// come first, a rule that matches one of them wins a tie of priority
-// against a rule that matches only its IPv4 address. A nil t returns addrs
+// NAT64 prefix to the IPv4 addresses that it reaches. A nil t returns addrs
 // itself.
 func (t *Translator) PolicyAddrs(addrs []netip.Addr) []netip.Addr {
 	if t == nil {

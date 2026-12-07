@@ -151,12 +151,20 @@ var (
 		"udp_associate; socks5 udp associate established; bind_addr=127.0.0.1:58271")
 )
 
-// matchLine is the trace `match` line of trace, for the rule named rule.
+// matchLine is the trace `match` line of trace to 1.0.0.1, for the rule
+// named rule alone.
 func matchLine(trace, rule string) string {
-	return logLine("TRC", trace, `connect; match; summary={"by":"addr",`+
-		`"kind":"connection","match":{"cidrs":2,"domains":0},"name":"`+rule+`",`+
-		`"priority":100,"settings":{"connection":{"tcp-timeout":"10s",`+
-		`"udp-idle-timeout":"2m0s"},"ipv4-only":false,"ipv6":true}}`)
+	origin := "connection.rules[0]"
+	if rule == domainRuleName {
+		origin = "connection.rules[1]"
+	}
+	return logLine("TRC", trace, `connect; match; summary={"kind":"connection",`+
+		`"rules":[{"by":"addr","name":"`+rule+`","pattern":"1.0.0.0/24",`+
+		`"rule":"`+origin+`"}],`+
+		`"settings":{"ipv6":{"from":"base","value":true},`+
+		`"tcp-timeout":{"from":"`+origin+`","value":"10s"},`+
+		`"udp-idle-timeout":{"from":"base","value":"2m0s"}},`+
+		`"target":{"addrs":["1.0.0.1"],"name":"","sni":""}}`)
 }
 
 // remoteLine is the `new remote conn` line of trace, to remote.

@@ -17,12 +17,11 @@ import (
 type testSettings struct{ Value int }
 
 func mkRule(
-	t *testing.T, name string, priority uint16, domains []string, cidrs []string,
-) *config.Rule[testSettings] {
-	r := &config.Rule[testSettings]{
-		Name:     name,
-		Priority: priority,
-		Match:    config.RuleMatch{Domains: domains},
+	t *testing.T, name string, domains []string, cidrs []string,
+) config.Rule[testSettings] {
+	r := config.Rule[testSettings]{
+		Name:  name,
+		Match: config.RuleMatch{Domains: domains},
 	}
 	for _, c := range cidrs {
 		r.Match.CIDRs = append(r.Match.CIDRs, mustPrefix(t, c))
@@ -33,241 +32,313 @@ func mkRule(
 const testKind = "desync.rules"
 
 func newTestSet(
-	t *testing.T, rules ...*config.Rule[testSettings],
+	t *testing.T, tr *nat64.Translator, rules ...config.Rule[testSettings],
 ) *Set[testSettings] {
 	t.Helper()
-	s := NewSet[testSettings](testKind)
-	for _, r := range rules {
-		require.NoError(t, s.Add(r))
-	}
+	s, err := NewSet(testKind, rules, tr)
+	require.NoError(t, err)
 	return s
 }
 
-func matchedName(r *config.Rule[testSettings]) string {
-	if r == nil {
-		return ""
+// matched returns each match of matches as "name pattern", with " name"
+// added to a match by name.
+func matched(matches []Match[testSettings]) []string {
+	var out []string
+	for _, m := range matches {
+		s := m.Rule.Name + " " + m.Pattern
+		if m.ByName {
+			s += " name"
+		}
+		out = append(out, s)
 	}
-	return r.Name
+	return out
 }
 
-func TestSet_Add(t *testing.T) {
+func ips(ss ...string) []netip.Addr {
+	out := make([]netip.Addr, len(ss))
+	for i, v := range ss {
+		out[i] = netip.MustParseAddr(v)
+	}
+	return out
+}
+
+func TestNewSet(t *testing.T) {
 	t.Run("no domain or cidr", func(t *testing.T) {
-		s := NewSet[testSettings](testKind)
-		err := s.Add(&config.Rule[testSettings]{Name: "bad"})
+		_, err := NewSet(testKind, []config.Rule[testSettings]{{Name: "bad"}}, nil)
 		if assert.Error(t, err) {
 			assert.Contains(t, err.Error(), testKind)
 		}
 	})
 
+	t.Run("no rules", func(t *testing.T) {
+		s := newTestSet(t, nil)
+		assert.Nil(t, s.Match("example.com", ips("192.0.2.1")))
+	})
+
 	// Spellings of the same prefix are canonical by now, so they are the
 	// same pattern.
-	patterns := []struct {
-		name         string
-		first, other func(string, uint16) *config.Rule[testSettings]
-		query        func(*Set[testSettings]) *config.Rule[testSettings]
-	}{
-		{
-			"domain",
-			func(n string, p uint16) *config.Rule[testSettings] {
-				return mkRule(t, n, p, []string{"dup.com"}, nil)
-			},
-			nil,
-			func(s *Set[testSettings]) *config.Rule[testSettings] {
-				return s.MatchName("dup.com")
-			},
-		},
-		{
-			"cidr",
-			func(n string, p uint16) *config.Rule[testSettings] {
-				return mkRule(t, n, p, nil, []string{"10.0.0.0/8"})
-			},
-			func(n string, p uint16) *config.Rule[testSettings] {
-				return mkRule(t, n, p, nil, []string{"::ffff:10.0.0.1/104"})
-			},
-			func(s *Set[testSettings]) *config.Rule[testSettings] {
-				return s.MatchAddrs([]netip.Addr{netip.MustParseAddr("10.1.2.3")})
-			},
-		},
-	}
-	for _, pt := range patterns {
-		other := pt.other
-		if other == nil {
-			other = pt.first
-		}
-
-		t.Run(pt.name+" same priority keeps the rule added first", func(t *testing.T) {
-			s := newTestSet(t, pt.first("a", 10))
-			require.NoError(t, s.Add(other("b", 10)))
-			assert.Equal(t, "a", matchedName(pt.query(s)))
-		})
-
-		for _, highFirst := range []bool{true, false} {
-			order := "added second"
-			if highFirst {
-				order = "added first"
-			}
-			t.Run(pt.name+" higher priority "+order+" keeps the pattern", func(t *testing.T) {
-				high, low := pt.first("high", 20), other("low", 10)
-				s := NewSet[testSettings](testKind)
-				first, second := low, high
-				if highFirst {
-					first, second = high, low
-				}
-				require.NoError(t, s.Add(first))
-				require.NoError(t, s.Add(second))
-				assert.Equal(t, "high", matchedName(pt.query(s)))
-			})
-		}
-	}
+	t.Run("the same pattern in two rules", func(t *testing.T) {
+		s := newTestSet(t, nil,
+			mkRule(t, "a", []string{"dup.com"}, []string{"10.0.0.0/8"}),
+			mkRule(t, "b", []string{"dup.com"}, []string{"::ffff:10.0.0.1/104"}),
+		)
+		assert.Equal(t, []string{"a dup.com name", "b dup.com name"},
+			matched(s.Match("dup.com", nil)))
+		assert.Equal(t, []string{"a 10.0.0.0/8", "b 10.0.0.0/8"},
+			matched(s.Match("", ips("10.1.2.3"))))
+	})
 }
 
-func TestSet_MatchName(t *testing.T) {
-	s := newTestSet(t,
-		mkRule(t, "exact", 10, []string{"example.com"}, nil),
-		mkRule(t, "wildcard", 20, []string{"*.google.com"}, nil),
-		mkRule(t, "glob", 5, []string{"**.youtube.com"}, nil),
-		mkRule(t, "mail", 30, []string{"mail.google.com"}, nil),
-		mkRule(t, "cidr", 10, nil, []string{"192.0.2.0/24"}),
-	)
-
+func TestSet_Match(t *testing.T) {
 	tcs := []struct {
 		name  string
-		set   *Set[testSettings]
-		value string
-		want  string
-	}{
-		{"exact match", s, "example.com", "exact"},
-		{"wildcard match", s, "maps.google.com", "wildcard"},
-		{"wildcard apex", s, "google.com", "wildcard"},
-		{"exact beats wildcard", s, "mail.google.com", "mail"},
-		{"globstar", s, "foo.bar.youtube.com", "glob"},
-		{"no match", s, "naver.com", ""},
-		{"empty name", s, "", ""},
-		{"nil set", nil, "example.com", ""},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, matchedName(tc.set.MatchName(tc.value)))
-		})
-	}
-}
-
-func TestSet_MatchAddrs(t *testing.T) {
-	s := newTestSet(t,
-		mkRule(t, "low", 10, nil, []string{"192.0.2.0/24"}),
-		mkRule(t, "high", 20, nil, []string{"198.51.100.0/24"}),
-		mkRule(t, "wide", 5, nil, []string{"172.16.0.0/16"}),
-		mkRule(t, "narrow", 4, nil, []string{"172.16.1.0/24"}),
-		mkRule(t, "link-local", 5, nil, []string{"fe80::/10"}),
-		mkRule(t, "mapped", 5, nil, []string{"::ffff:203.0.113.0/120"}),
-		mkRule(t, "domain", 30, []string{"example.com"}, nil),
-	)
-
-	ips := func(ss ...string) []netip.Addr {
-		out := make([]netip.Addr, len(ss))
-		for i, v := range ss {
-			out[i] = netip.MustParseAddr(v)
-		}
-		return out
-	}
-
-	tcs := []struct {
-		name  string
-		set   *Set[testSettings]
+		rules []config.Rule[testSettings]
+		host  string
 		addrs []netip.Addr
-		want  string
+		want  []string
 	}{
-		{"address matches", s, ips("192.0.2.1"), "low"},
-		{"IPv4-mapped address matches the IPv4 CIDR", s, ips("::ffff:192.0.2.1"), "low"},
-		{"mapped CIDR matches the IPv4 address", s, ips("203.0.113.9"), "mapped"},
-		{"zoned link-local address matches", s, ips("fe80::1%en0"), "link-local"},
-		{"longer prefix wins over higher priority", s, ips("172.16.1.5"), "narrow"},
-		{"falls back to the wider prefix", s, ips("172.16.2.5"), "wide"},
-		{"higher priority of all addresses", s, ips("192.0.2.1", "198.51.100.1"), "high"},
-		{"no rule matches the address", s, ips("203.0.114.1"), ""},
-		{"no addresses", s, nil, ""},
-		{"nil set", nil, ips("192.0.2.1"), ""},
+		{
+			name: "exact beats *",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "exact", []string{"mail.google.com"}, nil),
+				mkRule(t, "wildcard", []string{"*.google.com"}, nil),
+			},
+			host: "mail.google.com",
+			want: []string{"wildcard *.google.com name", "exact mail.google.com name"},
+		},
+		{
+			name: "* beats **",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "wildcard", []string{"*.google.com"}, nil),
+				mkRule(t, "glob", []string{"**.google.com"}, nil),
+			},
+			host: "maps.google.com",
+			want: []string{"glob **.google.com name", "wildcard *.google.com name"},
+		},
+		{
+			name: "the apex: exact beats *, * beats **",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "glob", []string{"**.google.com"}, nil),
+				mkRule(t, "exact", []string{"google.com"}, nil),
+				mkRule(t, "wildcard", []string{"*.google.com"}, nil),
+			},
+			host: "google.com",
+			want: []string{
+				"glob **.google.com name",
+				"wildcard *.google.com name",
+				"exact google.com name",
+			},
+		},
+		{
+			name: "more literal labels beat a closer wildcard",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "b glob", []string{"**.b.example.com"}, nil),
+				mkRule(t, "wildcard", []string{"*.example.com"}, nil),
+			},
+			host: "b.example.com",
+			want: []string{"wildcard *.example.com name", "b glob **.b.example.com name"},
+		},
+		{
+			name: "longer beats shorter",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "long", []string{"**.b.example.com"}, nil),
+				mkRule(t, "short", []string{"**.example.com"}, nil),
+			},
+			host: "a.b.example.com",
+			want: []string{"short **.example.com name", "long **.b.example.com name"},
+		},
+		{
+			name: "domain beats cidr",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "domain", []string{"**"}, nil),
+				mkRule(t, "cidr", nil, []string{"192.0.2.1/32"}),
+			},
+			host:  "example.com",
+			addrs: ips("192.0.2.1"),
+			want:  []string{"cidr 192.0.2.1/32", "domain ** name"},
+		},
+		{
+			name: "longer prefix beats shorter",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "narrow", nil, []string{"172.16.1.0/24"}),
+				mkRule(t, "wide", nil, []string{"172.16.0.0/16"}),
+			},
+			addrs: ips("172.16.1.5"),
+			want:  []string{"wide 172.16.0.0/16", "narrow 172.16.1.0/24"},
+		},
+		{
+			name: "an ipv4 prefix counts as its ipv4-mapped prefix",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "v4", nil, []string{"192.0.2.0/24"}),
+				mkRule(t, "v6", nil, []string{"2001:db8::/32"}),
+			},
+			addrs: ips("2001:db8::1", "192.0.2.1"),
+			want:  []string{"v6 2001:db8::/32", "v4 192.0.2.0/24"},
+		},
+		{
+			name: "equal specificity: the later rule wins",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "first", []string{"*.example.com"}, nil),
+				mkRule(t, "second", []string{"*.example.com"}, nil),
+				mkRule(t, "third", []string{"a.example.com"}, nil),
+			},
+			host: "a.example.com",
+			want: []string{
+				"first *.example.com name",
+				"second *.example.com name",
+				"third a.example.com name",
+			},
+		},
+		{
+			name: "a rule counts by its most specific match and applies once",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "multi",
+					[]string{"**.example.com", "a.example.com"}, []string{"192.0.2.0/24"}),
+				mkRule(t, "wildcard", []string{"*.example.com"}, nil),
+			},
+			host:  "a.example.com",
+			addrs: ips("192.0.2.1"),
+			want:  []string{"wildcard *.example.com name", "multi a.example.com name"},
+		},
+		{
+			name: "rules that match no destination are left out",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "other", []string{"example.org"}, []string{"198.51.100.0/24"}),
+				mkRule(t, "deep", []string{"*.google.com"}, nil),
+			},
+			host:  "a.b.google.com",
+			addrs: ips("192.0.2.1"),
+			want:  nil,
+		},
+		{
+			name: "an empty name matches no domain pattern",
+			rules: []config.Rule[testSettings]{
+				mkRule(t, "all", []string{"**"}, nil),
+			},
+			want: nil,
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, matchedName(tc.set.MatchAddrs(tc.addrs)))
+			s := newTestSet(t, nil, tc.rules...)
+			assert.Equal(t, tc.want, matched(s.Match(tc.host, tc.addrs)))
+		})
+	}
+
+	t.Run("nil set", func(t *testing.T) {
+		var s *Set[testSettings]
+		assert.Nil(t, s.Match("example.com", ips("192.0.2.1")))
+	})
+
+	t.Run("the match points to the rule of the set", func(t *testing.T) {
+		rules := []config.Rule[testSettings]{mkRule(t, "r", []string{"example.com"}, nil)}
+		s := newTestSet(t, nil, rules...)
+		got := s.Match("example.com", nil)
+		require.Len(t, got, 1)
+		assert.Equal(t, "r", got[0].Rule.Name)
+	})
+}
+
+func TestSet_Match_Addrs(t *testing.T) {
+	s := newTestSet(t, nil,
+		mkRule(t, "doc", nil, []string{"192.0.2.0/24"}),
+		mkRule(t, "link-local", nil, []string{"fe80::/10"}),
+		mkRule(t, "mapped", nil, []string{"::ffff:203.0.113.0/120"}),
+	)
+
+	tcs := []struct {
+		name  string
+		addrs []netip.Addr
+		want  []string
+	}{
+		{"address matches", ips("192.0.2.1"), []string{"doc 192.0.2.0/24"}},
+		{
+			"IPv4-mapped address matches the IPv4 CIDR",
+			ips("::ffff:192.0.2.1"),
+			[]string{"doc 192.0.2.0/24"},
+		},
+		{
+			"mapped CIDR matches the IPv4 address",
+			ips("203.0.113.9"),
+			[]string{"mapped 203.0.113.0/24"},
+		},
+		{
+			"zoned link-local address matches",
+			ips("fe80::1%en0"),
+			[]string{"link-local fe80::/10"},
+		},
+		{
+			"every address is matched",
+			ips("192.0.2.1", "203.0.113.9"),
+			[]string{"doc 192.0.2.0/24", "mapped 203.0.113.0/24"},
+		},
+		{"no rule matches the address", ips("203.0.114.1"), nil},
+		{"no addresses", nil, nil},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, matched(s.Match("", tc.addrs)))
 		})
 	}
 }
 
-func TestSet_MatchCopiesRule(t *testing.T) {
-	s := newTestSet(t, mkRule(t, "r", 10, []string{"example.com"}, nil))
-
-	r1 := s.MatchName("example.com")
-	r2 := s.MatchName("example.com")
-	require.NotNil(t, r1)
-	assert.NotSame(t, r1, r2)
-
-	r1.Settings.Value = 7
-	assert.Zero(t, s.MatchName("example.com").Settings.Value)
-}
-
-func TestSet_SetTranslator(t *testing.T) {
+func TestNewSet_Translator(t *testing.T) {
 	p, err := nat64.ParsePrefix("64:ff9b::/96")
 	require.NoError(t, err)
 	translator := nat64.NewTranslator([]nat64.Prefix{p})
 
-	newSet := func(
-		t *testing.T, tr *nat64.Translator, rules ...*config.Rule[testSettings],
-	) *Set[testSettings] {
-		s := newTestSet(t, rules...)
-		s.SetTranslator(tr)
-		return s
-	}
-	v4 := mkRule(t, "v4", 10, nil, []string{"1.2.3.0/24"})
-	nat64Range := mkRule(t, "nat64", 20, nil, []string{"64:ff9b::/96"})
-	nat64Low := mkRule(t, "nat64-low", 5, nil, []string{"64:ff9b::/96"})
-	nat64Tie := mkRule(t, "nat64-tie", 10, nil, []string{"64:ff9b::/96"})
-	addr := []netip.Addr{netip.MustParseAddr("64:ff9b::102:304")}
+	v4 := mkRule(t, "v4", nil, []string{"1.2.3.0/24"})
+	nat64Range := mkRule(t, "nat64", nil, []string{"64:ff9b::/96"})
+	addr := ips("64:ff9b::102:304")
 
 	tcs := []struct {
 		name string
 		set  *Set[testSettings]
-		want string
+		want []string
 	}{
-		{"IPv4 rule matches the NAT64 address", newSet(t, translator, v4), "v4"},
-		{"NAT64 prefix rule matches", newSet(t, translator, nat64Range), "nat64"},
-		{"higher priority: NAT64 rule", newSet(t, translator, v4, nat64Range), "nat64"},
-		{"higher priority: IPv4 rule", newSet(t, translator, v4, nat64Low), "v4"},
-		{"same priority: NAT64 rule", newSet(t, translator, v4, nat64Tie), "nat64-tie"},
 		{
-			"same priority, added first: NAT64 rule",
-			newSet(t, translator, nat64Tie, v4),
-			"nat64-tie",
+			"IPv4 rule matches the NAT64 address",
+			newTestSet(t, translator, v4),
+			[]string{"v4 1.2.3.0/24"},
 		},
-		{"nil translator: IPv4 rule does not match", newSet(t, nil, v4), ""},
+		{
+			"NAT64 prefix rule matches",
+			newTestSet(t, translator, nat64Range),
+			[]string{"nat64 64:ff9b::/96"},
+		},
+		{
+			"the IPv4 rule is the more specific",
+			newTestSet(t, translator, v4, nat64Range),
+			[]string{"nat64 64:ff9b::/96", "v4 1.2.3.0/24"},
+		},
+		{"nil translator: IPv4 rule does not match", newTestSet(t, nil, v4), nil},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, matchedName(tc.set.MatchAddrs(addr)))
+			assert.Equal(t, tc.want, matched(tc.set.Match("", addr)))
 		})
 	}
 }
 
-func TestHigherPriority(t *testing.T) {
-	r10 := &config.Rule[testSettings]{Priority: 10}
-	r20 := &config.Rule[testSettings]{Priority: 20}
-
+func TestCompareDomainPatterns(t *testing.T) {
 	tcs := []struct {
 		name string
-		a, b *config.Rule[testSettings]
-		want *config.Rule[testSettings]
+		a, b string
+		want int
 	}{
-		{"a wins", r20, r10, r20},
-		{"b wins", r10, r20, r20},
-		{"equal prefers a", r10, r10, r10},
-		{"nil a", nil, r10, r10},
-		{"nil b", r10, nil, r10},
-		{"both nil", nil, nil, nil},
+		{"exact beats *", "a.example.com", "*.example.com", 1},
+		{"end beats *", "example.com", "*.example.com", 1},
+		{"* beats **", "*.example.com", "**.example.com", 1},
+		{"a literal label beats *", "**.b.example.com", "*.example.com", 1},
+		{"a literal label beats the end", "a.example.com", "example.com", 1},
+		{"less specific", "**", "*.com", -1},
+		{"same pattern", "*.example.com", "*.example.com", 0},
+		{"different literals", "a.com", "b.com", 0},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Same(t, tc.want, HigherPriority(tc.a, tc.b))
+			assert.Equal(t, tc.want, compareDomainPatterns(tc.a, tc.b))
+			assert.Equal(t, -tc.want, compareDomainPatterns(tc.b, tc.a))
 		})
 	}
 }

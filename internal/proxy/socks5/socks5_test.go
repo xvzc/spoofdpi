@@ -328,14 +328,46 @@ func newHosts(
 	return &proxy.HostResolver{Policy: policy, Names: names, Translator: translator}
 }
 
-// kindRule returns a rule of settings s that matches match.
+// kindRule returns a rule of settings s that matches match and sets every
+// option of its kind, so that it applies s whole.
 func kindRule[S any](
 	name string,
-	priority uint16,
 	match config.RuleMatch,
 	s S,
 ) config.Rule[S] {
-	return config.Rule[S]{Name: name, Priority: priority, Match: match, Settings: s}
+	return config.Rule[S]{Name: name, Match: match, Settings: s, Keys: allRuleKeys[S]()}
+}
+
+// allRuleKeys returns the key of every option of the rules of settings S.
+func allRuleKeys[S any]() map[string]bool {
+	var options [][]string
+	switch any(*new(S)).(type) {
+	case config.DNSOptions:
+		options = append(options, optionKeys(config.DNSRuleOptions.Options))
+	case config.ConnSettings:
+		options = append(options, optionKeys(config.ConnRuleOptions.Options))
+	case config.DesyncOptions:
+		options = append(options,
+			optionKeys(config.TLSRuleOptions.Options),
+			optionKeys(config.QUICRuleOptions.Options),
+			optionKeys(config.UDPRuleOptions.Options),
+		)
+	}
+	set := map[string]bool{}
+	for _, keys := range options {
+		for _, key := range keys {
+			set[key] = true
+		}
+	}
+	return set
+}
+
+func optionKeys[S any](options []config.RuleOption[S]) []string {
+	keys := make([]string, len(options))
+	for i, opt := range options {
+		keys[i] = opt.Key
+	}
+	return keys
 }
 
 // domainMatch returns a match of domains.
@@ -364,7 +396,11 @@ func ipv6Rule(match config.RuleMatch, ipv6 *bool) config.Rule[config.ConnSetting
 	if ipv6 != nil {
 		s.IPv6, s.IPv4Only = *ipv6, !*ipv6
 	}
-	return kindRule("rule", 10, match, s)
+	r := kindRule("rule", match, s)
+	if ipv6 == nil {
+		delete(r.Keys, "ipv6")
+	}
+	return r
 }
 
 var (
@@ -381,7 +417,7 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 	return nat64.NewTranslator([]nat64.Prefix{p})
 }
 
-// cidrRule returns the connection rule name of priority 10 for cidrs.
+// cidrRule returns the connection rule name for cidrs.
 func cidrRule(name string, cidrs ...string) config.Rule[config.ConnSettings] {
-	return kindRule(name, 10, cidrMatch(cidrs...), config.ConnSettings{})
+	return kindRule(name, cidrMatch(cidrs...), config.ConnSettings{})
 }

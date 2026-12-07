@@ -33,6 +33,15 @@ match = { domains = ["b.test"] }
 safe-sni = "rule.test"
 `
 
+// ruleSafeSNI returns the safe-sni of the flows that the tls rule i of cfg
+// alone matches.
+func ruleSafeSNI(cfg *config.Config, i int) string {
+	merged, _ := config.TLSRuleOptions.Merge(
+		&cfg.Desync, []*config.Rule[config.DesyncOptions]{&cfg.Rules.TLS[i]},
+	)
+	return merged.SafeSNI
+}
+
 // unusedFind fails the test if pickSafeSNI searches.
 func unusedFind(t *testing.T) func(context.Context) (string, error) {
 	return func(context.Context) (string, error) {
@@ -53,8 +62,8 @@ func TestPickSafeSNI(t *testing.T) {
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
 
 		assert.Equal(t, "user.test", cfg.Desync.SafeSNI)
-		assert.Equal(t, "user.test", cfg.Rules.TLS[0].Settings.SafeSNI)
-		assert.Equal(t, "rule.test", cfg.Rules.TLS[1].Settings.SafeSNI)
+		assert.Equal(t, "user.test", ruleSafeSNI(cfg, 0))
+		assert.Equal(t, "rule.test", ruleSafeSNI(cfg, 1))
 		assert.Contains(t, buf.String(), `"name":"user.test","source":"set"`)
 	})
 
@@ -64,7 +73,7 @@ func TestPickSafeSNI(t *testing.T) {
 
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
 
-		assert.Equal(t, defaultSafeSNI, cfg.Rules.TLS[0].Settings.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, ruleSafeSNI(cfg, 0))
 		assert.Contains(t, buf.String(), `"source":"set"`)
 	})
 
@@ -76,8 +85,8 @@ func TestPickSafeSNI(t *testing.T) {
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, find))
 
 		assert.Equal(t, "found.test", cfg.Desync.SafeSNI)
-		assert.Equal(t, "found.test", cfg.Rules.TLS[0].Settings.SafeSNI)
-		assert.Equal(t, "rule.test", cfg.Rules.TLS[1].Settings.SafeSNI)
+		assert.Equal(t, "found.test", ruleSafeSNI(cfg, 0))
+		assert.Equal(t, "rule.test", ruleSafeSNI(cfg, 1))
 		assert.Contains(t, buf.String(), `"name":"found.test","source":"found"`)
 	})
 
@@ -89,8 +98,8 @@ func TestPickSafeSNI(t *testing.T) {
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, find))
 
 		assert.Equal(t, defaultSafeSNI, cfg.Desync.SafeSNI)
-		assert.Equal(t, defaultSafeSNI, cfg.Rules.TLS[0].Settings.SafeSNI)
-		assert.Equal(t, "rule.test", cfg.Rules.TLS[1].Settings.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, ruleSafeSNI(cfg, 0))
+		assert.Equal(t, "rule.test", ruleSafeSNI(cfg, 1))
 		assert.Contains(t, buf.String(), `"level":"warn","error":"none verified"`)
 	})
 
@@ -105,7 +114,7 @@ func TestPickSafeSNI(t *testing.T) {
 		require.NoError(t, pickSafeSNI(t.Context(), zerolog.New(&buf), cfg, unusedFind(t)))
 
 		assert.Equal(t, defaultSafeSNI, cfg.Desync.SafeSNI)
-		assert.Equal(t, defaultSafeSNI, cfg.Rules.TLS[0].Settings.SafeSNI)
+		assert.Equal(t, defaultSafeSNI, ruleSafeSNI(cfg, 0))
 		assert.Contains(t, buf.String(),
 			`"level":"debug","name":"`+defaultSafeSNI+`","source":"default"`)
 	})

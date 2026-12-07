@@ -354,7 +354,6 @@ func TestFromTomlFile(t *testing.T) {
 
 			[[desync.rules]]
 				name = "test-rule"
-				priority = 100
 				match = {
 					domains = ["example.com"],
 					cidrs = ["192.168.1.0/24"]
@@ -425,7 +424,7 @@ func TestFromTomlFile(t *testing.T) {
 
 		rule := sets.TLS[0]
 		assert.Equal(t, "test-rule", rule.Name)
-		assert.Equal(t, uint16(100), rule.Priority)
+		assert.Equal(t, "desync.rules[0]", rule.Origin)
 
 		assert.Equal(t, "example.com", rule.Match.Domains[0])
 		assert.Equal(t, "192.168.1.0/24", rule.Match.CIDRs[0].String())
