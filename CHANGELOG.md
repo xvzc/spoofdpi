@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.2](https://github.com/xvzc/spoofdpi/compare/v1.8.1...v1.8.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **http:** relay a CONNECT whose first record is not a Client Hello ([49a79da](https://github.com/xvzc/spoofdpi/commit/49a79da0f1bf9b144cc187ae1f38534ff9850d1a))
+* **measure:** report no residual wait when the first probe is answered ([8da0bce](https://github.com/xvzc/spoofdpi/commit/8da0bce337f421b096a4e1392a9c16c9b667b6e3))
+* **proto:** read a Client Hello without extensions as one without an SNI ([4408424](https://github.com/xvzc/spoofdpi/commit/440842445c76a8eddc21d176a3e6ba99c80d038c))
+
 ## [1.8.1](https://github.com/xvzc/spoofdpi/compare/v1.8.0...v1.8.1) (2026-12-06)
 
 
