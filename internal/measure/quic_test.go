@@ -760,6 +760,17 @@ func TestWaitQUICResidual(t *testing.T) {
 	assert.Equal(t, QUICAnswer{Kind: QUICReply}, benign)
 	assert.Positive(t, waited)
 	assert.Equal(t, []string{BenignSNI, BenignSNI}, s.names(), "one Initial per round")
+
+	// A first answer that takes longer than the recheck is no wait either.
+	slow := &sniQUIC{answer: func(string, int) bool {
+		time.Sleep(3 * cfg.Recheck)
+		return true
+	}}
+	benign, waited, cleared = WaitQUICResidual(context.Background(), cfg, slow.start(t))
+	assert.True(t, cleared)
+	assert.Equal(t, QUICAnswer{Kind: QUICReply}, benign)
+	assert.Zero(t, waited)
+	assert.Equal(t, []string{BenignSNI}, slow.names())
 }
 
 func TestScanQUICSupport(t *testing.T) {

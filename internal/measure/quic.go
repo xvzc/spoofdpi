@@ -330,14 +330,14 @@ func WaitQUICResidual(
 	server netip.AddrPort,
 ) (benign QUICAnswer, waited time.Duration, cleared bool) {
 	start := time.Now()
-	for {
+	for first := true; ; first = false {
 		benign = quicAttempt(ctx, cfg, server, QUICInitial{SNI: BenignSNI})
 		if ctx.Err() != nil {
 			return benign, 0, false
 		}
 		if benign.Kind.answered() || benign.Kind == QUICLocal {
-			if waited = time.Since(start); waited < cfg.Recheck {
-				waited = 0
+			if !first {
+				waited = time.Since(start)
 			}
 			return benign, waited, true
 		}
