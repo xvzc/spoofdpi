@@ -499,14 +499,14 @@ func WaitTLSResidual(
 ) (benign TLSAnswer, waited time.Duration, cleared bool) {
 	start := time.Now()
 	cfg.step("residual check")
-	for {
+	for first := true; ; first = false {
 		a := SendTLSHello(ctx, cfg, server, TLSHello{SNI: BenignSNI, Wait: cfg.Timeout})
 		if ctx.Err() != nil {
 			return TLSAnswer{}, 0, false
 		}
 		if a.Class() == answered {
-			if waited = time.Since(start); waited < cfg.Recheck {
-				waited = 0
+			if !first {
+				waited = time.Since(start)
 			}
 			return a, waited, true
 		}

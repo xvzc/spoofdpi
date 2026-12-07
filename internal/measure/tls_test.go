@@ -835,4 +835,14 @@ func TestWaitTLSResidual(t *testing.T) {
 	assert.True(t, cleared)
 	assert.Equal(t, "TLS alert 112", benign.Detail)
 	assert.Zero(t, waited)
+
+	// A first answer that takes longer than the recheck is no wait either.
+	slow := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+		time.Sleep(3 * cfg.Recheck)
+		serverHello(conn, hello)
+	})
+	benign, waited, cleared = WaitTLSResidual(context.Background(), cfg, slow)
+	assert.True(t, cleared)
+	assert.Equal(t, TLSAnswer{Kind: TLSPass}, benign)
+	assert.Zero(t, waited)
 }
