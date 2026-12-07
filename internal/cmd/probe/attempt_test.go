@@ -186,9 +186,7 @@ func (s resultSender) Desync(
 	_ context.Context,
 	conn net.Conn,
 	hello *proto.TLSClientHello,
-	_ *config.HTTPSOptions,
-	_ string,
-	_ *config.FakeTTLOptions,
+	_ *config.DesyncOptions,
 ) (desync.TLSDesyncResult, error) {
 	n, err := conn.Write(hello.Raw())
 	res := s.res
@@ -289,13 +287,11 @@ func (s scriptedSender) Desync(
 	_ context.Context,
 	conn net.Conn,
 	hello *proto.TLSClientHello,
-	opts *config.HTTPSOptions,
-	safeSNI string,
-	_ *config.FakeTTLOptions,
+	opts *config.DesyncOptions,
 ) (desync.TLSDesyncResult, error) {
 	s.f.mu.Lock()
-	s.f.fakes = append(s.f.fakes, opts.FakePreflightData)
-	s.f.safeSNIs = append(s.f.safeSNIs, safeSNI)
+	s.f.fakes = append(s.f.fakes, opts.TLSFakePreflightData)
+	s.f.safeSNIs = append(s.f.safeSNIs, opts.SafeSNI)
 	s.f.helloLens = append(s.f.helloLens, hello.Len())
 	s.f.mu.Unlock()
 	if s.f.desyncErr != nil {
@@ -309,8 +305,8 @@ func (s scriptedSender) Desync(
 		})
 	}
 	fake := desync.TCPFlowCursor{
-		Seq: s.f.real.Seq + uint32(opts.FakeSeqOffset),
-		Ack: s.f.real.Ack + uint32(opts.FakeAckOffset),
+		Seq: s.f.real.Seq + uint32(opts.TLSFakeSeqOffset),
+		Ack: s.f.real.Ack + uint32(opts.TLSFakeAckOffset),
 	}
 	if s.wrong {
 		fake.Seq += 12345
@@ -321,9 +317,9 @@ func (s scriptedSender) Desync(
 		s.log.sent = 1
 		s.log.first = fake
 		s.log.pieces = []fakePiece{
-			{TCPFlowCursor: fake, length: len(opts.FakePreflightData)},
+			{TCPFlowCursor: fake, length: len(opts.TLSFakePreflightData)},
 		}
-		s.f.src.frames <- seg(fake, len(opts.FakePreflightData))
+		s.f.src.frames <- seg(fake, len(opts.TLSFakePreflightData))
 	}
 	n, err := conn.Write(hello.Raw())
 	s.f.src.frames <- seg(s.f.real, hello.Len())
@@ -692,7 +688,7 @@ func TestFakeVariant_LargestOffset(t *testing.T) {
 func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 	tcs := []struct {
 		name string
-		opts *config.HTTPSOptions
+		opts *config.DesyncOptions
 	}{
 		{name: "chunk 2", opts: chunkOpts(2)},
 		{name: "chunk 35", opts: chunkOpts(35)},
@@ -707,7 +703,7 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 
 			require.NoError(
 				t,
-				sendHello(context.Background(), newHelloSender(), client, hello, tc.opts),
+				sendHello(context.Background(), client, hello, newHelloSender(), tc.opts),
 			)
 
 			got := make([]byte, hello.Len())
@@ -715,7 +711,7 @@ func TestSendHello_ServerGetsTheClientHello(t *testing.T) {
 			_, err := io.ReadFull(server, got)
 			require.NoError(t, err)
 			assert.Equal(t, hello.Raw(), got)
-			if tc.opts.SplitDisorder {
+			if tc.opts.TLSSplitDisorder {
 				assert.Equal(t, 64, socketTTL(t, client), "the TTL is restored")
 			}
 		})
@@ -726,9 +722,9 @@ func TestSendHello_DisorderNeedsTTL(t *testing.T) {
 	hello := clientHello(t, "www.example.com")
 	err := sendHello(
 		context.Background(),
-		newHelloSender(),
 		newFakeConn(),
 		hello,
+		newHelloSender(),
 		disorderOpts(5),
 	)
 	assert.ErrorIs(t, err, errCannotSetTTL)
@@ -739,9 +735,9 @@ func TestChunkOpts(t *testing.T) {
 	assert.Equal(
 		t,
 		config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{20}},
-		o.Split,
+		o.TLSSplit,
 	)
-	assert.False(t, o.SplitDisorder)
-	assert.False(t, o.UsesFakes())
-	assert.True(t, disorderOpts(20).SplitDisorder)
+	assert.False(t, o.TLSSplitDisorder)
+	assert.False(t, o.TLSUsesFakes())
+	assert.True(t, disorderOpts(20).TLSSplitDisorder)
 }

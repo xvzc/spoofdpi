@@ -62,10 +62,10 @@ func (p *Prober) dpiAttempts(server netip.AddrPort, host string) attemptFunc {
 // helloSend returns the TLSHello.Send that sends the ClientHello with opts
 // through p's sender.
 func (p *Prober) helloSend(
-	opts *config.HTTPSOptions,
+	opts *config.DesyncOptions,
 ) func(context.Context, net.Conn, *proto.TLSClientHello) (string, error) {
 	return func(ctx context.Context, conn net.Conn, hello *proto.TLSClientHello) (string, error) {
-		if err := sendHello(ctx, p.sender, conn, hello, opts); err != nil {
+		if err := sendHello(ctx, conn, hello, p.sender, opts); err != nil {
 			if errors.Is(err, errCannotSetTTL) || errors.Is(err, errNoPieceDelayed) {
 				return err.Error(), nil
 			}
@@ -141,22 +141,19 @@ func (p *Prober) fakeSend(
 		defer untrack()
 
 		sender, log := stack.desyncer(ttl)
-		// The stack sends the fakes with ttl, whatever the fake-ttl options;
-		// they are valid ones, as a config's, only so that the desyncer gets
-		// a TTL.
-		fakeTTL := config.FakeTTLOptions{Default: 1, Offset: 0, Min: 1, Max: 255}
 		// The fake is given as data, so that what was sent is known; the
 		// desyncer would build the same kind from p.safeSNI.
 		opts := fakeOpts(v)
-		opts.FakePreflightData = *fake
-		if _, err := sender.Desync(
-			ctx,
-			conn,
-			hello,
-			opts,
-			p.safeSNI,
-			&fakeTTL,
-		); err != nil {
+		opts.TLSFakePreflightData = *fake
+		opts.SafeSNI = p.safeSNI
+		// The stack sends the fakes with ttl, whatever the fake-ttl options;
+		// they are valid ones, as a config's, only so that the desyncer gets
+		// a TTL.
+		opts.FakeTTLDefault = 1
+		opts.FakeTTLOffset = 0
+		opts.FakeTTLMin = 1
+		opts.FakeTTLMax = 255
+		if _, err := sender.Desync(ctx, conn, hello, opts); err != nil {
 			return "", err
 		}
 		// The desyncer sends the real ClientHello even when the fake fails.
@@ -243,9 +240,7 @@ type helloSender interface {
 		ctx context.Context,
 		conn net.Conn,
 		hello *proto.TLSClientHello,
-		opts *config.HTTPSOptions,
-		safeSNI string,
-		fakeTTL *config.FakeTTLOptions,
+		opts *config.DesyncOptions,
 	) (desync.TLSDesyncResult, error)
 }
 
@@ -256,9 +251,9 @@ func newHelloSender() helloSender {
 
 // chunkOpts sends the ClientHello in writes of size bytes, as spoofdpi's
 // split mode chunk does.
-func chunkOpts(size int) *config.HTTPSOptions {
-	return &config.HTTPSOptions{
-		Split: config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{size}},
+func chunkOpts(size int) *config.DesyncOptions {
+	return &config.DesyncOptions{
+		TLSSplit: config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{size}},
 	}
 }
 
@@ -266,9 +261,9 @@ func chunkOpts(size int) *config.HTTPSOptions {
 // chunk of the first 10, from the first, and about 1 in 10 of the later
 // ones leave with TTL 1 and reach the server only when retransmitted. The
 // desyncer reports which chunks it delayed.
-func disorderOpts(size int) *config.HTTPSOptions {
+func disorderOpts(size int) *config.DesyncOptions {
 	o := chunkOpts(size)
-	o.SplitDisorder = true
+	o.TLSSplitDisorder = true
 	return o
 }
 
@@ -285,12 +280,12 @@ var errNoPieceDelayed = errors.New("no piece delayed")
 // delayed no piece.
 func sendHello(
 	ctx context.Context,
-	s helloSender,
 	conn net.Conn,
 	hello *proto.TLSClientHello,
-	opts *config.HTTPSOptions,
+	s helloSender,
+	opts *config.DesyncOptions,
 ) error {
-	if opts.SplitDisorder {
+	if opts.TLSSplitDisorder {
 		// 64 is the TTL the desyncer restores after each disordered chunk.
 		if err := netutil.SetTTL(conn, true, 64); err != nil {
 			return errCannotSetTTL
@@ -298,11 +293,11 @@ func sendHello(
 	}
 	// No fake packets are sent, so neither a safe SNI nor fake-ttl options
 	// are needed.
-	res, err := s.Desync(ctx, conn, hello, opts, "", &config.FakeTTLOptions{})
+	res, err := s.Desync(ctx, conn, hello, opts)
 	if err != nil {
 		return err
 	}
-	if opts.SplitDisorder && len(res.Delayed) == 0 {
+	if opts.TLSSplitDisorder && len(res.Delayed) == 0 {
 		return errNoPieceDelayed
 	}
 	return nil

@@ -121,17 +121,17 @@ func runApp(
 
 	logger.Info().Msg("tls info")
 	logger.Info().
-		Str("split", cfg.Desync.TLS.Split.String()).
-		Bool("split-disorder", cfg.Desync.TLS.SplitDisorder).
+		Str("split", cfg.Desync.TLSSplit.String()).
+		Bool("split-disorder", cfg.Desync.TLSSplitDisorder).
 		Msg(" split")
 
 	logger.Info().
-		Uint8("preflight", uint8(cfg.Desync.TLS.FakePreflight)).
-		Uint8("stutter", uint8(cfg.Desync.TLS.FakeStutter)).
-		Int64("seq-offset", cfg.Desync.TLS.FakeSeqOffset).
-		Int64("ack-offset", cfg.Desync.TLS.FakeAckOffset).
-		Bool("bad-md5sig", cfg.Desync.TLS.FakeBadMD5Sig).
-		Str("syn-ack-timeout", fmt.Sprintf("%dms", cfg.Desync.TLS.SynAckTimeout.Milliseconds())).
+		Uint8("preflight", uint8(cfg.Desync.TLSFakePreflight)).
+		Uint8("stutter", uint8(cfg.Desync.TLSFakeStutter)).
+		Int64("seq-offset", cfg.Desync.TLSFakeSeqOffset).
+		Int64("ack-offset", cfg.Desync.TLSFakeAckOffset).
+		Bool("bad-md5sig", cfg.Desync.TLSFakeBadMD5Sig).
+		Str("syn-ack-timeout", fmt.Sprintf("%dms", cfg.Desync.TLSSynAckTimeout.Milliseconds())).
 		Msg(" fake")
 
 	if cfg.DNS.Timeout > 0 {

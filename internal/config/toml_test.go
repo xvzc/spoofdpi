@@ -399,16 +399,16 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, "8.8.8.8:53", cfg.DNS.Addr.String())
 		assert.Equal(t, DNSModeHTTPS, cfg.DNS.Mode)
 		assert.Equal(t, "https://1.1.1.1/dns-query", cfg.DNS.HTTPSURL)
-		assert.Equal(t, uint8(100), cfg.Desync.FakeTTL.Default)
-		assert.True(t, cfg.Desync.TLS.SplitDisorder)
-		assert.Equal(t, uint8(5), cfg.Desync.TLS.FakePreflight)
-		assert.Equal(t, []byte{0x01, 0x02, 0x03}, cfg.Desync.TLS.FakePreflightData)
+		assert.Equal(t, uint8(100), cfg.Desync.FakeTTLDefault)
+		assert.True(t, cfg.Desync.TLSSplitDisorder)
+		assert.Equal(t, uint8(5), cfg.Desync.TLSFakePreflight)
+		assert.Equal(t, []byte{0x01, 0x02, 0x03}, cfg.Desync.TLSFakePreflightData)
 		assert.Equal(
 			t,
 			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}},
-			cfg.Desync.TLS.Split,
+			cfg.Desync.TLSSplit,
 		)
-		assert.True(t, cfg.Desync.TLS.Skip)
+		assert.True(t, cfg.Desync.TLSSkip)
 
 		// Resolve rules on top of the finalized base RuntimeConfig.
 		raw, err := kindRulesFromMap(m)
@@ -430,15 +430,15 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, "example.com", rule.Match.Domains[0])
 		assert.Equal(t, "192.168.1.0/24", rule.Match.CIDRs[0].String())
 
-		assert.False(t, rule.Settings.TLS.SplitDisorder)
-		assert.Equal(t, uint8(2), rule.Settings.TLS.FakePreflight)
-		assert.Equal(t, []byte{0xAA, 0xBB}, rule.Settings.TLS.FakePreflightData)
+		assert.False(t, rule.Settings.TLSSplitDisorder)
+		assert.Equal(t, uint8(2), rule.Settings.TLSFakePreflight)
+		assert.Equal(t, []byte{0xAA, 0xBB}, rule.Settings.TLSFakePreflightData)
 		assert.Equal(
 			t,
 			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{10}},
-			rule.Settings.TLS.Split,
+			rule.Settings.TLSSplit,
 		)
-		assert.True(t, rule.Settings.TLS.Skip)
+		assert.True(t, rule.Settings.TLSSkip)
 	})
 }
 

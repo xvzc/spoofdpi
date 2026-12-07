@@ -58,11 +58,11 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 		Conn: []config.Rule[config.ConnSettings]{
 			kindRule("conn", 10, match, config.ConnSettings{}),
 		},
-		QUIC: []config.Rule[config.QUICSettings]{
-			kindRule("quic", 10, match, config.QUICSettings{}),
+		QUIC: []config.Rule[config.DesyncOptions]{
+			kindRule("quic", 10, match, config.DesyncOptions{}),
 		},
-		UDP: []config.Rule[config.UDPSettings]{
-			kindRule("udp", 10, match, config.UDPSettings{}),
+		UDP: []config.Rule[config.DesyncOptions]{
+			kindRule("udp", 10, match, config.DesyncOptions{}),
 		},
 	}
 
@@ -123,7 +123,7 @@ func TestUDPHandler_Handle_FakesPerFamily(t *testing.T) {
 
 			v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
 			cfg := config.DefaultConfig().RuntimeConfig
-			cfg.Desync.UDP.FakePreflight = 2
+			cfg.Desync.UDPFakePreflight = 2
 			h := NewUDPHandler(
 				zerolog.Nop(),
 				desync.NewUDPDesyncer(
@@ -237,13 +237,12 @@ func newQUICTestHandler(
 ) (*UDPHandler, *injecttest.Sender) {
 	t.Helper()
 	base.Desync.SafeSNI = testSafeSNI
-	domainQUIC := base.BaseQUIC()
-	domainQUIC.QUIC = config.QUICOptions{
-		Mode:          config.QUICModeFake,
-		FakePreflight: 2,
-	}
-	rules := config.RuleSets{QUIC: []config.Rule[config.QUICSettings]{
-		kindRule("addr", 10, cidrMatch(testDstCIDR), base.BaseQUIC()),
+	domainQUIC := base.Desync
+	domainQUIC.QUICSkip = false
+	domainQUIC.QUICMode = config.QUICModeFake
+	domainQUIC.QUICFakePreflight = 2
+	rules := config.RuleSets{QUIC: []config.Rule[config.DesyncOptions]{
+		kindRule("addr", 10, cidrMatch(testDstCIDR), base.Desync),
 		kindRule("domain", 10, domainMatch(quicTestSNI), domainQUIC),
 	}}
 
@@ -430,9 +429,9 @@ func TestUDPHandler_Handle_QUICDrop(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.DefaultConfig().RuntimeConfig
-			cfg.Desync.QUIC = config.QUICOptions{
-				Skip: tc.skip, Mode: config.QUICModeDrop, FakePreflight: 2,
-			}
+			cfg.Desync.QUICSkip = tc.skip
+			cfg.Desync.QUICMode = config.QUICModeDrop
+			cfg.Desync.QUICFakePreflight = 2
 			sender := &injecttest.Sender{}
 			dialer := &dialCounter{}
 			h := NewUDPHandler(
@@ -479,7 +478,9 @@ func TestUDPHandler_Handle_QUICDrop(t *testing.T) {
 func TestUDPHandler_Handle_QUICSkip(t *testing.T) {
 	pc, dst := listenUDPUpstream(t)
 	cfg := config.DefaultConfig().RuntimeConfig
-	cfg.Desync.QUIC = config.QUICOptions{Skip: true, FakePreflight: 2}
+	cfg.Desync.QUICSkip = true
+	cfg.Desync.QUICMode = config.QUICModeFake
+	cfg.Desync.QUICFakePreflight = 2
 	h, sender := newQUICTestHandler(t, io.Discard, cfg)
 	// No domain rule matches, so the base config with skip applies.
 	flight := quictest.NewFlight(
@@ -510,7 +511,7 @@ func TestUDPHandler_Handle_QUICSkip(t *testing.T) {
 
 // A flow that is not QUIC gets the fakes of the udp-* options, and a QUIC
 // flow those of the quic-* options only.
-func TestUDPHandler_Handle_UDPOrQUICOptions(t *testing.T) {
+func TestUDPHandler_Handle_UDPOrQUICKeys(t *testing.T) {
 	udpFake := []byte("udp fake")
 	tcs := []struct {
 		name      string
@@ -545,9 +546,11 @@ func TestUDPHandler_Handle_UDPOrQUICOptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pc, dst := listenUDPUpstream(t)
 			cfg := config.DefaultConfig().RuntimeConfig
-			cfg.Desync.UDP.FakePreflight = 1
-			cfg.Desync.UDP.FakePreflightData = udpFake
-			cfg.Desync.QUIC = config.QUICOptions{Mode: config.QUICModeFake, FakePreflight: 3}
+			cfg.Desync.UDPFakePreflight = 1
+			cfg.Desync.UDPFakePreflightData = udpFake
+			cfg.Desync.QUICSkip = false
+			cfg.Desync.QUICMode = config.QUICModeFake
+			cfg.Desync.QUICFakePreflight = 3
 			h, sender := newQUICTestHandler(t, io.Discard, cfg)
 			datagrams := tc.datagrams(t)
 
@@ -605,27 +608,27 @@ func TestUDPHandler_Handle_ConnRuleIdleTimeout(t *testing.T) {
 	}
 	tcs := []struct {
 		name string
-		// quic are the QUIC options of the quic rule of quicTestSNI.
-		quic      config.QUICOptions
+		// quic are the quic-* options of the quic rule of quicTestSNI.
+		quic      config.DesyncOptions
 		datagrams func(t *testing.T) [][]byte
 		// relayed is whether the flow is dialed and relayed, not dropped.
 		relayed bool
 	}{
 		{
 			"not quic: relayed",
-			config.QUICOptions{Mode: config.QUICModeDrop},
+			config.DesyncOptions{QUICMode: config.QUICModeDrop},
 			func(*testing.T) [][]byte { return [][]byte{[]byte("ping")} },
 			true,
 		},
 		{
 			"quic: relayed with the fakes of the sni rule",
-			config.QUICOptions{Mode: config.QUICModeFake, FakePreflight: 1},
+			config.DesyncOptions{QUICMode: config.QUICModeFake, QUICFakePreflight: 1},
 			quicFlight,
 			true,
 		},
 		{
 			"quic: dropped by the sni rule",
-			config.QUICOptions{Mode: config.QUICModeDrop},
+			config.DesyncOptions{QUICMode: config.QUICModeDrop},
 			quicFlight,
 			false,
 		},
@@ -637,17 +640,16 @@ func TestUDPHandler_Handle_ConnRuleIdleTimeout(t *testing.T) {
 			// The base keeps a flow far longer than the test waits.
 			base := config.DefaultConfig().RuntimeConfig
 			base.Conn.UDPIdleTimeout = time.Hour
+			quic := tc.quic
+			quic.SafeSNI = testSafeSNI
 			rules := config.RuleSets{
 				Conn: []config.Rule[config.ConnSettings]{
 					kindRule("conn", 10, cidrMatch("127.0.0.0/8"), config.ConnSettings{
 						Conn: config.ConnOptions{UDPIdleTimeout: 100 * time.Millisecond},
 					}),
 				},
-				QUIC: []config.Rule[config.QUICSettings]{
-					kindRule("domain", 10, domainMatch(quicTestSNI), config.QUICSettings{
-						QUIC:    tc.quic,
-						SafeSNI: testSafeSNI,
-					}),
+				QUIC: []config.Rule[config.DesyncOptions]{
+					kindRule("domain", 10, domainMatch(quicTestSNI), quic),
 				},
 			}
 			var dials atomic.Int32

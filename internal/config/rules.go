@@ -45,37 +45,18 @@ type ConnSettings struct {
 	IPv4Only bool `json:"ipv4-only"`
 }
 
-// TLSSettings are the settings of a [[desync.rules]] entry for TLS flows.
-type TLSSettings struct {
-	TLS     HTTPSOptions   `json:"tls"`
-	FakeTTL FakeTTLOptions `json:"fake-ttl"`
-	SafeSNI string         `json:"safe-sni"`
-}
-
-// QUICSettings are the settings of a [[desync.rules]] entry for QUIC flows.
-type QUICSettings struct {
-	QUIC    QUICOptions    `json:"quic"`
-	FakeTTL FakeTTLOptions `json:"fake-ttl"`
-	SafeSNI string         `json:"safe-sni"`
-}
-
-// UDPSettings are the settings of a [[desync.rules]] entry for UDP flows that
-// are not QUIC. UDP fakes carry no server name, so there is no safe-sni.
-type UDPSettings struct {
-	UDP     UDPOptions     `json:"udp"`
-	FakeTTL FakeTTLOptions `json:"fake-ttl"`
-}
-
 // RuleSets holds the rules of each kind, in the order of the TOML. A
 // [[dns.rules]] entry takes the DNSOptions as they are. TLS, QUIC and UDP
 // hold the [[desync.rules]] entries that apply to the flows of their kind
-// (see desyncRuleKind), so one entry can be in several of them.
+// (see desyncRuleKind), so one entry can be in several of them. Each of
+// those rules overlays only the keys of its kind, and the common keys, on
+// the base DesyncOptions.
 type RuleSets struct {
 	DNS  []Rule[DNSOptions]
 	Conn []Rule[ConnSettings]
-	TLS  []Rule[TLSSettings]
-	QUIC []Rule[QUICSettings]
-	UDP  []Rule[UDPSettings]
+	TLS  []Rule[DesyncOptions]
+	QUIC []Rule[DesyncOptions]
+	UDP  []Rule[DesyncOptions]
 }
 
 // The TOML paths of the rule arrays.
@@ -119,29 +100,6 @@ func (rc *RuntimeConfig) BaseConn() ConnSettings {
 	return ConnSettings{Conn: rc.Conn, IPv6: rc.IPv6, IPv4Only: false}
 }
 
-// BaseTLS returns the TLS desync settings of the base config.
-func (rc *RuntimeConfig) BaseTLS() TLSSettings {
-	return TLSSettings{
-		TLS:     rc.Desync.TLS,
-		FakeTTL: rc.Desync.FakeTTL,
-		SafeSNI: rc.Desync.SafeSNI,
-	}
-}
-
-// BaseQUIC returns the QUIC desync settings of the base config.
-func (rc *RuntimeConfig) BaseQUIC() QUICSettings {
-	return QUICSettings{
-		QUIC:    rc.Desync.QUIC,
-		FakeTTL: rc.Desync.FakeTTL,
-		SafeSNI: rc.Desync.SafeSNI,
-	}
-}
-
-// BaseUDP returns the UDP desync settings of the base config.
-func (rc *RuntimeConfig) BaseUDP() UDPSettings {
-	return UDPSettings{UDP: rc.Desync.UDP, FakeTTL: rc.Desync.FakeTTL}
-}
-
 // ruleKind describes one kind of rule: where its array is, which keys it
 // takes, which of its entries apply, and how their keys overlay the
 // settings inherited from the base.
@@ -178,30 +136,30 @@ func resolveRuleSets(
 	}
 	desync := raw[desyncRulesPath]
 	if sets.TLS, err = resolveKindRules(desyncRuleKind(
-		base.BaseTLS(),
-		func(s *TLSSettings) *bool { return &s.TLS.Skip },
-		func(s *TLSSettings, m map[string]any) error {
-			return applyDesyncRule(m, s.TLS.UnmarshalTOML, &s.FakeTTL, &s.SafeSNI)
+		base.Desync,
+		func(s *DesyncOptions) *bool { return &s.TLSSkip },
+		func(s *DesyncOptions, m map[string]any) error {
+			return applyDesyncRule(s, m, s.unmarshalTLS, true)
 		},
 		tlsKeyPrefix, true,
 	), desync); err != nil {
 		return RuleSets{}, err
 	}
 	if sets.QUIC, err = resolveKindRules(desyncRuleKind(
-		base.BaseQUIC(),
-		func(s *QUICSettings) *bool { return &s.QUIC.Skip },
-		func(s *QUICSettings, m map[string]any) error {
-			return applyDesyncRule(m, s.QUIC.UnmarshalTOML, &s.FakeTTL, &s.SafeSNI)
+		base.Desync,
+		func(s *DesyncOptions) *bool { return &s.QUICSkip },
+		func(s *DesyncOptions, m map[string]any) error {
+			return applyDesyncRule(s, m, s.unmarshalQUIC, true)
 		},
 		quicKeyPrefix, true,
 	), desync); err != nil {
 		return RuleSets{}, err
 	}
 	if sets.UDP, err = resolveKindRules(desyncRuleKind(
-		base.BaseUDP(),
-		func(s *UDPSettings) *bool { return &s.UDP.Skip },
-		func(s *UDPSettings, m map[string]any) error {
-			return applyDesyncRule(m, s.UDP.UnmarshalTOML, &s.FakeTTL, nil)
+		base.Desync,
+		func(s *DesyncOptions) *bool { return &s.UDPSkip },
+		func(s *DesyncOptions, m map[string]any) error {
+			return applyDesyncRule(s, m, s.unmarshalUDP, false)
 		},
 		udpKeyPrefix, false,
 	), desync); err != nil {
@@ -435,35 +393,32 @@ func applyConnRule(s *ConnSettings, m map[string]any) (err error) {
 	return err
 }
 
-// applyDesyncRule overlays a [[desync.rules]] entry m: the keys of its
-// kind with unmarshal, then its fake-ttl keys on fakeTTL and its safe-sni on
-// safeSNI, which is nil for a kind without safe-sni. A rule that sets
-// fake-ttl-min or fake-ttl-max must leave min <= max; the base's own range is
-// checked by Validate.
+// applyDesyncRule overlays a [[desync.rules]] entry m on s: the keys of its
+// kind with unmarshalKind, then its fake-ttl keys, and its safe-sni when
+// hasSafeSNI. The keys of the other kinds are left to their own rules. A rule
+// that sets fake-ttl-min or fake-ttl-max must leave min <= max; the base's
+// own range is checked by Validate.
 func applyDesyncRule(
+	s *DesyncOptions,
 	m map[string]any,
-	unmarshal func(any) error,
-	fakeTTL *FakeTTLOptions,
-	safeSNI *string,
-) (err error) {
-	if err = unmarshal(m); err != nil {
+	unmarshalKind func(m map[string]any) error,
+	hasSafeSNI bool,
+) error {
+	if err := unmarshalKind(m); err != nil {
 		return err
 	}
-	if err = fakeTTL.UnmarshalTOML(m); err != nil {
+	if err := s.unmarshalFakeTTL(m); err != nil {
 		return err
 	}
 	_, setsMin := m["fake-ttl-min"]
 	_, setsMax := m["fake-ttl-max"]
 	if setsMin || setsMax {
-		if err = checkFakeTTLRange(*fakeTTL); err != nil {
+		if err := checkFakeTTLRange(s); err != nil {
 			return err
 		}
 	}
-	if safeSNI == nil {
+	if !hasSafeSNI {
 		return nil
 	}
-	if p := findFrom(m, "safe-sni", parseStringFn(CheckHostname), &err); isOk(p, err) {
-		*safeSNI = *p
-	}
-	return err
+	return s.unmarshalSafeSNI(m)
 }

@@ -106,7 +106,7 @@ func TestHTTPSHandler_Handle_UnusableClientHelloIsNotDesynced(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			echo, _ := startTCPEcho(t)
 			base := &config.RuntimeConfig{}
-			base.Desync.TLS.Split = config.TLSSplit{
+			base.Desync.TLSSplit = config.TLSSplit{
 				Mode:       config.TLSSplitChunk,
 				ChunkSizes: []int{5},
 			}

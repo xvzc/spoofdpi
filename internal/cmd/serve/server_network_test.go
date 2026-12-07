@@ -31,20 +31,17 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 		UDPIdleTimeout: time.Duration(0),
 	}
 
-	cfg.Desync.FakeTTL = config.FakeTTLOptions{
-		Default: uint8(64),
-	}
-
-	// HTTPS Config (Ensure FakePreflight is 0 to disable PCAP)
-	cfg.Desync.TLS = config.HTTPSOptions{
-		Split: config.TLSSplit{
+	// Desync Config (Ensure TLSFakePreflight is 0 to disable PCAP)
+	cfg.Desync = config.DesyncOptions{
+		FakeTTLDefault: uint8(64),
+		TLSSplit: config.TLSSplit{
 			Mode:       config.TLSSplitChunk,
 			ChunkSizes: []int{10},
 		},
-		SplitDisorder:     false,
-		FakePreflight:     uint8(0),
-		FakePreflightData: []byte{},
-		Skip:              false,
+		TLSSplitDisorder:     false,
+		TLSFakePreflight:     uint8(0),
+		TLSFakePreflightData: []byte{},
+		TLSSkip:              false,
 	}
 
 	// Rules
@@ -81,13 +78,10 @@ func TestCreateProxy_WithRules(t *testing.T) {
 		UDPIdleTimeout: time.Duration(0),
 	}
 
-	cfg.Desync.FakeTTL = config.FakeTTLOptions{
-		Default: uint8(64),
-	}
-
-	// HTTPS Config
-	cfg.Desync.TLS = config.HTTPSOptions{
-		FakePreflight: uint8(0),
+	// Desync Config
+	cfg.Desync = config.DesyncOptions{
+		FakeTTLDefault:   uint8(64),
+		TLSFakePreflight: uint8(0),
 	}
 
 	// One rule of each kind
@@ -99,11 +93,11 @@ func TestCreateProxy_WithRules(t *testing.T) {
 				Settings: config.DNSOptions{Mode: config.DNSModeSystem},
 			},
 		},
-		TLS: []config.Rule[config.TLSSettings]{
+		TLS: []config.Rule[config.DesyncOptions]{
 			{
 				Name:     "test-tls-rule",
 				Match:    config.RuleMatch{Domains: []string{"example.com"}},
-				Settings: config.TLSSettings{TLS: config.HTTPSOptions{Skip: true}},
+				Settings: config.DesyncOptions{TLSSkip: true},
 			},
 		},
 	}

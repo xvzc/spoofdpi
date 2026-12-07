@@ -132,11 +132,11 @@ func (c *Config) IsSet(key string) bool {
 // either in the base config or in any tls rule. The TCP raw packet IO
 // (sniffer + writer) is only set up when this returns true.
 func (c *Config) NeedsTCPStack() bool {
-	if c.Desync.TLS.UsesFakes() {
+	if c.Desync.TLSUsesFakes() {
 		return true
 	}
 	for _, r := range c.Rules.TLS {
-		if r.Settings.TLS.UsesFakes() {
+		if r.Settings.TLSUsesFakes() {
 			return true
 		}
 	}
@@ -146,16 +146,16 @@ func (c *Config) NeedsTCPStack() bool {
 // NeedsUDPStack is the UDP counterpart of NeedsTCPStack. It also counts the
 // fake packets of QUIC flows; dropping them needs no raw socket.
 func (c *Config) NeedsUDPStack() bool {
-	if c.Desync.UDP.UsesFakes() || c.Desync.QUIC.UsesFakes() {
+	if c.Desync.UDPUsesFakes() || c.Desync.QUICUsesFakes() {
 		return true
 	}
 	for _, r := range c.Rules.UDP {
-		if r.Settings.UDP.UsesFakes() {
+		if r.Settings.UDPUsesFakes() {
 			return true
 		}
 	}
 	for _, r := range c.Rules.QUIC {
-		if r.Settings.QUIC.UsesFakes() {
+		if r.Settings.QUICUsesFakes() {
 			return true
 		}
 	}
@@ -222,11 +222,11 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 		return false
 	}
 	quic := c.App.Mode != AppModeHTTP
-	if sendsClientHelloFakes(c.Desync.TLS) || (quic && c.Desync.QUIC.UsesFakes()) {
+	if sendsClientHelloFakes(&c.Desync) || (quic && c.Desync.QUICUsesFakes()) {
 		return true
 	}
 	for _, r := range c.Rules.TLS {
-		if !r.IsSet(safeSNIRuleKey) && sendsClientHelloFakes(r.Settings.TLS) {
+		if !r.IsSet(safeSNIRuleKey) && sendsClientHelloFakes(&r.Settings) {
 			return true
 		}
 	}
@@ -234,7 +234,7 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 		return false
 	}
 	for _, r := range c.Rules.QUIC {
-		if !r.IsSet(safeSNIRuleKey) && r.Settings.QUIC.UsesFakes() {
+		if !r.IsSet(safeSNIRuleKey) && r.Settings.QUICUsesFakes() {
 			return true
 		}
 	}
@@ -243,8 +243,8 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 
 // sendsClientHelloFakes reports whether o sends TLS preflight fakes that are
 // a Client Hello for the safe-sni.
-func sendsClientHelloFakes(o HTTPSOptions) bool {
-	return !o.Skip && o.FakePreflight > 0 && len(o.FakePreflightData) == 0
+func sendsClientHelloFakes(o *DesyncOptions) bool {
+	return !o.TLSSkip && o.TLSFakePreflight > 0 && len(o.TLSFakePreflightData) == 0
 }
 
 // SetSafeSNI sets the safe-sni to name where the user left it unset: in the

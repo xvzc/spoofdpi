@@ -46,16 +46,16 @@ func ackVariant(m int64) fakeVariant {
 
 // fakeOpts sends the ClientHello in one write, after one fake ClientHello
 // crafted as v says. The fake's data is the caller's to set.
-func fakeOpts(v fakeVariant) *config.HTTPSOptions {
-	return &config.HTTPSOptions{
-		Split:         config.TLSSplit{Mode: config.TLSSplitNone},
-		FakePreflight: 1,
-		FakeSeqOffset: v.seqOffset,
-		FakeAckOffset: v.ackOffset,
-		FakeBadMD5Sig: v.badMD5,
+func fakeOpts(v fakeVariant) *config.DesyncOptions {
+	return &config.DesyncOptions{
+		TLSSplit:         config.TLSSplit{Mode: config.TLSSplitNone},
+		TLSFakePreflight: 1,
+		TLSFakeSeqOffset: v.seqOffset,
+		TLSFakeAckOffset: v.ackOffset,
+		TLSFakeBadMD5Sig: v.badMD5,
 		// The fake's sequence numbers are checked against the capture, so
 		// the wait can be longer than spoofdpi's.
-		SynAckTimeout: defaultLearnWait,
+		TLSSynAckTimeout: defaultLearnWait,
 	}
 }
 
@@ -173,15 +173,8 @@ func (r *dpiRunner) fakeTTL(pos PositionResult) (ttl int, reason string) {
 // default fake-ttl options, to a server whose learned hop count is hops,
 // from 0 to 255.
 func defaultFakeTTL(hops int) int {
-	o := config.DefaultConfig().Desync.FakeTTL
-	policy := desync.FakeTTLPolicy{ //exhaustruct:enforce
-		Default: o.Default,
-		Offset:  o.Offset,
-		Min:     o.Min,
-		Max:     o.Max,
-	}
 	est := desync.HopEstimate{Hops: uint8(hops), Source: desync.HopSourceLearned}
-	return int(policy.CalcFakeTTL(est))
+	return int(desync.FakeTTL(&config.DefaultConfig().Desync, est))
 }
 
 // fakeVariantResult classifies the answer of a fake of the fake check. A

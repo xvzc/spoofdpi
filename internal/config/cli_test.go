@@ -31,7 +31,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.False(t, cfg.App.NoTUI)
 				assert.False(t, cfg.App.AutoConfigureNetwork)
 				assert.Equal(t, "127.0.0.1:8080", cfg.App.ListenAddr.String())
-				assert.Equal(t, uint8(8), cfg.Desync.FakeTTL.Default)
+				assert.Equal(t, uint8(8), cfg.Desync.FakeTTLDefault)
 				assert.Equal(t, int64(5000), cfg.DNS.Timeout.Milliseconds())
 				assert.Equal(t, int64(10000), cfg.Conn.TCPTimeout.Milliseconds())
 				assert.Equal(t, int64(120000), cfg.Conn.UDPIdleTimeout.Milliseconds())
@@ -40,12 +40,12 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, "https://dns.google/dns-query", cfg.DNS.HTTPSURL)
 				assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
 				assert.True(t, cfg.App.IPv6)
-				assert.Equal(t, uint8(0), cfg.Desync.TLS.FakePreflight)
-				assert.False(t, cfg.Desync.TLS.SplitDisorder)
-				assert.Equal(t, TLSSplit{Mode: TLSSplitSNI}, cfg.Desync.TLS.Split)
-				assert.False(t, cfg.Desync.TLS.Skip)
-				assert.Equal(t, uint8(0), cfg.Desync.UDP.FakePreflight)
-				assert.Equal(t, 64, len(cfg.Desync.UDP.FakePreflightData))
+				assert.Equal(t, uint8(0), cfg.Desync.TLSFakePreflight)
+				assert.False(t, cfg.Desync.TLSSplitDisorder)
+				assert.Equal(t, TLSSplit{Mode: TLSSplitSNI}, cfg.Desync.TLSSplit)
+				assert.False(t, cfg.Desync.TLSSkip)
+				assert.Equal(t, uint8(0), cfg.Desync.UDPFakePreflight)
+				assert.Equal(t, 64, len(cfg.Desync.UDPFakePreflightData))
 				assert.Equal(t, 0, cfg.App.FreebsdFIB, "freebsd-fib has no default")
 			},
 		},
@@ -83,7 +83,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				// Server
 				assert.Equal(t, "127.0.0.1:9090", cfg.App.ListenAddr.String())
 				assert.True(t, cfg.App.IPv6)
-				assert.Equal(t, uint8(128), cfg.Desync.FakeTTL.Default)
+				assert.Equal(t, uint8(128), cfg.Desync.FakeTTLDefault)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.TCPTimeout)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.UDPIdleTimeout)
 
@@ -99,19 +99,19 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, 6000*time.Millisecond, cfg.DNS.Timeout)
 
 				// HTTPS
-				assert.Equal(t, uint8(10), cfg.Desync.TLS.FakePreflight)
-				assert.Equal(t, []byte{0x16, 0x03}, cfg.Desync.TLS.FakePreflightData)
-				assert.True(t, cfg.Desync.TLS.SplitDisorder)
+				assert.Equal(t, uint8(10), cfg.Desync.TLSFakePreflight)
+				assert.Equal(t, []byte{0x16, 0x03}, cfg.Desync.TLSFakePreflightData)
+				assert.True(t, cfg.Desync.TLSSplitDisorder)
 				assert.Equal(
 					t,
 					TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{50}},
-					cfg.Desync.TLS.Split,
+					cfg.Desync.TLSSplit,
 				)
-				assert.True(t, cfg.Desync.TLS.Skip)
+				assert.True(t, cfg.Desync.TLSSkip)
 
 				// UDP
-				assert.Equal(t, uint8(5), cfg.Desync.UDP.FakePreflight)
-				assert.Equal(t, []byte{0x01, 0x02}, cfg.Desync.UDP.FakePreflightData)
+				assert.Equal(t, uint8(5), cfg.Desync.UDPFakePreflight)
+				assert.Equal(t, []byte{0x01, 0x02}, cfg.Desync.UDPFakePreflightData)
 			},
 		},
 		{
@@ -126,7 +126,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 			assert: func(t *testing.T, cfg *Config) {
 				assert.Equal(t, zerolog.ErrorLevel, cfg.App.LogLevel)
 				assert.Equal(t, DNSModeSystem, cfg.DNS.Mode)
-				assert.Equal(t, TLSSplit{Mode: TLSSplitRandom}, cfg.Desync.TLS.Split)
+				assert.Equal(t, TLSSplit{Mode: TLSSplitRandom}, cfg.Desync.TLSSplit)
 			},
 		},
 		{
@@ -341,7 +341,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.DNS.Timeout)
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.Conn.TCPTimeout)
 	assert.Equal(t, 2000*time.Millisecond, capturedCfg.Conn.UDPIdleTimeout)
-	assert.Equal(t, uint8(200), capturedCfg.Desync.FakeTTL.Default)
+	assert.Equal(t, uint8(200), capturedCfg.Desync.FakeTTLDefault)
 
 	// DNS
 	assert.Equal(t, "1.1.1.1:53", capturedCfg.DNS.Addr.String())
@@ -349,20 +349,20 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 	assert.Equal(t, "https://8.8.8.8/dns-query", capturedCfg.DNS.HTTPSURL)
 
 	// HTTPS
-	assert.False(t, capturedCfg.Desync.TLS.SplitDisorder)
-	assert.Equal(t, uint8(10), capturedCfg.Desync.TLS.FakePreflight)
-	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.Desync.TLS.FakePreflightData)
+	assert.False(t, capturedCfg.Desync.TLSSplitDisorder)
+	assert.Equal(t, uint8(10), capturedCfg.Desync.TLSFakePreflight)
+	assert.Equal(t, []byte{0xff, 0xff}, capturedCfg.Desync.TLSFakePreflightData)
 	assert.Equal(
 		t,
 		TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{10}},
-		capturedCfg.Desync.TLS.Split,
+		capturedCfg.Desync.TLSSplit,
 	)
-	assert.False(t, capturedCfg.Desync.TLS.Skip)
+	assert.False(t, capturedCfg.Desync.TLSSkip)
 
 	// UDP
-	assert.Equal(t, uint8(20), capturedCfg.Desync.UDP.FakePreflight)
-	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePreflightData)
-	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDP.FakePreflightData)
+	assert.Equal(t, uint8(20), capturedCfg.Desync.UDPFakePreflight)
+	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDPFakePreflightData)
+	assert.Equal(t, []byte{0xcc, 0xdd}, capturedCfg.Desync.UDPFakePreflightData)
 
 	// Verify TOML-only fields are preserved
 	require.Len(t, capturedCfg.Rules.DNS, 1)
@@ -485,8 +485,9 @@ func TestCreateCommand_QUICFlags(t *testing.T) {
 			"--desync-quic-fake-preflight", "7",
 			"--desync-safe-sni", "example.org",
 		)
-		assert.Equal(t,
-			QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 7}, cfg.Desync.QUIC)
+		assert.True(t, cfg.Desync.QUICSkip)
+		assert.Equal(t, QUICModeDrop, cfg.Desync.QUICMode)
+		assert.Equal(t, uint8(7), cfg.Desync.QUICFakePreflight)
 		assert.Equal(t, "example.org", cfg.Desync.SafeSNI)
 		assert.Empty(t, warns)
 	})
@@ -502,7 +503,9 @@ quic-fake-preflight = 1
 			"--desync-quic-fake-preflight", "9",
 			"--desync-safe-sni", "flag.example",
 		)
-		assert.Equal(t, QUICOptions{Mode: QUICModeFake, FakePreflight: 9}, cfg.Desync.QUIC)
+		assert.False(t, cfg.Desync.QUICSkip)
+		assert.Equal(t, QUICModeFake, cfg.Desync.QUICMode)
+		assert.Equal(t, uint8(9), cfg.Desync.QUICFakePreflight)
 		assert.Equal(t, "flag.example", cfg.Desync.SafeSNI)
 	})
 

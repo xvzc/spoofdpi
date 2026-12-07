@@ -215,7 +215,7 @@ func checkMatchAttrs(m MatchAttrs) error {
 // can only be detected once defaults+TOML+CLI are merged. The rules are
 // checked as they are resolved, by resolveRuleSets.
 func (c *Config) Validate() error {
-	if err := checkFakeTTLRange(c.Desync.FakeTTL); err != nil {
+	if err := checkFakeTTLRange(&c.Desync); err != nil {
 		return err
 	}
 	if err := checkFreeBSDFIBSet(runtime.GOOS, c.App); err != nil {
@@ -241,13 +241,14 @@ func checkFreeBSDFIBSet(goos string, o AppOptions) error {
 	)
 }
 
-// checkFakeTTLRange returns an error when o.Min is greater than o.Max, which
-// would leave no TTL to choose. Each value's own range is checked on parsing.
-func checkFakeTTLRange(o FakeTTLOptions) error {
-	if o.Min > o.Max {
+// checkFakeTTLRange returns an error when o.FakeTTLMin is greater than
+// o.FakeTTLMax, which would leave no TTL to choose. Each value's own range is
+// checked on parsing.
+func checkFakeTTLRange(o *DesyncOptions) error {
+	if o.FakeTTLMin > o.FakeTTLMax {
 		return fmt.Errorf(
 			"fake TTL min (%d) must not be greater than max (%d)",
-			o.Min, o.Max,
+			o.FakeTTLMin, o.FakeTTLMax,
 		)
 	}
 	return nil

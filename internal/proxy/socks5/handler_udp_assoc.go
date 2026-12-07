@@ -385,8 +385,8 @@ func (c *udpAssociateConn) serveFlow(
 	hdr, isQUIC := proto.IsQUICClientInitial(first)
 	var (
 		hello      *proxy.QUICHelloAssembler
-		quic       *config.QUICSettings
-		udp        *config.UDPSettings
+		quic       *config.DesyncOptions
+		udp        *config.DesyncOptions
 		sendsFakes bool
 	)
 	if isQUIC {
@@ -396,16 +396,16 @@ func (c *udpAssociateConn) serveFlow(
 		}
 		held = hello.Held()
 		quic = policy.QUICFor(c.logger, hello.SNI(), resolved.Name, resolved.RuleAddrs)
-		sendsFakes = quic.QUIC.UsesFakes()
+		sendsFakes = quic.QUICUsesFakes()
 
-		if quic.QUIC.Drops() {
+		if quic.QUICDrops() {
 			c.logger.Debug().Int("datagrams", len(held)).Msg("dropping quic flow")
 			discardFlow(ctx, f, idleTimeout)
 			return
 		}
 	} else {
 		udp = policy.UDPFor(c.logger, resolved.Name, resolved.RuleAddrs)
-		sendsFakes = udp.UDP.UsesFakes()
+		sendsFakes = udp.UDPUsesFakes()
 	}
 
 	// The hop count is learned only for a destination that fakes may be sent
@@ -463,12 +463,10 @@ func (c *udpAssociateConn) serveFlow(
 			ctx,
 			rConn.Conn,
 			hello.FakeSpec(""),
-			&quic.QUIC,
-			quic.SafeSNI,
-			&quic.FakeTTL,
+			quic,
 		)
 	} else {
-		_, _ = c.h.desyncer.DesyncPlain(ctx, rConn.Conn, &udp.UDP, &udp.FakeTTL)
+		_, _ = c.h.desyncer.DesyncPlain(ctx, rConn.Conn, udp)
 	}
 
 	// rConn is a connected UDP socket, so all responses come from the

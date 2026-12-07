@@ -63,7 +63,7 @@ func familySenders(
 var fakeTTLCases = []struct {
 	name    string
 	hops    stubHops
-	fakeTTL *config.FakeTTLOptions
+	fakeTTL *config.DesyncOptions
 	want    uint8
 }{
 	{"base options, not learned", stubHops{}, baseFakeTTL(), 7},
@@ -76,37 +76,67 @@ var fakeTTLCases = []struct {
 	{
 		"rule fake-ttl-default, not learned",
 		stubHops{},
-		&config.FakeTTLOptions{Default: 12, Offset: 0, Min: 1, Max: 255},
+		&config.DesyncOptions{
+			FakeTTLDefault: 12,
+			FakeTTLOffset:  0,
+			FakeTTLMin:     1,
+			FakeTTLMax:     255,
+		},
 		12,
 	},
 	{
 		"rule fake-ttl-default, learned",
 		stubHops{hopLearned: true, hops: 16},
-		&config.FakeTTLOptions{Default: 12, Offset: 0, Min: 1, Max: 255},
+		&config.DesyncOptions{
+			FakeTTLDefault: 12,
+			FakeTTLOffset:  0,
+			FakeTTLMin:     1,
+			FakeTTLMax:     255,
+		},
 		15,
 	},
 	{
 		"rule fake-ttl-offset, learned",
 		stubHops{hopLearned: true, hops: 16},
-		&config.FakeTTLOptions{Default: 7, Offset: -5, Min: 1, Max: 255},
+		&config.DesyncOptions{
+			FakeTTLDefault: 7,
+			FakeTTLOffset:  -5,
+			FakeTTLMin:     1,
+			FakeTTLMax:     255,
+		},
 		10,
 	},
 	{
 		"rule fake-ttl-offset, not learned",
 		stubHops{},
-		&config.FakeTTLOptions{Default: 7, Offset: -5, Min: 1, Max: 255},
+		&config.DesyncOptions{
+			FakeTTLDefault: 7,
+			FakeTTLOffset:  -5,
+			FakeTTLMin:     1,
+			FakeTTLMax:     255,
+		},
 		7,
 	},
 	{
 		"rule fake-ttl-max",
 		stubHops{hopLearned: true, hops: 43},
-		&config.FakeTTLOptions{Default: 7, Offset: 0, Min: 1, Max: 20},
+		&config.DesyncOptions{
+			FakeTTLDefault: 7,
+			FakeTTLOffset:  0,
+			FakeTTLMin:     1,
+			FakeTTLMax:     20,
+		},
 		20,
 	},
 	{
 		"rule fake-ttl-min",
 		stubHops{hopLearned: true, hops: 5},
-		&config.FakeTTLOptions{Default: 7, Offset: 0, Min: 10, Max: 255},
+		&config.DesyncOptions{
+			FakeTTLDefault: 7,
+			FakeTTLOffset:  0,
+			FakeTTLMin:     10,
+			FakeTTLMax:     255,
+		},
 		10,
 	},
 }
@@ -121,15 +151,13 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 		w := &recordingWriter{}
 		d := NewTLSDesyncer(zerolog.Nop(), w, NewHopEstimator(), nil, nil)
 		opts := tlsOpts(1, 100)
-		opts.SynAckTimeout = 0
+		opts.TLSSynAckTimeout = 0
 
 		_, err := d.Desync(
 			context.Background(),
 			newStubConn("203.0.113.1"),
 			realHello(),
-			opts,
-			"",
-			baseFakeTTL(),
+			withFakeTTL(opts, baseFakeTTL()),
 		)
 		require.NoError(t, err)
 		require.NotEmpty(t, w.packets)
@@ -149,8 +177,13 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 		_, err := d.DesyncPlain(
 			context.Background(),
 			conn,
-			&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
-			baseFakeTTL(),
+			withFakeTTL(
+				&config.DesyncOptions{
+					UDPFakePreflight:     1,
+					UDPFakePreflightData: make([]byte, 8),
+				},
+				baseFakeTTL(),
+			),
 		)
 		require.NoError(t, err)
 		require.Equal(t, 1, w.n)
@@ -163,26 +196,24 @@ func TestDesync_UnknownServerGetsDefaultTTL(t *testing.T) {
 // raise its hop count.
 func TestDesync_LocalLinkIgnoresRuleFakeTTL(t *testing.T) {
 	hops := stubHops{hopLearned: true, hops: 0}
-	fakeTTL := &config.FakeTTLOptions{
-		Default: 7,
-		Offset:  5,
-		Min:     10,
-		Max:     255,
+	fakeTTL := &config.DesyncOptions{
+		FakeTTLDefault: 7,
+		FakeTTLOffset:  5,
+		FakeTTLMin:     10,
+		FakeTTLMax:     255,
 	}
 
 	t.Run("tls", func(t *testing.T) {
 		w := &recordingWriter{}
 		d := NewTLSDesyncer(zerolog.Nop(), w, hops, nil, nil)
 		opts := tlsOpts(1, 100)
-		opts.SynAckTimeout = 0
+		opts.TLSSynAckTimeout = 0
 
 		_, err := d.Desync(
 			context.Background(),
 			newStubConn("192.168.1.20"),
 			realHello(),
-			opts,
-			"",
-			fakeTTL,
+			withFakeTTL(opts, fakeTTL),
 		)
 		require.NoError(t, err)
 		assert.Empty(t, w.packets)
@@ -199,8 +230,13 @@ func TestDesync_LocalLinkIgnoresRuleFakeTTL(t *testing.T) {
 		_, err := d.DesyncPlain(
 			context.Background(),
 			conn,
-			&config.UDPOptions{FakePreflight: 1, FakePreflightData: make([]byte, 8)},
-			fakeTTL,
+			withFakeTTL(
+				&config.DesyncOptions{
+					UDPFakePreflight:     1,
+					UDPFakePreflightData: make([]byte, 8),
+				},
+				fakeTTL,
+			),
 		)
 		require.NoError(t, err)
 		assert.Equal(t, 0, w.n)
@@ -568,8 +604,23 @@ func (s stubHops) Lookup(Proto, net.IP) HopEstimate {
 }
 
 // baseFakeTTL are the default fake-ttl options.
-func baseFakeTTL() *config.FakeTTLOptions {
-	return &config.FakeTTLOptions{Default: 7, Offset: 0, Min: 1, Max: 255}
+func baseFakeTTL() *config.DesyncOptions {
+	return &config.DesyncOptions{
+		FakeTTLDefault: 7,
+		FakeTTLOffset:  0,
+		FakeTTLMin:     1,
+		FakeTTLMax:     255,
+	}
+}
+
+// withFakeTTL returns a copy of opts with the fake-ttl options of fakeTTL.
+func withFakeTTL(opts, fakeTTL *config.DesyncOptions) *config.DesyncOptions {
+	o := *opts
+	o.FakeTTLDefault = fakeTTL.FakeTTLDefault
+	o.FakeTTLOffset = fakeTTL.FakeTTLOffset
+	o.FakeTTLMin = fakeTTL.FakeTTLMin
+	o.FakeTTLMax = fakeTTL.FakeTTLMax
+	return &o
 }
 
 // stubConn is a net.Conn with TCP addresses that accepts every write.
@@ -591,15 +642,15 @@ func newStubConn(remoteIP string) *stubConn {
 	}
 }
 
-func tlsOpts(fakeCount, chunkSize uint8) *config.HTTPSOptions {
-	return &config.HTTPSOptions{
-		FakePreflight:     fakeCount,
-		FakePreflightData: clientHelloRecord(longerFakeSize),
-		Split: config.TLSSplit{
+func tlsOpts(fakeCount, chunkSize uint8) *config.DesyncOptions {
+	return &config.DesyncOptions{
+		TLSFakePreflight:     fakeCount,
+		TLSFakePreflightData: clientHelloRecord(longerFakeSize),
+		TLSSplit: config.TLSSplit{
 			Mode:       config.TLSSplitChunk,
 			ChunkSizes: []int{int(chunkSize)},
 		},
-		SynAckTimeout: 100 * time.Millisecond,
+		TLSSynAckTimeout: 100 * time.Millisecond,
 	}
 }
 

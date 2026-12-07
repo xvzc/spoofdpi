@@ -3,7 +3,9 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -140,29 +142,66 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-func TestFakeTTLOptions_UnmarshalTOML(t *testing.T) {
+func TestDesyncOptions_unmarshalFakeTTL(t *testing.T) {
 	t.Run("reads the fake-ttl keys", func(t *testing.T) {
-		var o FakeTTLOptions
-		err := o.UnmarshalTOML(map[string]any{
+		var o DesyncOptions
+		err := o.unmarshalFakeTTL(map[string]any{
 			"fake-ttl-default": int64(64),
 			"fake-ttl-min":     int64(3),
 			"fake-ttl-max":     int64(20),
 			"fake-ttl-offset":  int64(-2),
 		})
 		assert.NoError(t, err)
-		assert.Equal(t, FakeTTLOptions{Default: 64, Min: 3, Max: 20, Offset: -2}, o)
+		assert.Equal(
+			t,
+			DesyncOptions{
+				FakeTTLDefault: 64,
+				FakeTTLMin:     3,
+				FakeTTLMax:     20,
+				FakeTTLOffset:  -2,
+			},
+			o,
+		)
 	})
 
 	t.Run("ignores the keys of other kinds", func(t *testing.T) {
-		o := FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1}
-		require.NoError(t, o.UnmarshalTOML(map[string]any{"tls-skip": "not read"}))
-		assert.Equal(t, FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1}, o)
+		o := DesyncOptions{
+			FakeTTLDefault: 8,
+			FakeTTLMin:     1,
+			FakeTTLMax:     255,
+			FakeTTLOffset:  -1,
+		}
+		require.NoError(t, o.unmarshalFakeTTL(map[string]any{"tls-skip": "not read"}))
+		assert.Equal(
+			t,
+			DesyncOptions{
+				FakeTTLDefault: 8,
+				FakeTTLMin:     1,
+				FakeTTLMax:     255,
+				FakeTTLOffset:  -1,
+			},
+			o,
+		)
 	})
 
 	t.Run("keeps the values of absent keys", func(t *testing.T) {
-		o := FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1}
-		require.NoError(t, o.UnmarshalTOML(map[string]any{"fake-ttl-max": int64(20)}))
-		assert.Equal(t, FakeTTLOptions{Default: 8, Min: 1, Max: 20, Offset: -1}, o)
+		o := DesyncOptions{
+			FakeTTLDefault: 8,
+			FakeTTLMin:     1,
+			FakeTTLMax:     255,
+			FakeTTLOffset:  -1,
+		}
+		require.NoError(t, o.unmarshalFakeTTL(map[string]any{"fake-ttl-max": int64(20)}))
+		assert.Equal(
+			t,
+			DesyncOptions{
+				FakeTTLDefault: 8,
+				FakeTTLMin:     1,
+				FakeTTLMax:     20,
+				FakeTTLOffset:  -1,
+			},
+			o,
+		)
 	})
 
 	t.Run("ranges", func(t *testing.T) {
@@ -184,8 +223,8 @@ func TestFakeTTLOptions_UnmarshalTOML(t *testing.T) {
 			{"fake-ttl-offset", -129, true},
 			{"fake-ttl-offset", 128, true},
 		} {
-			var o FakeTTLOptions
-			err := o.UnmarshalTOML(map[string]any{tc.key: tc.value})
+			var o DesyncOptions
+			err := o.unmarshalFakeTTL(map[string]any{tc.key: tc.value})
 			if tc.wantErr {
 				assert.ErrorContains(t, err, fmt.Sprintf("field %q", tc.key),
 					"%s = %d", tc.key, tc.value)
@@ -193,11 +232,6 @@ func TestFakeTTLOptions_UnmarshalTOML(t *testing.T) {
 				assert.NoError(t, err, "%s = %d", tc.key, tc.value)
 			}
 		}
-	})
-
-	t.Run("invalid type", func(t *testing.T) {
-		var o FakeTTLOptions
-		assert.EqualError(t, o.UnmarshalTOML("invalid"), "'desync' must be table type")
 	})
 }
 
@@ -287,15 +321,15 @@ func TestDNSOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-// ┌───────────────┐
-// │ HTTPS OPTIONS │
-// └───────────────┘
-func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
+// ┌──────────┐
+// │ TLS KEYS │
+// └──────────┘
+func TestDesyncOptions_unmarshalTLS(t *testing.T) {
 	tcs := []struct {
 		name    string
-		input   any
+		input   map[string]any
 		wantErr bool
-		assert  func(t *testing.T, o HTTPSOptions)
+		assert  func(t *testing.T, o DesyncOptions)
 	}{
 		{
 			name: "valid https options",
@@ -307,29 +341,33 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 				"tls-skip":                true,
 			},
 			wantErr: false,
-			assert: func(t *testing.T, o HTTPSOptions) {
-				assert.True(t, o.SplitDisorder)
-				assert.Equal(t, uint8(5), o.FakePreflight)
-				assert.Equal(t, []byte{0x01, 0x02}, o.FakePreflightData)
-				assert.Equal(t, TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}}, o.Split)
-				assert.True(t, o.Skip)
+			assert: func(t *testing.T, o DesyncOptions) {
+				assert.True(t, o.TLSSplitDisorder)
+				assert.Equal(t, uint8(5), o.TLSFakePreflight)
+				assert.Equal(t, []byte{0x01, 0x02}, o.TLSFakePreflightData)
+				assert.Equal(
+					t,
+					TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}},
+					o.TLSSplit,
+				)
+				assert.True(t, o.TLSSkip)
 			},
 		},
 		{
 			name:  "keys of other kinds are ignored",
 			input: map[string]any{"skip": true, "quic-skip": true, "udp-skip": true},
-			assert: func(t *testing.T, o HTTPSOptions) {
-				assert.False(t, o.Skip)
+			assert: func(t *testing.T, o DesyncOptions) {
+				assert.False(t, o.TLSSkip)
 			},
 		},
 		{
 			name:  "custom split",
 			input: map[string]any{"tls-split": "mode=custom:pos=2,sni"},
-			assert: func(t *testing.T, o HTTPSOptions) {
+			assert: func(t *testing.T, o DesyncOptions) {
 				assert.Equal(t, TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
 					{Anchor: SegmentAnchorStart, Min: 2, Max: 2},
 					{Anchor: SegmentAnchorSNI},
-				}}, o.Split)
+				}}, o.TLSSplit)
 			},
 		},
 		{
@@ -347,17 +385,12 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 			input:   map[string]any{"tls-split-disorder": "yes"},
 			wantErr: true,
 		},
-		{
-			name:    "invalid type",
-			input:   "invalid",
-			wantErr: true,
-		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			var o HTTPSOptions
-			err := o.UnmarshalTOML(tc.input)
+			var o DesyncOptions
+			err := o.unmarshalTLS(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {
@@ -532,32 +565,35 @@ func TestConnOptions_MarshalJSON_durationsAsString(t *testing.T) {
 	assert.JSONEq(t, want, string(b))
 }
 
-func TestDesyncOptions_MarshalJSON_nestsFakeTTL(t *testing.T) {
+func TestDesyncOptions_MarshalJSON(t *testing.T) {
 	o := DesyncOptions{
-		FakeTTL: FakeTTLOptions{Default: 8, Min: 1, Max: 255, Offset: -1},
-		TLS:     HTTPSOptions{Skip: true},
-		UDP:     UDPOptions{Skip: true},
-		QUIC:    QUICOptions{Mode: QUICModeDrop, FakePreflight: 2},
-		SafeSNI: "www.google.com",
+		SafeSNI:           "www.google.com",
+		FakeTTLDefault:    8,
+		FakeTTLOffset:     -1,
+		FakeTTLMin:        1,
+		FakeTTLMax:        255,
+		TLSSkip:           true,
+		TLSSynAckTimeout:  100 * time.Millisecond,
+		QUICMode:          QUICModeDrop,
+		QUICFakePreflight: 2,
+		UDPSkip:           true,
 	}
 	b, err := json.Marshal(o)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 
 	var got map[string]json.RawMessage
-	assert.NoError(t, json.Unmarshal(b, &got))
-	assert.JSONEq(t, `{"default":8,"offset":-1,"min":1,"max":255}`,
-		string(got["fake-ttl"]))
-	tls, err := json.Marshal(o.TLS)
-	assert.NoError(t, err)
-	assert.JSONEq(t, string(tls), string(got["tls"]))
-	udp, err := json.Marshal(o.UDP)
-	assert.NoError(t, err)
-	assert.JSONEq(t, string(udp), string(got["udp"]))
-	quic, err := json.Marshal(o.QUIC)
-	assert.NoError(t, err)
-	assert.JSONEq(t, string(quic), string(got["quic"]))
+	require.NoError(t, json.Unmarshal(b, &got))
+	assert.ElementsMatch(t, desyncKeys, slices.Collect(maps.Keys(got)))
+	assert.JSONEq(t, `8`, string(got["fake-ttl-default"]))
+	assert.JSONEq(t, `-1`, string(got["fake-ttl-offset"]))
+	assert.JSONEq(t, `1`, string(got["fake-ttl-min"]))
+	assert.JSONEq(t, `255`, string(got["fake-ttl-max"]))
+	assert.JSONEq(t, `true`, string(got["tls-skip"]))
+	assert.JSONEq(t, `"100ms"`, string(got["tls-syn-ack-timeout"]))
+	assert.JSONEq(t, `true`, string(got["udp-skip"]))
+	assert.JSONEq(t, `"drop"`, string(got["quic-mode"]))
+	assert.JSONEq(t, `2`, string(got["quic-fake-preflight"]))
 	assert.JSONEq(t, `"www.google.com"`, string(got["safe-sni"]))
-	assert.Len(t, got, 5)
 }
 
 func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
@@ -576,29 +612,28 @@ func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
 	assert.JSONEq(t, want, string(b))
 }
 
-func TestHTTPSOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
-	o := HTTPSOptions{
-		Split:             TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{8}},
-		SplitDisorder:     true,
-		FakePreflight:     2,
-		FakePreflightData: []byte{0x01, 0x02, 0x03},
-		Skip:              false,
+func TestDesyncOptions_MarshalJSON_tlsFakePreflightDataAsLength(t *testing.T) {
+	o := DesyncOptions{
+		TLSSplit:             TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{8}},
+		TLSSplitDisorder:     true,
+		TLSFakePreflight:     2,
+		TLSFakePreflightData: []byte{0x01, 0x02, 0x03},
+		TLSSkip:              false,
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	got := string(b)
-	assert.NotContains(t, got, "fake-preflight-data\":")
-	assert.Contains(t, got, `"fake-preflight-data-len":3`)
-	assert.Contains(t, got, `"split":"mode=chunk:size=8"`)
-	assert.Contains(t, got, `"split-disorder":true`)
+	assert.Contains(t, got, `"tls-fake-preflight-data":3`)
+	assert.Contains(t, got, `"tls-split":"mode=chunk:size=8"`)
+	assert.Contains(t, got, `"tls-split-disorder":true`)
 }
 
-func TestUDPOptions_UnmarshalTOML(t *testing.T) {
+func TestDesyncOptions_unmarshalUDP(t *testing.T) {
 	tcs := []struct {
 		name    string
-		input   any
+		input   map[string]any
 		wantErr bool
-		assert  func(t *testing.T, o UDPOptions)
+		assert  func(t *testing.T, o DesyncOptions)
 	}{
 		{
 			name: "valid udp options",
@@ -608,23 +643,18 @@ func TestUDPOptions_UnmarshalTOML(t *testing.T) {
 				"udp-fake-preflight-data": []any{int64(0xAA), int64(0xBB)},
 			},
 			wantErr: false,
-			assert: func(t *testing.T, o UDPOptions) {
-				assert.True(t, o.Skip)
-				assert.Equal(t, uint8(3), o.FakePreflight)
-				assert.Equal(t, []byte{0xAA, 0xBB}, o.FakePreflightData)
+			assert: func(t *testing.T, o DesyncOptions) {
+				assert.True(t, o.UDPSkip)
+				assert.Equal(t, uint8(3), o.UDPFakePreflight)
+				assert.Equal(t, []byte{0xAA, 0xBB}, o.UDPFakePreflightData)
 			},
-		},
-		{
-			name:    "invalid type",
-			input:   "invalid",
-			wantErr: true,
 		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			var o UDPOptions
-			err := o.UnmarshalTOML(tc.input)
+			var o DesyncOptions
+			err := o.unmarshalUDP(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {
@@ -637,12 +667,19 @@ func TestUDPOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-func TestQUICOptions_UnmarshalTOML(t *testing.T) {
+func TestDesyncOptions_unmarshalQUIC(t *testing.T) {
+	// withQUIC returns the default options with the quic-* options given.
+	withQUIC := func(skip bool, mode QUICMode, fakePreflight uint8) DesyncOptions {
+		o := DefaultConfig().Desync
+		o.QUICSkip, o.QUICMode, o.QUICFakePreflight = skip, mode, fakePreflight
+		return o
+	}
+
 	tcs := []struct {
 		name    string
-		input   any
+		input   map[string]any
 		wantErr bool
-		want    QUICOptions
+		want    DesyncOptions
 	}{
 		{
 			name: "all keys",
@@ -651,17 +688,17 @@ func TestQUICOptions_UnmarshalTOML(t *testing.T) {
 				"quic-mode":           "drop",
 				"quic-fake-preflight": int64(255),
 			},
-			want: QUICOptions{Skip: true, Mode: QUICModeDrop, FakePreflight: 255},
+			want: withQUIC(true, QUICModeDrop, 255),
 		},
 		{
 			name:  "absent keys keep the defaults",
 			input: map[string]any{},
-			want:  DefaultConfig().Desync.QUIC,
+			want:  DefaultConfig().Desync,
 		},
 		{
 			name:  "mode fake",
 			input: map[string]any{"quic-mode": "fake"},
-			want:  QUICOptions{},
+			want:  withQUIC(false, QUICModeFake, 0),
 		},
 		{name: "invalid mode", input: map[string]any{"quic-mode": "block"}, wantErr: true},
 		{
@@ -679,13 +716,12 @@ func TestQUICOptions_UnmarshalTOML(t *testing.T) {
 			input:   map[string]any{"quic-fake-preflight": int64(-1)},
 			wantErr: true,
 		},
-		{name: "invalid type", input: "invalid", wantErr: true},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			o := DefaultConfig().Desync.QUIC
-			err := o.UnmarshalTOML(tc.input)
+			o := DefaultConfig().Desync
+			err := o.unmarshalQUIC(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 				return
@@ -696,100 +732,111 @@ func TestQUICOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-func TestHTTPSOptions_UsesFakes(t *testing.T) {
+func TestDesyncOptions_TLSUsesFakes(t *testing.T) {
 	tcs := []struct {
 		name string
-		o    HTTPSOptions
+		o    DesyncOptions
 		want bool
 	}{
-		{"preflight", HTTPSOptions{FakePreflight: 1}, true},
-		{"stutter", HTTPSOptions{FakeStutter: 1}, true},
-		{"none", HTTPSOptions{}, false},
+		{"preflight", DesyncOptions{TLSFakePreflight: 1}, true},
+		{"stutter", DesyncOptions{TLSFakeStutter: 1}, true},
+		{"none", DesyncOptions{}, false},
 		{
 			"skip wins over fakes",
-			HTTPSOptions{Skip: true, FakePreflight: 1, FakeStutter: 1},
+			DesyncOptions{TLSSkip: true, TLSFakePreflight: 1, TLSFakeStutter: 1},
 			false,
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.o.UsesFakes())
+			assert.Equal(t, tc.want, tc.o.TLSUsesFakes())
 		})
 	}
 }
 
-func TestUDPOptions_UsesFakes(t *testing.T) {
+func TestDesyncOptions_UDPUsesFakes(t *testing.T) {
 	tcs := []struct {
 		name string
-		o    UDPOptions
+		o    DesyncOptions
 		want bool
 	}{
-		{"preflight", UDPOptions{FakePreflight: 1}, true},
-		{"none", UDPOptions{}, false},
-		{"skip wins over preflight", UDPOptions{Skip: true, FakePreflight: 1}, false},
+		{"preflight", DesyncOptions{UDPFakePreflight: 1}, true},
+		{"none", DesyncOptions{}, false},
+		{
+			"skip wins over preflight",
+			DesyncOptions{UDPSkip: true, UDPFakePreflight: 1},
+			false,
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.o.UsesFakes())
+			assert.Equal(t, tc.want, tc.o.UDPUsesFakes())
 		})
 	}
 }
 
-func TestQUICOptions_UsesFakes(t *testing.T) {
+func TestDesyncOptions_QUICUsesFakes(t *testing.T) {
 	tcs := []struct {
 		name string
-		o    QUICOptions
+		o    DesyncOptions
 		want bool
 	}{
-		{"fake mode with preflight", QUICOptions{FakePreflight: 1}, true},
-		{"fake mode without preflight", QUICOptions{}, false},
+		{"fake mode with preflight", DesyncOptions{QUICFakePreflight: 1}, true},
+		{"fake mode without preflight", DesyncOptions{}, false},
 		{
 			"drop mode needs no fakes",
-			QUICOptions{Mode: QUICModeDrop, FakePreflight: 3},
+			DesyncOptions{QUICMode: QUICModeDrop, QUICFakePreflight: 3},
 			false,
 		},
-		{"skip wins over fake mode", QUICOptions{Skip: true, FakePreflight: 3}, false},
+		{
+			"skip wins over fake mode",
+			DesyncOptions{QUICSkip: true, QUICFakePreflight: 3},
+			false,
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.o.UsesFakes())
+			assert.Equal(t, tc.want, tc.o.QUICUsesFakes())
 		})
 	}
 }
 
-func TestQUICOptions_Drops(t *testing.T) {
+func TestDesyncOptions_QUICDrops(t *testing.T) {
 	tcs := []struct {
 		name string
-		o    QUICOptions
+		o    DesyncOptions
 		want bool
 	}{
-		{"drop mode", QUICOptions{Mode: QUICModeDrop}, true},
-		{"fake mode", QUICOptions{FakePreflight: 3}, false},
-		{"skip wins over drop mode", QUICOptions{Skip: true, Mode: QUICModeDrop}, false},
+		{"drop mode", DesyncOptions{QUICMode: QUICModeDrop}, true},
+		{"fake mode", DesyncOptions{QUICFakePreflight: 3}, false},
+		{
+			"skip wins over drop mode",
+			DesyncOptions{QUICSkip: true, QUICMode: QUICModeDrop},
+			false,
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.o.Drops())
+			assert.Equal(t, tc.want, tc.o.QUICDrops())
 		})
 	}
 }
 
-func TestQUICOptions_MarshalJSON_modeAsString(t *testing.T) {
-	b, err := json.Marshal(QUICOptions{Mode: QUICModeDrop, FakePreflight: 2})
+func TestDesyncOptions_MarshalJSON_quicModeAsString(t *testing.T) {
+	b, err := json.Marshal(DesyncOptions{QUICMode: QUICModeDrop, QUICFakePreflight: 2})
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"skip":false,"mode":"drop","fake-preflight":2}`, string(b))
+	assert.Contains(t, string(b), `"quic-mode":"drop"`)
 }
 
-func TestUDPOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
-	o := UDPOptions{
-		FakePreflight:     0,
-		FakePreflightData: make([]byte, 64),
+func TestDesyncOptions_MarshalJSON_udpFakePreflightDataAsLength(t *testing.T) {
+	o := DesyncOptions{
+		UDPFakePreflight:     0,
+		UDPFakePreflightData: make([]byte, 64),
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	got := string(b)
-	assert.NotContains(t, got, "fake-preflight-data\":")
-	assert.Contains(t, got, `"fake-preflight-data-len":64`)
+	assert.Contains(t, got, `"udp-fake-preflight-data":64`)
 }
 
 func TestMatchAttrs_MarshalJSON_countsOnly(t *testing.T) {
@@ -831,9 +878,9 @@ func TestMatchAttrs_MarshalJSON_countsOnly(t *testing.T) {
 	}
 }
 
-func TestHTTPSOptions_MarshalJSON_customSplitAsWritten(t *testing.T) {
-	o := HTTPSOptions{
-		Split: TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
+func TestDesyncOptions_MarshalJSON_customSplitAsWritten(t *testing.T) {
+	o := DesyncOptions{
+		TLSSplit: TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
 			{Anchor: SegmentAnchorStart, Min: 1, Max: 1},
 			{Anchor: SegmentAnchorStart, Min: 3, Max: 3},
 			{Anchor: SegmentAnchorSNI, Min: 4, Max: 4},
@@ -842,7 +889,7 @@ func TestHTTPSOptions_MarshalJSON_customSplitAsWritten(t *testing.T) {
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	got := string(b)
-	assert.Contains(t, got, `"split":"mode=custom:pos=1,3,sni+4"`)
+	assert.Contains(t, got, `"tls-split":"mode=custom:pos=1,3,sni+4"`)
 	// The plan structs must NOT appear.
 	assert.NotContains(t, got, `"Anchor":`)
 	assert.NotContains(t, got, `"Positions":`)
@@ -874,11 +921,12 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 			"udp-fake-preflight": int64(4),
 		})
 		require.NoError(t, err)
-		want := DefaultConfig().Desync.FakeTTL
-		want.Offset = -3
-		assert.Equal(t, want, o.FakeTTL)
-		assert.True(t, o.TLS.SplitDisorder)
-		assert.Equal(t, uint8(4), o.UDP.FakePreflight)
+		assert.Equal(t, int8(-3), o.FakeTTLOffset)
+		assert.Equal(t, DefaultConfig().Desync.FakeTTLDefault, o.FakeTTLDefault)
+		assert.Equal(t, DefaultConfig().Desync.FakeTTLMin, o.FakeTTLMin)
+		assert.Equal(t, DefaultConfig().Desync.FakeTTLMax, o.FakeTTLMax)
+		assert.True(t, o.TLSSplitDisorder)
+		assert.Equal(t, uint8(4), o.UDPFakePreflight)
 	})
 
 	t.Run("reads the quic keys and safe-sni", func(t *testing.T) {
@@ -887,7 +935,7 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 			"quic-mode": "drop",
 			"safe-sni":  "example.org",
 		}))
-		assert.Equal(t, QUICModeDrop, o.QUIC.Mode)
+		assert.Equal(t, QUICModeDrop, o.QUICMode)
 		assert.Equal(t, "example.org", o.SafeSNI)
 	})
 

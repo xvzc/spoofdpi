@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cache"
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -254,96 +255,141 @@ func addrsOf(ips ...net.IP) []netip.Addr {
 	return addrs
 }
 
-func TestFakeTTLPolicy_CalcFakeTTL(t *testing.T) {
-	defaults := FakeTTLPolicy{Default: 8, Offset: 0, Min: 1, Max: 255}
+func TestFakeTTL(t *testing.T) {
+	defaults := config.DesyncOptions{
+		FakeTTLDefault: 8,
+		FakeTTLOffset:  0,
+		FakeTTLMin:     1,
+		FakeTTLMax:     255,
+	}
 	other := func(hops uint8) HopEstimate {
 		return HopEstimate{Hops: hops, Source: HopSourceLearnedOther}
 	}
 
 	tcs := []struct {
-		name   string
-		policy FakeTTLPolicy
-		est    HopEstimate
-		want   uint8
+		name string
+		opts config.DesyncOptions
+		est  HopEstimate
+		want uint8
 	}{
 		{"learned hop count minus 1", defaults, learned(19), 18},
 		{"hop count learned over the other protocol", defaults, other(19), 18},
 		{"unknown hop count uses the default", defaults, HopEstimate{}, 8},
 		{
-			"default comes from the policy",
-			FakeTTLPolicy{Default: 11, Min: 1, Max: 255},
+			"default comes from the options",
+			config.DesyncOptions{FakeTTLDefault: 11, FakeTTLMin: 1, FakeTTLMax: 255},
 			HopEstimate{},
 			11,
 		},
 		{
 			"offset is not applied to the default",
-			FakeTTLPolicy{Default: 11, Offset: -5, Min: 1, Max: 255},
+			config.DesyncOptions{
+				FakeTTLDefault: 11,
+				FakeTTLOffset:  -5,
+				FakeTTLMin:     1,
+				FakeTTLMax:     255,
+			},
 			HopEstimate{},
 			11,
 		},
 		{
 			"offset applies to learned counts",
-			FakeTTLPolicy{Default: 7, Offset: -5, Min: 1, Max: 255},
+			config.DesyncOptions{
+				FakeTTLDefault: 7,
+				FakeTTLOffset:  -5,
+				FakeTTLMin:     1,
+				FakeTTLMax:     255,
+			},
 			learned(16),
 			10,
 		},
 		{
 			"offset applies to the other protocol's count",
-			FakeTTLPolicy{Default: 7, Offset: -5, Min: 1, Max: 255},
+			config.DesyncOptions{
+				FakeTTLDefault: 7,
+				FakeTTLOffset:  -5,
+				FakeTTLMin:     1,
+				FakeTTLMax:     255,
+			},
 			other(16),
 			10,
 		},
 		{
 			"offset 1 sends fakes with the hop count",
-			FakeTTLPolicy{Default: 7, Offset: 1, Min: 1, Max: 255},
+			config.DesyncOptions{
+				FakeTTLDefault: 7,
+				FakeTTLOffset:  1,
+				FakeTTLMin:     1,
+				FakeTTLMax:     255,
+			},
 			learned(16),
 			16,
 		},
 		{
 			"positive offset",
-			FakeTTLPolicy{Default: 7, Offset: 2, Min: 1, Max: 255},
+			config.DesyncOptions{
+				FakeTTLDefault: 7,
+				FakeTTLOffset:  2,
+				FakeTTLMin:     1,
+				FakeTTLMax:     255,
+			},
 			learned(16),
 			17,
 		},
 		{
 			"max caps an overestimate",
-			FakeTTLPolicy{Default: 7, Min: 1, Max: 20},
+			config.DesyncOptions{FakeTTLDefault: 7, FakeTTLMin: 1, FakeTTLMax: 20},
 			learned(43),
 			20,
 		},
 		{
 			"min raises a small count",
-			FakeTTLPolicy{Default: 7, Min: 10, Max: 255},
+			config.DesyncOptions{FakeTTLDefault: 7, FakeTTLMin: 10, FakeTTLMax: 255},
 			learned(5),
 			10,
 		},
 		{
 			"min and max bound the TTL after the offset",
-			FakeTTLPolicy{Default: 7, Offset: -5, Min: 3, Max: 10},
+			config.DesyncOptions{
+				FakeTTLDefault: 7,
+				FakeTTLOffset:  -5,
+				FakeTTLMin:     3,
+				FakeTTLMax:     10,
+			},
 			learned(20),
 			10,
 		},
 		{
 			"min applies after a large negative offset",
-			FakeTTLPolicy{Default: 7, Offset: -100, Min: 3, Max: 255},
+			config.DesyncOptions{
+				FakeTTLDefault: 7,
+				FakeTTLOffset:  -100,
+				FakeTTLMin:     3,
+				FakeTTLMax:     255,
+			},
 			learned(16),
 			3,
 		},
 		{
 			"max applies after a positive offset",
-			FakeTTLPolicy{Default: 7, Offset: 10, Min: 1, Max: 200},
+			config.DesyncOptions{
+				FakeTTLDefault: 7,
+				FakeTTLOffset:  10,
+				FakeTTLMin:     1,
+				FakeTTLMax:     200,
+			},
 			learned(250),
 			200,
 		},
 		{
 			"default is clamped too",
-			FakeTTLPolicy{Default: 7, Min: 10, Max: 255},
+			config.DesyncOptions{FakeTTLDefault: 7, FakeTTLMin: 10, FakeTTLMax: 255},
 			HopEstimate{},
 			10,
 		},
 		{
 			"default is capped too",
-			FakeTTLPolicy{Default: 50, Min: 1, Max: 30},
+			config.DesyncOptions{FakeTTLDefault: 50, FakeTTLMin: 1, FakeTTLMax: 30},
 			HopEstimate{},
 			30,
 		},
@@ -351,31 +397,42 @@ func TestFakeTTLPolicy_CalcFakeTTL(t *testing.T) {
 		{"hop count 0 gives at least 1", defaults, learned(0), 1},
 		{
 			"hop count 0 does not wrap around without bounds",
-			FakeTTLPolicy{Default: 7, Max: 255},
+			config.DesyncOptions{FakeTTLDefault: 7, FakeTTLMax: 255},
 			learned(0),
 			1,
 		},
 		{
 			"hop count 0 with a positive offset",
-			FakeTTLPolicy{Default: 7, Offset: 3, Max: 255},
+			config.DesyncOptions{FakeTTLDefault: 7, FakeTTLOffset: 3, FakeTTLMax: 255},
 			learned(0),
 			2,
 		},
 		{
 			"never 0 without a lower bound",
-			FakeTTLPolicy{Default: 7, Offset: -100, Max: 255},
+			config.DesyncOptions{FakeTTLDefault: 7, FakeTTLOffset: -100, FakeTTLMax: 255},
 			learned(16),
 			1,
 		},
 		{
-			"never 0 for a zero policy",
-			FakeTTLPolicy{},
+			"never 0 for zero options",
+			config.DesyncOptions{},
 			HopEstimate{},
 			1,
 		},
 		{
+			"min above max gives max",
+			config.DesyncOptions{FakeTTLDefault: 7, FakeTTLMin: 20, FakeTTLMax: 10},
+			learned(5),
+			10,
+		},
+		{
 			"at most 255 after a positive offset",
-			FakeTTLPolicy{Default: 7, Offset: 10, Min: 1, Max: 255},
+			config.DesyncOptions{
+				FakeTTLDefault: 7,
+				FakeTTLOffset:  10,
+				FakeTTLMin:     1,
+				FakeTTLMax:     255,
+			},
 			learned(250),
 			255,
 		},
@@ -383,21 +440,26 @@ func TestFakeTTLPolicy_CalcFakeTTL(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.policy.CalcFakeTTL(tc.est))
+			assert.Equal(t, tc.want, FakeTTL(&tc.opts, tc.est))
 		})
 	}
 }
 
-// TestFakeTTLPolicy_CalcFakeTTL_DefaultOffsetIsHopCountMinusOne checks that
-// the default offset, 0, gives the learned hop count minus 1, at least 1,
-// for every learned hop count.
-func TestFakeTTLPolicy_CalcFakeTTL_DefaultOffsetIsHopCountMinusOne(t *testing.T) {
-	policy := FakeTTLPolicy{Default: 8, Offset: 0, Min: 1, Max: 255}
+// TestFakeTTL_DefaultOffsetIsHopCountMinusOne checks that the default
+// offset, 0, gives the learned hop count minus 1, at least 1, for every
+// learned hop count.
+func TestFakeTTL_DefaultOffsetIsHopCountMinusOne(t *testing.T) {
+	opts := &config.DesyncOptions{
+		FakeTTLDefault: 8,
+		FakeTTLOffset:  0,
+		FakeTTLMin:     1,
+		FakeTTLMax:     255,
+	}
 
 	for hops := range 256 {
 		want := uint8(max(hops-1, 1))
-		assert.Equal(t, want, policy.CalcFakeTTL(learned(uint8(hops))), "learned %d", hops)
-		assert.Equal(t, want, policy.CalcFakeTTL(HopEstimate{
+		assert.Equal(t, want, FakeTTL(opts, learned(uint8(hops))), "learned %d", hops)
+		assert.Equal(t, want, FakeTTL(opts, HopEstimate{
 			Hops: uint8(hops), Source: HopSourceLearnedOther,
 		}), "learned over the other protocol %d", hops)
 	}

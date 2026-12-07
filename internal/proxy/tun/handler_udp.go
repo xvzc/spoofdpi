@@ -87,21 +87,21 @@ func (h *UDPHandler) Handle(
 	isQUIC := flow.hello != nil
 
 	var (
-		quic       *config.QUICSettings
-		udp        *config.UDPSettings
+		quic       *config.DesyncOptions
+		udp        *config.DesyncOptions
 		sendsFakes bool
 	)
 	if isQUIC {
 		quic = h.policy.QUICFor(logger, flow.hello.SNI(), "", addrs)
-		if quic.QUIC.Drops() {
+		if quic.QUICDrops() {
 			logger.Debug().Int("datagrams", len(flow.held)).Msg("dropping quic flow")
 			discardUDP(ctx, lConn, timeout)
 			return
 		}
-		sendsFakes = quic.QUIC.UsesFakes()
+		sendsFakes = quic.QUICUsesFakes()
 	} else {
 		udp = h.policy.UDPFor(logger, "", addrs)
-		sendsFakes = udp.UDP.UsesFakes()
+		sendsFakes = udp.UDPUsesFakes()
 	}
 	// The hop count is learned only for a destination that fakes may be sent
 	// to, so that the others do not evict it from the hop estimator.
@@ -141,12 +141,10 @@ func (h *UDPHandler) Handle(
 			ctx,
 			rConnWrapped,
 			flow.hello.FakeSpec(""),
-			&quic.QUIC,
-			quic.SafeSNI,
-			&quic.FakeTTL,
+			quic,
 		)
 	} else {
-		_, _ = h.desyncer.DesyncPlain(ctx, rConnWrapped, &udp.UDP, &udp.FakeTTL)
+		_, _ = h.desyncer.DesyncPlain(ctx, rConnWrapped, udp)
 	}
 
 	// The held datagrams go in arrival order, before the relay forwards the

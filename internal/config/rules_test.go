@@ -16,15 +16,15 @@ func ruleTestBase() RuntimeConfig {
 	base.IPv6 = true
 	base.DNS.Mode = DNSModeHTTPS
 	base.Conn.UDPIdleTimeout = 30 * time.Second
-	base.Desync.TLS.FakePreflight = 5
-	base.Desync.TLS.Split = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}}
-	base.Desync.TLS.Skip = true
-	base.Desync.QUIC.FakePreflight = 4
-	base.Desync.QUIC.Skip = true
-	base.Desync.UDP.FakePreflight = 3
-	base.Desync.UDP.Skip = true
-	base.Desync.FakeTTL.Default = 9
-	base.Desync.FakeTTL.Min = 2
+	base.Desync.TLSFakePreflight = 5
+	base.Desync.TLSSplit = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}}
+	base.Desync.TLSSkip = true
+	base.Desync.QUICFakePreflight = 4
+	base.Desync.QUICSkip = true
+	base.Desync.UDPFakePreflight = 3
+	base.Desync.UDPSkip = true
+	base.Desync.FakeTTLDefault = 9
+	base.Desync.FakeTTLMin = 2
 	base.Desync.SafeSNI = "base.example"
 	return base
 }
@@ -106,15 +106,15 @@ func TestResolveRuleSets(t *testing.T) {
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.TLS, 1)
 				r := sets.TLS[0]
-				assert.Equal(t, uint8(2), r.Settings.TLS.FakePreflight)
+				assert.Equal(t, uint8(2), r.Settings.TLSFakePreflight)
 				assert.Equal(
 					t,
 					TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}},
-					r.Settings.TLS.Split,
+					r.Settings.TLSSplit,
 				)
-				assert.False(t, r.Settings.TLS.Skip)
-				assert.Equal(t, uint8(3), r.Settings.FakeTTL.Min)
-				assert.Equal(t, uint8(9), r.Settings.FakeTTL.Default)
+				assert.False(t, r.Settings.TLSSkip)
+				assert.Equal(t, uint8(3), r.Settings.FakeTTLMin)
+				assert.Equal(t, uint8(9), r.Settings.FakeTTLDefault)
 				assert.Equal(t, "rule.example", r.Settings.SafeSNI)
 				assert.Equal(t, map[string]bool{
 					"tls-fake-preflight": true, "fake-ttl-min": true, "safe-sni": true,
@@ -124,13 +124,17 @@ func TestResolveRuleSets(t *testing.T) {
 				// which keep their own options, skip included.
 				require.Len(t, sets.QUIC, 1)
 				q := sets.QUIC[0].Settings
-				assert.Equal(t, base.Desync.QUIC, q.QUIC)
-				assert.Equal(t, uint8(3), q.FakeTTL.Min)
+				assert.Equal(t, base.Desync.QUICSkip, q.QUICSkip)
+				assert.Equal(t, base.Desync.QUICMode, q.QUICMode)
+				assert.Equal(t, base.Desync.QUICFakePreflight, q.QUICFakePreflight)
+				assert.Equal(t, uint8(3), q.FakeTTLMin)
 				assert.Equal(t, "rule.example", q.SafeSNI)
 				require.Len(t, sets.UDP, 1)
 				u := sets.UDP[0].Settings
-				assert.Equal(t, base.Desync.UDP, u.UDP)
-				assert.Equal(t, uint8(3), u.FakeTTL.Min)
+				assert.Equal(t, base.Desync.UDPSkip, u.UDPSkip)
+				assert.Equal(t, base.Desync.UDPFakePreflight, u.UDPFakePreflight)
+				assert.Equal(t, base.Desync.UDPFakePreflightData, u.UDPFakePreflightData)
+				assert.Equal(t, uint8(3), u.FakeTTLMin)
 			},
 		},
 		{
@@ -141,9 +145,12 @@ func TestResolveRuleSets(t *testing.T) {
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.QUIC, 1)
 				s := sets.QUIC[0].Settings
-				assert.Equal(t, QUICModeDrop, s.QUIC.Mode)
-				assert.Equal(t, uint8(4), s.QUIC.FakePreflight)
-				assert.Equal(t, base.Desync.FakeTTL, s.FakeTTL)
+				assert.Equal(t, QUICModeDrop, s.QUICMode)
+				assert.Equal(t, uint8(4), s.QUICFakePreflight)
+				assert.Equal(t, base.Desync.FakeTTLDefault, s.FakeTTLDefault)
+				assert.Equal(t, base.Desync.FakeTTLOffset, s.FakeTTLOffset)
+				assert.Equal(t, base.Desync.FakeTTLMin, s.FakeTTLMin)
+				assert.Equal(t, base.Desync.FakeTTLMax, s.FakeTTLMax)
 				assert.Equal(t, "base.example", s.SafeSNI)
 				assert.Empty(t, sets.TLS, "a rule with quic keys alone is not a tls rule")
 				assert.Empty(t, sets.UDP, "a rule with quic keys alone is not a udp rule")
@@ -159,9 +166,9 @@ func TestResolveRuleSets(t *testing.T) {
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.UDP, 1)
 				s := sets.UDP[0].Settings
-				assert.Equal(t, uint8(6), s.UDP.FakePreflight)
-				assert.Equal(t, int8(-1), s.FakeTTL.Offset)
-				assert.Equal(t, uint8(9), s.FakeTTL.Default)
+				assert.Equal(t, uint8(6), s.UDPFakePreflight)
+				assert.Equal(t, int8(-1), s.FakeTTLOffset)
+				assert.Equal(t, uint8(9), s.FakeTTLDefault)
 			},
 		},
 		{
@@ -173,17 +180,11 @@ func TestResolveRuleSets(t *testing.T) {
 				require.Len(t, sets.TLS, 1)
 				require.Len(t, sets.QUIC, 1)
 				require.Len(t, sets.UDP, 1)
-				wantTTL := base.Desync.FakeTTL
-				wantTTL.Offset = -1
-				assert.Equal(t, TLSSettings{
-					TLS: base.Desync.TLS, FakeTTL: wantTTL, SafeSNI: "base.example",
-				}, sets.TLS[0].Settings)
-				assert.Equal(t, QUICSettings{
-					QUIC: base.Desync.QUIC, FakeTTL: wantTTL, SafeSNI: "base.example",
-				}, sets.QUIC[0].Settings)
-				assert.Equal(t, UDPSettings{
-					UDP: base.Desync.UDP, FakeTTL: wantTTL,
-				}, sets.UDP[0].Settings)
+				want := base.Desync
+				want.FakeTTLOffset = -1
+				assert.Equal(t, want, sets.TLS[0].Settings)
+				assert.Equal(t, want, sets.QUIC[0].Settings)
+				assert.Equal(t, want, sets.UDP[0].Settings)
 			},
 		},
 		{
@@ -195,7 +196,7 @@ func TestResolveRuleSets(t *testing.T) {
 				require.Len(t, sets.TLS, 1)
 				require.Len(t, sets.QUIC, 1)
 				assert.Empty(t, sets.UDP)
-				assert.True(t, sets.TLS[0].Settings.TLS.Skip, "skip is kept")
+				assert.True(t, sets.TLS[0].Settings.TLSSkip, "skip is kept")
 			},
 		},
 		{
@@ -210,9 +211,9 @@ func TestResolveRuleSets(t *testing.T) {
 				require.Len(t, sets.TLS, 1)
 				require.Len(t, sets.QUIC, 1)
 				require.Len(t, sets.UDP, 1)
-				assert.False(t, sets.TLS[0].Settings.TLS.Skip)
-				assert.False(t, sets.QUIC[0].Settings.QUIC.Skip)
-				assert.False(t, sets.UDP[0].Settings.UDP.Skip)
+				assert.False(t, sets.TLS[0].Settings.TLSSkip)
+				assert.False(t, sets.QUIC[0].Settings.QUICSkip)
+				assert.False(t, sets.UDP[0].Settings.UDPSkip)
 			},
 		},
 		{
@@ -222,7 +223,7 @@ func TestResolveRuleSets(t *testing.T) {
 			},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.QUIC, 1)
-				assert.True(t, sets.QUIC[0].Settings.QUIC.Skip)
+				assert.True(t, sets.QUIC[0].Settings.QUICSkip)
 			},
 		},
 		{
@@ -302,72 +303,72 @@ func TestResolveRuleSets_desyncKeys(t *testing.T) {
 			assert.Equal(t, "rule.example", sets.QUIC[0].Settings.SafeSNI)
 		}},
 		{"fake-ttl-default", int64(30), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(30), sets.TLS[0].Settings.FakeTTL.Default)
-			assert.Equal(t, uint8(30), sets.QUIC[0].Settings.FakeTTL.Default)
-			assert.Equal(t, uint8(30), sets.UDP[0].Settings.FakeTTL.Default)
+			assert.Equal(t, uint8(30), sets.TLS[0].Settings.FakeTTLDefault)
+			assert.Equal(t, uint8(30), sets.QUIC[0].Settings.FakeTTLDefault)
+			assert.Equal(t, uint8(30), sets.UDP[0].Settings.FakeTTLDefault)
 		}},
 		{"fake-ttl-offset", int64(-2), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, int8(-2), sets.TLS[0].Settings.FakeTTL.Offset)
-			assert.Equal(t, int8(-2), sets.QUIC[0].Settings.FakeTTL.Offset)
-			assert.Equal(t, int8(-2), sets.UDP[0].Settings.FakeTTL.Offset)
+			assert.Equal(t, int8(-2), sets.TLS[0].Settings.FakeTTLOffset)
+			assert.Equal(t, int8(-2), sets.QUIC[0].Settings.FakeTTLOffset)
+			assert.Equal(t, int8(-2), sets.UDP[0].Settings.FakeTTLOffset)
 		}},
 		{"fake-ttl-min", int64(4), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(4), sets.TLS[0].Settings.FakeTTL.Min)
-			assert.Equal(t, uint8(4), sets.QUIC[0].Settings.FakeTTL.Min)
-			assert.Equal(t, uint8(4), sets.UDP[0].Settings.FakeTTL.Min)
+			assert.Equal(t, uint8(4), sets.TLS[0].Settings.FakeTTLMin)
+			assert.Equal(t, uint8(4), sets.QUIC[0].Settings.FakeTTLMin)
+			assert.Equal(t, uint8(4), sets.UDP[0].Settings.FakeTTLMin)
 		}},
 		{"fake-ttl-max", int64(40), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(40), sets.TLS[0].Settings.FakeTTL.Max)
-			assert.Equal(t, uint8(40), sets.QUIC[0].Settings.FakeTTL.Max)
-			assert.Equal(t, uint8(40), sets.UDP[0].Settings.FakeTTL.Max)
+			assert.Equal(t, uint8(40), sets.TLS[0].Settings.FakeTTLMax)
+			assert.Equal(t, uint8(40), sets.QUIC[0].Settings.FakeTTLMax)
+			assert.Equal(t, uint8(40), sets.UDP[0].Settings.FakeTTLMax)
 		}},
 		{"tls-skip", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.TLS[0].Settings.TLS.Skip)
+			assert.True(t, sets.TLS[0].Settings.TLSSkip)
 		}},
 		{"tls-split", "mode=random", func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, TLSSplit{Mode: TLSSplitRandom}, sets.TLS[0].Settings.TLS.Split)
+			assert.Equal(t, TLSSplit{Mode: TLSSplitRandom}, sets.TLS[0].Settings.TLSSplit)
 		}},
 		{"tls-split-disorder", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.TLS[0].Settings.TLS.SplitDisorder)
+			assert.True(t, sets.TLS[0].Settings.TLSSplitDisorder)
 		}},
 		{"tls-fake-preflight", int64(7), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(7), sets.TLS[0].Settings.TLS.FakePreflight)
+			assert.Equal(t, uint8(7), sets.TLS[0].Settings.TLSFakePreflight)
 		}},
 		{"tls-fake-preflight-data", []any{int64(0x16)}, func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, []byte{0x16}, sets.TLS[0].Settings.TLS.FakePreflightData)
+			assert.Equal(t, []byte{0x16}, sets.TLS[0].Settings.TLSFakePreflightData)
 		}},
 		{"tls-fake-stutter", int64(2), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(2), sets.TLS[0].Settings.TLS.FakeStutter)
+			assert.Equal(t, uint8(2), sets.TLS[0].Settings.TLSFakeStutter)
 		}},
 		{"tls-fake-seq-offset", int64(-5), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, int64(-5), sets.TLS[0].Settings.TLS.FakeSeqOffset)
+			assert.Equal(t, int64(-5), sets.TLS[0].Settings.TLSFakeSeqOffset)
 		}},
 		{"tls-fake-ack-offset", int64(6), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, int64(6), sets.TLS[0].Settings.TLS.FakeAckOffset)
+			assert.Equal(t, int64(6), sets.TLS[0].Settings.TLSFakeAckOffset)
 		}},
 		{"tls-fake-bad-md5sig", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.TLS[0].Settings.TLS.FakeBadMD5Sig)
+			assert.True(t, sets.TLS[0].Settings.TLSFakeBadMD5Sig)
 		}},
 		{"tls-syn-ack-timeout", int64(30), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, 30*time.Millisecond, sets.TLS[0].Settings.TLS.SynAckTimeout)
+			assert.Equal(t, 30*time.Millisecond, sets.TLS[0].Settings.TLSSynAckTimeout)
 		}},
 		{"quic-skip", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.QUIC[0].Settings.QUIC.Skip)
+			assert.True(t, sets.QUIC[0].Settings.QUICSkip)
 		}},
 		{"quic-mode", "drop", func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, QUICModeDrop, sets.QUIC[0].Settings.QUIC.Mode)
+			assert.Equal(t, QUICModeDrop, sets.QUIC[0].Settings.QUICMode)
 		}},
 		{"quic-fake-preflight", int64(8), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(8), sets.QUIC[0].Settings.QUIC.FakePreflight)
+			assert.Equal(t, uint8(8), sets.QUIC[0].Settings.QUICFakePreflight)
 		}},
 		{"udp-skip", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.UDP[0].Settings.UDP.Skip)
+			assert.True(t, sets.UDP[0].Settings.UDPSkip)
 		}},
 		{"udp-fake-preflight", int64(9), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(9), sets.UDP[0].Settings.UDP.FakePreflight)
+			assert.Equal(t, uint8(9), sets.UDP[0].Settings.UDPFakePreflight)
 		}},
 		{"udp-fake-preflight-data", []any{int64(0x01)}, func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, []byte{0x01}, sets.UDP[0].Settings.UDP.FakePreflightData)
+			assert.Equal(t, []byte{0x01}, sets.UDP[0].Settings.UDPFakePreflightData)
 		}},
 	}
 
@@ -606,8 +607,8 @@ func TestResolveRuleSets_split(t *testing.T) {
 		assert.Equal(t, TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
 			{Anchor: SegmentAnchorStart, Min: 1, Max: 1},
 			{Anchor: SegmentAnchorSNI},
-		}}, sets.TLS[0].Settings.TLS.Split)
-		assert.True(t, sets.TLS[0].Settings.TLS.SplitDisorder)
+		}}, sets.TLS[0].Settings.TLSSplit)
+		assert.True(t, sets.TLS[0].Settings.TLSSplitDisorder)
 	})
 
 	t.Run("invalid split", func(t *testing.T) {
@@ -651,7 +652,7 @@ func TestResolveRuleSets_removedNames(t *testing.T) {
 
 func TestRule_IsSet(t *testing.T) {
 	t.Run("nil receiver", func(t *testing.T) {
-		var r *Rule[TLSSettings]
+		var r *Rule[DesyncOptions]
 		assert.False(t, r.IsSet("safe-sni"))
 	})
 
@@ -684,23 +685,12 @@ func TestRule_IsSet(t *testing.T) {
 	}
 }
 
-func TestRuntimeConfig_baseSettings(t *testing.T) {
+func TestRuntimeConfig_BaseConn(t *testing.T) {
 	base := ruleTestBase()
 
 	assert.Equal(
 		t,
 		ConnSettings{Conn: base.Conn, IPv6: true, IPv4Only: false},
 		base.BaseConn(),
-	)
-	assert.Equal(t, TLSSettings{
-		TLS: base.Desync.TLS, FakeTTL: base.Desync.FakeTTL, SafeSNI: "base.example",
-	}, base.BaseTLS())
-	assert.Equal(t, QUICSettings{
-		QUIC: base.Desync.QUIC, FakeTTL: base.Desync.FakeTTL, SafeSNI: "base.example",
-	}, base.BaseQUIC())
-	assert.Equal(
-		t,
-		UDPSettings{UDP: base.Desync.UDP, FakeTTL: base.Desync.FakeTTL},
-		base.BaseUDP(),
 	)
 }
