@@ -15,7 +15,7 @@ func at(host string) site { return site{host: host, port: defaultPort} }
 func TestWriteCase(t *testing.T) {
 	baseline := testCase{id: "default"}
 	numbered := testCase{
-		args: []string{"--desync-tls-split-mode", "chunk:17"},
+		args: []string{"--desync-tls-split", "mode=chunk:size=17"},
 		id:   "1",
 	}
 	results := []result{
@@ -52,7 +52,7 @@ func TestWriteCase(t *testing.T) {
 			c:       numbered,
 			results: results,
 			want: "" +
-				"case 1: --desync-tls-split-mode chunk:17  warn 10  err 2\n" +
+				"case 1: --desync-tls-split mode=chunk:size=17  warn 10  err 2\n" +
 				"  www.pornhub.com  https   0/10  RST(10)\n" +
 				"  www.google.com   https   2/2\n" +
 				"                   quic    2/4   TLE(1) UNK(1)\n" +
@@ -105,7 +105,7 @@ func TestWriteCase(t *testing.T) {
 			c:       numbered,
 			caseErr: errors.New("spoofdpi exited before starting: FTL bad flag"),
 			want: "" +
-				"case 1: --desync-tls-split-mode chunk:17\n" +
+				"case 1: --desync-tls-split mode=chunk:size=17\n" +
 				"  error: spoofdpi exited before starting: FTL bad flag\n" +
 				"\n",
 		},
@@ -116,7 +116,7 @@ func TestWriteCase(t *testing.T) {
 				{caseID: "1", site: at("a.test"), https: tallyOf(codeOK), errs: 3},
 			},
 			want: "" +
-				"case 1: --desync-tls-split-mode chunk:17  err 3\n" +
+				"case 1: --desync-tls-split mode=chunk:size=17  err 3\n" +
 				"  a.test  https  1/1\n" +
 				"\n",
 		},

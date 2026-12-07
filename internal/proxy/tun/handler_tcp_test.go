@@ -741,7 +741,7 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 	}
 
 	sniSplit := config.TLSSettings{
-		TLS: config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI},
+		TLS: config.HTTPSOptions{Split: config.TLSSplit{Mode: config.TLSSplitSNI}},
 	}
 	rules := config.RuleSets{TLS: []config.Rule[config.TLSSettings]{
 		kindRule("addr", 10, cidrMatch(testDstCIDR), sniSplit),
@@ -861,8 +861,7 @@ func TestTCPHandler_Handle_AppliesTLSRule(t *testing.T) {
 	require.Greater(t, len(noSNIHello), chunkSize)
 
 	chunk := config.TLSSettings{TLS: config.HTTPSOptions{
-		SplitMode: config.HTTPSSplitModeChunk,
-		ChunkSize: chunkSize,
+		Split: config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{chunkSize}},
 	}}
 	tlsRules := func(match config.RuleMatch) config.RuleSets {
 		return config.RuleSets{TLS: []config.Rule[config.TLSSettings]{

@@ -6,8 +6,6 @@ import (
 	"math/bits"
 	"slices"
 	"strconv"
-
-	"github.com/xvzc/spoofdpi/internal/config"
 )
 
 // fakePreflight is the number of fake packets the recommended fake cases
@@ -40,10 +38,13 @@ func tlsArgs(r Result) [][]string {
 	var argsList [][]string
 	d := r.DPI
 	if c := d.Chunks; c.State == StepDone && c.Reason == "" && c.PassAt > 0 {
-		argsList = append(argsList, splitModeArgs(c.PassAt))
+		argsList = append(argsList, chunkSplitArgs(c.PassAt))
 	}
 	if o := d.Disorder; o.State == StepDone && o.Reason == "" && o.Pass {
-		argsList = append(argsList, append(splitModeArgs(o.Size), "--desync-tls-disorder"))
+		argsList = append(
+			argsList,
+			append(chunkSplitArgs(o.Size), "--desync-tls-split-disorder"),
+		)
 	}
 
 	// The other fakes are tried only when the one of the ttl line gets
@@ -140,12 +141,7 @@ func offset(fake FakeOffsetResult, srv ServerOffsetResult) (x int64, ok bool) {
 	return 1 << (lo + (hi-lo)/2), true
 }
 
-// splitModeArgs returns the split-mode option that sends chunks of size
-// bytes.
-func splitModeArgs(size int) []string {
-	mode := "chunk"
-	if size != int(config.DefaultChunkSize) {
-		mode += ":" + strconv.Itoa(size)
-	}
-	return []string{"--desync-tls-split-mode", mode}
+// chunkSplitArgs returns the split option that sends chunks of size bytes.
+func chunkSplitArgs(size int) []string {
+	return []string{"--desync-tls-split", "mode=chunk:size=" + strconv.Itoa(size)}
 }

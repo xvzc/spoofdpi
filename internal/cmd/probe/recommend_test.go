@@ -92,7 +92,7 @@ func TestRecommend(t *testing.T) {
 			r: censoredResult(func(r *Result) {
 				r.DPI.Chunks = ChunksResult{State: StepDone, PassAt: 35, SmallestBlocked: 35}
 			}),
-			options: []string{"--desync-tls-split-mode chunk"},
+			options: []string{"--desync-tls-split mode=chunk:size=35"},
 		},
 		{
 			name: "chunks reassembled, passes at 8",
@@ -101,7 +101,7 @@ func TestRecommend(t *testing.T) {
 					State: StepDone, Reassembled: true, PassAt: 8, SmallestBlocked: 11,
 				}
 			}),
-			options: []string{"--desync-tls-split-mode chunk:8"},
+			options: []string{"--desync-tls-split mode=chunk:size=8"},
 		},
 		{
 			name: "chunks reassembled at every size",
@@ -130,14 +130,18 @@ func TestRecommend(t *testing.T) {
 			r: censoredResult(func(r *Result) {
 				r.DPI.Disorder = DisorderResult{State: StepDone, Pass: true, Size: 35}
 			}),
-			options: []string{"--desync-tls-split-mode chunk --desync-tls-disorder"},
+			options: []string{
+				"--desync-tls-split mode=chunk:size=35 --desync-tls-split-disorder",
+			},
 		},
 		{
 			name: "disorder at 11 bytes",
 			r: censoredResult(func(r *Result) {
 				r.DPI.Disorder = DisorderResult{State: StepDone, Pass: true, Size: 11}
 			}),
-			options: []string{"--desync-tls-split-mode chunk:11 --desync-tls-disorder"},
+			options: []string{
+				"--desync-tls-split mode=chunk:size=11 --desync-tls-split-disorder",
+			},
 		},
 		{
 			name: "disorder blocked",

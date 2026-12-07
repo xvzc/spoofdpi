@@ -15,14 +15,14 @@ import (
 
 func TestTestCases(t *testing.T) {
 	got := testCases([][]string{
-		{"--desync-tls-disorder", "--log-level", "info"},
+		{"--desync-tls-split-disorder", "--log-level", "info"},
 		{},
 	}, newArgFilter(testCaseFlags))
 	assert.Equal(t, []testCase{
 		{id: "default"},
 		{
 			id:      "1",
-			args:    []string{"--desync-tls-disorder"},
+			args:    []string{"--desync-tls-split-disorder"},
 			ignored: []string{"--log-level info (set by livetest)"},
 		},
 		{id: "2", args: []string{}},
@@ -83,7 +83,9 @@ func TestSpoofdpiArgs_ServerParses(t *testing.T) {
 		listen:    "127.0.0.1:18080",
 		CaseFlags: caseFlagsFromServer(servecmd.Flags()),
 		CommonArgs: []string{
-			"--dns-mode=https", "--desync-fake-ttl-offset=-2", "--desync-tls-disorder=true",
+			"--dns-mode=https",
+			"--desync-fake-ttl-offset=-2",
+			"--desync-tls-split-disorder=true",
 		},
 	}
 	parse := func(t *testing.T, c testCase) *config.Config {
@@ -109,7 +111,7 @@ func TestSpoofdpiArgs_ServerParses(t *testing.T) {
 	assert.Equal(t, config.DNSModeHTTPS, cfg.DNS.Mode)
 
 	cfg = parse(t, testCase{id: "1", args: []string{
-		"--desync-fake-ttl-offset", "0", "--desync-tls-disorder=false",
+		"--desync-fake-ttl-offset", "0", "--desync-tls-split-disorder=false",
 	}})
 	assert.Equal(
 		t,

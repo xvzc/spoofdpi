@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -432,102 +433,118 @@ func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
 // │ HTTPS OPTIONS │
 // └───────────────┘
 
-type HTTPSSplitModeType int
+// TLSSplitMode is how the Client Hello is cut into pieces.
+type TLSSplitMode int
 
-var availableHTTPSModeValues = []string{
-	"sni",
-	"random",
-	"chunk",
-	"first-byte",
-	"custom",
-	"none",
-}
+var availableTLSSplitModeValues = []string{"sni", "random", "chunk", "custom", "none"}
 
 const (
-	HTTPSSplitModeSNI HTTPSSplitModeType = iota
-	HTTPSSplitModeRandom
-	HTTPSSplitModeChunk
-	HTTPSSplitModeFirstByte
-	HTTPSSplitModeCustom
-	HTTPSSplitModeNone
+	TLSSplitSNI TLSSplitMode = iota
+	TLSSplitRandom
+	TLSSplitChunk
+	TLSSplitCustom
+	TLSSplitNone
 )
 
-func (k HTTPSSplitModeType) String() string {
-	return availableHTTPSModeValues[k]
+func (m TLSSplitMode) String() string {
+	return availableTLSSplitModeValues[m]
 }
 
-func (k HTTPSSplitModeType) MarshalText() ([]byte, error) {
-	return []byte(k.String()), nil
+// TLSSplit is a parsed split value, such as "mode=chunk:size=35..40". Its
+// slices are built once by ParseTLSSplit and shared read-only by every
+// connection and rule that uses it.
+type TLSSplit struct {
+	Mode TLSSplitMode
+	// ChunkSizes are the sizes of chunk mode: every size of the range,
+	// ascending, at least one.
+	ChunkSizes []int
+	// Positions are the cuts of custom mode, in the order written.
+	Positions []SegmentPlan
 }
 
-type SegmentFromType int
+// String returns s in the form ParseTLSSplit reads back.
+func (s TLSSplit) String() string {
+	out := "mode=" + s.Mode.String()
+	switch s.Mode {
+	case TLSSplitChunk:
+		if len(s.ChunkSizes) > 0 {
+			first, last := s.ChunkSizes[0], s.ChunkSizes[len(s.ChunkSizes)-1]
+			out += ":size=" + formatRange(first, last)
+		}
+	case TLSSplitCustom:
+		items := make([]string, len(s.Positions))
+		for i, p := range s.Positions {
+			items[i] = p.String()
+		}
+		out += ":pos=" + strings.Join(items, ",")
+	}
+	return out
+}
 
-var availableSegmentFromValues = []string{"head", "sni"}
+// SegmentAnchor is the point of the Client Hello a cut position counts from.
+type SegmentAnchor int
+
+var availableSegmentAnchorValues = []string{"", "sni", "midsni", "endsni", "end"}
 
 const (
-	SegmentFromHead SegmentFromType = iota
-	SegmentFromSNI
+	// SegmentAnchorStart is the first byte of the record, header included.
+	SegmentAnchorStart SegmentAnchor = iota
+	// SegmentAnchorSNI is the first byte of the server name.
+	SegmentAnchorSNI
+	// SegmentAnchorMidSNI is the middle of the server name, rounded down.
+	SegmentAnchorMidSNI
+	// SegmentAnchorEndSNI is the byte after the last byte of the server name.
+	SegmentAnchorEndSNI
+	// SegmentAnchorEnd is the byte after the last byte of the record.
+	SegmentAnchorEnd
 )
 
-func (s SegmentFromType) String() string {
-	return availableSegmentFromValues[s]
+func (a SegmentAnchor) String() string {
+	return availableSegmentAnchorValues[a]
 }
 
-func (s SegmentFromType) MarshalText() ([]byte, error) {
-	return []byte(s.String()), nil
-}
-
+// SegmentPlan is one cut position of custom mode: an offset from Anchor,
+// drawn from Min..Max for each Client Hello. A single offset has
+// Min == Max.
 type SegmentPlan struct {
-	From  SegmentFromType `toml:"from"`
-	At    int             `toml:"at"`
-	Lazy  bool            `toml:"lazy"`
-	Noise int             `toml:"noise"`
+	Anchor   SegmentAnchor
+	Min, Max int
 }
 
-func (s *SegmentPlan) UnmarshalTOML(data any) (err error) {
-	m, ok := data.(map[string]any)
-	if !ok {
-		return fmt.Errorf("segment must be table type")
+// String returns p as ParseTLSSplit reads it in a pos list.
+func (p SegmentPlan) String() string {
+	switch {
+	case p.Anchor == SegmentAnchorStart:
+		return formatRange(p.Min, p.Max)
+	case p.Min == 0 && p.Max == 0:
+		return p.Anchor.String()
+	case p.Min >= 0:
+		return p.Anchor.String() + "+" + formatRange(p.Min, p.Max)
+	default:
+		// The sign applies to the whole range: {-3, -1} is "-1..3".
+		return p.Anchor.String() + "-" + formatRange(-p.Max, -p.Min)
 	}
+}
 
-	if _, ok := m["from"]; !ok {
-		return fmt.Errorf("field 'from' is required")
+// formatRange returns "lo" when lo == hi, or else "lo..hi".
+func formatRange(lo, hi int) string {
+	if lo == hi {
+		return strconv.Itoa(lo)
 	}
-	if p := findFrom(m, "from", parseStringFn(checkSegmentFrom), &err); isOk(p, err) {
-		s.From = mustParseSegmentFromType(*p)
-	}
-
-	if _, ok := m["at"]; !ok {
-		return fmt.Errorf("field 'at' is required")
-	}
-	if p := findFrom(m, "at", parseIntFn[int](nil), &err); isOk(p, err) {
-		s.At = *p
-	}
-
-	if p := findFrom(m, "lazy", parseBoolFn(), &err); isOk(p, err) {
-		s.Lazy = *p
-	}
-
-	if p := findFrom(m, "noise", parseIntFn[int](nil), &err); isOk(p, err) {
-		s.Noise = *p
-	}
-
-	return err
+	return strconv.Itoa(lo) + ".." + strconv.Itoa(hi)
 }
 
 type HTTPSOptions struct {
-	Disorder          bool               `toml:"disorder"`
-	FakePreflight     uint8              `toml:"fake-preflight"`
-	FakeStutter       uint8              `toml:"fake-stutter"`
-	FakePreflightData []byte             `toml:"fake-preflight-data"`
-	FakeSeqOffset     int64              `toml:"fake-seq-offset"`
-	FakeAckOffset     int64              `toml:"fake-ack-offset"`
-	FakeBadMD5Sig     bool               `toml:"fake-bad-md5sig"`
-	SynAckTimeout     time.Duration      `toml:"syn-ack-timeout"`
-	SplitMode         HTTPSSplitModeType `toml:"split-mode"`
-	ChunkSize         uint8              `toml:"-"`
-	Skip              bool               `toml:"skip"`
-	CustomSplit       []SegmentPlan      `toml:"custom-split"`
+	Split             TLSSplit      `toml:"split"`
+	SplitDisorder     bool          `toml:"split-disorder"`
+	FakePreflight     uint8         `toml:"fake-preflight"`
+	FakeStutter       uint8         `toml:"fake-stutter"`
+	FakePreflightData []byte        `toml:"fake-preflight-data"`
+	FakeSeqOffset     int64         `toml:"fake-seq-offset"`
+	FakeAckOffset     int64         `toml:"fake-ack-offset"`
+	FakeBadMD5Sig     bool          `toml:"fake-bad-md5sig"`
+	SynAckTimeout     time.Duration `toml:"syn-ack-timeout"`
+	Skip              bool          `toml:"skip"`
 }
 
 // UsesFakes reports whether fake packets are sent: before the Client
@@ -539,25 +556,22 @@ func (o HTTPSOptions) UsesFakes() bool {
 
 // MarshalJSON omits FakePreflightData (a 64-byte buffer that's noise in trace
 // logs), surfaces the fake-preflight-data length separately, and renders
-// CustomSplit as a compact "N items" count for the same reason
-// MatchAttrs does — segment plans are static config the user defined,
-// not something to re-dump on every match trace.
+// Split in the form the user writes it.
 func (o HTTPSOptions) MarshalJSON() ([]byte, error) {
-	out := struct {
-		Disorder             bool               `json:"disorder"`
-		FakePreflight        uint8              `json:"fake-preflight"`
-		FakeStutter          uint8              `json:"fake-stutter"`
-		FakePreflightDataLen int                `json:"fake-preflight-data-len,omitempty"`
-		FakeSeqOffset        int64              `json:"fake-seq-offset"`
-		FakeAckOffset        int64              `json:"fake-ack-offset"`
-		FakeBadMD5Sig        bool               `json:"fake-bad-md5sig"`
-		SynAckTimeout        string             `json:"syn-ack-timeout"`
-		SplitMode            HTTPSSplitModeType `json:"split-mode"`
-		ChunkSize            uint8              `json:"chunk-size"`
-		Skip                 bool               `json:"skip"`
-		CustomSplit          string             `json:"custom-split,omitempty"`
+	return json.Marshal(struct {
+		Split                string `json:"split"`
+		SplitDisorder        bool   `json:"split-disorder"`
+		FakePreflight        uint8  `json:"fake-preflight"`
+		FakeStutter          uint8  `json:"fake-stutter"`
+		FakePreflightDataLen int    `json:"fake-preflight-data-len,omitempty"`
+		FakeSeqOffset        int64  `json:"fake-seq-offset"`
+		FakeAckOffset        int64  `json:"fake-ack-offset"`
+		FakeBadMD5Sig        bool   `json:"fake-bad-md5sig"`
+		SynAckTimeout        string `json:"syn-ack-timeout"`
+		Skip                 bool   `json:"skip"`
 	}{
-		Disorder:             o.Disorder,
+		Split:                o.Split.String(),
+		SplitDisorder:        o.SplitDisorder,
 		FakePreflight:        o.FakePreflight,
 		FakeStutter:          o.FakeStutter,
 		FakePreflightDataLen: len(o.FakePreflightData),
@@ -565,14 +579,8 @@ func (o HTTPSOptions) MarshalJSON() ([]byte, error) {
 		FakeAckOffset:        o.FakeAckOffset,
 		FakeBadMD5Sig:        o.FakeBadMD5Sig,
 		SynAckTimeout:        o.SynAckTimeout.String(),
-		SplitMode:            o.SplitMode,
-		ChunkSize:            o.ChunkSize,
 		Skip:                 o.Skip,
-	}
-	if n := len(o.CustomSplit); n > 0 {
-		out.CustomSplit = fmt.Sprintf("%d items", n)
-	}
-	return json.Marshal(out)
+	})
 }
 
 func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
@@ -581,8 +589,18 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		return fmt.Errorf("'tls' must be table type")
 	}
 
-	if p := findFrom(m, "disorder", parseBoolFn(), &err); isOk(p, err) {
-		o.Disorder = *p
+	parseSplit := func(v any) (TLSSplit, error) {
+		s, err := parseStringFn(nil)(v)
+		if err != nil {
+			return TLSSplit{}, err
+		}
+		return ParseTLSSplit(s)
+	}
+	if p := findFrom(m, "split", parseSplit, &err); isOk(p, err) {
+		o.Split = *p
+	}
+	if p := findFrom(m, "split-disorder", parseBoolFn(), &err); isOk(p, err) {
+		o.SplitDisorder = *p
 	}
 	if p := findFrom(
 		m,
@@ -648,35 +666,8 @@ func (o *HTTPSOptions) UnmarshalTOML(data any) (err error) {
 		o.SynAckTimeout = time.Duration(*p) * time.Millisecond
 	}
 
-	if p := findFrom(
-		m,
-		"split-mode",
-		parseStringFn(checkHTTPSSplitMode),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		mode, size := mustParseSplitMode(*p)
-		o.SplitMode = mode
-		if size > 0 {
-			o.ChunkSize = size
-		}
-	}
 	if p := findFrom(m, "skip", parseBoolFn(), &err); isOk(p, err) {
 		o.Skip = *p
-	}
-
-	if plans := findStructSliceFrom[SegmentPlan](
-		m,
-		"custom-split",
-		&err,
-	); plans != nil {
-		o.CustomSplit = plans
-	}
-	if err == nil && o.SplitMode == HTTPSSplitModeCustom &&
-		len(o.CustomSplit) == 0 {
-		err = fmt.Errorf("custom-split must be provided when split-mode is 'custom'")
 	}
 
 	return err

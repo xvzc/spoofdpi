@@ -17,8 +17,7 @@ func ruleTestBase() RuntimeConfig {
 	base.DNS.Mode = DNSModeHTTPS
 	base.Conn.UDPIdleTimeout = 30 * time.Second
 	base.Desync.TLS.FakePreflight = 5
-	base.Desync.TLS.SplitMode = HTTPSSplitModeChunk
-	base.Desync.TLS.ChunkSize = 20
+	base.Desync.TLS.Split = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}}
 	base.Desync.TLS.Skip = true
 	base.Desync.QUIC.FakePreflight = 4
 	base.Desync.QUIC.Skip = true
@@ -107,8 +106,11 @@ func TestResolveRuleSets(t *testing.T) {
 				require.Len(t, sets.TLS, 1)
 				r := sets.TLS[0]
 				assert.Equal(t, uint8(2), r.Settings.TLS.FakePreflight)
-				assert.Equal(t, HTTPSSplitModeChunk, r.Settings.TLS.SplitMode)
-				assert.Equal(t, uint8(20), r.Settings.TLS.ChunkSize)
+				assert.Equal(
+					t,
+					TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}},
+					r.Settings.TLS.Split,
+				)
 				assert.Equal(t, uint8(3), r.Settings.FakeTTL.Min)
 				assert.Equal(t, uint8(9), r.Settings.FakeTTL.Default)
 				assert.Equal(t, "rule.example", r.Settings.SafeSNI)
@@ -364,41 +366,32 @@ func TestResolveRuleSets_errors(t *testing.T) {
 	}
 }
 
-func TestResolveRuleSets_customSplit(t *testing.T) {
-	rule := map[string]any{
-		"match":      map[string]any{"domains": []any{"a.example"}},
-		"split-mode": "custom",
+func TestResolveRuleSets_split(t *testing.T) {
+	rule := func(split string) map[string][]map[string]any {
+		return map[string][]map[string]any{tlsRulesPath: {{
+			"match":          map[string]any{"domains": []any{"a.example"}},
+			"split":          split,
+			"split-disorder": true,
+		}}}
 	}
-	plans := []SegmentPlan{{From: SegmentFromHead, At: 1}}
 
-	tcs := []struct {
-		name     string
-		baseplan []SegmentPlan
-		wantErr  string
-	}{
-		{name: "custom-split inherited from the base", baseplan: plans},
-		{
-			name:    "no custom-split anywhere",
-			wantErr: "desync.tls.rules[0]: custom-split must be provided",
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			base := ruleTestBase()
-			base.Desync.TLS.CustomSplit = tc.baseplan
-			sets, err := resolveRuleSets(
-				map[string][]map[string]any{tlsRulesPath: {rule}}, &base,
-			)
-			if tc.wantErr != "" {
-				assert.ErrorContains(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			require.Len(t, sets.TLS, 1)
-			assert.Equal(t, HTTPSSplitModeCustom, sets.TLS[0].Settings.TLS.SplitMode)
-			assert.Equal(t, plans, sets.TLS[0].Settings.TLS.CustomSplit)
-		})
-	}
+	t.Run("rule's own split", func(t *testing.T) {
+		base := ruleTestBase()
+		sets, err := resolveRuleSets(rule("mode=custom:pos=1,sni"), &base)
+		require.NoError(t, err)
+		require.Len(t, sets.TLS, 1)
+		assert.Equal(t, TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
+			{Anchor: SegmentAnchorStart, Min: 1, Max: 1},
+			{Anchor: SegmentAnchorSNI},
+		}}, sets.TLS[0].Settings.TLS.Split)
+		assert.True(t, sets.TLS[0].Settings.TLS.SplitDisorder)
+	})
+
+	t.Run("invalid split", func(t *testing.T) {
+		base := ruleTestBase()
+		_, err := resolveRuleSets(rule("mode=custom"), &base)
+		assert.ErrorContains(t, err, `desync.tls.rules[0]: field "split"`)
+	})
 }
 
 // The names that were deprecated before 2.0.0 are unknown keys.
@@ -413,6 +406,9 @@ func TestResolveRuleSets_removedNames(t *testing.T) {
 		{tlsRulesPath, "fake-packet"},
 		{tlsRulesPath, "custom-segments"},
 		{tlsRulesPath, "chunk-size"},
+		{tlsRulesPath, "split-mode"},
+		{tlsRulesPath, "custom-split"},
+		{tlsRulesPath, "disorder"},
 		{udpRulesPath, "fake-count"},
 		{udpRulesPath, "fake-packet"},
 		{dnsRulesPath, "qtype"},
@@ -456,7 +452,7 @@ func TestRule_IsSet(t *testing.T) {
 		{"key that only shares a prefix", "fake", false},
 		{"deeper than an own key", "safe-sni.x", false},
 		{"match is not an option", "match", false},
-		{"inherited from the base", "disorder", false},
+		{"inherited from the base", "split-disorder", false},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {

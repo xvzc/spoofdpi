@@ -110,8 +110,7 @@ func TestLoad_configNotFoundWarning(t *testing.T) {
 func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 	base := DefaultConfig().RuntimeConfig
 	base.Desync.TLS.FakePreflight = 5
-	base.Desync.TLS.SplitMode = HTTPSSplitModeChunk
-	base.Desync.TLS.ChunkSize = 99
+	base.Desync.TLS.Split = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{99}}
 
 	raw := map[string][]map[string]any{tlsRulesPath: {
 		{
@@ -137,14 +136,8 @@ func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 		"rule overrides fake-preflight",
 	)
 	assert.Equal(
-		t, HTTPSSplitModeChunk, rule.Settings.TLS.SplitMode,
-		"rule inherits split-mode from base",
-	)
-	assert.Equal(
-		t,
-		uint8(99),
-		rule.Settings.TLS.ChunkSize,
-		"rule inherits chunk-size from base",
+		t, base.Desync.TLS.Split, rule.Settings.TLS.Split,
+		"rule inherits split from base",
 	)
 }
 
@@ -164,7 +157,7 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 		{
 			name:      "base true, rule omits skip → false",
 			baseSkip:  true,
-			ruleHTTPS: map[string]any{"disorder": true},
+			ruleHTTPS: map[string]any{"split-disorder": true},
 			wantSkip:  false,
 		},
 		{
@@ -188,7 +181,7 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 		{
 			name:      "base false, rule omits skip → false",
 			baseSkip:  false,
-			ruleHTTPS: map[string]any{"disorder": true},
+			ruleHTTPS: map[string]any{"split-disorder": true},
 			wantSkip:  false,
 		},
 		{
@@ -230,13 +223,13 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	tomlContent := `
 [desync.tls]
-    split-mode = "chunk:20"
+    split = "mode=chunk:size=20"
     syn-ack-timeout = 50
 
 [[desync.tls.rules]]
     name = "partial-rule"
     match = { domains = ["example.com"] }
-    split-mode = "chunk:50"
+    split = "mode=chunk:size=50"
     skip = true
 `
 	tmpDir := t.TempDir()
@@ -267,8 +260,8 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	// Override-set wins
 	assert.Equal(
 		t,
-		uint8(50),
-		rule.Settings.TLS.ChunkSize,
+		[]int{50},
+		rule.Settings.TLS.Split.ChunkSizes,
 		"rule overrides the chunk size",
 	)
 	assert.True(t, rule.Settings.TLS.Skip, "rule sets skip explicitly")
@@ -282,8 +275,8 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 		"rule inherits fake-preflight from CLI override")
 
 	// Package default inherited (no one set it)
-	assert.False(t, rule.Settings.TLS.Disorder,
-		"rule inherits disorder=false from package default")
+	assert.False(t, rule.Settings.TLS.SplitDisorder,
+		"rule inherits split-disorder=false from package default")
 }
 
 func TestLoad_QUICDefaults(t *testing.T) {
@@ -477,18 +470,18 @@ func TestLoad_kindRules(t *testing.T) {
 			name: "rules inherit from TOML and flags",
 			toml: `
 [desync.tls]
-split-mode = "chunk:20"
+split = "mode=chunk:size=20"
 skip = true
 [[desync.tls.rules]]
 match = { domains = ["a.example"] }
-disorder = true
+split-disorder = true
 `,
 			args: []string{"--desync-tls-fake-preflight", "4"},
 			assert: func(t *testing.T, cfg *Config) {
 				require.Len(t, cfg.Rules.TLS, 1)
 				s := cfg.Rules.TLS[0].Settings.TLS
-				assert.True(t, s.Disorder)
-				assert.Equal(t, uint8(20), s.ChunkSize)
+				assert.True(t, s.SplitDisorder)
+				assert.Equal(t, []int{20}, s.Split.ChunkSizes)
 				assert.Equal(t, uint8(4), s.FakePreflight)
 				assert.False(t, s.Skip)
 			},

@@ -25,11 +25,6 @@ func isOk[T any](p *T, err error) bool {
 	return true
 }
 
-func checkHTTPSSplitMode(v string) error {
-	_, _, err := parseSplitMode(v)
-	return err
-}
-
 func checkOneOf(allowed ...string) func(string) error {
 	return func(v string) error {
 		if slices.Contains(allowed, v) {
@@ -108,7 +103,6 @@ var (
 	checkAppMode      = checkOneOf(availableAppModeValues...)
 	checkDNSMode      = checkOneOf(availableDNSModeValues...)
 	checkLogLevel     = checkOneOf(availableLogLevelValues...)
-	checkSegmentFrom  = checkOneOf(availableSegmentFromValues...)
 	checkFreeBSDFibID = int64Range(1, 15)
 )
 

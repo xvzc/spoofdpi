@@ -255,19 +255,19 @@ func newHelloSender() helloSender {
 }
 
 // chunkOpts sends the ClientHello in writes of size bytes, as spoofdpi's
-// split-mode chunk does.
+// split mode chunk does.
 func chunkOpts(size int) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
-		SplitMode: config.HTTPSSplitModeChunk,
-		ChunkSize: uint8(size),
+		Split: config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{size}},
 	}
 }
 
-// disorderOpts is chunkOpts with disorder: every other chunk, from the
-// first, leaves with TTL 1 and reaches the server only when retransmitted.
+// disorderOpts is chunkOpts with spoofdpi's split disorder: every other
+// chunk of the first 10, from the first, and about 1 in 10 of the later
+// ones leave with TTL 1 and reach the server only when retransmitted.
 func disorderOpts(size int) *config.HTTPSOptions {
 	o := chunkOpts(size)
-	o.Disorder = true
+	o.SplitDisorder = true
 	return o
 }
 
@@ -284,7 +284,7 @@ func sendHello(
 	hello *proto.TLSClientHello,
 	opts *config.HTTPSOptions,
 ) error {
-	if opts.Disorder {
+	if opts.SplitDisorder {
 		// 64 is the TTL the desyncer restores after each disordered chunk.
 		if err := netutil.SetTTL(conn, true, 64); err != nil {
 			return errCannotSetTTL

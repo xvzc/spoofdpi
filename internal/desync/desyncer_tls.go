@@ -1,9 +1,7 @@
 package desync
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"math/bits"
 	"math/rand/v2"
@@ -18,11 +16,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
-
-type Segment struct {
-	Packet []byte
-	Lazy   bool
-}
 
 // TCPFlowCursorSource gives the cursors learned for TCP connections.
 // *TCPStack implements it in production. The interface exists so that tests
@@ -115,7 +108,8 @@ func (d *TLSDesyncer) Desync(
 			ctx,
 			conn,
 			logger,
-			[]Segment{{Packet: hello.Raw()}},
+			[][]byte{hello.Raw()},
+			nil,
 			nil,
 			nil,
 			httpsOpts,
@@ -130,7 +124,7 @@ func (d *TLSDesyncer) Desync(
 
 	// The fakes sent before the Client Hello are cut where it is, so its
 	// cuts are planned once, before them.
-	cuts, segments := split(logger, hello, httpsOpts, rng)
+	cuts, pieces, delayed := split(logger, hello, httpsOpts, rng)
 
 	// cursor tracks the connection's next sequence numbers while segments
 	// are sent; fakes sends the fake packets. Both are nil when no fake
@@ -145,7 +139,9 @@ func (d *TLSDesyncer) Desync(
 			logger.Debug().
 				Str("dst", dstIP.String()).
 				Msg("link-local or multicast destination, skipping fake packets")
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts, rng)
+			return d.sendSegments(
+				ctx, conn, logger, pieces, delayed, nil, nil, httpsOpts, rng,
+			)
 		}
 		if d.caps != nil {
 			if err := d.caps.Check(dstIP); err != nil {
@@ -153,7 +149,9 @@ func (d *TLSDesyncer) Desync(
 					Str("dst", dstIP.String()).
 					Err(err).
 					Msg("skipping fake packets")
-				return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts, rng)
+				return d.sendSegments(
+					ctx, conn, logger, pieces, delayed, nil, nil, httpsOpts, rng,
+				)
 			}
 		}
 
@@ -169,7 +167,9 @@ func (d *TLSDesyncer) Desync(
 			logger.Debug().
 				Str("dst", dstIP.String()).
 				Msg("server is on the local link, skipping fake packets")
-			return d.sendSegments(ctx, conn, logger, segments, nil, nil, httpsOpts, rng)
+			return d.sendSegments(
+				ctx, conn, logger, pieces, delayed, nil, nil, httpsOpts, rng,
+			)
 		}
 		cursor = &real
 		policy := FakeTTLPolicy{ //exhaustruct:enforce
@@ -213,7 +213,17 @@ func (d *TLSDesyncer) Desync(
 		}
 	}
 
-	return d.sendSegments(ctx, conn, logger, segments, cursor, fakes, httpsOpts, rng)
+	return d.sendSegments(
+		ctx,
+		conn,
+		logger,
+		pieces,
+		delayed,
+		cursor,
+		fakes,
+		httpsOpts,
+		rng,
+	)
 }
 
 // learnCursor returns the connection's next cursor, learned from its
@@ -247,7 +257,8 @@ func (d *TLSDesyncer) learnCursor(
 	return cursor
 }
 
-// sendSegments sends the segmented Client Hello sequentially. If cursor is
+// sendSegments sends the pieces of the Client Hello sequentially, each one
+// that delayed marks with TTL 1; delayed is nil when none is. If cursor is
 // not nil, it is advanced by every byte written so that it always holds the
 // connection's next sequence numbers. If fakes is not nil and stutter is
 // enabled in opts, each segment goes out with opts.FakeStutter fake copies
@@ -256,7 +267,8 @@ func (d *TLSDesyncer) sendSegments(
 	ctx context.Context,
 	conn net.Conn,
 	logger zerolog.Logger,
-	segments []Segment,
+	pieces [][]byte,
+	delayed []bool,
 	cursor *TCPFlowCursor,
 	fakes *tcpFakeSender,
 	opts *config.HTTPSOptions,
@@ -297,7 +309,8 @@ func (d *TLSDesyncer) sendSegments(
 			stuttered += n
 		}
 	}
-	for _, chunk := range segments {
+	for i, chunk := range pieces {
+		lazy := delayed != nil && delayed[i]
 		var before, after int
 		if stuttering {
 			copies := int(opts.FakeStutter)
@@ -308,13 +321,13 @@ func (d *TLSDesyncer) sendSegments(
 		if cursor != nil {
 			start = *cursor
 		}
-		stutter(chunk.Packet, start, before)
+		stutter(chunk, start, before)
 
-		if !ttlErrored && chunk.Lazy {
+		if !ttlErrored && lazy {
 			setTTLWrap(1)
 		}
 
-		n, err := conn.Write(chunk.Packet)
+		n, err := conn.Write(chunk)
 		total += n
 		if cursor != nil {
 			*cursor = cursor.Advance(n)
@@ -323,11 +336,11 @@ func (d *TLSDesyncer) sendSegments(
 			return total, err
 		}
 
-		if !ttlErrored && chunk.Lazy {
+		if !ttlErrored && lazy {
 			setTTLWrap(defaultTTL)
 		}
 
-		stutter(chunk.Packet, start, after)
+		stutter(chunk, start, after)
 	}
 
 	if stutterErr != nil {
@@ -335,7 +348,7 @@ func (d *TLSDesyncer) sendSegments(
 	} else if stuttering {
 		logger.Debug().
 			Int("len", stuttered).
-			Int("segments", len(segments)).
+			Int("segments", len(pieces)).
 			Msg("sent stutter fakes")
 	}
 
@@ -362,21 +375,17 @@ func preflightData(
 
 // sendPreflight sends opts.FakePreflight copies of the fake Client Hello
 // fake with fakes, each from cursor and cut by cuts, the cuts of the real
-// one. The pieces go out in order, whatever opts.Disorder says. Fakes do not
+// one. The pieces go out in order, whatever opts.SplitDisorder says. Fakes do not
 // consume the connection's sequence space.
 func (d *TLSDesyncer) sendPreflight(
 	ctx context.Context,
 	fakes *tcpFakeSender,
 	fake []byte,
-	cuts []cut,
+	cuts []int,
 	cursor TCPFlowCursor,
 	opts *config.HTTPSOptions,
 ) (int, error) {
-	segments := applyCuts(fake, cuts)
-	pieces := make([][]byte, 0, len(segments))
-	for _, s := range segments {
-		pieces = append(pieces, s.Packet)
-	}
+	pieces := cutPieces(fake, cuts)
 
 	var total int
 	for range opts.FakePreflight {
@@ -390,261 +399,160 @@ func (d *TLSDesyncer) sendPreflight(
 	return total, nil
 }
 
-// cut is where a segment starts in the data a plan of cuts applies to, and
-// whether that segment is lazy. The data before the first cut is a segment
-// that is not lazy. A plan lists its cuts in increasing order of at.
-//
-// A cut flags the segment it starts, not the one it ends, so that the last
-// segment of the data can be lazy too.
-type cut struct {
-	at   int
-	lazy bool
-}
-
-// errUnsupportedSplitMode is returned by planCuts for a split mode it does
-// not know.
-var errUnsupportedSplitMode = errors.New("unsupported split mode")
-
-// split plans the cuts of the real Client Hello as opts.SplitMode says, and
-// returns them with the segments they cut it into. If the cuts cannot be
-// planned, the Client Hello is one segment and there are no cuts.
+// split plans the cuts of the real Client Hello as opts.Split says, and
+// returns them with the pieces they cut it into and, with
+// opts.SplitDisorder, which of the pieces are delayed; delayed is nil
+// without it.
 func split(
 	logger zerolog.Logger,
 	hello *proto.TLSClientHello,
 	opts *config.HTTPSOptions,
 	rng *rand.Rand,
-) ([]cut, []Segment) {
-	raw := hello.Raw()
-	mode := opts.SplitMode
-	cuts, err := planCuts(hello, opts, rng)
-	if errors.Is(err, errUnsupportedSplitMode) {
-		logger.Debug().Msgf("unsupprted split mode '%s'. proceed without split", mode)
-		err = nil
-	}
-
-	var segments []Segment
-	if err == nil {
-		segments = applyCuts(raw, cuts)
+) (cuts []int, pieces [][]byte, delayed []bool) {
+	cuts = planSplit(hello, &opts.Split, rng)
+	pieces = cutPieces(hello.Raw(), cuts)
+	if opts.SplitDisorder {
+		delayed = planDisorder(len(pieces), rng)
 	}
 
 	logger.Debug().
-		Int("len", len(segments)).
-		Str("mode", mode.String()).
+		Int("len", len(pieces)).
+		Str("split", opts.Split.String()).
 		Str("kind", "real").
-		Bool("disorder", opts.Disorder).
+		Bool("disorder", opts.SplitDisorder).
 		Msg("segments ready")
 
-	if err != nil {
-		logger.Debug().Err(err).
-			Str("kind", "real").
-			Msgf("error processing split mode '%s', fallback to 'none'", mode)
-		return nil, []Segment{{Packet: raw}}
-	}
-
-	return cuts, segments
+	return cuts, pieces, delayed
 }
 
-// errNoSNI is returned by planCuts and customCuts for a Client Hello without
-// an SNI, which the sni and custom split modes need.
-var errNoSNI = errors.New("client hello has no sni")
-
-// planCuts returns where the real Client Hello is cut as opts.SplitMode
-// says. The cuts depend on hello only: random choices, such as the mask of
-// the random mode and the noise of the custom one, are drawn here, once.
-func planCuts(
+// planSplit returns the cut offsets of hello: strictly increasing, each in
+// (0, hello.Len()). Random choices, such as the mask of the random mode,
+// the order of the chunk sizes and the positions drawn from a range, are
+// drawn from rng, once per Client Hello.
+func planSplit(
 	hello *proto.TLSClientHello,
-	opts *config.HTTPSOptions,
+	split *config.TLSSplit,
 	rng *rand.Rand,
-) ([]cut, error) {
-	switch opts.SplitMode {
-	case config.HTTPSSplitModeSNI:
-		start, end, ok := hello.SNIOffset()
-		if !ok {
-			return nil, errNoSNI
-		}
-		return sniCuts(hello.Len(), start, end, opts.Disorder)
-	case config.HTTPSSplitModeRandom:
-		return maskCuts(hello.Len(), genPatternMask(rng), opts.Disorder)
-	case config.HTTPSSplitModeChunk:
-		return chunkCuts(hello.Len(), int(opts.ChunkSize), opts.Disorder)
-	case config.HTTPSSplitModeFirstByte:
-		return firstByteCuts(hello.Len(), opts.Disorder)
-	case config.HTTPSSplitModeCustom:
-		return customCuts(hello, opts.CustomSplit, rng)
-	case config.HTTPSSplitModeNone:
-		return nil, nil
-	default:
-		return nil, errUnsupportedSplitMode
-	}
-}
+) []int {
+	n := hello.Len()
+	sniStart, sniEnd, hasSNI := hello.SNIOffset()
 
-// applyCuts cuts data into segments at cuts. Cuts at or beyond the end of
-// data are dropped, and empty segments are skipped; data without cuts is
-// one segment, and empty data has none.
-func applyCuts(data []byte, cuts []cut) []Segment {
-	var segments []Segment
-	start, lazy := 0, false
-	for _, c := range cuts {
-		if c.at >= len(data) {
+	var cuts []int
+	switch split.Mode {
+	case config.TLSSplitSNI:
+		// One piece per byte of the server name.
+		if hasSNI {
+			for at := sniStart; at <= sniEnd; at++ {
+				cuts = append(cuts, at)
+			}
+		}
+	case config.TLSSplitRandom:
+		// Each set bit of the mask is a 1-byte piece; the mask repeats every
+		// 64 bytes.
+		mask := genPatternMask(rng)
+		for i := range n {
+			if mask&(1<<(i%64)) != 0 {
+				cuts = append(cuts, i, i+1)
+			}
+		}
+	case config.TLSSplitChunk:
+		sizes := split.ChunkSizes
+		if len(sizes) == 0 || slices.Min(sizes) < 1 {
+			// ParseTLSSplit never builds these; a literal that does would
+			// panic or loop forever below.
 			break
 		}
-		if c.at > start {
-			segments = append(segments, Segment{Packet: data[start:c.at], Lazy: lazy})
+		if len(sizes) > 1 {
+			// ChunkSizes is shared by every connection: shuffle a copy.
+			sizes = slices.Clone(sizes)
+			rng.Shuffle(
+				len(sizes),
+				func(i, j int) { sizes[i], sizes[j] = sizes[j], sizes[i] },
+			)
 		}
-		start, lazy = c.at, c.lazy
+		for i, at := 0, sizes[0]; at < n; i++ {
+			cuts = append(cuts, at)
+			at += sizes[(i+1)%len(sizes)]
+		}
+	case config.TLSSplitCustom:
+		for _, p := range split.Positions {
+			var base int
+			switch p.Anchor {
+			case config.SegmentAnchorStart:
+				base = 0
+			case config.SegmentAnchorSNI:
+				base = sniStart
+			case config.SegmentAnchorMidSNI:
+				base = sniStart + (sniEnd-sniStart)/2
+			case config.SegmentAnchorEndSNI:
+				base = sniEnd
+			case config.SegmentAnchorEnd:
+				base = n
+			}
+			// Without a server name, its anchors have nothing to count from.
+			if p.Anchor != config.SegmentAnchorStart && p.Anchor != config.SegmentAnchorEnd &&
+				!hasSNI {
+				continue
+			}
+			cuts = append(cuts, base+p.Min+rng.IntN(p.Max-p.Min+1))
+		}
+	case config.TLSSplitNone:
+	}
+
+	cuts = slices.DeleteFunc(cuts, func(at int) bool { return at <= 0 || at >= n })
+	slices.Sort(cuts)
+	return slices.Compact(cuts)
+}
+
+// disorderOrderedPieces is the number of the first pieces that planDisorder
+// delays every other one of; after them, it delays 1 in
+// disorderLaterOdds at random.
+const (
+	disorderOrderedPieces = 10
+	disorderLaterOdds     = 10
+)
+
+// planDisorder reports for each of n pieces whether it is sent with TTL 1:
+// every other piece of the first disorderOrderedPieces, from the first, and
+// about 1 in disorderLaterOdds after them. A single piece is not delayed,
+// as nothing would arrive before it.
+func planDisorder(n int, rng *rand.Rand) []bool {
+	delayed := make([]bool, n)
+	if n < 2 {
+		return delayed
+	}
+	for i := range delayed {
+		if i < disorderOrderedPieces {
+			delayed[i] = i%2 == 0
+		} else {
+			delayed[i] = rng.IntN(disorderLaterOdds) == 0
+		}
+	}
+	return delayed
+}
+
+// cutPieces cuts data at cuts, which are strictly increasing and positive.
+// Cuts at or beyond the end of data are dropped, so that data shorter than
+// the one the cuts were planned for keeps the cuts inside it; data without
+// cuts is one piece, and empty data has none.
+func cutPieces(data []byte, cuts []int) [][]byte {
+	pieces := make([][]byte, 0, len(cuts)+1)
+	start := 0
+	for _, at := range cuts {
+		if at >= len(data) {
+			break
+		}
+		pieces = append(pieces, data[start:at])
+		start = at
 	}
 	if start < len(data) {
-		segments = append(segments, Segment{Packet: data[start:], Lazy: lazy})
+		pieces = append(pieces, data[start:])
 	}
-
-	return segments
-}
-
-func chunkCuts(n, size int, disorder bool) ([]cut, error) {
-	if n == 0 {
-		return nil, fmt.Errorf("empty data")
-	}
-
-	if size == 0 {
-		return nil, fmt.Errorf("size == 0")
-	}
-
-	cuts := make([]cut, 0, (n+size-1)/size)
-
-	curDisorder := true
-	for at := 0; at < n; at += size {
-		cuts = append(cuts, cut{at: at, lazy: curDisorder && disorder})
-		curDisorder = !curDisorder
-	}
-
-	return cuts, nil
-}
-
-func firstByteCuts(n int, disorder bool) ([]cut, error) {
-	if n < 2 {
-		return nil, fmt.Errorf("len(raw) is less than 2")
-	}
-
-	return []cut{
-		{at: 0, lazy: disorder && true},
-		{at: 1, lazy: false},
-	}, nil
-}
-
-func sniCuts(n, start, end int, disorder bool) ([]cut, error) {
-	if n == 0 {
-		return nil, fmt.Errorf("empty data")
-	}
-
-	if start > end {
-		return nil, fmt.Errorf("invalid start, end pos (start > end)")
-	}
-
-	if start < 0 || n <= start || end < 0 || n <= end {
-		return nil, fmt.Errorf("invalid start, end pos (out of range)")
-	}
-
-	// The data before start is the first segment, which is not lazy.
-	curDisorder := true
-	cuts := make([]cut, 0, end-start+1)
-	for i := range end - start {
-		cuts = append(cuts, cut{at: start + i, lazy: curDisorder && disorder})
-		curDisorder = !curDisorder
-	}
-
-	cuts = append(cuts, cut{at: end, lazy: curDisorder && disorder})
-
-	return cuts, nil
-}
-
-func maskCuts(n int, mask uint64, disorder bool) ([]cut, error) {
-	if n == 0 {
-		return nil, fmt.Errorf("empty data")
-	}
-
-	curDisorder := true
-	cuts := make([]cut, 0, n)
-	start := 0
-	curBit := uint64(1)
-	for i := range n {
-		if mask&curBit == curBit {
-			if i > start {
-				cuts = append(cuts, cut{at: start, lazy: curDisorder && disorder})
-				curDisorder = !curDisorder
-			}
-
-			cuts = append(cuts, cut{at: i, lazy: curDisorder && disorder})
-
-			start = i + 1
-			curDisorder = !curDisorder
-		}
-
-		curBit = bits.RotateLeft64(curBit, 1)
-	}
-
-	if n > start {
-		cuts = append(cuts, cut{at: start, lazy: curDisorder && disorder})
-	}
-
-	return cuts, nil
+	return pieces
 }
 
 func (d *TLSDesyncer) String() string {
 	return "split"
-}
-
-func customCuts(
-	hello *proto.TLSClientHello,
-	plans []config.SegmentPlan,
-	rng *rand.Rand,
-) ([]cut, error) {
-	sniStart, _, ok := hello.SNIOffset()
-	if !ok {
-		return nil, errNoSNI
-	}
-
-	type splitPoint struct {
-		at   int
-		lazy bool
-	}
-
-	points := make([]splitPoint, 0, len(plans))
-	for _, s := range plans {
-		base := 0
-		if s.From == config.SegmentFromSNI {
-			base = sniStart
-		}
-
-		at := base + s.At
-		if s.Noise > 0 {
-			at += rng.IntN(s.Noise*2+1) - s.Noise
-		}
-		at = max(0, min(at, hello.Len()))
-
-		points = append(points, splitPoint{at: at, lazy: s.Lazy})
-	}
-
-	slices.SortFunc(points, func(a, b splitPoint) int {
-		return cmp.Compare(a.at, b.at)
-	})
-
-	// A split point ends a segment and says whether it is lazy; the
-	// segment after the last point is not.
-	var cuts []cut
-	prvAt := 0
-	for _, p := range points {
-		if p.at == prvAt {
-			continue
-		}
-		cuts = append(cuts, cut{at: prvAt, lazy: p.lazy})
-		prvAt = p.at
-	}
-
-	if prvAt < hello.Len() {
-		cuts = append(cuts, cut{at: prvAt})
-	}
-
-	return cuts, nil
 }
 
 func getDefaultTTL() uint8 {

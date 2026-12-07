@@ -121,9 +121,8 @@ func runApp(
 
 	logger.Info().Msg("tls info")
 	logger.Info().
-		Str("split-mode", cfg.Desync.TLS.SplitMode.String()).
-		Uint8("chunk-size", uint8(cfg.Desync.TLS.ChunkSize)).
-		Bool("disorder", cfg.Desync.TLS.Disorder).
+		Str("split", cfg.Desync.TLS.Split.String()).
+		Bool("split-disorder", cfg.Desync.TLS.SplitDisorder).
 		Msg(" split")
 
 	logger.Info().

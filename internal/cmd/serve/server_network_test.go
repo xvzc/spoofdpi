@@ -37,11 +37,13 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 
 	// HTTPS Config (Ensure FakePreflight is 0 to disable PCAP)
 	cfg.Desync.TLS = config.HTTPSOptions{
-		Disorder:          false,
+		Split: config.TLSSplit{
+			Mode:       config.TLSSplitChunk,
+			ChunkSizes: []int{10},
+		},
+		SplitDisorder:     false,
 		FakePreflight:     uint8(0),
 		FakePreflightData: []byte{},
-		SplitMode:         config.HTTPSSplitModeChunk,
-		ChunkSize:         uint8(10),
 		Skip:              false,
 	}
 

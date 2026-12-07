@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,14 +30,14 @@ import (
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
-func TestApplyCuts(t *testing.T) {
+func TestCutPieces(t *testing.T) {
 	// Real Client Hello of 300 bytes cut at 120 and 135.
-	cutAt120And135 := []cut{{at: 120}, {at: 135}}
+	cutAt120And135 := []int{120, 135}
 
 	tcs := []struct {
 		name    string
 		fakeLen int
-		cuts    []cut
+		cuts    []int
 		want    [][2]int // [start, end) of each piece
 	}{
 		{"longer fake", 658, cutAt120And135, [][2]int{{0, 120}, {120, 135}, {135, 658}}},
@@ -49,17 +50,8 @@ func TestApplyCuts(t *testing.T) {
 		{"fake ends between cuts", 130, cutAt120And135, [][2]int{{0, 120}, {120, 130}}},
 		{"fake before the first cut", 100, cutAt120And135, [][2]int{{0, 100}}},
 		{"1-byte fake", 1, cutAt120And135, [][2]int{{0, 1}}},
-		{"empty fake", 0, cutAt120And135, nil},
 		{"no real cuts", 658, nil, [][2]int{{0, 658}}},
-		{
-			"real end is no cut", 658, mustChunkCuts(t, 135, 120),
-			[][2]int{{0, 120}, {120, 658}},
-		},
-		{
-			"repeated cuts", 658,
-			[]cut{{at: 0}, {at: 120}, {at: 120}, {at: 135}, {at: 135}},
-			[][2]int{{0, 120}, {120, 135}, {135, 658}},
-		},
+		{"cuts of a shorter real", 658, []int{120}, [][2]int{{0, 120}, {120, 658}}},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,252 +60,413 @@ func TestApplyCuts(t *testing.T) {
 				fake[i] = byte(i)
 			}
 
-			var want []Segment
+			var want [][]byte
 			for _, r := range tc.want {
-				want = append(want, Segment{Packet: fake[r[0]:r[1]]})
+				want = append(want, fake[r[0]:r[1]])
 			}
-			assert.Equal(t, want, applyCuts(fake, tc.cuts))
+			assert.Equal(t, want, cutPieces(fake, tc.cuts))
 		})
 	}
 
-	t.Run("lazy flags the segment a cut starts", func(t *testing.T) {
-		data := make([]byte, 10)
-		got := applyCuts(data, []cut{{at: 0, lazy: true}, {at: 3}, {at: 7, lazy: true}})
-		assert.Equal(t, []Segment{
-			{Packet: data[:3], Lazy: true},
-			{Packet: data[3:7]},
-			{Packet: data[7:], Lazy: true},
-		}, got)
-	})
-
-	t.Run("data before the first cut is not lazy", func(t *testing.T) {
-		data := make([]byte, 10)
-		got := applyCuts(data, []cut{{at: 4, lazy: true}})
-		assert.Equal(t, []Segment{
-			{Packet: data[:4]},
-			{Packet: data[4:], Lazy: true},
-		}, got)
+	t.Run("empty data has no pieces", func(t *testing.T) {
+		assert.Empty(t, cutPieces(nil, cutAt120And135))
 	})
 }
 
-// TestPlanCuts_NoSNI checks that the split modes that cut at the SNI fail
-// for a Client Hello without one, so that split sends it unsplit.
-func TestPlanCuts_NoSNI(t *testing.T) {
+// sniLastHello returns a Client Hello record whose only extension is the
+// SNI sni, so that the server name ends the record.
+func sniLastHello(sni string) *proto.TLSClientHello {
+	ext := binary.BigEndian.AppendUint16(nil, uint16(len(sni)+3)) // list length
+	ext = append(ext, 0)                                          // host_name
+	ext = binary.BigEndian.AppendUint16(ext, uint16(len(sni)))
+	ext = append(ext, sni...)
+
+	body := []byte{0x03, 0x03}                  // version
+	body = append(body, make([]byte, 32)...)    // random
+	body = append(body, 0, 0, 2, 0x13, 0x01, 1) // session id, cipher suites
+	body = append(body, 0)                      // null compression
+	body = binary.BigEndian.AppendUint16(body, uint16(4+len(ext)))
+	body = binary.BigEndian.AppendUint16(body, 0) // server_name
+	body = binary.BigEndian.AppendUint16(body, uint16(len(ext)))
+	body = append(body, ext...)
+
+	hs := append(
+		[]byte{0x01, 0},
+		binary.BigEndian.AppendUint16(nil, uint16(len(body)))...)
+	hs = append(hs, body...)
+	rec := append(
+		[]byte{0x16, 0x03, 0x01},
+		binary.BigEndian.AppendUint16(nil, uint16(len(hs)))...)
+	return mustClientHello(append(rec, hs...))
+}
+
+// noSNIHello returns a Client Hello without an SNI.
+func noSNIHello(t *testing.T) *proto.TLSClientHello {
+	t.Helper()
 	hello, err := proto.BuildTLSClientHello("1.1.1.1", []tls.CurveID{tls.X25519})
 	require.NoError(t, err)
-	require.Empty(t, hello.SNI())
-
-	_, err = planCuts(
-		hello, &config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI}, seededRand(),
-	)
-	assert.ErrorIs(t, err, errNoSNI)
-
-	_, err = customCuts(
-		hello,
-		[]config.SegmentPlan{{From: config.SegmentFromHead, At: 5}},
-		seededRand(),
-	)
-	assert.ErrorIs(t, err, errNoSNI)
-
-	_, segments := split(
-		zerolog.Nop(), hello, &config.HTTPSOptions{SplitMode: config.HTTPSSplitModeSNI},
-		seededRand(),
-	)
-	require.Len(t, segments, 1)
-	assert.Equal(t, hello.Raw(), segments[0].Packet)
+	_, _, ok := hello.SNIOffset()
+	require.False(t, ok)
+	return hello
 }
 
-// mustChunkCuts returns the cuts of n bytes into chunks of size bytes.
-func mustChunkCuts(t *testing.T, n, size int) []cut {
+// mustParseSplit returns the split s, which must be valid.
+func mustParseSplit(t *testing.T, s string) config.TLSSplit {
 	t.Helper()
-	cuts, err := chunkCuts(n, size, false)
+	split, err := config.ParseTLSSplit(s)
 	require.NoError(t, err)
-	return cuts
+	return split
 }
 
-func TestCustomCuts(t *testing.T) {
-	fakeRaw := realClientHello
-	hello := mustClientHello(fakeRaw)
+// splitSeeds is the number of random sources the property tests of the
+// split run with.
+const splitSeeds = 200
 
-	customSegments := func(
-		hello *proto.TLSClientHello,
-		plans []config.SegmentPlan,
-	) ([]Segment, error) {
-		cuts, err := customCuts(hello, plans, seededRand())
-		if err != nil {
-			return nil, err
-		}
-		return applyCuts(hello.Raw(), cuts), nil
+func seedRand(seed int) *rand.Rand {
+	return rand.New(rand.NewPCG(uint64(seed), uint64(seed)*0x9e3779b97f4a7c15))
+}
+
+// resolvedRange returns the offsets p can be drawn at in hello, as
+// planSplit resolves them, and false when p has no anchor in hello.
+func resolvedRange(
+	hello *proto.TLSClientHello,
+	p config.SegmentPlan,
+) (lo, hi int, ok bool) {
+	start, end, hasSNI := hello.SNIOffset()
+	var base int
+	switch p.Anchor {
+	case config.SegmentAnchorStart:
+		base = 0
+	case config.SegmentAnchorSNI:
+		base = start
+	case config.SegmentAnchorMidSNI:
+		base = start + (end-start)/2
+	case config.SegmentAnchorEndSNI:
+		base = end
+	case config.SegmentAnchorEnd:
+		base = hello.Len()
 	}
+	if !hasSNI && p.Anchor != config.SegmentAnchorStart &&
+		p.Anchor != config.SegmentAnchorEnd {
+		return 0, 0, false
+	}
+	return base + p.Min, base + p.Max, true
+}
 
-	// We know where SNI is in the generated Client Hello.
-	// Let's verify SNI offset first to write correct assertions.
-	sniStart, _, _ := hello.SNIOffset()
-	t.Run("cut head", func(t *testing.T) {
-		plans := []config.SegmentPlan{
-			{
-				From: config.SegmentFromHead,
-				At:   5,
-			},
+func TestPlanSplit_Properties(t *testing.T) {
+	hellos := map[string]*proto.TLSClientHello{
+		"real":     realHello(),
+		"no sni":   noSNIHello(t),
+		"sni last": sniLastHello("www.example.com"),
+	}
+	splits := []string{
+		"mode=sni",
+		"mode=random",
+		"mode=none",
+		"mode=chunk",
+		"mode=chunk:size=1",
+		"mode=chunk:size=3..7",
+		"mode=chunk:size=35..40",
+		"mode=custom:pos=1..3,5..6,7,sni-1..3,sni+1,midsni,endsni-1,endsni+1",
+		"mode=custom:pos=0,end,end+1,end-1..10,sni-2..2,midsni-3..3,endsni+0..4,9999",
+	}
+	for helloName, hello := range hellos {
+		raw := hello.Raw()
+		n := hello.Len()
+		for _, s := range splits {
+			split := mustParseSplit(t, s)
+			t.Run(helloName+" "+s, func(t *testing.T) {
+				for seed := range splitSeeds {
+					cuts := planSplit(hello, &split, seedRand(seed))
+
+					for i, at := range cuts {
+						require.Greater(t, at, 0, "seed %d", seed)
+						require.Less(t, at, n, "seed %d", seed)
+						if i > 0 {
+							require.Greater(t, at, cuts[i-1], "seed %d: strictly increasing", seed)
+						}
+					}
+					pieces := cutPieces(raw, cuts)
+					require.Len(t, pieces, len(cuts)+1, "seed %d", seed)
+					require.Equal(t, raw, bytes.Join(pieces, nil), "seed %d", seed)
+
+					switch split.Mode {
+					case config.TLSSplitChunk:
+						assertChunkPieces(t, pieces, split.ChunkSizes, seed)
+					case config.TLSSplitCustom:
+						assertCustomCuts(t, hello, split.Positions, cuts, seed)
+					case config.TLSSplitNone:
+						assert.Empty(t, cuts)
+					}
+				}
+			})
 		}
+	}
+}
 
-		chunks, err := customSegments(hello, plans)
-		assert.NoError(t, err)
-		assert.Len(t, chunks, 2)
-		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
-		assert.Equal(t, fakeRaw[5:], chunks[1].Packet)
-		assert.False(t, chunks[0].Lazy)
-		assert.False(t, chunks[1].Lazy)
+// assertChunkPieces asserts that every piece but the last is one of sizes,
+// that the first len(sizes) pieces use each size once, and that the order
+// of the sizes repeats after them.
+func assertChunkPieces(t *testing.T, pieces [][]byte, sizes []int, seed int) {
+	t.Helper()
+	lens := make([]int, len(pieces))
+	for i, p := range pieces {
+		lens[i] = len(p)
+	}
+	full := lens[:len(lens)-1]
+	for i, l := range full {
+		require.Contains(t, sizes, l, "seed %d piece %d", seed, i)
+		if i >= len(sizes) {
+			require.Equal(t, lens[i%len(sizes)], l, "seed %d piece %d repeats", seed, i)
+		}
+	}
+	assert.LessOrEqual(
+		t,
+		lens[len(lens)-1],
+		sizes[len(sizes)-1],
+		"seed %d last piece",
+		seed,
+	)
+	if len(full) >= len(sizes) {
+		first := slices.Clone(full[:len(sizes)])
+		slices.Sort(first)
+		require.Equal(t, sizes, first, "seed %d: each size once", seed)
+	}
+}
+
+// assertCustomCuts asserts that every cut lies in the resolved range of a
+// plan, and that every plan whose range lies inside hello has a cut in it.
+func assertCustomCuts(
+	t *testing.T,
+	hello *proto.TLSClientHello,
+	plans []config.SegmentPlan,
+	cuts []int,
+	seed int,
+) {
+	t.Helper()
+	for _, at := range cuts {
+		inRange := slices.ContainsFunc(plans, func(p config.SegmentPlan) bool {
+			lo, hi, ok := resolvedRange(hello, p)
+			return ok && lo <= at && at <= hi
+		})
+		require.True(t, inRange, "seed %d: cut %d in no range", seed, at)
+	}
+	for _, p := range plans {
+		lo, hi, ok := resolvedRange(hello, p)
+		if !ok || lo <= 0 || hi >= hello.Len() {
+			continue
+		}
+		has := slices.ContainsFunc(cuts, func(at int) bool { return lo <= at && at <= hi })
+		require.True(t, has, "seed %d: no cut in %d..%d of %+v", seed, lo, hi, p)
+	}
+}
+
+func TestPlanSplit_Modes(t *testing.T) {
+	hello := realHello()
+	n := hello.Len()
+	start, end, ok := hello.SNIOffset()
+	require.True(t, ok)
+
+	t.Run("sni cuts at every byte of the server name", func(t *testing.T) {
+		split := config.TLSSplit{Mode: config.TLSSplitSNI}
+		var want []int
+		for at := start; at <= end; at++ {
+			want = append(want, at)
+		}
+		assert.Equal(t, want, planSplit(hello, &split, seededRand()))
 	})
 
-	t.Run("cut head lazy", func(t *testing.T) {
-		plans := []config.SegmentPlan{
-			{
-				From: config.SegmentFromHead,
-				At:   5,
-				Lazy: true,
-			},
+	t.Run("random cuts around the set bits of the mask", func(t *testing.T) {
+		split := config.TLSSplit{Mode: config.TLSSplitRandom}
+		mask := genPatternMask(seededRand())
+		cuts := planSplit(hello, &split, seededRand())
+		for i := range n {
+			if mask&(1<<(i%64)) == 0 {
+				continue
+			}
+			// Each set bit is a 1-byte piece.
+			if i > 0 {
+				assert.Contains(t, cuts, i, "byte %d", i)
+			}
+			if i+1 < n {
+				assert.Contains(t, cuts, i+1, "byte %d", i)
+			}
 		}
-
-		chunks, err := customSegments(hello, plans)
-		assert.NoError(t, err)
-		assert.Len(t, chunks, 2)
-		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
-		assert.True(t, chunks[0].Lazy)
-		assert.Equal(t, fakeRaw[5:], chunks[1].Packet)
-		assert.False(t, chunks[1].Lazy) // Remainder is not lazy by default
+		assert.Equal(t, 1, cuts[0], "the first byte is a piece")
 	})
 
-	t.Run("cut head multiple", func(t *testing.T) {
-		plans := []config.SegmentPlan{
-			{
-				From: config.SegmentFromHead,
-				At:   5,
-			},
-			{
-				From: config.SegmentFromHead,
-				At:   10,
-			},
+	t.Run("one chunk size", func(t *testing.T) {
+		split := mustParseSplit(t, "mode=chunk:size=100")
+		var want []int
+		for at := 100; at < n; at += 100 {
+			want = append(want, at)
 		}
-
-		chunks, err := customSegments(hello, plans)
-		assert.NoError(t, err)
-		assert.Len(t, chunks, 3)
-		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
-		assert.Equal(t, fakeRaw[5:10], chunks[1].Packet)
-		assert.Equal(t, fakeRaw[10:], chunks[2].Packet)
+		assert.Equal(t, want, planSplit(hello, &split, seededRand()))
 	})
 
-	t.Run("cut sni", func(t *testing.T) {
-		if sniStart == 0 {
-			t.Skip("SNI not found in fake packet")
+	t.Run("chunk sizes are drawn in a new order per Client Hello", func(t *testing.T) {
+		split := mustParseSplit(t, "mode=chunk:size=1..8")
+		orders := map[string]bool{}
+		for seed := range splitSeeds {
+			pieces := cutPieces(hello.Raw(), planSplit(hello, &split, seedRand(seed)))
+			orders[fmt.Sprint(lenOf(pieces[:8]))] = true
 		}
-
-		// Split at SNI start
-		plans := []config.SegmentPlan{
-			{
-				From: config.SegmentFromSNI,
-				At:   0,
-			},
-		}
-
-		chunks, err := customSegments(hello, plans)
-		assert.NoError(t, err)
-
-		// Should be [0...sniStart], [sniStart...]
-		assert.Len(t, chunks, 2)
-		assert.Equal(t, fakeRaw[:sniStart], chunks[0].Packet)
-		assert.Equal(t, fakeRaw[sniStart:], chunks[1].Packet)
+		assert.Greater(t, len(orders), 1)
+		assert.Equal(
+			t,
+			[]int{1, 2, 3, 4, 5, 6, 7, 8},
+			split.ChunkSizes,
+			"shared sizes untouched",
+		)
 	})
 
-	t.Run("cut sni offset", func(t *testing.T) {
-		if sniStart == 0 {
-			t.Skip("SNI not found in fake packet")
-		}
-
-		offset := 5
-		target := sniStart + offset
-		plans := []config.SegmentPlan{
-			{
-				From: config.SegmentFromSNI,
-				At:   offset,
-			},
-		}
-
-		chunks, err := customSegments(hello, plans)
-		assert.NoError(t, err)
-		assert.Len(t, chunks, 2)
-		assert.Equal(t, fakeRaw[:target], chunks[0].Packet)
-		assert.Equal(t, fakeRaw[target:], chunks[1].Packet)
+	t.Run("custom positions", func(t *testing.T) {
+		split := mustParseSplit(t, "mode=custom:pos=10,5,sni,sni+2,endsni-1,end-10,10")
+		want := []int{5, 10, start, start + 2, end - 1, n - 10}
+		slices.Sort(want)
+		assert.Equal(
+			t, want, planSplit(hello, &split, seededRand()), "sorted and deduplicated",
+		)
 	})
 
-	t.Run("cut mixed head and sni", func(t *testing.T) {
-		if sniStart == 0 {
-			t.Skip("SNI not found in fake packet")
-		}
-
-		// Split at 5 (head) and then at SNI start
-		plans := []config.SegmentPlan{
-			{
-				From: config.SegmentFromHead,
-				At:   5,
-			},
-			{
-				From: config.SegmentFromSNI,
-				At:   0,
-			},
-		}
-
-		chunks, err := customSegments(hello, plans)
-		assert.NoError(t, err)
-		assert.Len(t, chunks, 3)
-		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
-		assert.Equal(t, fakeRaw[5:sniStart], chunks[1].Packet)
-		assert.Equal(t, fakeRaw[sniStart:], chunks[2].Packet)
+	t.Run("custom positions outside the record are dropped", func(t *testing.T) {
+		split := mustParseSplit(t, "mode=custom:pos=0,end,end+1,65535,sni-65535")
+		assert.Empty(t, planSplit(hello, &split, seededRand()))
 	})
 
-	t.Run("out of order plans sorted", func(t *testing.T) {
-		// Plans are out of order: split at 10 first, then 5.
-		// After sorting, split points become [5, 10], producing correct segments.
-		plans := []config.SegmentPlan{
-			{
-				From: config.SegmentFromHead,
-				At:   10,
-			},
-			{
-				From: config.SegmentFromHead,
-				At:   5,
-			},
-		}
+	t.Run("none", func(t *testing.T) {
+		split := config.TLSSplit{Mode: config.TLSSplitNone}
+		assert.Empty(t, planSplit(hello, &split, seededRand()))
+	})
+}
 
-		chunks, err := customSegments(hello, plans)
-		assert.NoError(t, err)
-		assert.Len(t, chunks, 3)
-		assert.Equal(t, fakeRaw[:5], chunks[0].Packet)
-		assert.Equal(t, fakeRaw[5:10], chunks[1].Packet)
-		assert.Equal(t, fakeRaw[10:], chunks[2].Packet)
+func lenOf(pieces [][]byte) []int {
+	lens := make([]int, len(pieces))
+	for i, p := range pieces {
+		lens[i] = len(p)
+	}
+	return lens
+}
+
+func TestPlanSplit_Edges(t *testing.T) {
+	t.Run("no sni: sni anchors are dropped, numbers and end kept", func(t *testing.T) {
+		hello := noSNIHello(t)
+		split := mustParseSplit(t, "mode=custom:pos=5,sni,sni+1,midsni,endsni-1,end-10")
+		assert.Equal(t, []int{5, hello.Len() - 10}, planSplit(hello, &split, seededRand()))
+
+		sni := config.TLSSplit{Mode: config.TLSSplitSNI}
+		assert.Empty(t, planSplit(hello, &sni, seededRand()), "sni mode sends it whole")
+
+		_, pieces, _ := splitHello(hello, &config.HTTPSOptions{Split: sni})
+		assert.Equal(t, [][]byte{hello.Raw()}, pieces)
 	})
 
-	t.Run("noise", func(t *testing.T) {
-		// We can't strictly test random values, but we can check if it runs without panic
+	t.Run("sni at the end of the record", func(t *testing.T) {
+		hello := sniLastHello("www.example.com")
+		start, end, ok := hello.SNIOffset()
+		require.True(t, ok)
+		require.Equal(t, hello.Len(), end)
 
-		plans := []config.SegmentPlan{
-			{
-				From:  config.SegmentFromHead,
-				At:    10,
-				Noise: 5,
-			},
-		}
+		sni := config.TLSSplit{Mode: config.TLSSplitSNI}
+		cuts := planSplit(hello, &sni, seededRand())
+		require.Len(t, cuts, end-start, "no cut at the end of the record")
+		pieces := cutPieces(hello.Raw(), cuts)
+		assert.Equal(t, []byte("m"), pieces[len(pieces)-1])
 
-		for i := 0; i < 50; i++ {
-			chunks, err := customSegments(hello, plans)
-			assert.NoError(t, err)
-			assert.Len(t, chunks, 2)
-			// Split point should be between 10-5=5 and 10+5=15
-			splitLen := len(chunks[0].Packet)
-			assert.GreaterOrEqual(t, splitLen, 5)
-			assert.LessOrEqual(t, splitLen, 15)
+		custom := mustParseSplit(t, "mode=custom:pos=endsni,endsni-1,end-1")
+		assert.Equal(t, []int{end - 1}, planSplit(hello, &custom, seededRand()))
+	})
+
+	t.Run("hello shorter than one chunk", func(t *testing.T) {
+		hello := sniLastHello("a.example")
+		require.Less(t, hello.Len(), 255)
+		split := mustParseSplit(t, "mode=chunk:size=255")
+		assert.Empty(t, planSplit(hello, &split, seededRand()))
+		_, pieces, _ := splitHello(hello, &config.HTTPSOptions{Split: split})
+		assert.Equal(t, [][]byte{hello.Raw()}, pieces)
+	})
+
+	t.Run("end minus", func(t *testing.T) {
+		hello := realHello()
+		split := mustParseSplit(t, "mode=custom:pos=end-10")
+		cuts := planSplit(hello, &split, seededRand())
+		assert.Equal(t, []int{hello.Len() - 10}, cuts)
+		pieces := cutPieces(hello.Raw(), cuts)
+		assert.Len(t, pieces[1], 10)
+	})
+
+	t.Run("midsni rounds down", func(t *testing.T) {
+		split := mustParseSplit(t, "mode=custom:pos=midsni")
+		for _, tc := range []struct {
+			sni  string
+			want int // bytes of the server name before the cut
+		}{
+			{"abcd.example", 6},  // even
+			{"abcde.example", 6}, // odd
+			{"a", 0},
+			{"ab", 1},
+		} {
+			hello := sniLastHello(tc.sni)
+			start, _, _ := hello.SNIOffset()
+			assert.Equal(
+				t, []int{start + tc.want}, planSplit(hello, &split, seededRand()), tc.sni,
+			)
 		}
+	})
+}
+
+// splitHello runs split without logs.
+func splitHello(
+	hello *proto.TLSClientHello,
+	opts *config.HTTPSOptions,
+) ([]int, [][]byte, []bool) {
+	return split(zerolog.Nop(), hello, opts, seededRand())
+}
+
+func TestSplit_Disorder(t *testing.T) {
+	opts := tlsOpts(0, 100)
+	_, pieces, delayed := splitHello(realHello(), opts)
+	require.Greater(t, len(pieces), 1)
+	assert.Nil(t, delayed, "nothing delayed without split-disorder")
+
+	opts.SplitDisorder = true
+	_, pieces, delayed = splitHello(realHello(), opts)
+	require.Len(t, delayed, len(pieces))
+	assert.True(t, delayed[0], "the first piece is delayed")
+	assert.False(t, delayed[1])
+}
+
+func TestPlanDisorder(t *testing.T) {
+	t.Run("fewer than two pieces are not delayed", func(t *testing.T) {
+		assert.Empty(t, planDisorder(0, seededRand()))
+		assert.Equal(t, []bool{false}, planDisorder(1, seededRand()))
+	})
+
+	t.Run("every other one of the first ten, from the first", func(t *testing.T) {
+		for n := 2; n <= 30; n++ {
+			for seed := range splitSeeds {
+				delayed := planDisorder(n, seedRand(seed))
+				require.Len(t, delayed, n)
+				for i := range min(n, 10) {
+					require.Equal(t, i%2 == 0, delayed[i], "n %d seed %d piece %d", n, seed, i)
+				}
+			}
+		}
+	})
+
+	t.Run("about one in ten after the first ten", func(t *testing.T) {
+		const n = 60
+		var later, delayed int
+		for seed := range splitSeeds {
+			for _, d := range planDisorder(n, seedRand(seed))[10:] {
+				later++
+				if d {
+					delayed++
+				}
+			}
+		}
+		// 10000 draws: the share is 10% within a few tenths of a percent.
+		assert.InDelta(t, 0.10, float64(delayed)/float64(later), 0.03)
 	})
 }
 
@@ -321,7 +474,7 @@ func TestSendPreflight_SegmentsAndCopies(t *testing.T) {
 	w := &recordingWriter{}
 	opts := tlsOpts(2, 100)
 	f := newTCPFakeSender(w, newStubConn("203.0.113.1"), 8, fallbackMSS, false)
-	cuts, _ := split(zerolog.Nop(), realHello(), opts, seededRand())
+	cuts, _, _ := splitHello(realHello(), opts)
 
 	d := &TLSDesyncer{}
 	_, err := d.sendPreflight(
@@ -738,11 +891,13 @@ func TestTLSDesyncer_NilReceiver(t *testing.T) {
 func skipHTTPSOptions() *config.HTTPSOptions {
 	return &config.HTTPSOptions{
 		Skip:              true,
-		Disorder:          true,
+		SplitDisorder:     true,
 		FakePreflight:     2,
 		FakePreflightData: clientHelloRecord(longerFakeSize),
-		SplitMode:         config.HTTPSSplitModeChunk,
-		ChunkSize:         3,
+		Split: config.TLSSplit{
+			Mode:       config.TLSSplitChunk,
+			ChunkSizes: []int{3},
+		},
 	}
 }
 
@@ -829,7 +984,8 @@ func TestSendSegments_AdvancesSeq(t *testing.T) {
 		context.Background(),
 		newStubConn("203.0.113.1"),
 		zerolog.Nop(),
-		[]Segment{{Packet: []byte("abc")}, {Packet: []byte("defgh")}},
+		[][]byte{[]byte("abc"), []byte("defgh")},
+		nil,
 		cursor,
 		nil,
 		&config.HTTPSOptions{},
@@ -1019,15 +1175,17 @@ func TestDesync_SkipsFakesOnLocalLink(t *testing.T) {
 
 func TestPreflight_CutLikeTheRealClientHello(t *testing.T) {
 	fakeData := clientHelloRecord(longerFakeSize)
-	for _, mode := range []config.HTTPSSplitModeType{
-		config.HTTPSSplitModeSNI,
-		config.HTTPSSplitModeRandom,
+	for _, split := range []string{
+		"mode=sni",
+		"mode=random",
+		"mode=chunk:size=20..40",
+		"mode=custom:pos=1..3,sni-1..3,midsni,end-10",
 	} {
 		for _, disorder := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s disorder=%v", mode, disorder), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s disorder=%v", split, disorder), func(t *testing.T) {
 				events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
-					o.SplitMode = mode
-					o.Disorder = disorder
+					o.Split = mustParseSplit(t, split)
+					o.SplitDisorder = disorder
 					o.FakePreflight = 1
 					o.FakePreflightData = fakeData
 				})
@@ -1212,7 +1370,7 @@ func TestPreflight_SafeSNIFakeIgnoresDisorder(t *testing.T) {
 	const safeSNI = "www.google.com"
 	fakes, reals, _ := safeSNIRun(t, realHello(), safeSNI, func(o *config.HTTPSOptions) {
 		o.FakePreflight = 1
-		o.Disorder = true
+		o.SplitDisorder = true
 	})
 
 	require.Equal(t, realHello().Raw(), joinPayloads(reals))
@@ -1302,23 +1460,28 @@ func (c eventConn) Write(b []byte) (int, error) {
 // the choices drawn from it.
 func seededRand() *rand.Rand { return rand.New(rand.NewPCG(1, 2)) }
 
-// pinnedSource is a rand.Source whose every draw is the one that makes
+// pinnedSource is a rand.Source whose every draw is one that makes
 // rand.Rand.IntN(n) return pick(n); it pins where the real segment of a
 // stuttered one goes.
 type pinnedSource struct {
 	n    int
 	pick func(n int) int
+	// jitter varies the bits of a draw that IntN(n) ignores. The split is
+	// planned from the same source with other bounds, and rand.Rand draws
+	// again, forever, while a draw it rejects for a bound does not change.
+	jitter rand.PCG
 }
 
 func (s *pinnedSource) Uint64() uint64 {
 	k := uint64(s.pick(s.n))
+	j := s.jitter.Uint64()
 	if s.n&(s.n-1) == 0 {
 		// IntN masks the low bits of a power of two.
-		return k
+		return j&^uint64(s.n-1) | k
 	}
-	// IntN scales the draw to [0, n): the middle of the k-th bucket.
+	// IntN scales the draw to [0, n): the middle half of the k-th bucket.
 	bucket := math.MaxUint64 / uint64(s.n)
-	return k*bucket + bucket/2
+	return k*bucket + bucket/4 + j%(bucket/2)
 }
 
 // realLast puts the real segment after all of its copies.
@@ -1334,6 +1497,16 @@ func TestPinnedSource(t *testing.T) {
 			assert.Equal(t, k, r.IntN(n), "n=%d k=%d", n, k)
 		}
 	}
+
+	// Draws for other bounds, such as a shuffle of chunk sizes or a custom
+	// range, must still end while the stutter position is pinned.
+	r := rand.New(&pinnedSource{n: 3, pick: realLast})
+	for range 100 {
+		assert.Less(t, r.IntN(7), 7)
+	}
+	s := make([]int, 21)
+	r.Shuffle(len(s), func(i, j int) { s[i], s[j] = s[j], s[i] })
+	assert.Equal(t, 2, r.IntN(3))
 }
 
 // stutterRun runs Desync over the built-in Client Hello split into
@@ -1637,7 +1810,7 @@ func TestStutter_Disabled(t *testing.T) {
 func TestStutter_WithDisorder(t *testing.T) {
 	events, raw := stutterRun(t, func(o *config.HTTPSOptions) {
 		o.FakeStutter = 1
-		o.Disorder = true
+		o.SplitDisorder = true
 	})
 
 	// Every real segment, lazy or not, is preceded by its copy, and the
@@ -1731,17 +1904,17 @@ func TestDesync_ConcurrentUse(t *testing.T) {
 	hello := realHello()
 
 	var wg sync.WaitGroup
-	for _, mode := range []config.HTTPSSplitModeType{
-		config.HTTPSSplitModeRandom,
-		config.HTTPSSplitModeCustom,
+	for _, s := range []string{
+		"mode=random",
+		"mode=chunk:size=20..40",
+		"mode=custom:pos=5..15,sni-3..3",
 	} {
+		split := mustParseSplit(t, s)
 		for range 8 {
 			wg.Go(func() {
 				opts := tlsOpts(0, 100)
-				opts.SplitMode = mode
-				opts.CustomSplit = []config.SegmentPlan{
-					{From: config.SegmentFromHead, At: 10, Noise: 5},
-				}
+				opts.Split = split
+				opts.SplitDisorder = true
 				n, err := d.Desync(
 					context.Background(),
 					newStubConn("203.0.113.1"),

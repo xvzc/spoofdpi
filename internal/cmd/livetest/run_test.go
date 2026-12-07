@@ -31,7 +31,14 @@ func TestNewRunFunc(t *testing.T) {
 		[]string{"ok.test", "ok.test:8443"},
 		nil,
 		[]Case{
-			{Args: []string{"--desync-tls-split-mode", "chunk:8", "--log-level", "info"}},
+			{
+				Args: []string{
+					"--desync-tls-split",
+					"mode=chunk:size=8",
+					"--log-level",
+					"info",
+				},
+			},
 		},
 		&stdout,
 		&stderr,
@@ -54,7 +61,7 @@ func TestNewRunFunc(t *testing.T) {
 	assert.Regexp(t, `(?s)\Acase default: --dns-mode=https  warn 1\n`+
 		`  ok\.test       https  +\d+/10.*\n`+
 		`  ok\.test:8443  https  +\d+/10.*`+
-		`case 1: --desync-tls-split-mode chunk:8  warn 1\n`+
+		`case 1: --desync-tls-split mode=chunk:size=8  warn 1\n`+
 		`  ok\.test       https  +\d+/10.*\n`+
 		`  ok\.test:8443  https  +\d+/10`, stdout.String(),
 		"every case requests every host 10 times; the baseline's header shows the "+
@@ -71,10 +78,10 @@ func TestNewRunFunc_CaseHosts(t *testing.T) {
 		[]string{"a.test", "long-name.test:8443", "c.test"}, []string{},
 		[]Case{
 			{
-				Args:  []string{"--desync-tls-disorder"},
+				Args:  []string{"--desync-tls-split-disorder"},
 				Hosts: []string{"c.test", "a.test:443"},
 			},
-			{Args: []string{"--desync-tls-split-mode", "chunk:8"}},
+			{Args: []string{"--desync-tls-split", "mode=chunk:size=8"}},
 		},
 		&stdout, &stderr)
 	require.NoError(t, err, stderr.String())
@@ -89,12 +96,12 @@ func TestNewRunFunc_CaseHosts(t *testing.T) {
 		`  long-name\.test:8443  https  +\d+/10.*\n`+
 		`  c\.test               https  +\d+/10.*\z`, blocks[0],
 		"the baseline requests every host")
-	assert.Regexp(t, `\Acase 1: --desync-tls-disorder  warn 1\n`+
+	assert.Regexp(t, `\Acase 1: --desync-tls-split-disorder  warn 1\n`+
 		`  a\.test               https  +\d+/10.*\n`+
 		`  c\.test               https  +\d+/10.*\z`, blocks[1],
 		"the case requests its hosts only, in the order of the run's, laid out as "+
 			"the other blocks")
-	assert.Regexp(t, `\Acase 2: --desync-tls-split-mode chunk:8  warn 1\n`+
+	assert.Regexp(t, `\Acase 2: --desync-tls-split mode=chunk:size=8  warn 1\n`+
 		`  a\.test .*\n  long-name\.test:8443 .*\n  c\.test .*\z`, blocks[2],
 		"a case without hosts requests every host")
 	assert.True(t, strings.HasPrefix(blocks[3], "best\n"), out)
@@ -112,7 +119,10 @@ func TestNewRunFunc_CaseQUICHosts(t *testing.T) {
 		[]string{"a.test", "b.test", "c.test"},
 		[]string{"a.test", "b.test"},
 		[]Case{
-			{Args: []string{"--desync-tls-disorder"}, Hosts: []string{"b.test", "c.test"}},
+			{
+				Args:  []string{"--desync-tls-split-disorder"},
+				Hosts: []string{"b.test", "c.test"},
+			},
 		},
 		&stdout,
 		&stderr,
@@ -129,7 +139,7 @@ func TestNewRunFunc_CaseQUICHosts(t *testing.T) {
 		`          quic .*\n`+
 		`  c\.test  https .*\z`, blocks[0],
 		"the baseline checks every QUIC host over QUIC")
-	assert.Regexp(t, `\Acase 1: --desync-tls-disorder  warn 1\n`+
+	assert.Regexp(t, `\Acase 1: --desync-tls-split-disorder  warn 1\n`+
 		`  b\.test  https .*\n`+
 		`          quic .*\n`+
 		`  c\.test  https .*\z`, blocks[1],
@@ -138,7 +148,7 @@ func TestNewRunFunc_CaseQUICHosts(t *testing.T) {
 
 func TestNewRunFunc_Errors(t *testing.T) {
 	hosts := []string{"a.test"}
-	cases := []Case{{Args: []string{"--desync-tls-disorder"}}}
+	cases := []Case{{Args: []string{"--desync-tls-split-disorder"}}}
 	tcs := []struct {
 		name       string
 		executable func() (string, error)
@@ -174,8 +184,8 @@ func TestNewRunFunc_Errors(t *testing.T) {
 			name:  "case host not a host",
 			hosts: hosts,
 			cases: []Case{
-				{Args: []string{"--desync-tls-disorder"}},
-				{Args: []string{"--desync-tls-disorder"}, Hosts: []string{"b.test"}},
+				{Args: []string{"--desync-tls-split-disorder"}},
+				{Args: []string{"--desync-tls-split-disorder"}, Hosts: []string{"b.test"}},
 			},
 			wantErr: `case 2: "b.test" is not a --host`,
 		},
@@ -183,14 +193,19 @@ func TestNewRunFunc_Errors(t *testing.T) {
 			name:  "case host twice",
 			hosts: hosts,
 			cases: []Case{
-				{Args: []string{"--desync-tls-disorder"}, Hosts: []string{"a.test", "a.test"}},
+				{
+					Args:  []string{"--desync-tls-split-disorder"},
+					Hosts: []string{"a.test", "a.test"},
+				},
 			},
 			wantErr: `case 1: "a.test" is given twice`,
 		},
 		{
-			name:    "case without hosts",
-			hosts:   hosts,
-			cases:   []Case{{Args: []string{"--desync-tls-disorder"}, Hosts: []string{}}},
+			name:  "case without hosts",
+			hosts: hosts,
+			cases: []Case{
+				{Args: []string{"--desync-tls-split-disorder"}, Hosts: []string{}},
+			},
 			wantErr: "case 1: no hosts to test",
 		},
 		{

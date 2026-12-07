@@ -160,7 +160,7 @@ func TestFindFrom(t *testing.T) {
 	}
 }
 
-// Dummy struct for testing findStructFrom and findStructSliceFrom
+// Dummy struct for testing findStructFrom
 type testStruct struct {
 	Val int `toml:"val"`
 }
@@ -237,101 +237,6 @@ func TestFindStructFrom(t *testing.T) {
 			}
 			val := findStructFrom[testStruct](tc.data, tc.key, &err)
 			tc.assert(t, val, err)
-		})
-	}
-}
-
-func TestFindStructSliceFrom(t *testing.T) {
-	tcs := []struct {
-		name      string
-		data      map[string]any
-		key       string
-		errPtrVal error
-		assert    func(t *testing.T, list []testStruct, err error)
-	}{
-		{
-			name: "valid list []any",
-			data: map[string]any{
-				"key": []any{
-					map[string]any{"val": 1},
-					map[string]any{"val": 2},
-				},
-			},
-			key: "key",
-			assert: func(t *testing.T, list []testStruct, err error) {
-				assert.NoError(t, err)
-				assert.Len(t, list, 2)
-				assert.Equal(t, 1, list[0].Val)
-				assert.Equal(t, 2, list[1].Val)
-			},
-		},
-		{
-			name: "valid list []map[string]any",
-			data: map[string]any{
-				"key": []map[string]any{
-					{"val": 1},
-					{"val": 2},
-				},
-			},
-			key: "key",
-			assert: func(t *testing.T, list []testStruct, err error) {
-				assert.NoError(t, err)
-				assert.Len(t, list, 2)
-				assert.Equal(t, 1, list[0].Val)
-				assert.Equal(t, 2, list[1].Val)
-			},
-		},
-		{
-			name: "missing key",
-			data: map[string]any{},
-			key:  "key",
-			assert: func(t *testing.T, list []testStruct, err error) {
-				assert.NoError(t, err)
-				assert.Nil(t, list)
-			},
-		},
-		{
-			name: "invalid list type",
-			data: map[string]any{"key": 1},
-			key:  "key",
-			assert: func(t *testing.T, list []testStruct, err error) {
-				assert.Error(t, err)
-				assert.Nil(t, list)
-			},
-		},
-		{
-			name: "item unmarshal error",
-			data: map[string]any{
-				"key": []any{
-					map[string]any{"val": "invalid"},
-				},
-			},
-			key: "key",
-			assert: func(t *testing.T, list []testStruct, err error) {
-				assert.Error(t, err)
-				assert.Nil(t, list)
-			},
-		},
-		{
-			name:      "existing error",
-			data:      map[string]any{"key": []any{}},
-			key:       "key",
-			errPtrVal: errors.New("existing"),
-			assert: func(t *testing.T, list []testStruct, err error) {
-				assert.Error(t, err)
-				assert.Nil(t, list)
-			},
-		},
-	}
-
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			var err error
-			if tc.errPtrVal != nil {
-				err = tc.errPtrVal
-			}
-			list := findStructSliceFrom[testStruct](tc.data, tc.key, &err)
-			tc.assert(t, list, err)
 		})
 	}
 }
@@ -436,10 +341,10 @@ func TestFromTomlFile(t *testing.T) {
 				timeout = 1000
 
 			[desync.tls]
-				disorder = true
+				split-disorder = true
 				fake-preflight = 5
 				fake-preflight-data = [0x01, 0x02, 0x03]
-				split-mode = "chunk:20"
+				split = "mode=chunk:size=20"
 				skip = true
 
 			[[dns.rules]]
@@ -456,10 +361,10 @@ func TestFromTomlFile(t *testing.T) {
 					domains = ["example.com"],
 					cidrs = ["192.168.1.0/24"]
 				}
-				disorder = false
+				split-disorder = false
 				fake-preflight = 2
 				fake-preflight-data = [0xAA, 0xBB]
-				split-mode = "chunk:10"
+				split = "mode=chunk:size=10"
 				skip = true
 		`
 		tmpDir := t.TempDir()
@@ -497,11 +402,14 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, DNSModeHTTPS, cfg.DNS.Mode)
 		assert.Equal(t, "https://1.1.1.1/dns-query", cfg.DNS.HTTPSURL)
 		assert.Equal(t, uint8(100), cfg.Desync.FakeTTL.Default)
-		assert.True(t, cfg.Desync.TLS.Disorder)
+		assert.True(t, cfg.Desync.TLS.SplitDisorder)
 		assert.Equal(t, uint8(5), cfg.Desync.TLS.FakePreflight)
 		assert.Equal(t, []byte{0x01, 0x02, 0x03}, cfg.Desync.TLS.FakePreflightData)
-		assert.Equal(t, HTTPSSplitModeChunk, cfg.Desync.TLS.SplitMode)
-		assert.Equal(t, uint8(20), cfg.Desync.TLS.ChunkSize)
+		assert.Equal(
+			t,
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}},
+			cfg.Desync.TLS.Split,
+		)
 		assert.True(t, cfg.Desync.TLS.Skip)
 
 		// Resolve rules on top of the finalized base RuntimeConfig.
@@ -524,11 +432,14 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, "example.com", rule.Match.Domains[0])
 		assert.Equal(t, "192.168.1.0/24", rule.Match.CIDRs[0].String())
 
-		assert.False(t, rule.Settings.TLS.Disorder)
+		assert.False(t, rule.Settings.TLS.SplitDisorder)
 		assert.Equal(t, uint8(2), rule.Settings.TLS.FakePreflight)
 		assert.Equal(t, []byte{0xAA, 0xBB}, rule.Settings.TLS.FakePreflightData)
-		assert.Equal(t, HTTPSSplitModeChunk, rule.Settings.TLS.SplitMode)
-		assert.Equal(t, uint8(10), rule.Settings.TLS.ChunkSize)
+		assert.Equal(
+			t,
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{10}},
+			rule.Settings.TLS.Split,
+		)
 		assert.True(t, rule.Settings.TLS.Skip)
 	})
 }
@@ -564,11 +475,11 @@ func TestTomlKeyPaths(t *testing.T) {
 			toml: `
 [desync.tls]
 fake-preflight-data = [0x16]
-custom-split = [{ from = "head", at = 1 }]
+tables = [{ a = 1 }]
 `,
 			expect: map[string]bool{
 				"desync.tls.fake-preflight-data": true,
-				"desync.tls.custom-split":        true,
+				"desync.tls.tables":              true,
 			},
 		},
 		{

@@ -25,7 +25,7 @@ fake-preflight = 1
 [[desync.tls.rules]]
 name = "inherits"
 match = { domains = ["a.test"] }
-disorder = true
+split-disorder = true
 
 [[desync.tls.rules]]
 name = "own"
@@ -96,7 +96,8 @@ func TestPickSafeSNI(t *testing.T) {
 
 	t.Run("keeps the default without a search when no fake uses it", func(t *testing.T) {
 		cfg := loadConfig(
-			t, "[[desync.tls.rules]]\nmatch = { domains = [\"a.test\"] }\ndisorder = true\n",
+			t,
+			"[[desync.tls.rules]]\nmatch = { domains = [\"a.test\"] }\nsplit-disorder = true\n",
 		)
 		require.False(t, cfg.NeedsPickedSafeSNI())
 		var buf bytes.Buffer

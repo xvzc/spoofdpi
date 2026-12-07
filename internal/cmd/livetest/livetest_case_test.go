@@ -132,13 +132,13 @@ func TestParseHosts(t *testing.T) {
 
 func TestParseAdds(t *testing.T) {
 	got, err := parseAdds([]string{
-		"--desync-tls-split-mode chunk:17",
+		"--desync-tls-split mode=chunk:size=17",
 		"  --desync-tls-fake-preflight-data 0x16,0x03  --y -10 ",
 		"--x 'a b'",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, [][]string{
-		{"--desync-tls-split-mode", "chunk:17"},
+		{"--desync-tls-split", "mode=chunk:size=17"},
 		{"--desync-tls-fake-preflight-data", "0x16,0x03", "--y", "-10"},
 		{"--x", "'a", "b'"},
 	}, got, "in order, split on white space, commas kept, quotes not interpreted")

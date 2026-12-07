@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -295,21 +294,45 @@ func TestHTTPSOptions_UnmarshalTOML(t *testing.T) {
 		{
 			name: "valid https options",
 			input: map[string]any{
-				"disorder":            true,
+				"split-disorder":      true,
 				"fake-preflight":      int64(5),
 				"fake-preflight-data": []any{int64(0x01), int64(0x02)},
-				"split-mode":          "chunk:20",
+				"split":               "mode=chunk:size=20",
 				"skip":                true,
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o HTTPSOptions) {
-				assert.True(t, o.Disorder)
+				assert.True(t, o.SplitDisorder)
 				assert.Equal(t, uint8(5), o.FakePreflight)
 				assert.Equal(t, []byte{0x01, 0x02}, o.FakePreflightData)
-				assert.Equal(t, HTTPSSplitModeChunk, o.SplitMode)
-				assert.Equal(t, uint8(20), o.ChunkSize)
+				assert.Equal(t, TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}}, o.Split)
 				assert.True(t, o.Skip)
 			},
+		},
+		{
+			name:  "custom split",
+			input: map[string]any{"split": "mode=custom:pos=2,sni"},
+			assert: func(t *testing.T, o HTTPSOptions) {
+				assert.Equal(t, TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
+					{Anchor: SegmentAnchorStart, Min: 2, Max: 2},
+					{Anchor: SegmentAnchorSNI},
+				}}, o.Split)
+			},
+		},
+		{
+			name:    "invalid split",
+			input:   map[string]any{"split": "mode=custom"},
+			wantErr: true,
+		},
+		{
+			name:    "split not a string",
+			input:   map[string]any{"split": int64(1)},
+			wantErr: true,
+		},
+		{
+			name:    "split-disorder not a bool",
+			input:   map[string]any{"split-disorder": "yes"},
+			wantErr: true,
 		},
 		{
 			name:    "invalid type",
@@ -399,93 +422,66 @@ func TestMatchAttrs_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-func TestSegmentPlan_UnmarshalTOML(t *testing.T) {
-	t.Run("valid segment head", func(t *testing.T) {
-		input := `
-from = "head"
-at = 10
-lazy = true
-noise = 1
-`
-		var s SegmentPlan
-		err := toml.Unmarshal([]byte(input), &s)
-		assert.NoError(t, err)
-		assert.Equal(t, SegmentFromHead, s.From)
-		assert.Equal(t, 10, s.At)
-		assert.True(t, s.Lazy)
-		assert.Equal(t, 1, s.Noise)
-	})
+func TestTLSSplit_String(t *testing.T) {
+	tcs := []struct {
+		name  string
+		split TLSSplit
+		want  string
+	}{
+		{"zero value", TLSSplit{}, "mode=sni"},
+		{"random", TLSSplit{Mode: TLSSplitRandom}, "mode=random"},
+		{"none", TLSSplit{Mode: TLSSplitNone}, "mode=none"},
+		{
+			"one chunk size",
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{35}},
+			"mode=chunk:size=35",
+		},
+		{
+			"chunk size range",
+			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{35, 36, 37}},
+			"mode=chunk:size=35..37",
+		},
+		{
+			"custom",
+			TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
+				{Anchor: SegmentAnchorStart, Min: 1, Max: 3},
+				{Anchor: SegmentAnchorStart, Min: 7, Max: 7},
+				{Anchor: SegmentAnchorSNI, Min: -3, Max: -1},
+				{Anchor: SegmentAnchorSNI, Min: 1, Max: 1},
+				{Anchor: SegmentAnchorMidSNI},
+				{Anchor: SegmentAnchorEndSNI, Min: -1, Max: -1},
+				{Anchor: SegmentAnchorEndSNI, Min: 0, Max: 2},
+				{Anchor: SegmentAnchorEnd, Min: -10, Max: -10},
+			}},
+			"mode=custom:pos=1..3,7,sni-1..3,sni+1,midsni,endsni-1,endsni+0..2,end-10",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.split.String())
+		})
+	}
 
-	t.Run("valid segment sni", func(t *testing.T) {
-		input := `
-from = "sni"
-at = -5
-`
-		var s SegmentPlan
-		err := toml.Unmarshal([]byte(input), &s)
-		assert.NoError(t, err)
-		assert.Equal(t, SegmentFromSNI, s.From)
-		assert.Equal(t, -5, s.At)
-	})
-
-	t.Run("missing required field from", func(t *testing.T) {
-		input := `
-at = 5
-`
-		var s SegmentPlan
-		err := toml.Unmarshal([]byte(input), &s)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "field 'from' is required")
-	})
-
-	t.Run("missing required field at", func(t *testing.T) {
-		input := `
-from = "head"
-`
-		var s SegmentPlan
-		err := toml.Unmarshal([]byte(input), &s)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "field 'at' is required")
-	})
-
-	t.Run("invalid from value", func(t *testing.T) {
-		input := `
-from = "invalid"
-at = 5
-`
-		var s SegmentPlan
-		err := toml.Unmarshal([]byte(input), &s)
-		assert.Error(t, err)
-	})
-}
-
-func TestHTTPSOptions_CustomSegmentPlans(t *testing.T) {
-	t.Run("valid custom config", func(t *testing.T) {
-		input := `
-split-mode = "custom"
-custom-split = [
-	{ from = "head", at = 2 },
-	{ from = "sni", at = 0 }
-]
-`
-		var opts HTTPSOptions
-		err := toml.Unmarshal([]byte(input), &opts)
-		assert.NoError(t, err)
-		assert.Equal(t, HTTPSSplitModeCustom, opts.SplitMode)
-		assert.Len(t, opts.CustomSplit, 2)
-		assert.Equal(t, SegmentFromHead, opts.CustomSplit[0].From)
-		assert.Equal(t, 2, opts.CustomSplit[0].At)
-	})
-
-	t.Run("missing custom segments", func(t *testing.T) {
-		input := `
-split-mode = "custom"
-`
-		var opts HTTPSOptions
-		err := toml.Unmarshal([]byte(input), &opts)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "custom-split must be provided")
-	})
+	// Every value ParseTLSSplit accepts comes back from String in a form
+	// that parses to the same split.
+	for _, in := range []string{
+		"mode=sni",
+		"mode=random",
+		"mode=none",
+		"mode=chunk",
+		"mode=chunk:size=8",
+		"mode=chunk:size=35..40",
+		"mode=custom:pos=1..3,5..6,7,sni-1..3,sni+1,midsni,endsni-1,endsni+1",
+		"mode=custom:pos=0,sni+0,sni-0..2,sni+0..2,end-10,end+1,end",
+	} {
+		t.Run("round-trips "+in, func(t *testing.T) {
+			split, err := ParseTLSSplit(in)
+			require.NoError(t, err)
+			back, err := ParseTLSSplit(split.String())
+			require.NoError(t, err)
+			assert.Equal(t, split, back)
+		})
+	}
 }
 
 // ┌──────────────────┐
@@ -501,9 +497,7 @@ func TestEnums_MarshalText_StringForms(t *testing.T) {
 		{"DNSMode udp", DNSModeUDP, `"udp"`},
 		{"DNSMode https", DNSModeHTTPS, `"https"`},
 		{"DNSQuery ipv4", DNSQueryIPv4, `"ipv4"`},
-		{"HTTPSSplitMode chunk", HTTPSSplitModeChunk, `"chunk"`},
 		{"AppMode socks5", AppModeSOCKS5, `"socks5"`},
-		{"SegmentFrom sni", SegmentFromSNI, `"sni"`},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -571,11 +565,10 @@ func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
 
 func TestHTTPSOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
 	o := HTTPSOptions{
-		Disorder:          false,
+		Split:             TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{8}},
+		SplitDisorder:     true,
 		FakePreflight:     2,
 		FakePreflightData: []byte{0x01, 0x02, 0x03},
-		SplitMode:         HTTPSSplitModeChunk,
-		ChunkSize:         8,
 		Skip:              false,
 	}
 	b, err := json.Marshal(o)
@@ -583,7 +576,8 @@ func TestHTTPSOptions_MarshalJSON_omitsFakePreflightDataBytes(t *testing.T) {
 	got := string(b)
 	assert.NotContains(t, got, "fake-preflight-data\":")
 	assert.Contains(t, got, `"fake-preflight-data-len":3`)
-	assert.Contains(t, got, `"split-mode":"chunk"`)
+	assert.Contains(t, got, `"split":"mode=chunk:size=8"`)
+	assert.Contains(t, got, `"split-disorder":true`)
 }
 
 func TestUDPOptions_UnmarshalTOML(t *testing.T) {
@@ -816,23 +810,21 @@ func TestMatchAttrs_MarshalJSON_countsOnly(t *testing.T) {
 	}
 }
 
-func TestHTTPSOptions_MarshalJSON_customSegmentsAsCount(t *testing.T) {
+func TestHTTPSOptions_MarshalJSON_customSplitAsWritten(t *testing.T) {
 	o := HTTPSOptions{
-		SplitMode: HTTPSSplitModeCustom,
-		ChunkSize: 8,
-		CustomSplit: []SegmentPlan{
-			{From: SegmentFromHead, At: 1},
-			{From: SegmentFromHead, At: 3},
-			{From: SegmentFromSNI, At: 4},
-		},
+		Split: TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
+			{Anchor: SegmentAnchorStart, Min: 1, Max: 1},
+			{Anchor: SegmentAnchorStart, Min: 3, Max: 3},
+			{Anchor: SegmentAnchorSNI, Min: 4, Max: 4},
+		}},
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	got := string(b)
-	assert.Contains(t, got, `"custom-split":"3 items"`)
-	// Individual plan entries must NOT appear.
-	assert.NotContains(t, got, `"At":`)
-	assert.NotContains(t, got, `"From":`)
+	assert.Contains(t, got, `"split":"mode=custom:pos=1,3,sni+4"`)
+	// The plan structs must NOT appear.
+	assert.NotContains(t, got, `"Anchor":`)
+	assert.NotContains(t, got, `"Positions":`)
 }
 
 func TestDNSQueryType_followsIPv6(t *testing.T) {
@@ -857,14 +849,14 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 		o := DefaultConfig().Desync
 		err := o.UnmarshalTOML(map[string]any{
 			"fake-ttl": map[string]any{"offset": int64(-3)},
-			"tls":      map[string]any{"disorder": true},
+			"tls":      map[string]any{"split-disorder": true},
 			"udp":      map[string]any{"fake-preflight": int64(4)},
 		})
 		require.NoError(t, err)
 		want := DefaultConfig().Desync.FakeTTL
 		want.Offset = -3
 		assert.Equal(t, want, o.FakeTTL)
-		assert.True(t, o.TLS.Disorder)
+		assert.True(t, o.TLS.SplitDisorder)
 		assert.Equal(t, uint8(4), o.UDP.FakePreflight)
 	})
 

@@ -595,9 +595,11 @@ func tlsOpts(fakeCount, chunkSize uint8) *config.HTTPSOptions {
 	return &config.HTTPSOptions{
 		FakePreflight:     fakeCount,
 		FakePreflightData: clientHelloRecord(longerFakeSize),
-		SplitMode:         config.HTTPSSplitModeChunk,
-		ChunkSize:         chunkSize,
-		SynAckTimeout:     100 * time.Millisecond,
+		Split: config.TLSSplit{
+			Mode:       config.TLSSplitChunk,
+			ChunkSizes: []int{int(chunkSize)},
+		},
+		SynAckTimeout: 100 * time.Millisecond,
 	}
 }
 
