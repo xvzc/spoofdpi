@@ -23,7 +23,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/proxy/http"
 	"github.com/xvzc/spoofdpi/internal/proxy/socks5"
 	"github.com/xvzc/spoofdpi/internal/proxy/tun"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 func runApp(
@@ -283,35 +282,67 @@ func networkConfigFatal(mode config.AppModeType) bool {
 	return mode == config.AppModeTUN
 }
 
+// tunOptions returns what TUN mode routes into the TUN with cfg on the
+// network that startup found. It follows the global ip-family alone, as
+// TUN mode ignores the rules' ip-family: a family is routed into the TUN
+// when it is in the global ip-family and startup found an egress for it.
+// IPv6 also takes the NAT64 prefixes that discovery finds, wherever they
+// lie, as the traffic to them is IPv6 traffic. The prefixes are looked up
+// only with auto-configure-network, which sets up their routes.
+func tunOptions(
+	logger zerolog.Logger,
+	startup startupNet,
+	discovery *nat64Discovery,
+	cfg *config.Config,
+) netconfig.TUNOptions {
+	global := cfg.Conn.IPFamily
+	opts := netconfig.TUNOptions{FreeBSDFIB: cfg.App.FreebsdFIB}
+	if global.Has(config.IPFamilyIPv4) {
+		opts.Egress4 = startup.V4
+	} else {
+		opts.IPv4Excluded = startup.V4 != nil
+	}
+	if global.Has(config.IPFamilyIPv6) {
+		opts.Egress6 = startup.V6
+		opts.NAT64Prefixes = tunNAT64Prefixes(
+			logger,
+			startup.V6 != nil && cfg.App.AutoConfigureNetwork,
+			discovery,
+		)
+	}
+	return opts
+}
+
 func createProxy(
 	appctx context.Context,
 	logger zerolog.Logger,
 	cfg *config.Config,
-) (appProxy, networkConfigurator, error) {
-	// Egress discovery may turn IPv6 off in cfg, so it runs before anything
-	// reads the ip-family option or the DNS record types.
-	startup, err := discoverEgresses(logger, cfg, osRouteFinder)
-	if err != nil {
-		return nil, nil, err
-	}
-	var defaultRoute, egress6 *route.Egress
-	if startup.V4 != nil {
-		defaultRoute = startup.V4
-	}
-	if startup.V6 != nil {
-		egress6 = startup.V6
-	}
-
-	// The NAT64 prefixes are looked up at most once, on an IPv6-only
-	// network for the translator, and in TUN mode with IPv6 capture.
+) (_ appProxy, _ networkConfigurator, err error) {
+	// The NAT64 prefixes are looked up at most once: for the NAT64
+	// translator on an IPv6-only network with IPv6 in use, and in TUN mode
+	// for the routes of the IPv6 capture.
 	discoverPrefixes := newNAT64Discovery(logger, func() []nat64.Prefix {
 		return discoverNAT64(appctx, logger, nat64Lookup(logger))
 	})
-	translator := newNAT64Translator(logger, startup.Kind, cfg, discoverPrefixes)
+	startup, err := prepareNetwork(logger, osRouteFinder, osStackOpeners.sender, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if err != nil {
+			closeSenders(startup.Senders)
+		}
+	}()
+	translator := newNAT64Translator(
+		logger,
+		startup,
+		discoverPrefixes,
+		cfg.IPFamiliesInUse(),
+	)
 
 	// --- Rules ---
-	// The policy takes a snapshot of cfg, so it is built after egress
-	// discovery and pickSafeSNI have set its final values.
+	// The policy takes a snapshot of cfg, so it is built after pickSafeSNI
+	// has set its final values.
 	policy, err := proxy.NewPolicy(&cfg.RuntimeConfig, cfg.Rules, translator)
 	if err != nil {
 		return nil, nil, err
@@ -321,24 +352,15 @@ func createProxy(
 	resolver := dns.NewClient(logger, translator)
 	logDNSInfo(logger, &cfg.DNS)
 
-	var (
-		tcpStack *desync.TCPStack
-		udpStack *desync.UDPStack
-		fakesV4  error
-		fakesV6  error
-	)
-	tcpStack, udpStack, fakesV4, fakesV6, err = setupNetworkStack(
+	tcpStack, udpStack, fakesV4, fakesV6 := setupNetworkStack(
 		appctx,
 		logger,
 		startup,
+		osStackOpeners.capture,
 		cfg,
-		osStackOpeners,
 	)
-	if err != nil {
-		return nil, nil, err
-	}
 	if cfg.NeedsNetworkStack() {
-		logFakePackets(logger, runtime.GOOS, cfg, defaultRoute, egress6, fakesV4, fakesV6)
+		logFakePackets(logger, runtime.GOOS, cfg, startup.V4, startup.V6, fakesV4, fakesV6)
 	}
 
 	// A nil stack must leave the interfaces nil: a nil *HopEstimator stored in
@@ -427,17 +449,11 @@ func createProxy(
 		return p, netconfig.NewSystemProxy(logger, "SOCKS5", cfg.App.ListenAddr), nil
 
 	case config.AppModeTUN:
-		logTUNNotes(logger, cfg, osRouteFinder.hasIPv6Egress(), startup.IPv6Off)
-		// startup.V6 is there only when IPv6 is enabled and has an egress.
-		// The IPv6 capture is set up only with the network jobs.
-		nat64Prefixes := tunNAT64Prefixes(
-			logger,
-			egress6 != nil && cfg.App.AutoConfigureNetwork,
-			discoverPrefixes,
-		)
+		opts := tunOptions(logger, startup, discoverPrefixes, cfg)
+		logTUNNotes(logger, startup, osRouteFinder.hasIPv6Egress(), cfg)
 		// The TUN server comes first: the network config drives its IPv6
 		// forwarding and builds its jobs from the name of its device.
-		binder := netconfig.NewEgressBinder(defaultRoute, egress6, cfg.App.FreebsdFIB)
+		binder := netconfig.NewEgressBinder(startup.V4, startup.V6, cfg.App.FreebsdFIB)
 		p := tun.NewProxy(
 			logger,
 			netconfig.TUNName,
@@ -454,16 +470,9 @@ func createProxy(
 				policy,
 				binder.BindDialer,
 			),
-			nat64Prefixes,
+			opts.NAT64Prefixes,
 		)
-		netConfig, err := netconfig.NewTUN(
-			logger,
-			p,
-			defaultRoute,
-			egress6,
-			nat64Prefixes,
-			cfg.App.FreebsdFIB,
-		)
+		netConfig, err := netconfig.NewTUN(logger, p, opts)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create sysnet: %w", err)
 		}

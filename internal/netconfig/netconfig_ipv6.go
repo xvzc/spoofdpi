@@ -85,9 +85,10 @@ func ipv6ForwardJob(sw *ipv6Switch) NetworkJob {
 	}
 }
 
-// requireJobs makes every job of jobs required, as the IPv6 jobs are on an
-// IPv6-only network: TUN mode carries no traffic there without them. A
-// failed one then rolls back the run, so the groups no longer matter.
+// requireJobs makes every job of jobs required, as the IPv6 jobs are when
+// no IPv4 is routed into the TUN (see TUNOptions.ipv6OnlyCause): TUN mode
+// carries no traffic without them. A failed one then rolls back the run, so the groups no
+// longer matter.
 func requireJobs(jobs []NetworkJob) []NetworkJob {
 	for i := range jobs {
 		jobs[i].Optional = false

@@ -29,6 +29,7 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 	cfg.Conn = config.ConnOptions{
 		TCPTimeout:     time.Duration(0),
 		UDPIdleTimeout: time.Duration(0),
+		IPFamily:       config.IPFamilyIPv4,
 	}
 
 	// Desync Config (Ensure TLSFakePreflight is 0 to disable PCAP)
@@ -76,6 +77,7 @@ func TestCreateProxy_WithRules(t *testing.T) {
 	cfg.Conn = config.ConnOptions{
 		TCPTimeout:     time.Duration(0),
 		UDPIdleTimeout: time.Duration(0),
+		IPFamily:       config.IPFamilyIPv4,
 	}
 
 	// Desync Config

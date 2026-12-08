@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -403,4 +404,46 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	var logs bytes.Buffer
 	checkLeftoversAfterReset(zerolog.New(&logs), systemRouteTable, addedRoutes(jobs))
 	assert.Empty(t, logs.String(), "nothing is left after the crash")
+}
+
+// TestCollectNetworkInfo_IPv4Excluded runs collectNetworkInfo on the
+// host's IPv6 egress with ipv4 left out of ip-family, with lo0 standing in
+// for the TUN, and changes nothing. A host without an IPv6 route stands
+// in its loopback for the egress. It collects no IPv4 information, so
+// that buildJobs routes no IPv4 into the TUN, or refuses the host's IPv6
+// with the cause and the hint to add ipv4 back.
+func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
+	egress6, err := route.DiscoverEgress(netutil.FamilyV6)
+	if err != nil {
+		// Without an IPv6 route, the run must fail with the cause.
+		lo, err := net.InterfaceByName("lo0")
+		require.NoError(t, err)
+		egress6 = &route.Egress{Family: netutil.FamilyV6, Iface: *lo}
+	}
+	n := &TUN{opts: TUNOptions{Egress6: egress6, IPv4Excluded: true}}
+
+	info, err := collectNetworkInfo(n, "lo0")
+	if err != nil {
+		assert.True(
+			t,
+			strings.HasPrefix(
+				err.Error(),
+				"TUN mode captures IPv6 only (ip-family has no ipv4): ",
+			),
+			err,
+		)
+		assert.True(
+			t,
+			strings.HasSuffix(err.Error(), "; add ipv4 to ip-family (--ip-family ipv4,ipv6)"),
+			err,
+		)
+		return
+	}
+	assert.True(t, info.IPv6Only)
+	assert.Empty(t, info.PhysIfaceName)
+	assert.Empty(t, info.RouteTargetCIDRs)
+	assert.Nil(t, info.SystemScopedDefault)
+	for _, r := range addedRoutes(buildJobs(zerolog.Nop(), info)) {
+		assert.True(t, r.Dst.Addr().Is6(), "no IPv4 route: %s", r)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -362,5 +363,53 @@ func liveNetworkInfo(
 		TunIPv6Disabled: ipv6Disabled(
 			fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", linuxTUNName),
 		),
+	}
+}
+
+// TestCollectNetworkInfo_IPv4Excluded runs collectNetworkInfo on the
+// host's IPv6 egress with ipv4 left out of ip-family, with lo standing in
+// for the TUN, and changes nothing. A host without an IPv6 route stands
+// in its loopback for the egress. It collects no IPv4 information, so
+// that buildJobs routes no IPv4 into the TUN, or refuses the host's IPv6
+// with the cause and the hint to add ipv4 back.
+func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
+	egress6, err := route.DiscoverEgress(netutil.FamilyV6)
+	if err != nil {
+		// Without an IPv6 route, the run must fail with the cause.
+		lo, err := net.InterfaceByName("lo")
+		require.NoError(t, err)
+		egress6 = &route.Egress{Family: netutil.FamilyV6, Iface: *lo}
+	}
+	n := &TUN{opts: TUNOptions{Egress6: egress6, IPv4Excluded: true}}
+
+	info, err := collectNetworkInfo(n, "lo")
+	if err != nil {
+		assert.True(
+			t,
+			strings.HasPrefix(
+				err.Error(),
+				"TUN mode captures IPv6 only (ip-family has no ipv4): ",
+			),
+			err,
+		)
+		assert.True(
+			t,
+			strings.HasSuffix(err.Error(), "; add ipv4 to ip-family (--ip-family ipv4,ipv6)"),
+			err,
+		)
+		return
+	}
+	assert.True(t, info.IPv6Only)
+	assert.False(t, info.PhysIfaceIP.IsValid())
+	assert.Zero(t, info.CaptureRulePref)
+	for _, j := range buildJobs(info, newTestIPv6Switch(), zerolog.Nop()) {
+		switch a := unwrapCaptureStart(j.Apply).(type) {
+		case ruleAction:
+			assert.Equal(t, netutil.FamilyV6, a.rule.Family, "no IPv4 rule: %s", a)
+		case routeAction:
+			assert.True(t, a.entry.Dst.Addr().Is6(), "no IPv4 route: %s", a)
+		case addressAction:
+			assert.True(t, a.addr.Local.Is6(), "no IPv4 address: %s", a)
+		}
 	}
 }

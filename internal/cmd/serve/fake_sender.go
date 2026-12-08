@@ -18,8 +18,9 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
-// stackOpeners open what setupNetworkStack sets up. Tests replace them to
-// fake the host.
+// stackOpeners open the senders that prepareNetwork opens, and the
+// captures that setupNetworkStack starts. Tests replace them to fake the
+// host.
 type stackOpeners struct {
 	sender openSenderFunc
 	// capture opens a capture handle on an interface for a stack's sniffer.
@@ -52,25 +53,26 @@ func openLiveCapture(iface *net.Interface) (liveCapture, error) {
 	return l, nil
 }
 
-// setupNetworkStack opens, with open, the senders and the stacks of the
-// fake packets that cfg sends, if it sends any. The stacks share one hop
-// estimator, their Hops. fakesV4 and fakesV6 say why fake packets are off
-// for IPv4 and IPv6, or are nil when they are sent to servers of that
-// family; they are meaningful only when a stack is returned. A family is
-// off when it has no egress or sender, or when either stack does not
-// capture its packets: no capture failure is fatal.
+// setupNetworkStack sets up the stacks of the fake packets that cfg
+// sends, if it sends any, with the senders that startup opened: it starts
+// their captures, opened with open, on the egresses of those senders. The
+// stacks share one hop estimator, their Hops. fakesV4 and fakesV6 say why
+// fake packets are off for IPv4 and IPv6, or are nil when they are sent to
+// servers of that family; they are meaningful only when a stack is
+// returned. A family is off when it has no sender (see openFakeSenders),
+// or when either stack does not capture its packets: no capture failure is
+// fatal.
 func setupNetworkStack(
 	ctx context.Context,
 	logger zerolog.Logger,
 	startup startupNet,
+	open openCaptureFunc,
 	cfg *config.Config,
-	open stackOpeners,
 ) (
 	tcpStack *desync.TCPStack,
 	udpStack *desync.UDPStack,
 	fakesV4 error,
 	fakesV6 error,
-	err error,
 ) {
 	if !cfg.NeedsNetworkStack() {
 		return
@@ -78,18 +80,8 @@ func setupNetworkStack(
 
 	runID, _ := logging.TraceIDFromContext(ctx)
 	hops := desync.NewHopEstimator()
-
-	senders, fakesV6, err := openFakeSenders(
-		logger,
-		cfg,
-		startup,
-		open.sender,
-		fakeSenderOptions,
-	)
-	if err != nil {
-		return
-	}
-	ifaces := egressIfaces(startup, senders)
+	senders := startup.Senders
+	ifaces := egressIfaces(startup)
 
 	logger.Info().Msg("network info")
 	for _, e := range ifaces {
@@ -101,38 +93,30 @@ func setupNetworkStack(
 
 	// A family that either stack does not capture is off for both, so
 	// that fake packets never go out with a hop count or sequence numbers
-	// that were not learned.
+	// that were not learned. A capture of both families on one interface
+	// that fails to start falls back to IPv4 alone.
 	captureOff := map[netutil.Family]error{}
-	required := startup.requiredFamily()
 	if cfg.NeedsTCPStack() {
 		tcpStack = desync.NewTCPStack(runID, logger, senders, hops)
-		captureEgresses(logger, "tcp", ifaces, required, open.capture, captureOff,
-			func(
-				e desync.EgressIface,
-				required netutil.Family,
-				live liveCapture,
-			) (netutil.FamilySet, error) {
-				return tcpStack.Capture(e, required, live)
+		captureEgresses(logger, "tcp", ifaces, open, captureOff,
+			func(e desync.EgressIface, live liveCapture) (netutil.FamilySet, error) {
+				return tcpStack.Capture(e, live)
 			},
 		)
 	}
 	if cfg.NeedsUDPStack() {
 		udpStack = desync.NewUDPStack(runID, logger, senders, hops)
-		captureEgresses(logger, "udp", ifaces, required, open.capture, captureOff,
-			func(
-				e desync.EgressIface,
-				required netutil.Family,
-				live liveCapture,
-			) (netutil.FamilySet, error) {
-				return udpStack.Capture(e, required, live)
+		captureEgresses(logger, "udp", ifaces, open, captureOff,
+			func(e desync.EgressIface, live liveCapture) (netutil.FamilySet, error) {
+				return udpStack.Capture(e, live)
 			},
 		)
 	}
 
-	// A family without an egress or a sender is not captured either, so
-	// the reason that says so comes first.
-	fakesV4 = cmp.Or(fakesOffV4(startup), captureOff[netutil.FamilyV4])
-	fakesV6 = cmp.Or(fakesV6, captureOff[netutil.FamilyV6])
+	// A family without a sender is not captured either, so the reason
+	// that says so comes first.
+	fakesV4 = cmp.Or(startup.FakesOffV4, captureOff[netutil.FamilyV4])
+	fakesV6 = cmp.Or(startup.FakesOffV6, captureOff[netutil.FamilyV6])
 	return
 }
 
@@ -147,20 +131,15 @@ func captureEgresses(
 	logger zerolog.Logger,
 	stack string,
 	ifaces []desync.EgressIface,
-	required netutil.Family,
 	open openCaptureFunc,
 	off map[netutil.Family]error,
-	start func(
-		e desync.EgressIface,
-		required netutil.Family,
-		live liveCapture,
-	) (netutil.FamilySet, error),
+	start func(e desync.EgressIface, live liveCapture) (netutil.FamilySet, error),
 ) {
 	for _, e := range ifaces {
 		var captured netutil.FamilySet
 		live, err := open(&e.Iface)
 		if err == nil {
-			captured, err = start(e, required, live)
+			captured, err = start(e, live)
 		}
 		if err == nil {
 			continue
@@ -181,14 +160,14 @@ func captureEgresses(
 }
 
 // egressIfaces returns the interfaces that the packets of the network
-// stack are captured on: the one of each egress in startup whose fake
-// packets senders can send, with the families that leave through it.
-// Both families share an entry when they leave through the same
-// interface, so that it gets one capture handle.
-func egressIfaces(startup startupNet, senders inject.Senders) []desync.EgressIface {
+// stack are captured on: the one of each egress in startup whose sender
+// startup opened, with the families that leave through it. Both families
+// share an entry when they leave through the same interface, so that it
+// gets one capture handle.
+func egressIfaces(startup startupNet) []desync.EgressIface {
 	var ifaces []desync.EgressIface
-	add := func(egress *route.Egress, fam netutil.Family) {
-		if egress == nil {
+	add := func(egress *route.Egress, sender inject.Sender, fam netutil.Family) {
+		if egress == nil || sender == nil {
 			return
 		}
 		for i := range ifaces {
@@ -202,10 +181,8 @@ func egressIfaces(startup startupNet, senders inject.Senders) []desync.EgressIfa
 			Fams:  netutil.NewFamilySet(fam),
 		})
 	}
-	add(startup.V4, netutil.FamilyV4)
-	if senders.V6 != nil {
-		add(startup.V6, netutil.FamilyV6)
-	}
+	add(startup.V4, startup.Senders.V4, netutil.FamilyV4)
+	add(startup.V6, startup.Senders.V6, netutil.FamilyV6)
 	return ifaces
 }
 
@@ -233,73 +210,76 @@ type senderOptionsFunc func(
 ) inject.Options
 
 // openFakeSenders opens, with open, the senders of the fake packets of
-// the families that startup has an egress for, and returns why fake
-// packets are off for IPv6, as fakesOffV6 does. It fails if the sender of
-// startup's required family does not open: IPv4, or IPv6 on an IPv6-only
-// network. When the IPv6 sender of a network with IPv4 does not open, a
-// warning is logged and IPv6 has no sender. Each sender gets the options
-// that options returns for the egress of its family.
+// the families that cfg uses and that have an egress in n, each with the
+// options that options returns for its egress, and records in n why fake
+// packets are off for each other family. A family in use without a sender
+// gets one warning, and its connections go on without fake packets;
+// senders bind at startup, so only a restart turns them on. The one fatal
+// failure is a sender that needs root (inject.ErrNeedsRoot): no sender
+// opens without it, so openFakeSenders closes those it opened and returns
+// the error, which names the remedy.
 func openFakeSenders(
 	logger zerolog.Logger,
-	cfg *config.Config,
-	startup startupNet,
+	n *startupNet,
 	open openSenderFunc,
 	options senderOptionsFunc,
-) (senders inject.Senders, fakesV6 error, err error) {
-	if startup.V4 != nil {
-		v4, openErr := open(netutil.FamilyV4, options(logger, cfg, startup.V4))
-		if openErr != nil {
-			return inject.Senders{}, nil, fakeSenderError(openErr)
-		}
-		senders.V4 = v4
-	}
-	if startup.V6 == nil {
-		return senders, fakesOffV6(startup, nil), nil
-	}
-
-	v6, err := open(netutil.FamilyV6, options(logger, cfg, startup.V6))
-	if err != nil {
-		if startup.requiredFamily() == netutil.FamilyV6 {
-			return inject.Senders{}, nil, fakeSenderError(err)
+	cfg *config.Config,
+) error {
+	inUse := cfg.IPFamiliesInUse()
+	var needsRoot error
+	openFamily := func(
+		fam netutil.Family,
+		family config.IPFamily,
+		egress *route.Egress,
+	) (inject.Sender, error) {
+		var off error
+		switch {
+		case !inUse.Has(family):
+			return nil, fmt.Errorf("%s is not in ip-family", fam)
+		case egress != nil:
+			sender, err := open(fam, options(logger, cfg, egress))
+			if err == nil {
+				return sender, nil
+			}
+			off = fakeSenderError(err)
+			if errors.Is(err, inject.ErrNeedsRoot) {
+				needsRoot = off
+				return nil, off
+			}
+		case fam == netutil.FamilyV4 && n.Kind == netIPv6Only:
+			off = errors.New("no IPv4 route (IPv6-only network)")
+		default:
+			off = errors.New("no usable IPv6 route was found")
+			if fam == netutil.FamilyV4 {
+				off = errors.New("no usable IPv4 route was found")
+			}
 		}
 		logger.Warn().
-			Err(err).
-			Msg("failed to open the IPv6 fake packet sender; " +
-				"fake packets are off for IPv6")
-		return senders, fakesOffV6(startup, err), nil
+			Str("family", fam.String()).
+			Err(off).
+			Msg("fake packets are disabled for this family; " +
+				"restart spoofdpi to enable them")
+		return nil, off
 	}
-	senders.V6 = v6
-	return senders, nil, nil
+	n.Senders.V4, n.FakesOffV4 = openFamily(netutil.FamilyV4, config.IPFamilyIPv4, n.V4)
+	if needsRoot == nil {
+		n.Senders.V6, n.FakesOffV6 = openFamily(netutil.FamilyV6, config.IPFamilyIPv6, n.V6)
+	}
+	if needsRoot != nil {
+		closeSenders(n.Senders)
+		n.Senders = inject.Senders{}
+		return needsRoot
+	}
+	return nil
 }
 
-// fakesOffV4 returns why fake packets are off for IPv4, or nil when they
-// are sent to IPv4 servers: they are off on an IPv6-only network only, as
-// IPv4 has no egress there.
-func fakesOffV4(startup startupNet) error {
-	if startup.Kind != netIPv6Only {
-		return nil
-	}
-	return errors.New("no IPv4 route (IPv6-only network)")
-}
-
-// fakesOffV6 returns why fake packets are off for IPv6, or nil when they
-// are sent to IPv6 servers: when startup has an IPv6 egress and the IPv6
-// sender opened. senderErr is why the IPv6 sender did not open, or nil.
-//
-// The answer holds for the whole run, in every mode. In TUN mode the
-// system network may still refuse IPv6 at runtime, when it cannot
-// forward it; no IPv6 connection then reaches the desyncers, so there is
-// nothing for the gate to turn off.
-func fakesOffV6(startup startupNet, senderErr error) error {
-	switch {
-	case startup.V6 == nil && startup.IPv6Off == ipv6OffNoRoute:
-		return errors.New("no usable IPv6 route was found")
-	case startup.V6 == nil:
-		return errors.New("IPv6 is not enabled")
-	case senderErr != nil:
-		return fmt.Errorf("the IPv6 sender did not open: %w", senderErr)
-	default:
-		return nil
+// closeSenders closes the senders that are open in senders, for a startup
+// that fails after it opened them.
+func closeSenders(senders inject.Senders) {
+	for _, s := range []inject.Sender{senders.V4, senders.V6} {
+		if s != nil {
+			_ = s.Close()
+		}
 	}
 }
 
@@ -357,8 +337,8 @@ func fakesPinningV6(
 // logFakePackets logs the startup line of fake packets on goos: whether
 // they are on for each family, as fakesV4 and fakesV6 say, and where
 // they are pinned. rt and rt6 are the IPv4 and IPv6 egresses, nil when the
-// family has none. Without an IPv4 egress, the pinning shown is the IPv6
-// one.
+// family has none. When IPv4 fake packets are off, the pinning shown is the
+// IPv6 one.
 func logFakePackets(
 	logger zerolog.Logger,
 	goos string,
@@ -366,7 +346,7 @@ func logFakePackets(
 	rt, rt6 *route.Egress,
 	fakesV4, fakesV6 error,
 ) {
-	if rt == nil {
+	if rt == nil || fakesV4 != nil {
 		logger.Info().
 			Str("v4", fakesState(fakesV4)).
 			Str("v6", fakesState(fakesV6)).

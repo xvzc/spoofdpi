@@ -249,10 +249,6 @@ var (
 	bothFams = netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6)
 )
 
-// ipv4Required is the family the stacks must capture on a network with an
-// IPv4 egress.
-const ipv4Required = netutil.FamilyV4
-
 // fakeLive is a live capture that records the starts asked of it and
 // fails each with the next of startErrs, if any is left and not nil.
 type fakeLive struct {
@@ -334,13 +330,12 @@ type stackCase struct {
 	// kind is the kind of capture fakeLive records for the stack.
 	kind string
 	// capture makes a stack that logs to logger and captures each of caps
-	// on it, in order, with required, as spoofdpi does with the captures it
+	// on it, in order, as spoofdpi does with the captures it
 	// opens. It returns what each Capture returned, the stack's number of
 	// sniffers, and a func reporting whether it captures the SYN/ACKs of
 	// an address, nil for a stack that learns no sequence numbers.
 	capture func(
 		logger zerolog.Logger,
-		required netutil.Family,
 		caps ...egressCapture,
 	) ([]captureResult, int, func(net.IP) bool)
 }
@@ -351,13 +346,12 @@ var stackCases = []stackCase{
 		kind: "tcp",
 		capture: func(
 			logger zerolog.Logger,
-			required netutil.Family,
 			caps ...egressCapture,
 		) ([]captureResult, int, func(net.IP) bool) {
 			s := NewTCPStack("", logger, inject.Senders{}, NewHopEstimator())
 			var results []captureResult
 			for _, c := range caps {
-				captured, err := s.Capture(c.e, required, c.live)
+				captured, err := s.Capture(c.e, c.live)
 				results = append(results, captureResult{captured, err})
 			}
 			return results, len(s.Sniffers), func(ip net.IP) bool { return captures(s, ip) }
@@ -368,13 +362,12 @@ var stackCases = []stackCase{
 		kind: "udp",
 		capture: func(
 			logger zerolog.Logger,
-			required netutil.Family,
 			caps ...egressCapture,
 		) ([]captureResult, int, func(net.IP) bool) {
 			s := NewUDPStack("", logger, inject.Senders{}, NewHopEstimator())
 			var results []captureResult
 			for _, c := range caps {
-				captured, err := s.Capture(c.e, required, c.live)
+				captured, err := s.Capture(c.e, c.live)
 				results = append(results, captureResult{captured, err})
 			}
 			return results, len(s.Sniffers), nil
@@ -384,7 +377,7 @@ var stackCases = []stackCase{
 
 // TestStacks_Capture checks that a stack reports the families it captures
 // and why it does not capture the others, without logging, and falls back
-// to IPv4 on an interface of both families when IPv4 is required.
+// to IPv4 on an interface of both families.
 func TestStacks_Capture(t *testing.T) {
 	v4 := net.ParseIP("203.0.113.1")
 	v6 := net.ParseIP("2001:db8::1")
@@ -395,7 +388,7 @@ func TestStacks_Capture(t *testing.T) {
 			gif := &fakeLive{startErrs: []error{errRejected}}
 			var logs bytes.Buffer
 
-			results, n, captured := sc.capture(zerolog.New(&logs), ipv4Required,
+			results, n, captured := sc.capture(zerolog.New(&logs),
 				egressCapture{egress("en0", ipv4Only), eth},
 				egressCapture{egress("gif0", ipv6Only), gif})
 
@@ -420,7 +413,7 @@ func TestStacks_Capture(t *testing.T) {
 			eth := &fakeLive{startErrs: []error{errRejected}}
 			var logs bytes.Buffer
 
-			results, n, captured := sc.capture(zerolog.New(&logs), ipv4Required,
+			results, n, captured := sc.capture(zerolog.New(&logs),
 				egressCapture{egress("en0", bothFams), eth})
 
 			assert.Equal(t, []captureResult{{captured: ipv4Only, err: errRejected}},
@@ -442,7 +435,7 @@ func TestStacks_Capture(t *testing.T) {
 			ipv4Err := errors.New("ipv4 program rejected")
 			eth := &fakeLive{startErrs: []error{errRejected, ipv4Err}}
 
-			results, n, _ := sc.capture(zerolog.Nop(), ipv4Required,
+			results, n, _ := sc.capture(zerolog.Nop(),
 				egressCapture{egress("en0", bothFams), eth})
 
 			assert.Equal(t, []captureResult{{captured: 0, err: ipv4Err}}, results,
@@ -455,7 +448,7 @@ func TestStacks_Capture(t *testing.T) {
 		t.Run(sc.name+"/shared interface of unsupported link", func(t *testing.T) {
 			sll := &fakeLive{startErrs: []error{errUnsupportedLink}}
 
-			results, n, _ := sc.capture(zerolog.Nop(), ipv4Required,
+			results, n, _ := sc.capture(zerolog.Nop(),
 				egressCapture{egress("sll0", bothFams), sll})
 
 			assert.Equal(t, []captureResult{{captured: 0, err: errUnsupportedLink}},
@@ -470,7 +463,7 @@ func TestStacks_Capture(t *testing.T) {
 			gif := &fakeLive{}
 			eth := &fakeLive{startErrs: []error{errRejected}}
 
-			results, n, captured := sc.capture(zerolog.Nop(), ipv4Required,
+			results, n, captured := sc.capture(zerolog.Nop(),
 				egressCapture{egress("gif0", ipv6Only), gif},
 				egressCapture{egress("en0", ipv4Only), eth})
 
@@ -490,10 +483,10 @@ func TestStacks_Capture(t *testing.T) {
 	}
 }
 
-// TestStacks_Capture_IPv6Required checks that on an IPv6-only network,
-// where IPv6 is the family of the network's own egress, a stack reports
-// its failures as on any other network, and does not fall back to IPv4.
-func TestStacks_Capture_IPv6Required(t *testing.T) {
+// TestStacks_Capture_IPv6 checks that a stack captures an interface of
+// IPv6 alone, as on an IPv6-only network, and reports its failures as on
+// any other network.
+func TestStacks_Capture_IPv6(t *testing.T) {
 	v6 := net.ParseIP("2001:db8::1")
 
 	for _, sc := range stackCases {
@@ -501,7 +494,7 @@ func TestStacks_Capture_IPv6Required(t *testing.T) {
 			eth := &fakeLive{}
 			var logs bytes.Buffer
 
-			results, n, captured := sc.capture(zerolog.New(&logs), netutil.FamilyV6,
+			results, n, captured := sc.capture(zerolog.New(&logs),
 				egressCapture{egress("en0", ipv6Only), eth})
 
 			assert.Equal(t, []captureResult{{captured: ipv6Only}}, results)
@@ -517,7 +510,7 @@ func TestStacks_Capture_IPv6Required(t *testing.T) {
 		t.Run(sc.name+"/ipv6 filter rejected", func(t *testing.T) {
 			eth := &fakeLive{startErrs: []error{errRejected}}
 
-			results, n, _ := sc.capture(zerolog.Nop(), netutil.FamilyV6,
+			results, n, _ := sc.capture(zerolog.Nop(),
 				egressCapture{egress("en0", ipv6Only), eth})
 
 			assert.Equal(t, []captureResult{{captured: 0, err: errRejected}}, results)
@@ -525,22 +518,11 @@ func TestStacks_Capture_IPv6Required(t *testing.T) {
 			assert.True(t, eth.closed, "the capture is closed")
 		})
 
-		t.Run(sc.name+"/shared interface does not fall back to ipv4", func(t *testing.T) {
-			eth := &fakeLive{startErrs: []error{errRejected}}
-
-			results, _, _ := sc.capture(zerolog.Nop(), netutil.FamilyV6,
-				egressCapture{egress("en0", bothFams), eth})
-
-			assert.Equal(t, []captureResult{{captured: 0, err: errRejected}}, results)
-			assert.Equal(t, []netutil.FamilySet{bothFams}, eth.starts)
-			assert.True(t, eth.closed, "the capture is closed")
-		})
-
 		t.Run(sc.name+"/ipv4 interface failure keeps ipv6", func(t *testing.T) {
 			tun := &fakeLive{startErrs: []error{errRejected}}
 			eth := &fakeLive{}
 
-			results, n, _ := sc.capture(zerolog.Nop(), netutil.FamilyV6,
+			results, n, _ := sc.capture(zerolog.Nop(),
 				egressCapture{egress("tun0", ipv4Only), tun},
 				egressCapture{egress("en0", ipv6Only), eth})
 
@@ -555,7 +537,7 @@ func TestStacks_Capture_IPv6Required(t *testing.T) {
 		t.Run(sc.name+"/unsupported link type", func(t *testing.T) {
 			sll := &fakeLive{startErrs: []error{errUnsupportedLink}}
 
-			results, n, _ := sc.capture(zerolog.Nop(), netutil.FamilyV6,
+			results, n, _ := sc.capture(zerolog.Nop(),
 				egressCapture{egress("en0", ipv6Only), sll})
 
 			assert.Equal(t, []captureResult{{captured: 0, err: errUnsupportedLink}},

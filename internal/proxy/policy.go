@@ -25,11 +25,14 @@ type Policy struct {
 		conn   config.ConnOptions
 		desync config.DesyncOptions
 	}
-	dns  policyKind[config.DNSOptions]
-	conn policyKind[config.ConnOptions]
-	tls  policyKind[config.DesyncOptions]
-	quic policyKind[config.DesyncOptions]
-	udp  policyKind[config.DesyncOptions]
+	// synthesizes tells that the NAT64 translator synthesizes the IPv6
+	// addresses of IPv4 destinations, on an IPv6-only network.
+	synthesizes bool
+	dns         policyKind[config.DNSOptions]
+	conn        policyKind[config.ConnOptions]
+	tls         policyKind[config.DesyncOptions]
+	quic        policyKind[config.DesyncOptions]
+	udp         policyKind[config.DesyncOptions]
 }
 
 // policyKind is one kind of rule of a Policy.
@@ -43,8 +46,9 @@ type policyKind[S any] struct {
 
 // NewPolicy returns the Policy of base and rules, which must hold their final
 // values: the policy does not follow later changes, such as
-// Config.DisableIPv6 or Config.SetSafeSNI. The translator, which may be nil,
-// makes address matches see a NAT64 address as the IPv4 address behind it. The
+// Config.SetSafeSNI. The translator, which may be nil, makes address matches
+// see a NAT64 address as the IPv4 address behind it, and DNSFor ask for the
+// A records it synthesizes from. The
 // TLS, QUIC and UDP selections each take the [[desync.rules]] entries that
 // rules holds for their kind. It fails on a rule that matches nothing.
 func NewPolicy(
@@ -52,7 +56,7 @@ func NewPolicy(
 	rules config.RuleSets,
 	translator *nat64.Translator,
 ) (*Policy, error) {
-	p := &Policy{}
+	p := &Policy{synthesizes: translator.Active()}
 	p.base.dns = base.DNS
 	p.base.conn = base.Conn
 	p.base.desync = base.Desync
@@ -109,7 +113,11 @@ func newPolicyKind[S any](
 // DNSFor returns the DNS options to look name, a domain name, up with: those
 // of the dns rules it matches over the base's. The record types follow the
 // ip-family of the connection rules that name alone matches (see
-// config.DNSQueryTypeOf), else they are the options' own.
+// config.DNSQueryTypeOf), else they are the options' own. When the
+// translator synthesizes, an ip-family with ipv6 asks for A records too:
+// the translator synthesizes NAT64 addresses from them for a name without
+// AAAA records, as a client does on an IPv6-only network (RFC 8305,
+// section 7).
 func (p *Policy) DNSFor(logger zerolog.Logger, name string) *config.DNSOptions {
 	// Only a domain name is looked up, and rules match it by name alone.
 	if _, isIP := ipLiteral(name); isIP {
@@ -118,10 +126,13 @@ func (p *Policy) DNSFor(logger zerolog.Logger, name string) *config.DNSOptions {
 	dns, _ := p.dns.settingsFor(logger, "", name, nil)
 
 	conn, matched := p.conn.settingsFor(zerolog.Nop(), "", name, nil)
-	if !matched {
-		return dns
+	qType := dns.QType
+	if matched {
+		qType = config.DNSQueryTypeOf(conn.IPFamily)
 	}
-	qType := config.DNSQueryTypeOf(conn.IPFamily)
+	if p.synthesizes && conn.IPFamily.Has(config.IPFamilyIPv6) {
+		qType = config.DNSQueryAll
+	}
 	if qType == dns.QType {
 		return dns
 	}

@@ -7,7 +7,6 @@ import (
 	"net/netip"
 
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 )
 
 // ErrNoAvailableAddrs is the error of a destination that has no address of
@@ -78,7 +77,7 @@ func ValidateRecursiveDestinations(
 func (r *HostResolver) FilterByIPFamily(
 	resolved ResolvedHost,
 ) ([]netip.Addr, error) {
-	allowed := allowedFamilyAddrs(resolved.Addrs, r.Translator, resolved.Conn.IPFamily)
+	allowed := allowedFamilyAddrs(resolved.Addrs, resolved.Conn.IPFamily)
 	if len(allowed) == 0 {
 		return nil, ErrNoAvailableAddrs
 	}
@@ -86,13 +85,14 @@ func (r *HostResolver) FilterByIPFamily(
 }
 
 // allowedFamilyAddrs returns the addresses of addrs whose family is in
-// families, in the same order. The family of an address is that of its real
-// destination: an IPv4-mapped IPv6 address counts as IPv4, and so does a
-// NAT64 address of translator (nat64.Translator.CountsAsIPv4), which is nil
-// on a network with IPv4.
+// families, in the same order. The family of an address is that of the
+// packets that carry it on the wire: an IPv4 or IPv4-mapped address is
+// IPv4, and every other address is IPv6. A NAT64 address is IPv6 too: the
+// host reaches it over IPv6 like any other IPv6 address (RFC 6052, RFC
+// 6147), and the default policy table of RFC 6724, section 2.1, classifies
+// only ::ffff:0:0/96 as IPv4.
 func allowedFamilyAddrs(
 	addrs []netip.Addr,
-	translator *nat64.Translator,
 	families config.IPFamily,
 ) []netip.Addr {
 	if families.Has(config.IPFamilyIPv4 | config.IPFamilyIPv6) {
@@ -101,7 +101,7 @@ func allowedFamilyAddrs(
 	allowed := make([]netip.Addr, 0, len(addrs))
 	for _, a := range addrs {
 		family := config.IPFamilyIPv6
-		if translator.CountsAsIPv4(a) {
+		if a.Unmap().Is4() {
 			family = config.IPFamilyIPv4
 		}
 		if families.Has(family) {

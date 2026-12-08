@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -182,8 +181,8 @@ func TestValidateRecursiveDestinations_BeforeFilterByIPFamily(t *testing.T) {
 }
 
 // A connection uses the addresses of its host whose family is in its
-// ip-family. An IPv4-mapped address counts as IPv4, and so does a NAT64
-// address of the translator.
+// ip-family: the family of the packets on the wire. An IPv4-mapped address
+// is IPv4, and a NAT64 address is IPv6, as any other IPv6 address.
 func TestHostResolver_FilterByIPFamily(t *testing.T) {
 	addrs := ips(
 		"2001:db8::1", "64:ff9b::102:304", "::ffff:192.0.2.9", "192.0.2.1", "2001:db8::2",
@@ -191,50 +190,23 @@ func TestHostResolver_FilterByIPFamily(t *testing.T) {
 	zoned := []netip.Addr{netip.MustParseAddr("fe80::1%lo0")}
 
 	tcs := []struct {
-		name       string
-		families   config.IPFamily
-		translator *nat64.Translator
-		addrs      []netip.Addr
-		want       []netip.Addr
-		wantErr    error
+		name     string
+		families config.IPFamily
+		addrs    []netip.Addr
+		want     []netip.Addr
+		wantErr  error
 	}{
-		{"both: all", bothFamilies, nil, addrs, addrs, nil},
+		{"both: all", bothFamilies, addrs, addrs, nil},
 		{
-			"both with a translator: all",
-			bothFamilies,
-			wellKnownTranslator(t),
-			addrs,
-			addrs,
-			nil,
-		},
-		{
-			"ipv4 with a translator",
+			"ipv4: a NAT64 address is IPv6",
 			config.IPFamilyIPv4,
-			wellKnownTranslator(t),
-			addrs,
-			ips("64:ff9b::102:304", "::ffff:192.0.2.9", "192.0.2.1"),
-			nil,
-		},
-		{
-			"ipv4 without a translator: a NAT64 address is IPv6",
-			config.IPFamilyIPv4,
-			nil,
 			addrs,
 			ips("::ffff:192.0.2.9", "192.0.2.1"),
 			nil,
 		},
 		{
-			"ipv6 with a translator",
+			"ipv6: a NAT64 address is IPv6",
 			config.IPFamilyIPv6,
-			wellKnownTranslator(t),
-			addrs,
-			ips("2001:db8::1", "2001:db8::2"),
-			nil,
-		},
-		{
-			"ipv6 without a translator: a NAT64 address is IPv6",
-			config.IPFamilyIPv6,
-			nil,
 			addrs,
 			ips("2001:db8::1", "64:ff9b::102:304", "2001:db8::2"),
 			nil,
@@ -242,23 +214,20 @@ func TestHostResolver_FilterByIPFamily(t *testing.T) {
 		{
 			"ipv4 without IPv4",
 			config.IPFamilyIPv4,
-			nil,
-			ips("2001:db8::1"),
+			ips("2001:db8::1", "64:ff9b::102:304"),
 			nil,
 			ErrNoAvailableAddrs,
 		},
 		{
 			"ipv6 without IPv6",
 			config.IPFamilyIPv6,
-			wellKnownTranslator(t),
-			ips("192.0.2.1", "::ffff:192.0.2.9", "64:ff9b::102:304"),
+			ips("192.0.2.1", "::ffff:192.0.2.9"),
 			nil,
 			ErrNoAvailableAddrs,
 		},
 		{
 			"empty: none",
 			0,
-			nil,
 			addrs,
 			nil,
 			ErrNoAvailableAddrs,
@@ -267,7 +236,6 @@ func TestHostResolver_FilterByIPFamily(t *testing.T) {
 			// A zoned link-local literal is an IPv6 address like any other.
 			"ipv4 refuses a zoned link-local literal",
 			config.IPFamilyIPv4,
-			nil,
 			zoned,
 			nil,
 			ErrNoAvailableAddrs,
@@ -275,7 +243,6 @@ func TestHostResolver_FilterByIPFamily(t *testing.T) {
 		{
 			"ipv6 keeps a zoned link-local literal",
 			config.IPFamilyIPv6,
-			nil,
 			zoned,
 			zoned,
 			nil,
@@ -283,7 +250,7 @@ func TestHostResolver_FilterByIPFamily(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			hosts := &HostResolver{Translator: tc.translator}
+			hosts := &HostResolver{Translator: wellKnownTranslator(t)}
 			resolved := ResolvedHost{
 				Conn:  &config.ConnOptions{IPFamily: tc.families},
 				Addrs: tc.addrs,

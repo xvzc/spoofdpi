@@ -47,9 +47,9 @@ type tunNetworkInfoDarwin struct {
 	// SystemScopedDefault is the scoped default route of the physical
 	// interface that is there without TUN mode, or nil when there is none.
 	SystemScopedDefault *tables.Route
-	// IPv6Only reports an IPv6-only network: there is no IPv4 egress, so
-	// the IPv4 fields are zero, no IPv4 job is built, and the IPv6 jobs
-	// are required.
+	// IPv6Only reports that no IPv4 is routed into the TUN, as
+	// TUNOptions.ipv6OnlyCause tells why, so the IPv4 fields are zero, no
+	// IPv4 job is built, and the IPv6 jobs are required.
 	IPv6Only bool
 }
 
@@ -62,7 +62,8 @@ func collectNetworkInfo(
 		return nil, fmt.Errorf("failed to get interface %s: %w", tunName, err)
 	}
 
-	ipv6Only := netConfig.egress4 == nil
+	opts := netConfig.opts
+	ipv6Only := opts.ipv6OnlyCause() != ""
 	var ipv4 ipv4InfoDarwin
 	if !ipv6Only {
 		if ipv4, err = collectIPv4InfoDarwin(netConfig); err != nil {
@@ -75,15 +76,15 @@ func collectNetworkInfo(
 
 	var ulaConflictIface string
 	var ulaCheckErr error
-	if netConfig.egress6 != nil && hasIPv6Egress {
+	if opts.Egress6 != nil && hasIPv6Egress {
 		ulaConflictIface, ulaCheckErr = findULAConflict(tunIface.Index)
 	}
 	if ipv6Only {
 		err := ipv6OnlyRoutableDarwin(
-			netConfig.egress6 != nil && hasIPv6Egress, ulaConflictIface, ulaCheckErr,
+			opts.Egress6 != nil && hasIPv6Egress, ulaConflictIface, ulaCheckErr,
 		)
 		if err != nil {
-			return nil, err
+			return nil, opts.ipv6OnlyError(err)
 		}
 	}
 
@@ -96,12 +97,12 @@ func collectNetworkInfo(
 		TunLocal:            ipv4.tunLocal,
 		TunRemote:           ipv4.tunRemote,
 		RouteTargetCIDRs:    ipv4.routeTargetCIDRs,
-		IPv6Enabled:         netConfig.egress6 != nil,
+		IPv6Enabled:         opts.Egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
 		ULAConflictIface:    ulaConflictIface,
 		ULACheckErr:         ulaCheckErr,
 		IPv6Forwarding:      &netConfig.ipv6,
-		NAT64Prefixes:       netConfig.nat64,
+		NAT64Prefixes:       opts.NAT64Prefixes,
 		SystemScopedDefault: ipv4.systemScopedDefault,
 		IPv6Only:            ipv6Only,
 	}, nil
@@ -138,10 +139,10 @@ func collectIPv4InfoDarwin(
 	if err != nil {
 		return ipv4InfoDarwin{}, fmt.Errorf("failed to read routes: %w", err)
 	}
-	physIface := netConfig.egress4.Iface
+	physIface := netConfig.opts.Egress4.Iface
 
 	return ipv4InfoDarwin{
-		gateway:   gateway4(netConfig.egress4),
+		gateway:   gateway4(netConfig.opts.Egress4),
 		physIface: physIface,
 		tunLocal:  netip.PrefixFrom(tunLocalIP, tunCIDR.Bits()),
 		tunRemote: tunRemoteIP,
@@ -155,8 +156,8 @@ func collectIPv4InfoDarwin(
 }
 
 // ipv6OnlyRoutableDarwin returns an error when IPv6 cannot be routed into
-// the TUN on an IPv6-only network, where TUN mode carries nothing without
-// it: hasIPv6Egress is false, when IPv6 is off or the host has no IPv6
+// the TUN while no IPv4 is, where TUN mode carries nothing without it:
+// hasIPv6Egress is false, when IPv6 is off or the host has no IPv6
 // route to the internet, or ulaConflictIface, an interface with an address
 // in the TUN's ULA range, or ulaCheckErr, the failure to check for one, is
 // set.
@@ -167,16 +168,16 @@ func ipv6OnlyRoutableDarwin(
 ) error {
 	switch {
 	case !hasIPv6Egress:
-		return errors.New("IPv6-only network: no IPv6 route to the internet was found")
+		return errors.New("no IPv6 route to the internet was found")
 	case ulaConflictIface != "":
 		return fmt.Errorf(
-			"IPv6-only network: interface %s has an address in %s, "+
+			"interface %s has an address in %s, "+
 				"which the TUN takes its IPv6 address from",
 			ulaConflictIface, tunULASite,
 		)
 	case ulaCheckErr != nil:
 		return fmt.Errorf(
-			"IPv6-only network: failed to check the TUN's IPv6 range: %w",
+			"failed to check the TUN's IPv6 range: %w",
 			ulaCheckErr,
 		)
 	}
@@ -284,16 +285,17 @@ func buildJobs(
 		jobs = append(jobs, ipv4Jobs(logger, info)...)
 	}
 
-	// Without ipv6 in ip-family, IPv6 is left to the system's routes, and so it is
-	// when another interface has an address in the TUN's ULA range or the
-	// check for one fails. With it, the TUN netstack forwards IPv6 or, when
-	// that fails, refuses it so that applications fall back to IPv4. The
+	// Without an IPv6 egress, IPv6 is left to the system's routes, and so
+	// it is when another interface has an address in the TUN's ULA range
+	// or the check for one fails. Otherwise the TUN netstack forwards IPv6
+	// or, when that fails, refuses it so that applications fall back to IPv4. The
 	// IPv6 jobs are optional: IPv4 keeps working without them. If the
 	// address job fails, the forward switch stays on with no IPv6 route,
-	// which is harmless. On an IPv6-only network, the TUN gets no IPv4
-	// address, only brought up, no IPv4 route job is built, and the IPv6
-	// jobs are required, as TUN mode carries nothing without them;
-	// collectNetworkInfo then fails instead of leaving IPv6 to the system.
+	// which is harmless. When no IPv4 is routed into the TUN (IPv6Only),
+	// the TUN gets no IPv4 address, only brought up, no IPv4 route job is
+	// built, and the IPv6 jobs are required, as TUN mode carries nothing
+	// without them; collectNetworkInfo then fails instead of leaving IPv6
+	// to the system.
 	if info.IPv6Enabled && info.HasIPv6Egress &&
 		info.ULAConflictIface == "" && info.ULACheckErr == nil {
 		jobs = append(
@@ -344,13 +346,13 @@ func ipv4Jobs(logger zerolog.Logger, info *tunNetworkInfoDarwin) []NetworkJob {
 }
 
 // ipv6Jobs returns the jobs that route the IPv6 prefix capture into the
-// TUN: the TUN's ULA, which the route needs, the switch that makes the TUN
-// netstack forward IPv6, the route, and the routes of info.NAT64Prefixes.
-// The capture route comes after the switch and shares the group of the ULA
-// job, so that a failed ULA skips it; the switch alone moves no traffic.
-// The NAT64 routes come last and require that group without joining it: a
-// failed ULA or capture route skips them all, while a failed NAT64 route
-// skips nothing.
+// TUN: the TUN's ULA, which the routes need, the switch that makes the TUN
+// netstack forward IPv6, the capture route, and the routes of
+// info.NAT64Prefixes. The capture route comes after the switch and shares
+// the group of the ULA job, so that a failed ULA skips it; the switch alone
+// moves no traffic. The NAT64 routes come last and require that group
+// without joining it: a failed ULA or capture route skips them all, while a
+// failed NAT64 route skips nothing.
 func ipv6Jobs(
 	logger zerolog.Logger,
 	info *tunNetworkInfoDarwin,
@@ -445,36 +447,28 @@ const TUNName = "utun"
 // TUN is the network configuration of the TUN mode on Darwin. It builds
 // the jobs that route traffic into the TUN interface of dev.
 type TUN struct {
-	logger  zerolog.Logger
-	dev     TUNDevice
-	egress4 *route.Egress
-	// egress6 is nil when IPv6 is off.
-	egress6 *route.Egress
-	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
-	nat64 []netip.Prefix
-	ipv6  ipv6Switch
+	logger zerolog.Logger
+	dev    TUNDevice
+	opts   TUNOptions
+	ipv6   ipv6Switch
 }
 
 // NewTUN returns the TUN network config for TUN mode on Darwin, for the
-// TUN server dev, with the IPv4 and IPv6 egresses. fibID is ignored on
-// Darwin (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is
-// routed into the TUN only when it is not. nat64Prefixes are the NAT64
-// prefixes of the network that the IPv6 capture routes into the TUN
-// besides 2000::/3.
+// TUN server dev, which routes into the TUN what opts tell. It fails when
+// opts route nothing into the TUN. Darwin ignores opts.FreeBSDFIB.
 func NewTUN(
 	logger zerolog.Logger,
 	dev TUNDevice,
-	egress4, egress6 *route.Egress,
-	nat64Prefixes []netip.Prefix,
-	fibID int,
+	opts TUNOptions,
 ) (*TUN, error) {
+	if err := opts.checkCapture(); err != nil {
+		return nil, err
+	}
 	return &TUN{
-		logger:  logger,
-		dev:     dev,
-		egress4: egress4,
-		egress6: egress6,
-		nat64:   nat64Prefixes,
-		ipv6:    ipv6Switch{dev: dev},
+		logger: logger,
+		dev:    dev,
+		opts:   opts,
+		ipv6:   ipv6Switch{dev: dev},
 	}, nil
 }
 

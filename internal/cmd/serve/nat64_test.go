@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -103,154 +104,74 @@ func nat64Line(prefix string) string {
 
 func TestNewNAT64Translator(t *testing.T) {
 	wkp := func(t *testing.T) []nat64.Prefix { return mustNAT64Prefixes(t, "64:ff9b::/96") }
+	ipv6Only := startupNet{Kind: netIPv6Only, V6: egress6(directEgress)}
+	both := config.IPFamilyIPv4 | config.IPFamilyIPv6
 
-	t.Run("dual-stack: no discovery, nil translator", func(t *testing.T) {
-		calls := 0
-		got := newNAT64Translator(
-			zerolog.Nop(),
-			netDualStack,
-			config.DefaultConfig(),
-			countingDiscover(zerolog.Nop(), &calls, wkp(t)),
-		)
-		assert.Nil(t, got)
-		assert.Zero(t, calls)
-	})
-
-	t.Run("IPv6-only with a prefix", func(t *testing.T) {
-		calls := 0
-		var buf bytes.Buffer
-		got := newNAT64Translator(
-			zerolog.New(
-				&buf,
-			),
-			netIPv6Only,
-			config.DefaultConfig(),
-			countingDiscover(zerolog.New(&buf), &calls, wkp(t)),
-		)
-		require.True(t, got.Active())
-		assert.Equal(t, 1, calls)
-		assert.Equal(
-			t,
-			"64:ff9b::808:808",
-			got.DialAddr(netip.MustParseAddr("8.8.8.8")).String(),
-		)
-		assert.Equal(t, nat64Line("64:ff9b::/96")+"\n", buf.String())
-	})
-
-	t.Run("IPv6-only without a prefix: warning", func(t *testing.T) {
-		calls := 0
-		var buf bytes.Buffer
-		got := newNAT64Translator(
-			zerolog.New(
-				&buf,
-			),
-			netIPv6Only,
-			config.DefaultConfig(),
-			countingDiscover(zerolog.Nop(), &calls, nil),
-		)
-		assert.Nil(t, got)
-		assert.Equal(t, 1, calls)
-		assert.Contains(t, buf.String(), `"level":"warn"`)
-		assert.Contains(t, buf.String(), "no NAT64 prefix found (ipv4only.arpa); "+
-			"IPv4-only destinations are unreachable")
-	})
-}
-
-func TestNewNAT64Translator_IPv6Off(t *testing.T) {
-	const head = "IPv6-only network detected (no IPv4 default route), but IPv6 " +
-		"is off, so names resolve to IPv4 addresses only and "
-	const tail = "; add ipv6 to ip-family (--ip-family ipv4,ipv6)"
-	tcs := []struct {
-		name     string
-		prefixes []nat64.Prefix
-		want     string
+	// Without an IPv6-only network, or without ipv6 in use, there is no
+	// translator and no discovery: ipv4 alone dials IPv4 as it is.
+	noTranslator := []struct {
+		name    string
+		startup startupNet
+		inUse   config.IPFamily
 	}{
-		{
-			name:     "prefix found",
-			prefixes: mustNAT64Prefixes(t, "64:ff9b::/96"),
-			want:     head + "IPv4 destinations are reached through NAT64" + tail,
-		},
-		{
-			name: "no prefix",
-			want: head + "IPv4 destinations are unreachable (no NAT64 prefix found)" + tail,
-		},
+		{"dual-stack", startupNet{V4: directEgress}, both},
+		{"ipv6-only with ipv4 alone in use", ipv6Only, config.IPFamilyIPv4},
 	}
-	for _, tc := range tcs {
+	for _, tc := range noTranslator {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.DefaultConfig()
-			cfg.DisableIPv6()
-			var buf bytes.Buffer
 			calls := 0
-
-			_ = newNAT64Translator(
-				zerolog.New(
-					&buf,
-				),
-				netIPv6Only,
-				cfg,
-				countingDiscover(zerolog.Nop(), &calls, tc.prefixes),
+			got := newNAT64Translator(
+				zerolog.Nop(),
+				tc.startup,
+				countingDiscover(zerolog.Nop(), &calls, wkp(t)),
+				tc.inUse,
 			)
-
-			assert.Contains(t, buf.String(), `{"level":"warn","message":"`+tc.want+`"}`)
+			assert.Nil(t, got)
+			assert.Zero(t, calls)
 		})
 	}
 
-	t.Run("IPv6 on: no warning", func(t *testing.T) {
-		var buf bytes.Buffer
+	for _, inUse := range []config.IPFamily{config.IPFamilyIPv6, both} {
+		t.Run("ipv6-only with "+strings.Join(inUse.Strings(), ","), func(t *testing.T) {
+			calls := 0
+			var buf bytes.Buffer
+			got := newNAT64Translator(
+				zerolog.New(&buf),
+				ipv6Only,
+				countingDiscover(zerolog.New(&buf), &calls, wkp(t)),
+				inUse,
+			)
+			require.True(t, got.Active())
+			assert.Equal(t, 1, calls)
+			assert.Equal(
+				t,
+				"64:ff9b::808:808",
+				got.DialAddr(netip.MustParseAddr("8.8.8.8")).String(),
+			)
+			assert.Equal(t, nat64Line("64:ff9b::/96")+"\n", buf.String())
+		})
+	}
+
+	t.Run("ipv6-only without a prefix warns", func(t *testing.T) {
 		calls := 0
-		_ = newNAT64Translator(zerolog.New(&buf), netIPv6Only, config.DefaultConfig(),
-			countingDiscover(zerolog.Nop(), &calls, mustNAT64Prefixes(t, "64:ff9b::/96")))
-		assert.Empty(t, buf.String())
+		var buf bytes.Buffer
+		got := newNAT64Translator(
+			zerolog.New(&buf),
+			ipv6Only,
+			countingDiscover(zerolog.Nop(), &calls, nil),
+			both,
+		)
+		assert.Nil(t, got)
+		assert.Equal(t, 1, calls)
+		assert.Equal(t, []string{
+			"warn: no NAT64 prefix found (ipv4only.arpa) on this IPv6-only network; " +
+				"IPv4-only destinations are unreachable",
+		}, logLines(t, &buf))
 	})
-}
-
-func TestNoNAT64Warning(t *testing.T) {
-	const base = "no NAT64 prefix found (ipv4only.arpa); IPv4-only destinations are unreachable"
-	const hint = base + "; the DNS server 8.8.8.8:53 is IPv4: " +
-		"set --dns-addr [2001:4860:4860::8888]:53 or --dns-mode system"
-
-	tcs := []struct {
-		name  string
-		setup func(cfg *config.Config)
-		want  string
-	}{
-		{
-			name:  "udp with an IPv4 server: hint",
-			setup: func(cfg *config.Config) { cfg.DNS.Addr = config.MustParseTCPAddr("8.8.8.8:53") },
-			want:  hint,
-		},
-		{
-			name: "udp with an IPv6 server",
-			setup: func(cfg *config.Config) {
-				cfg.DNS.Addr = config.MustParseTCPAddr("[2001:4860:4860::8888]:53")
-			},
-			want: base,
-		},
-		{
-			name:  "system mode",
-			setup: func(cfg *config.Config) { cfg.DNS.Mode = config.DNSModeSystem },
-			want:  base,
-		},
-		{
-			name:  "TUN mode ignores the DNS settings",
-			setup: func(cfg *config.Config) { cfg.App.Mode = config.AppModeTUN },
-			want:  base,
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.DefaultConfig()
-			cfg.App.Mode = config.AppModeHTTP
-			cfg.DNS.Mode = config.DNSModeUDP
-			cfg.DNS.Addr = config.MustParseTCPAddr("8.8.8.8:53")
-			tc.setup(cfg)
-			assert.Equal(t, tc.want, noNAT64Warning(cfg))
-		})
-	}
 }
 
 func TestTUNNAT64Prefixes(t *testing.T) {
-	t.Run("IPv6 capture", func(t *testing.T) {
+	t.Run("captured", func(t *testing.T) {
 		calls := 0
 		found := mustNAT64Prefixes(t, "64:ff9b::/96")
 		got := tunNAT64Prefixes(
@@ -262,7 +183,7 @@ func TestTUNNAT64Prefixes(t *testing.T) {
 		assert.Equal(t, 1, calls)
 	})
 
-	t.Run("no IPv6 capture: no discovery", func(t *testing.T) {
+	t.Run("not captured: no discovery", func(t *testing.T) {
 		calls := 0
 		got := tunNAT64Prefixes(
 			zerolog.Nop(),
@@ -289,9 +210,9 @@ func TestTUNNAT64Prefixes(t *testing.T) {
 
 		translator := newNAT64Translator(
 			logger,
-			netIPv6Only,
-			config.DefaultConfig(),
+			startupNet{Kind: netIPv6Only, V6: egress6(directEgress)},
 			discovery,
+			config.IPFamilyIPv6,
 		)
 		prefixes := tunNAT64Prefixes(logger, true, discovery)
 

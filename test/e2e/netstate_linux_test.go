@@ -58,3 +58,13 @@ func tunIface(string) string {
 	}
 	return ""
 }
+
+// familyState returns the part of snap, a snapshot, that holds the routes
+// and rules of family, "ipv4" or "ipv6".
+func familyState(snap, family string) string {
+	sections := snapshotSections(snap)
+	if family == "ipv6" {
+		return sections["ip -6 route show table all"] + sections["ip -6 rule"]
+	}
+	return sections["ip route show table all"] + sections["ip rule"]
+}

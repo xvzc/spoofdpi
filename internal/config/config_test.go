@@ -533,204 +533,6 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 	}
 }
 
-func TestConfig_NeedsRoute(t *testing.T) {
-	tcs := []struct {
-		name   string
-		config Config
-		expect bool
-	}{
-		{
-			name: "http without fake packets",
-			config: Config{
-				App: AppOptions{Mode: AppModeHTTP},
-			},
-			expect: false,
-		},
-		{
-			name: "http with https fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeHTTP},
-				RuntimeConfig: RuntimeConfig{
-					Desync: DesyncOptions{TLSFakePreflight: uint8(1)},
-				},
-			},
-			expect: true,
-		},
-		{
-			name: "http with udp fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeHTTP},
-				RuntimeConfig: RuntimeConfig{
-					Desync: DesyncOptions{UDPFakePreflight: uint8(1)},
-				},
-			},
-			expect: true,
-		},
-		{
-			name: "http with rule https fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeHTTP},
-				Rules: RuleSets{TLS: []Rule[DesyncOptions]{
-					{
-						Settings: DesyncOptions{TLSFakePreflight: uint8(1)},
-						Keys:     ruleKeys("tls-fake-preflight"),
-					},
-				}},
-			},
-			expect: true,
-		},
-		{
-			name: "socks5 without fake packets",
-			config: Config{
-				App: AppOptions{Mode: AppModeSOCKS5},
-			},
-			expect: false,
-		},
-		{
-			name: "socks5 with https fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeSOCKS5},
-				RuntimeConfig: RuntimeConfig{
-					Desync: DesyncOptions{TLSFakePreflight: uint8(1)},
-				},
-			},
-			expect: true,
-		},
-		{
-			name: "socks5 with udp fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeSOCKS5},
-				RuntimeConfig: RuntimeConfig{
-					Desync: DesyncOptions{UDPFakePreflight: uint8(1)},
-				},
-			},
-			expect: true,
-		},
-		{
-			name: "socks5 with rule https fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeSOCKS5},
-				Rules: RuleSets{TLS: []Rule[DesyncOptions]{
-					{
-						Settings: DesyncOptions{TLSFakePreflight: uint8(1)},
-						Keys:     ruleKeys("tls-fake-preflight"),
-					},
-				}},
-			},
-			expect: true,
-		},
-		{
-			name: "tun without fake packets",
-			config: Config{
-				App: AppOptions{Mode: AppModeTUN},
-			},
-			expect: true,
-		},
-		{
-			name: "tun with https fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeTUN},
-				RuntimeConfig: RuntimeConfig{
-					Desync: DesyncOptions{TLSFakePreflight: uint8(1)},
-				},
-			},
-			expect: true,
-		},
-		{
-			name: "tun with udp fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeTUN},
-				RuntimeConfig: RuntimeConfig{
-					Desync: DesyncOptions{UDPFakePreflight: uint8(1)},
-				},
-			},
-			expect: true,
-		},
-		{
-			name: "tun with rule https fake count > 0",
-			config: Config{
-				App: AppOptions{Mode: AppModeTUN},
-				Rules: RuleSets{TLS: []Rule[DesyncOptions]{
-					{
-						Settings: DesyncOptions{TLSFakePreflight: uint8(1)},
-						Keys:     ruleKeys("tls-fake-preflight"),
-					},
-				}},
-			},
-			expect: true,
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, tc.config.NeedsRoute())
-		})
-	}
-}
-
-func TestConfig_DisableIPv6(t *testing.T) {
-	const rules = `
-[[connection.rules]]
-name = "both"
-match = { domains = ["b.example"] }
-ip-family = ["ipv4", "ipv6"]
-
-[[connection.rules]]
-name = "ipv4"
-match = { domains = ["c.example"] }
-ip-family = ["ipv4"]
-
-[[connection.rules]]
-name = "ipv6"
-match = { domains = ["d.example"] }
-ip-family = ["ipv6"]
-
-[[connection.rules]]
-name = "unset"
-match = { domains = ["e.example"] }
-tcp-timeout = 1000
-
-[[dns.rules]]
-name = "dns"
-match = { domains = ["e.example"] }
-mode = "https"
-`
-	for _, mode := range []string{"http", "tun"} {
-		t.Run(mode, func(t *testing.T) {
-			// tun mode needs a FIB on FreeBSD.
-			cfg, _ := runWithTOML(t, rules, "--app-mode", mode, "--freebsd-fib", "2")
-			require.True(t, cfg.IPv6Enabled())
-			require.Equal(t, DNSQueryAll, cfg.DNS.QType)
-
-			cfg.DisableIPv6()
-
-			assert.False(t, cfg.IPv6Enabled())
-			assert.Equal(t, IPFamilyIPv4, cfg.Conn.IPFamily)
-			assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
-
-			want := map[string]IPFamily{
-				"both": IPFamilyIPv4, "ipv4": IPFamilyIPv4, "ipv6": 0, "unset": IPFamilyIPv4,
-			}
-			names := []string{}
-			for _, r := range cfg.Rules.Conn {
-				names = append(names, r.Name)
-				assert.Equal(t, want[r.Name], r.Settings.IPFamily, r.Name)
-			}
-			assert.Equal(t, []string{"both", "ipv4", "ipv6", "unset"}, names)
-		})
-	}
-
-	t.Run("global ipv6 alone", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "", "--ip-family", "ipv6")
-		require.Equal(t, DNSQueryIPv6, cfg.DNS.QType)
-
-		cfg.DisableIPv6()
-
-		assert.Equal(t, IPFamily(0), cfg.Conn.IPFamily)
-		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
-		assert.False(t, cfg.IPv6Enabled())
-	})
-}
-
 func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 	tlsFakes := DesyncOptions{TLSFakePreflight: 1}
 	quicFakes := DesyncOptions{QUICMode: QUICModeFake, QUICFakePreflight: 1}
@@ -1006,7 +808,7 @@ safe-sni = "rule.example"
 	}
 }
 
-func TestConfig_IPv6Enabled(t *testing.T) {
+func TestConfig_IPFamiliesInUse(t *testing.T) {
 	rulesWith := func(families ...IPFamily) RuleSets {
 		var sets RuleSets
 		for _, f := range families {
@@ -1025,51 +827,51 @@ func TestConfig_IPv6Enabled(t *testing.T) {
 	tcs := []struct {
 		name   string
 		config Config
-		expect bool
+		expect IPFamily
 	}{
 		{
 			name:   "global ipv4",
 			config: withFamily(AppModeHTTP, IPFamilyIPv4, RuleSets{}),
-			expect: false,
+			expect: IPFamilyIPv4,
 		},
 		{
 			name:   "global both",
 			config: withFamily(AppModeHTTP, IPFamilyIPv4|IPFamilyIPv6, RuleSets{}),
-			expect: true,
+			expect: IPFamilyIPv4 | IPFamilyIPv6,
 		},
 		{
 			name:   "global ipv6",
 			config: withFamily(AppModeHTTP, IPFamilyIPv6, RuleSets{}),
-			expect: true,
+			expect: IPFamilyIPv6,
 		},
 		{
 			name: "a rule with ipv6",
 			config: withFamily(
 				AppModeSOCKS5, IPFamilyIPv4, rulesWith(IPFamilyIPv4, IPFamilyIPv6),
 			),
-			expect: true,
+			expect: IPFamilyIPv4 | IPFamilyIPv6,
 		},
 		{
 			name:   "rules without ipv6",
 			config: withFamily(AppModeSOCKS5, IPFamilyIPv4, rulesWith(IPFamilyIPv4)),
-			expect: false,
+			expect: IPFamilyIPv4,
 		},
 		{
 			name:   "tun with global ipv6",
 			config: withFamily(AppModeTUN, IPFamilyIPv4|IPFamilyIPv6, RuleSets{}),
-			expect: true,
+			expect: IPFamilyIPv4 | IPFamilyIPv6,
 		},
 		{
 			name: "tun ignores the rules",
 			config: withFamily(
 				AppModeTUN, IPFamilyIPv4, rulesWith(IPFamilyIPv4|IPFamilyIPv6),
 			),
-			expect: false,
+			expect: IPFamilyIPv4,
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, tc.config.IPv6Enabled())
+			assert.Equal(t, tc.expect, tc.config.IPFamiliesInUse())
 		})
 	}
 }
@@ -1128,7 +930,12 @@ func TestConfig_RuleMethods(t *testing.T) {
 			assert.Equal(t, tc.tcp, cfg.NeedsTCPStack(), "NeedsTCPStack")
 			assert.Equal(t, tc.udp, cfg.NeedsUDPStack(), "NeedsUDPStack")
 			assert.Equal(t, tc.picked, cfg.NeedsPickedSafeSNI(), "NeedsPickedSafeSNI")
-			assert.Equal(t, tc.ipv6, cfg.IPv6Enabled(), "IPv6Enabled")
+			assert.Equal(
+				t,
+				tc.ipv6,
+				cfg.IPFamiliesInUse().Has(IPFamilyIPv6),
+				"IPFamiliesInUse",
+			)
 		})
 	}
 }

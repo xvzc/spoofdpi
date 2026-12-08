@@ -25,14 +25,14 @@ type tunNetworkInfoLinux struct {
 	CaptureTableID uint32
 	TUNName        string
 	TUNIndex       int
-	// PhysIfaceIP, TunLocalIP and TunRemoteIP are the zero Addr on an
-	// IPv6-only network.
+	// PhysIfaceIP, TunLocalIP and TunRemoteIP are the zero Addr when
+	// IPv6Only is set.
 	PhysIfaceIP netip.Addr
 	TunLocalIP  netip.Addr
 	TunRemoteIP netip.Addr
 	// MainRulePref, FromRulePref and CaptureRulePref are the prefs of the
-	// IPv4 rules, in ascending order and consecutive. They are 0 on an
-	// IPv6-only network.
+	// IPv4 rules, in ascending order and consecutive. They are 0 when
+	// IPv6Only is set.
 	MainRulePref    uint32
 	FromRulePref    uint32
 	CaptureRulePref uint32
@@ -52,8 +52,9 @@ type tunNetworkInfoLinux struct {
 	IPv6Enabled     bool
 	HasIPv6Egress   bool
 	TunIPv6Disabled bool
-	// IPv6Only reports an IPv6-only network: there is no IPv4 egress, so
-	// no IPv4 job is built and the IPv6 jobs are required.
+	// IPv6Only reports that no IPv4 is routed into the TUN, as
+	// TUNOptions.ipv6OnlyCause tells why, so no IPv4 job is built and the
+	// IPv6 jobs are required.
 	IPv6Only bool
 }
 
@@ -74,7 +75,8 @@ func collectNetworkInfo(
 		return nil, fmt.Errorf("failed to allocate routing table ID: %w", err)
 	}
 
-	ipv6Only := netConfig.egress4 == nil
+	opts := netConfig.opts
+	ipv6Only := opts.ipv6OnlyCause() != ""
 	var ipv4 ipv4Info
 	if !ipv6Only {
 		if ipv4, err = collectIPv4Info(netConfig); err != nil {
@@ -88,28 +90,24 @@ func collectNetworkInfo(
 		fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", tunName),
 	)
 	if ipv6Only {
-		err := checkIPv6OnlyRoutable(
-			netConfig.egress6 != nil,
-			hasIPv6Egress,
-			tunIPv6Disabled,
-		)
+		err := checkIPv6OnlyRoutable(hasIPv6Egress, tunIPv6Disabled)
 		if err != nil {
-			return nil, err
+			return nil, opts.ipv6OnlyError(err)
 		}
 	}
 
 	var ipv6Prefs []uint32
 	var ipv6FromPrefixes []netip.Prefix
-	if netConfig.egress6 != nil && hasIPv6Egress && !tunIPv6Disabled {
+	if opts.Egress6 != nil && hasIPv6Egress && !tunIPv6Disabled {
 		ipv6FromPrefixes = ipv6EgressPrefixes(
 			netConfig.logger,
-			netConfig.egress6.Iface,
+			opts.Egress6.Iface,
 			tunIface.Index,
 		)
 		if ipv6Only {
-			err := checkIPv6OnlyFromPrefixes(ipv6FromPrefixes, netConfig.egress6.Iface.Name)
+			err := checkIPv6OnlyFromPrefixes(ipv6FromPrefixes, opts.Egress6.Iface.Name)
 			if err != nil {
-				return nil, err
+				return nil, opts.ipv6OnlyError(err)
 			}
 		}
 		ipv6Prefs, err = ipv6RulePrefs(
@@ -119,6 +117,10 @@ func collectNetworkInfo(
 			ipv6Only,
 		)
 		if err != nil {
+			// Only the required prefs of ipv6Only fail.
+			if ipv6Only {
+				return nil, opts.ipv6OnlyError(err)
+			}
 			return nil, err
 		}
 		if ipv6Prefs == nil {
@@ -141,8 +143,8 @@ func collectNetworkInfo(
 		IPv6FromRulePrefs:   prefs.ipv6From,
 		IPv6CaptureRulePref: prefs.ipv6Capture,
 		IPv6FromPrefixes:    ipv6FromPrefixes,
-		NAT64Prefixes:       netConfig.nat64,
-		IPv6Enabled:         netConfig.egress6 != nil,
+		NAT64Prefixes:       opts.NAT64Prefixes,
+		IPv6Enabled:         opts.Egress6 != nil,
 		HasIPv6Egress:       hasIPv6Egress,
 		TunIPv6Disabled:     tunIPv6Disabled,
 		IPv6Only:            ipv6Only,
@@ -161,7 +163,7 @@ type ipv4Info struct {
 // collectIPv4Info collects the IPv4 addresses and rule prefs of netConfig,
 // which has an IPv4 egress.
 func collectIPv4Info(netConfig *TUN) (ipv4Info, error) {
-	physIfaceName := netConfig.egress4.Iface.Name
+	physIfaceName := netConfig.opts.Egress4.Iface.Name
 
 	physIfaceIP, err := getInterfaceIP(physIfaceName)
 	if err != nil {
@@ -203,18 +205,17 @@ func collectIPv4Info(netConfig *TUN) (ipv4Info, error) {
 }
 
 // checkIPv6OnlyRoutable returns an error when IPv6 cannot be routed into
-// the TUN on an IPv6-only network, where TUN mode carries nothing without
-// it: IPv6 is off (ipv6On), the host has no IPv6 route to the internet
-// (hasIPv6Egress), or IPv6 is disabled on the TUN (tunIPv6Disabled).
-func checkIPv6OnlyRoutable(ipv6On, hasIPv6Egress, tunIPv6Disabled bool) error {
+// the TUN while no IPv4 is, where TUN mode carries nothing without it: the
+// host has no IPv6 route to the internet (hasIPv6Egress), or IPv6 is
+// disabled on the TUN (tunIPv6Disabled). The IPv6 egress is there, as
+// NewTUN refuses options that route no family into the TUN.
+func checkIPv6OnlyRoutable(hasIPv6Egress, tunIPv6Disabled bool) error {
 	switch {
-	case !ipv6On:
-		return errors.New("IPv6-only network: TUN mode needs an IPv6 egress")
 	case !hasIPv6Egress:
-		return errors.New("IPv6-only network: no IPv6 route to the internet was found")
+		return errors.New("no IPv6 route to the internet was found")
 	case tunIPv6Disabled:
 		return fmt.Errorf(
-			"IPv6-only network: IPv6 is disabled on %s (disable_ipv6 is 1)",
+			"IPv6 is disabled on %s (disable_ipv6 is 1)",
 			linuxTUNName,
 		)
 	}
@@ -236,15 +237,15 @@ func addrInCIDR(cidr string, n int) (netip.Addr, error) {
 
 // checkIPv6OnlyFromPrefixes returns an error when prefixes, the IPv6
 // prefixes of the egress interface named egressName that the IPv6 from
-// rules cover, are none on an IPv6-only network: the TUN netstack would
-// then refuse IPv6, and TUN mode carry nothing. ipv6EgressPrefixes has
-// logged why.
+// rules cover, are none while no IPv4 is routed into the TUN: the TUN
+// netstack would then refuse IPv6, and TUN mode carry nothing.
+// ipv6EgressPrefixes has logged why.
 func checkIPv6OnlyFromPrefixes(prefixes []netip.Prefix, egressName string) error {
 	if len(prefixes) > 0 {
 		return nil
 	}
 	return fmt.Errorf(
-		"IPv6-only network: the TUN cannot forward IPv6 from %s, "+
+		"the TUN cannot forward IPv6 from %s, "+
 			"as the warning above tells",
 		egressName,
 	)
@@ -252,8 +253,8 @@ func checkIPv6OnlyFromPrefixes(prefixes []netip.Prefix, egressName string) error
 
 // ipv6RulePrefs returns the n prefs of the IPv6 rules, which rules dumps,
 // as tables.Rules does. When they cannot be chosen, it fails if required,
-// as on an IPv6-only network, and otherwise returns nil with a warning:
-// IPv6 is optional in TUN mode then, so this does not fail it.
+// as when no IPv4 is routed into the TUN, and otherwise returns nil with a
+// warning: IPv6 is optional in TUN mode then, so this does not fail it.
 func ipv6RulePrefs(
 	logger zerolog.Logger,
 	rules func(netutil.Family) ([]tables.Rule, error),
@@ -479,9 +480,9 @@ func kernelRelease() string {
 // follow, and capture starts with the route in the capture table, last.
 // A run that crashes halfway so leaves the anchor behind with the rest.
 //
-// On an IPv6-only network (info.IPv6Only), no IPv4 job is built, and the
-// IPv6 jobs are required: the IPv6 capture rule is the first rule, and so
-// the anchor.
+// When no IPv4 is routed into the TUN (info.IPv6Only), no IPv4 job is
+// built, and the IPv6 jobs are required: the IPv6 capture rule is the
+// first rule, and so the anchor.
 func buildJobs(
 	info *tunNetworkInfoLinux,
 	sw *ipv6Switch,
@@ -575,10 +576,9 @@ func ipv4CaptureJobs(info *tunNetworkInfoLinux) []NetworkJob {
 // ipv6Jobs returns the jobs that route IPv6 into the TUN described by info
 // and let the TUN netstack forward it.
 //
-// Without ipv6 in ip-family, IPv6 is left to the system's routes. With it, the jobs
-// are optional: IPv4 keeps working without them. On an IPv6-only network
-// they are required instead, as TUN mode carries nothing without them. The
-// jobs of
+// Without an IPv6 egress, IPv6 is left to the system's routes. With it,
+// the jobs are optional: IPv4 keeps working without them. When no IPv4 is routed into the TUN (info.IPv6Only), they are
+// required instead, as TUN mode carries nothing without them. The jobs of
 // ipv6CaptureGroup route IPv6 into the TUN: a failed one skips the later
 // ones, so the route that starts capture is never added without the rule
 // that keeps main's specific routes ahead of it. The jobs of
@@ -760,35 +760,28 @@ const TUNName = linuxTUNName
 // TUN is the network configuration of the TUN mode on Linux. It builds
 // the jobs that route traffic into the TUN interface of dev.
 type TUN struct {
-	logger  zerolog.Logger
-	dev     TUNDevice
-	egress4 *route.Egress
-	// egress6 is nil when IPv6 is off.
-	egress6 *route.Egress
-	// nat64 are the NAT64 prefixes that IPv6 capture routes into the TUN.
-	nat64 []netip.Prefix
-	ipv6  ipv6Switch
+	logger zerolog.Logger
+	dev    TUNDevice
+	opts   TUNOptions
+	ipv6   ipv6Switch
 }
 
 // NewTUN returns the TUN network config for TUN mode on Linux, for the TUN
-// server dev, with the IPv4 and IPv6 egresses. fibID is ignored on Linux
-// (FreeBSD-specific). egress6 is nil when IPv6 is off; IPv6 is routed into
-// the TUN only when it is not. nat64Prefixes are the NAT64 prefixes of the
-// network that the IPv6 capture routes into the TUN besides 2000::/3.
+// server dev, which routes into the TUN what opts tell. It fails when opts
+// route nothing into the TUN. Linux ignores opts.FreeBSDFIB.
 func NewTUN(
 	logger zerolog.Logger,
 	dev TUNDevice,
-	egress4, egress6 *route.Egress,
-	nat64Prefixes []netip.Prefix,
-	fibID int,
+	opts TUNOptions,
 ) (*TUN, error) {
+	if err := opts.checkCapture(); err != nil {
+		return nil, err
+	}
 	return &TUN{
-		logger:  logger,
-		dev:     dev,
-		egress4: egress4,
-		egress6: egress6,
-		nat64:   nat64Prefixes,
-		ipv6:    ipv6Switch{dev: dev},
+		logger: logger,
+		dev:    dev,
+		opts:   opts,
+		ipv6:   ipv6Switch{dev: dev},
 	}, nil
 }
 

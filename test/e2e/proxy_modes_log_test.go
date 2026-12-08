@@ -16,16 +16,14 @@ import (
 // request-scoped lines, which share a trace ID, tell what spoofdpi did for
 // each case.
 
-// Log texts that spoofdpi writes on an IPv6-only network.
+// Log texts that spoofdpi writes about the IP families it can use.
 const (
-	// noNAT64Warning starts the warning that no NAT64 prefix was found.
+	// noNAT64Warning starts the warning that no NAT64 prefix was found on
+	// an IPv6-only network where ipv6 is in use.
 	noNAT64Warning = "no NAT64 prefix found (ipv4only.arpa)"
-	// ipv6OffWarning starts the warning of a run with IPv6 off; it ends
-	// with ipv6OffViaNAT64 or ipv6OffNoNAT64.
-	ipv6OffWarning = "IPv6-only network detected (no IPv4 default route), " +
-		"but IPv6 is off"
-	ipv6OffViaNAT64 = "IPv4 destinations are reached through NAT64"
-	ipv6OffNoNAT64  = "IPv4 destinations are unreachable (no NAT64 prefix found)"
+	// noIPv6Route is the message of the line that the host has no IPv6
+	// egress: a warning when ipv6 is in use, a debug line otherwise.
+	noIPv6Route = "no usable IPv6 route was found"
 )
 
 // proxyNetKind is the kind of network a run of spoofdpi found, as its startup
@@ -36,9 +34,9 @@ const (
 	kindIPv6Only  proxyNetKind = "ipv6-only"
 	kindDualStack proxyNetKind = "dual-stack"
 	kindIPv4Only  proxyNetKind = "ipv4-only"
-	// kindIPv4 is a network with IPv4 in a run with IPv6 off, where spoofdpi
-	// does not look up the IPv6 egress, so dual-stack and IPv4-only look the
-	// same; spoofdpi uses IPv4 alone in both.
+	// kindIPv4 is a network with IPv4 in a run with IPv6 off, which the
+	// test does not tell apart as dual-stack or IPv4-only: spoofdpi uses
+	// IPv4 alone in both.
 	kindIPv4 proxyNetKind = "ipv4 (ipv6 off)"
 )
 
@@ -63,7 +61,9 @@ func (s startupInfo) inNAT64(a netip.Addr) bool {
 // parseStartup reads the network kind and the NAT64 prefixes from text, the
 // startup log of a run with IPv6 off when ipv6Off is set:
 //
-//   - A `network; kind=ipv6-only` line: IPv6-only, with IPv6 on or off.
+//   - A `network; kind=ipv6-only` line: IPv6-only, with IPv6 on or off. With
+//     IPv6 on, a nat64 line or the no-NAT64 warning follows; with IPv6 off,
+//     spoofdpi looks for no NAT64 prefix, so neither does.
 //   - Else an `egress; family=ipv4` line: the network has IPv4. With IPv6 off
 //     it is kindIPv4; else the warning `no usable IPv6 route was found` makes
 //     it IPv4-only, and an `egress; family=ipv6` line dual-stack.
@@ -93,7 +93,7 @@ func parseStartup(text string, ipv6Off bool) (startupInfo, error) {
 		info.kind = kindIPv6Only
 	case hasEgress4 && ipv6Off:
 		info.kind = kindIPv4
-	case hasEgress4 && len(linesWith(lines, "no usable IPv6 route was found")) > 0:
+	case hasEgress4 && len(linesWith(lines, noIPv6Route)) > 0:
 		info.kind = kindIPv4Only
 	case hasEgress4 && hasLine(" egress;", "family", "ipv6"):
 		info.kind = kindDualStack
@@ -102,10 +102,15 @@ func parseStartup(text string, ipv6Off bool) (startupInfo, error) {
 			"no 'network; kind=ipv6-only' line, and no IPv4 egress with an IPv6 " +
 			"egress or the warning of its absence")
 	}
-	if info.kind != kindIPv6Only && (len(info.nat64) > 0 || info.noNAT64) {
+	hasNAT64Lines := len(info.nat64) > 0 || info.noNAT64
+	if info.kind != kindIPv6Only && hasNAT64Lines {
 		return info, fmt.Errorf("NAT64 lines on a %s network", info.kind)
 	}
-	if info.kind == kindIPv6Only && len(info.nat64) == 0 && !info.noNAT64 {
+	if info.kind == kindIPv6Only && ipv6Off && hasNAT64Lines {
+		return info, errors.New("NAT64 lines in a run without ipv6, " +
+			"which has no NAT64 translator")
+	}
+	if info.kind == kindIPv6Only && !ipv6Off && !hasNAT64Lines {
 		return info, errors.New("IPv6-only, but neither a nat64 line nor " +
 			"the no-NAT64 warning in the startup log")
 	}
@@ -239,6 +244,36 @@ func proxyLogChecks(
 		checks = append(checks, c)
 	}
 
+	// spoofdpi warns about a missing egress only for a family in use.
+	if r.ipv6Off {
+		add("log/no-ipv6-warning", func(lc *logCheck) {
+			for _, line := range linesWith(lines, noIPv6Route) {
+				if strings.HasPrefix(line, "WRN ") {
+					lc.fail("ipv6 is not in use: %s", line)
+				}
+			}
+		})
+	}
+
+	// Without ipv6, spoofdpi has no NAT64 translator, so on an IPv6-only
+	// network every request fails at connect time and logs its error.
+	if r.unreachable(info) {
+		addNoNAT64(add, info, lines)
+		for _, c := range proxyCases(r.mode) {
+			res, ok := ran[c.name]
+			if !ok {
+				continue
+			}
+			cl := caseLines(lines, r.mode, c, res)
+			add("log/"+c.name+"/no-remote", func(lc *logCheck) {
+				for _, line := range linesWith(cl, "new remote conn;") {
+					lc.fail("connected without a route: %s", line)
+				}
+			})
+		}
+		return checks
+	}
+
 	add("log/no-errors", func(lc *logCheck) {
 		for _, line := range lines {
 			if lvl, _, _ := strings.Cut(line, " "); slices.Contains(
@@ -255,41 +290,22 @@ func proxyLogChecks(
 		}
 		cl := caseLines(lines, r.mode, c, res)
 		add("log/"+c.name+"/remote", func(lc *logCheck) {
-			checkRemotes(lc, r, info, c, res, cl)
+			checkRemotes(lc, info, c, res, cl)
 		})
 		add("log/"+c.name+"/rule", func(lc *logCheck) { checkRule(lc, c, cl) })
 		if info.kind == kindIPv6Only && !info.noNAT64 {
 			add("log/"+c.name+"/dial-via-nat64", func(lc *logCheck) {
-				checkDialViaNAT64(lc, r, info, c, cl)
+				checkDialViaNAT64(lc, info, c, cl)
 			})
 		}
 	}
 
 	if info.kind != kindIPv6Only {
-		add("log/no-nat64", func(lc *logCheck) {
-			for _, line := range linesWith(lines, "nat64; prefix=", "via nat64;", noNAT64Warning) {
-				lc.fail("NAT64 on a network with IPv4: %s", line)
-			}
-		})
+		addNoNAT64(add, info, lines)
 		return checks
 	}
 
 	add("log/nat64-prefix", func(lc *logCheck) { checkNAT64Prefix(lc, info, lines) })
-	if r.ipv6Off {
-		add("log/ipv6-off-warning", func(lc *logCheck) {
-			warnings := linesWith(lines, ipv6OffWarning)
-			want := ipv6OffViaNAT64
-			if info.noNAT64 {
-				want = ipv6OffNoNAT64
-			}
-			if len(warnings) != 1 || !strings.Contains(warnings[0], want) {
-				lc.fail("want one %q warning that says %q, got %q",
-					ipv6OffWarning, want, warnings)
-				return
-			}
-			lc.evidence = warnings
-		})
-	}
 	if r.dnsMode == "udp" && !info.noNAT64 {
 		add("log/dns-server-via-nat64", func(lc *logCheck) {
 			for _, line := range linesWith(lines, "dns server via nat64;") {
@@ -305,6 +321,16 @@ func proxyLogChecks(
 		})
 	}
 	return checks
+}
+
+// addNoNAT64 adds, with add, the check that lines, the log of a run
+// without a NAT64 translator, have no NAT64 line.
+func addNoNAT64(add func(string, func(*logCheck)), info startupInfo, lines []string) {
+	add("log/no-nat64", func(lc *logCheck) {
+		for _, line := range linesWith(lines, "nat64; prefix=", "via nat64;", noNAT64Warning) {
+			lc.fail("NAT64 without a translator on a %s network: %s", info.kind, line)
+		}
+	})
 }
 
 // checkRule checks the trace `match` lines of c, which name the rules each
@@ -347,7 +373,6 @@ func checkRule(lc *logCheck, c proxyCase, cl []string) {
 // addresses, which the network reaches without spoofdpi translating.
 func checkRemotes(
 	lc *logCheck,
-	r proxyRun,
 	info startupInfo,
 	c proxyCase,
 	res caseResult,
@@ -368,9 +393,9 @@ func checkRemotes(
 		switch {
 		case info.kind == kindIPv6Only && !a.Is6():
 			lc.fail("%s: IPv4 on an IPv6-only network", a)
-		case info.kind == kindIPv6Only && (c.ipv4Only || r.ipv6Off) && !info.inNAT64(a):
+		case info.kind == kindIPv6Only && c.ipv4Only && !info.inNAT64(a):
 			lc.fail("%s: want an address in the NAT64 prefixes %v", a, info.nat64)
-		case info.kind == kindIPv6Only && !c.ipv4Only && !r.ipv6Off && info.inNAT64(a):
+		case info.kind == kindIPv6Only && !c.ipv4Only && info.inNAT64(a):
 			lc.fail("%s: NAT64 for a destination with IPv6", a)
 		case (info.kind == kindIPv4Only || info.kind == kindIPv4) && !a.Is4():
 			lc.fail("%s: IPv6 with IPv6 unused", a)
@@ -385,14 +410,12 @@ func checkRemotes(
 
 // checkDialViaNAT64 checks, on an IPv6-only network with a NAT64 prefix,
 // that c logs a `dial via nat64` line exactly when spoofdpi dials it through
-// NAT64: an IPv4 literal, with its dst, and a name
-// with IPv4 addresses only, or any name with IPv6 off, with its name. A
-// DNS64 resolver, such as the system one, answers such a name with NAT64
+// NAT64: an IPv4 literal, with its dst, and a name with IPv4 addresses
+// only, with its name. A DNS64 resolver, such as the system one, answers such a name with NAT64
 // addresses itself, which spoofdpi dials without a line; then every
 // address the case was dialed at must be in the prefix.
 func checkDialViaNAT64(
 	lc *logCheck,
-	r proxyRun,
 	info startupInfo,
 	c proxyCase,
 	cl []string,
@@ -402,7 +425,7 @@ func checkDialViaNAT64(
 		key = "dst"
 	}
 	via := linesWith(cl, "dial via nat64;")
-	if !c.isLiteral() && !c.ipv4Only && !r.ipv6Off {
+	if !c.isLiteral() && !c.ipv4Only {
 		for _, line := range via {
 			lc.fail("not dialed through NAT64, but logged: %s", line)
 		}

@@ -109,6 +109,21 @@ func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
 			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 		})
 	}
+
+	// The connection settings are those of the literal and its NAT64
+	// address alike, and only an ip-family with ipv6 translates it.
+	t.Run("ip-family ipv4 alone: not translated", func(t *testing.T) {
+		v4Only := connRule(2*time.Second, nil, []string{"1.2.3.0/24"}, config.IPFamilyIPv4)
+
+		res, err := resolveHost(
+			t, zerolog.Nop(), connRules(v4Only), &fakeResolver{},
+			wellKnownTranslator(t), baseWithBothFamilies(), "1.2.3.4",
+		)
+
+		require.NoError(t, err)
+		assert.Equal(t, ips("1.2.3.4"), res.Addrs)
+		assert.Equal(t, 2*time.Second, res.Conn.TCPTimeout)
+	})
 }
 
 // A name whose DNS answer is a NAT64 address matches an IPv4 CIDR rule.
@@ -131,7 +146,8 @@ func TestHostResolver_Resolve_NAT64Name(t *testing.T) {
 
 // On an IPv6-only network, the connection rule is selected with the whole
 // answer of a name, its A records too, while the AAAA records alone are
-// dialed; on a network with IPv4, the answer is dialed as it is.
+// dialed with ipv6 in the ip-family; with ipv4 alone, and on a network with
+// IPv4, the answer is left as it is for the ip-family filter.
 func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 	answer := ips("2001:db8::5", "1.2.3.5")
 	v4 := connRule(time.Second, nil, []string{"1.2.3.0/24"}, bothFamilies)
@@ -152,10 +168,10 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 			time.Second,
 		},
 		{
-			"ip-family ipv4 dials the NAT64 form",
+			"ip-family ipv4 alone is not synthesized",
 			v4Only,
 			true,
-			[]string{"64:ff9b::102:305"},
+			[]string{"2001:db8::5", "1.2.3.5"},
 			2 * time.Second,
 		},
 		{
@@ -186,6 +202,44 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 			assert.Equal(t, tc.wantAddrs, got)
 			assert.Equal(t, answer, res.RuleAddrs, "rules match the whole answer")
 			assert.Equal(t, tc.wantTimeout, res.Conn.TCPTimeout)
+		})
+	}
+}
+
+// On an IPv6-only network with NAT64, a connection whose ip-family is
+// ipv6 reaches a host with A records alone through NAT64, the same whether
+// the global ip-family or a connection rule sets it: the lookup asks for A
+// records, and the NAT64 addresses synthesized from them are IPv6 ones.
+func TestHostResolver_IPv6OnlyNAT64_IPv6ReachesIPv4OnlyHost(t *testing.T) {
+	ipv6Rule := ipFamilyOnly(
+		connRule(0, []string{"v4only.test"}, nil, config.IPFamilyIPv6),
+	)
+	tcs := []struct {
+		name  string
+		base  config.IPFamily
+		rules config.RuleSets
+	}{
+		{name: "global ipv6", base: config.IPFamilyIPv6},
+		{name: "global default, rule ipv6", base: bothFamilies, rules: connRules(ipv6Rule)},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			base := &config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: tc.base}}
+			base.DNS.QType = config.DNSQueryTypeOf(tc.base)
+			translator := wellKnownTranslator(t)
+			policy, err := NewPolicy(base, tc.rules, translator)
+			require.NoError(t, err)
+			names := &fakeResolver{addrs: ips("1.2.3.5")}
+			hosts := &HostResolver{Policy: policy, Names: names, Translator: translator}
+
+			resolved, err := hosts.Resolve(context.Background(), zerolog.Nop(), "v4only.test")
+			require.NoError(t, err)
+			got, err := hosts.FilterByIPFamily(resolved)
+
+			require.NoError(t, err)
+			assert.Equal(t, ips("64:ff9b::102:305"), got)
+			require.Len(t, names.lookups, 1)
+			assert.Equal(t, config.DNSQueryAll, names.lookups[0].QType)
 		})
 	}
 }
@@ -360,7 +414,7 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 		want []string
 	}{
 		{"v4.test", []string{"match:dns", "match:connection", "dial via nat64"}},
-		{"1.2.3.4", []string{"dial via nat64", "match:connection"}},
+		{"1.2.3.4", []string{"match:connection", "dial via nat64"}},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.host, func(t *testing.T) {
@@ -476,59 +530,53 @@ func TestNAT64AnswerAddrs(t *testing.T) {
 			wantErr:  ErrNoNAT64Address,
 		},
 		{
-			name:     "ipv4, A and AAAA: NAT64 form of the A record",
-			families: config.IPFamilyIPv4,
-			in:       ips("2001:db8::5", "1.2.3.5"),
-			want:     ips("64:ff9b::102:305"),
-			wantVia:  "64:ff9b::102:305",
-		},
-		{
-			name:     "ipv4, DNS64 answer and AAAA: the DNS64 address",
-			families: config.IPFamilyIPv4,
-			in:       ips("2001:db8::5", "64:ff9b::102:305"),
-			want:     ips("64:ff9b::102:305"),
-		},
-		{
-			name:     "ipv4, AAAA only: left to FilterByIPFamily",
-			families: config.IPFamilyIPv4,
-			in:       ips("2001:db8::5"),
-			want:     ips("2001:db8::5"),
-		},
-		{
-			name:     "ipv4, private A only: not found",
-			families: config.IPFamilyIPv4,
-			in:       ips("10.0.0.1"),
-			wantErr:  ErrNoNAT64Address,
-		},
-		{
 			name:     "ipv6, A and AAAA: AAAA dialed",
 			families: config.IPFamilyIPv6,
 			in:       ips("1.2.3.5", "2001:db8::5"),
 			want:     ips("2001:db8::5"),
 		},
 		{
-			name:     "ipv6, DNS64 answer and AAAA: the AAAA record",
-			families: config.IPFamilyIPv6,
-			in:       ips("64:ff9b::102:305", "2001:db8::5"),
-			want:     ips("2001:db8::5"),
-		},
-		{
-			name:     "ipv6, A only: not synthesized, left to FilterByIPFamily",
+			name:     "ipv6, A only: synthesized",
 			families: config.IPFamilyIPv6,
 			in:       ips("1.2.3.5"),
-			want:     ips("1.2.3.5"),
+			want:     ips("64:ff9b::102:305"),
+			wantVia:  "64:ff9b::102:305",
 		},
 		{
-			name:     "ipv6, DNS64 answer only: left to FilterByIPFamily",
+			name:     "ipv6, DNS64 answer and AAAA: both are IPv6",
+			families: config.IPFamilyIPv6,
+			in:       ips("64:ff9b::102:305", "2001:db8::5"),
+			want:     ips("64:ff9b::102:305", "2001:db8::5"),
+		},
+		{
+			name:     "ipv6, DNS64 answer only: dialed",
 			families: config.IPFamilyIPv6,
 			in:       ips("64:ff9b::102:305"),
 			want:     ips("64:ff9b::102:305"),
 		},
 		{
-			name:     "empty: left to FilterByIPFamily",
-			families: 0,
+			name:     "ipv6, private A only: not found",
+			families: config.IPFamilyIPv6,
+			in:       ips("10.0.0.1"),
+			wantErr:  ErrNoNAT64Address,
+		},
+		{
+			name:     "ipv4, A and AAAA: left to FilterByIPFamily",
+			families: config.IPFamilyIPv4,
 			in:       ips("2001:db8::5", "1.2.3.5"),
 			want:     ips("2001:db8::5", "1.2.3.5"),
+		},
+		{
+			name:     "ipv4, private A only: left to FilterByIPFamily",
+			families: config.IPFamilyIPv4,
+			in:       ips("10.0.0.1"),
+			want:     ips("10.0.0.1"),
+		},
+		{
+			name:     "empty answer: left to FilterByIPFamily",
+			families: bothFamilies,
+			in:       nil,
+			want:     nil,
 		},
 	}
 	for _, tc := range tcs {

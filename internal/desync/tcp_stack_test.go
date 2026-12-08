@@ -44,7 +44,7 @@ func TestTCPStack_Capture(t *testing.T) {
 		hops := NewHopEstimator()
 		stack := NewTCPStack("", zerolog.New(&logs), inject.Senders{}, hops)
 
-		captured, err := stack.Capture(iface, ipv4Required, l)
+		captured, err := stack.Capture(iface, l)
 
 		require.NoError(t, err)
 		assert.Equal(t, ipv4Only, captured)
@@ -66,7 +66,7 @@ func TestTCPStack_Capture(t *testing.T) {
 			"", zerolog.New(&logs), inject.Senders{}, NewHopEstimator(),
 		)
 
-		captured, err := stack.Capture(iface, ipv4Required, l)
+		captured, err := stack.Capture(iface, l)
 
 		require.ErrorIs(t, err, errUnsupportedLink)
 		assert.Zero(t, captured)
@@ -81,7 +81,7 @@ func TestTCPStack_Capture(t *testing.T) {
 		l := &fakeLive{startErrs: []error{errRejected}}
 		stack := NewTCPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
 
-		captured, err := stack.Capture(iface, ipv4Required, l)
+		captured, err := stack.Capture(iface, l)
 
 		assert.Same(t, errRejected, err)
 		assert.Zero(t, captured)
@@ -93,9 +93,9 @@ func TestTCPStack_Capture(t *testing.T) {
 		eth, gif := &fakeLive{}, &fakeLive{}
 		stack := NewTCPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
 
-		capturedEth, err := stack.Capture(egress("en0", ipv4Only), ipv4Required, eth)
+		capturedEth, err := stack.Capture(egress("en0", ipv4Only), eth)
 		require.NoError(t, err)
-		capturedGif, err := stack.Capture(egress("gif0", ipv6Only), ipv4Required, gif)
+		capturedGif, err := stack.Capture(egress("gif0", ipv6Only), gif)
 		require.NoError(t, err)
 
 		assert.Equal(t, ipv4Only, capturedEth)
@@ -115,7 +115,7 @@ func TestTCPStack_Capture(t *testing.T) {
 		eth := &fakeLive{}
 		stack := NewTCPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
 
-		captured, err := stack.Capture(egress("en0", bothFams), ipv4Required, eth)
+		captured, err := stack.Capture(egress("en0", bothFams), eth)
 
 		require.NoError(t, err)
 		assert.Equal(t, bothFams, captured)
@@ -131,9 +131,9 @@ func TestTCPStack_Capture(t *testing.T) {
 		sll := &fakeLive{startErrs: []error{errUnsupportedLink}}
 		stack := NewTCPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
 
-		_, err := stack.Capture(egress("en0", ipv4Only), ipv4Required, eth)
+		_, err := stack.Capture(egress("en0", ipv4Only), eth)
 		require.NoError(t, err)
-		_, err = stack.Capture(egress("sll0", ipv6Only), ipv4Required, sll)
+		_, err = stack.Capture(egress("sll0", ipv6Only), sll)
 		require.ErrorIs(t, err, errUnsupportedLink)
 
 		assert.Len(t, stack.Sniffers, 1)

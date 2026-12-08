@@ -633,8 +633,7 @@ type DNSOptions struct {
 
 // DNSQueryTypeOf returns the record types to query for a connection whose
 // ip-family option is families: A for ipv4, AAAA for ipv6, both for both.
-// An empty set, which only Config.DisableIPv6 leaves, queries A; its
-// connections use no address anyway.
+// An empty set, which ParseIPFamily refuses, queries A.
 func DNSQueryTypeOf(families IPFamily) DNSQueryType {
 	switch {
 	case families.Has(IPFamilyIPv4 | IPFamilyIPv6):

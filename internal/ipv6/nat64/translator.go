@@ -104,16 +104,6 @@ func (t *Translator) RealDestinationAddrs(addrs []netip.Addr) []netip.Addr {
 	return out
 }
 
-// CountsAsIPv4 reports whether a stands for an IPv4 destination: an IPv4
-// address, an IPv4-mapped one, or a NAT64 address of a prefix of t.
-func (t *Translator) CountsAsIPv4(a netip.Addr) bool {
-	if a.Unmap().Is4() {
-		return true
-	}
-	_, ok := t.embeddedIPv4(a)
-	return ok
-}
-
 // SynthesizeAnswers returns the addresses of a DNS answer to dial on an
 // IPv6-only network, as DNS64 (RFC 6147, section 5.1) would answer: the
 // IPv6 addresses when the answer has any, else the NAT64 address of each
