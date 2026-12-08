@@ -44,7 +44,7 @@ type policyKind[S any] struct {
 // NewPolicy returns the Policy of base and rules, which must hold their final
 // values: the policy does not follow later changes, such as
 // Config.DisableIPv6 or Config.SetSafeSNI. The translator, which may be nil,
-// makes address matches cover the IPv4 addresses behind NAT64 addresses. The
+// makes address matches see a NAT64 address as the IPv4 address behind it. The
 // TLS, QUIC and UDP selections each take the [[desync.rules]] entries that
 // rules holds for their kind. It fails on a rule that matches nothing.
 func NewPolicy(

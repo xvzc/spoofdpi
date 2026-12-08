@@ -81,26 +81,24 @@ func (t *Translator) embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-// PolicyAddrs returns the addresses that rules match a destination at addrs
-// by, whichever of them is dialed: each address as DialAddr gives it,
-// then each IPv4 address that DialAddr translates, then the IPv4 address
-// that each NAT64 address among addrs embeds. A rule for an IPv4 range
-// thus applies to the NAT64 addresses of that range, and a rule for a
-// NAT64 prefix to the IPv4 addresses that it reaches. A nil t returns addrs
-// itself.
-func (t *Translator) PolicyAddrs(addrs []netip.Addr) []netip.Addr {
+// RealDestinationAddrs returns the real destination addresses of addrs, which
+// rules match: the IPv4 address that each NAT64 address among addrs
+// embeds, and every other address as it is, an IPv4 address too, though
+// DialAddr would translate it. A rule for an IPv4 range thus applies to
+// the NAT64 addresses of that range, and a rule for a NAT64 prefix to
+// nothing. The result holds each address once, in the order of addrs. A nil
+// t returns addrs itself.
+func (t *Translator) RealDestinationAddrs(addrs []netip.Addr) []netip.Addr {
 	if t == nil {
 		return addrs
 	}
-	out := t.DialAddrs(addrs)
-	for i, a := range addrs {
-		if out[i] != a {
-			out = append(out, a)
-		}
-	}
+	out := make([]netip.Addr, 0, len(addrs))
 	for _, a := range addrs {
 		if v4, ok := t.embeddedIPv4(a); ok {
-			out = append(out, v4)
+			a = v4
+		}
+		if !slices.Contains(out, a) {
+			out = append(out, a)
 		}
 	}
 	return out

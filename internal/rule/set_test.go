@@ -289,33 +289,66 @@ func TestNewSet_Translator(t *testing.T) {
 
 	v4 := mkRule(t, "v4", nil, []string{"1.2.3.0/24"})
 	nat64Range := mkRule(t, "nat64", nil, []string{"64:ff9b::/96"})
-	addr := ips("64:ff9b::102:304")
+	v6 := mkRule(t, "v6", nil, []string{"2001:db8::/32"})
 
 	tcs := []struct {
-		name string
-		set  *Set[testSettings]
-		want []string
+		name  string
+		set   *Set[testSettings]
+		addrs []netip.Addr
+		want  []string
 	}{
 		{
-			"IPv4 rule matches the NAT64 address",
+			"NAT64 address matches the IPv4 rule",
 			newTestSet(t, translator, v4),
+			ips("64:ff9b::102:304"),
 			[]string{"v4 1.2.3.0/24"},
 		},
 		{
-			"NAT64 prefix rule matches",
+			"NAT64 address does not match the NAT64 prefix rule",
 			newTestSet(t, translator, nat64Range),
-			[]string{"nat64 64:ff9b::/96"},
+			ips("64:ff9b::102:304"),
+			nil,
 		},
 		{
-			"the IPv4 rule is the more specific",
+			"NAT64 address matches the IPv4 rule only",
 			newTestSet(t, translator, v4, nat64Range),
-			[]string{"nat64 64:ff9b::/96", "v4 1.2.3.0/24"},
+			ips("64:ff9b::102:304"),
+			[]string{"v4 1.2.3.0/24"},
 		},
-		{"nil translator: IPv4 rule does not match", newTestSet(t, nil, v4), nil},
+		{
+			"IPv4 address matches the IPv4 rule",
+			newTestSet(t, translator, v4),
+			ips("1.2.3.4"),
+			[]string{"v4 1.2.3.0/24"},
+		},
+		{
+			"IPv4 address does not match the NAT64 prefix rule",
+			newTestSet(t, translator, nat64Range),
+			ips("1.2.3.4"),
+			nil,
+		},
+		{
+			"plain IPv6 address matches as itself",
+			newTestSet(t, translator, v6, v4),
+			ips("2001:db8::1"),
+			[]string{"v6 2001:db8::/32"},
+		},
+		{
+			"nil translator: IPv4 rule does not match the NAT64 address",
+			newTestSet(t, nil, v4),
+			ips("64:ff9b::102:304"),
+			nil,
+		},
+		{
+			"nil translator: NAT64 prefix rule matches the NAT64 address",
+			newTestSet(t, nil, nat64Range),
+			ips("64:ff9b::102:304"),
+			[]string{"nat64 64:ff9b::/96"},
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, matched(tc.set.Match("", addr)))
+			assert.Equal(t, tc.want, matched(tc.set.Match("", tc.addrs)))
 		})
 	}
 }
