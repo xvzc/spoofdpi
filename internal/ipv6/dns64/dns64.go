@@ -12,7 +12,7 @@ import (
 )
 
 // DiscoveryHost is the name whose AAAA records reveal the NAT64 prefix of
-// the network (RFC 7050).
+// the network (RFC 7050), a special-use domain name (RFC 8880).
 const DiscoveryHost = "ipv4only.arpa"
 
 // discoveryTimeout caps the time Discover waits for its lookup.

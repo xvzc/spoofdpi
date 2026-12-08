@@ -138,31 +138,6 @@ func TestTranslator_RealDestinationAddrs(t *testing.T) {
 	})
 }
 
-func TestTranslator_CountsAsIPv4(t *testing.T) {
-	tr := newTestTranslator(t, "64:ff9b::/96", "2001:db8:64::/96")
-	var nilT *Translator
-	tcs := []struct {
-		in      string
-		want    bool
-		wantNil bool
-	}{
-		{"1.2.3.4", true, true},
-		{"::ffff:1.2.3.4", true, true},
-		{"64:ff9b::102:304", true, false},
-		{"64:ff9b::102:304%en0", true, false},
-		{"2001:db8:64::102:304", true, false},
-		{"2001:db8::1", false, false},
-		{"fe80::1%en0", false, false},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.in, func(t *testing.T) {
-			a := netip.MustParseAddr(tc.in)
-			assert.Equal(t, tc.want, tr.CountsAsIPv4(a))
-			assert.Equal(t, tc.wantNil, nilT.CountsAsIPv4(a), "nil receiver")
-		})
-	}
-}
-
 func TestTranslator_SynthesizeAnswers(t *testing.T) {
 	tr := newTestTranslator(t, "64:ff9b::/96")
 	tcs := []struct {

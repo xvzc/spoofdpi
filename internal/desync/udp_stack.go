@@ -51,11 +51,10 @@ func NewUDPStack(
 // process: its sniffer reads it until then.
 func (s *UDPStack) Capture(
 	e EgressIface,
-	required netutil.Family,
 	live UDPCapture,
 ) (captured netutil.FamilySet, err error) {
 	var sniffer *UDPSniffer
-	captured, err = startCapture(e, required, live, func(fams netutil.FamilySet) error {
+	captured, err = startCapture(e, live, func(fams netutil.FamilySet) error {
 		sniffer = NewUDPSniffer(s.runID, s.logger, fams, s.Hops)
 		return sniffer.StartCapturing(live)
 	})

@@ -1072,20 +1072,18 @@ func TestBuildJobs_Linux_IPv6OnlyCrashLeftovers(t *testing.T) {
 }
 
 func TestCheckIPv6OnlyRoutable_Linux(t *testing.T) {
-	assert.NoError(t, checkIPv6OnlyRoutable(true, true, false))
-	assert.EqualError(t, checkIPv6OnlyRoutable(false, true, false),
-		"IPv6-only network: TUN mode needs an IPv6 egress")
-	assert.EqualError(t, checkIPv6OnlyRoutable(true, false, false),
-		"IPv6-only network: no IPv6 route to the internet was found")
-	assert.EqualError(t, checkIPv6OnlyRoutable(true, true, true),
-		"IPv6-only network: IPv6 is disabled on tun-spoofdpi (disable_ipv6 is 1)")
+	assert.NoError(t, checkIPv6OnlyRoutable(true, false))
+	assert.EqualError(t, checkIPv6OnlyRoutable(false, false),
+		"no IPv6 route to the internet was found")
+	assert.EqualError(t, checkIPv6OnlyRoutable(true, true),
+		"IPv6 is disabled on tun-spoofdpi (disable_ipv6 is 1)")
 }
 
 func TestCheckIPv6OnlyFromPrefixes(t *testing.T) {
 	assert.NoError(t, checkIPv6OnlyFromPrefixes(
 		[]netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")}, "eth0"))
 	assert.EqualError(t, checkIPv6OnlyFromPrefixes(nil, "eth0"),
-		"IPv6-only network: the TUN cannot forward IPv6 from eth0, "+
+		"the TUN cannot forward IPv6 from eth0, "+
 			"as the warning above tells")
 }
 

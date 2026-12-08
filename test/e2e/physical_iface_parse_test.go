@@ -404,9 +404,10 @@ func TestIPv6OnlyRefusal_NonRoot(t *testing.T) {
 				"route to the internet was found\n",
 		},
 		{
-			name: "ipv6 off is no refusal",
-			log: started + "IPv6-only network detected (no IPv4 default route); " +
-				"spoofdpi needs IPv6 here: add ipv6 to ip-family (--ip-family ipv4,ipv6)\n",
+			name: "nothing to capture is no refusal",
+			log: started + "create server: failed to create sysnet: TUN mode captures " +
+				"nothing: no family of ip-family has an egress to route its traffic " +
+				"out through\n",
 		},
 		{name: "empty", log: ""},
 	}

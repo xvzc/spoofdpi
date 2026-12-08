@@ -78,11 +78,10 @@ func NewTCPStack(
 // process: its sniffer reads it until then.
 func (s *TCPStack) Capture(
 	e EgressIface,
-	required netutil.Family,
 	live SynAckCapture,
 ) (captured netutil.FamilySet, err error) {
 	var sniffer *TCPSniffer
-	captured, err = startCapture(e, required, live, func(fams netutil.FamilySet) error {
+	captured, err = startCapture(e, live, func(fams netutil.FamilySet) error {
 		sniffer = NewTCPSniffer(s.runID, s.logger, fams, s.Hops, s.Cursors)
 		return sniffer.StartCapturing(live)
 	})

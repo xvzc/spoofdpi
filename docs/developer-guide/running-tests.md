@@ -135,6 +135,8 @@ Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, 
 
 `TestFakeEgress_NonRoot` passes when startup without root exits non-zero and names the root requirement and the remedy.
 
+The [TUN IP family test](#tun-ip-family-test) runs in the same step as root.
+
 Some failures come from the network, not from spoofdpi:
 
 - `reset-diff` fails when a VPN, DHCP, or another tool changes routes during the run. Read `reset.diff`, and rerun once if the change is unrelated.
@@ -175,24 +177,28 @@ After the requests, spoofdpi is stopped with SIGINT, and these checks read its l
 | `log/no-errors` | The log has no `ERR`, `FTL`, or `PNC` line. |
 | `log/<case>/remote` | Every case has a `new remote conn` line, and its addresses fit the network kind (see below). A UDP reply to a name comes from the address dialed. |
 | `log/<case>/rule` | A `rule-*` case has a `match` line, and every `match` line of a case names the rule the case selects; the other cases have none. |
-| `log/no-nat64` | On a network with IPv4: no `nat64`, `via nat64`, or `no NAT64 prefix found (ipv4only.arpa)` line. |
-| `log/nat64-prefix` | IPv6-only: a `nat64` line for each prefix, none twice, each with `source=ipv4only.arpa`; or, without a prefix, one `no NAT64 prefix found (ipv4only.arpa)` warning and no `nat64` line. |
-| `log/ipv6-off-warning` | IPv6-only with `--ip-family ipv4`: one warning `IPv6-only network detected (no IPv4 default route), but IPv6 is off`, which says that IPv4 destinations are reached through NAT64, or, without a prefix, that they are unreachable. |
-| `log/<case>/dial-via-nat64` | IPv6-only with a NAT64 prefix: a `dial via nat64` line with a `via` in the prefix for each case dialed through NAT64: with `dst=` for an IPv4 literal, and with `name=` for the IPv4-only site, and for every name with `--ip-family ipv4`. A name that a DNS64 resolver, such as the system one, already answered with NAT64 addresses has no line; then every address it was dialed at must be in the prefix. Other names have no such line. |
+| `log/no-nat64` | On a network with IPv4, and on an IPv6-only network with `--ip-family ipv4`, where spoofdpi has no NAT64 translator: no `nat64`, `via nat64`, or `no NAT64 prefix found (ipv4only.arpa)` line. |
+| `log/nat64-prefix` | IPv6-only, without `--ip-family ipv4`: a `nat64` line for each prefix, none twice, each with `source=ipv4only.arpa`; or, without a prefix, one `no NAT64 prefix found (ipv4only.arpa)` warning and no `nat64` line. |
+| `log/no-ipv6-warning` | With `--ip-family ipv4`: no warning `no usable IPv6 route was found`, as spoofdpi warns about a missing route only for a family that some connection uses. |
+| `log/<case>/dial-via-nat64` | IPv6-only with a NAT64 prefix, without `--ip-family ipv4`: a `dial via nat64` line with a `via` in the prefix for each case dialed through NAT64: with `dst=` for an IPv4 literal, and with `name=` for the IPv4-only site. A name that a DNS64 resolver, such as the system one, already answered with NAT64 addresses has no line; then every address it was dialed at must be in the prefix. Other names have no such line. |
 | `log/dns-server-via-nat64` | IPv6-only with a NAT64 prefix and the `udp` DNS mode: a `dns server via nat64` line for `8.8.8.8:53` with a `via` in the prefix. |
 
 The network kind comes from the startup log:
 
 | Kind | Startup log | Expectations |
 | --- | --- | --- |
-| IPv6-only | `network; kind=ipv6-only`, with IPv6 on or off | Every remote address is IPv6. With `--ip-family ipv4`, and for the IPv4-only site and the IPv4 literal, it is in the NAT64 prefix; otherwise it is not. `udp-dns-name` replies from a native IPv6 address, or with `--ip-family ipv4` from the NAT64 prefix. |
+| IPv6-only | `network; kind=ipv6-only`, with IPv6 on or off | Every remote address is IPv6. For the IPv4-only site and the IPv4 literals, it is in the NAT64 prefix; otherwise it is not. `udp-dns-name` replies from a native IPv6 address. With `--ip-family ipv4`, every case fails (see below). |
 | Dual-stack | `egress` lines for `family=ipv4` and `family=ipv6` | No NAT64 line. An IP literal is dialed as itself. Names, and `udp-dns-name`, may use either family: a DNS64 resolver, such as a phone's hotspot, gives NAT64 addresses for IPv4-only names, which the network reaches by itself. |
 | IPv4-only | `egress; family=ipv4` and the warning `no usable IPv6 route was found` | No NAT64 line. Every remote address is IPv4, and so is the reply of `udp-dns-name`. |
-| IPv4, IPv6 off | `egress; family=ipv4` in a `--ip-family ipv4` run, where dual-stack and IPv4-only look the same | As IPv4-only. |
+| IPv4, IPv6 off | `egress; family=ipv4` in a `--ip-family ipv4` run, which the test does not tell apart as dual-stack or IPv4-only | As IPv4-only. |
 
-When the startup log tells no kind, the run fails. Some cases skip with a reason:
+When the startup log tells no kind, the run fails.
 
-- On an IPv6-only network without a NAT64 prefix, the cases that need IPv4: the IPv4 destinations, every name with the `udp` DNS mode (its server, `8.8.8.8`, is IPv4), and every name with `--ip-family ipv4`.
+On an IPv6-only network, a `--ip-family ipv4` run checks that no case reaches its destination: spoofdpi synthesizes NAT64 addresses only for an `ip-family` with `ipv6`, so it dials the IPv4 addresses as they are, and they fail at connect time. Its startup log has a `network; kind=ipv6-only` line and no NAT64 line, as spoofdpi then looks for no NAT64 prefix. Each case passes when its fetch gets no HTTP response, or its UDP query no reply. Of the log checks, it runs `log/no-ipv6-warning`, `log/no-nat64`, and, for each case, `log/<case>/no-remote`, which passes when the case has no `new remote conn` line; the others do not apply, as the failed requests log errors.
+
+Some cases skip with a reason:
+
+- On an IPv6-only network without a NAT64 prefix, without `--ip-family ipv4`, the cases that need IPv4: the IPv4 destinations, and every name with the `udp` DNS mode (its server, `8.8.8.8`, is IPv4).
 - On an IPv6-only macOS host with the `system` DNS mode, `rule-cidr-name`: the system resolver may give no A records there, which its rule needs. `rule-domain` still checks rule matching.
 
 Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-timeout`, and `-out` above. The sites must differ from each other and from the other hosts of the cases, as the log checks find a case by its host; the test fails otherwise. They must also select no rule of the config, or their `log/<case>/rule` check fails.
@@ -206,6 +212,29 @@ Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-time
 Each run keeps `spoofdpi.log` in `proxy-modes/<mode>/<dns mode>/<ip-family>` of the artifacts directory.
 
 A fetch or a UDP query can fail because of the network, not spoofdpi: a site that is down or changed its addresses, such as an IPv4-only site that gained IPv6 or www.cloudflare.com leaving `104.16.0.0/12`, or a DNS server that is not reachable. The test does not retry. Check the error and the run's `spoofdpi.log`, try the request without spoofdpi, and rerun once; keep both results. If a site no longer fits its case, pass another one with `-ipv4-site` or `-dual-stack-site`.
+
+## TUN IP Family Test
+
+`TestTUNIPFamily_RequireRoot` runs TUN mode twice, with `--ip-family ipv6` and with `--ip-family ipv4`, without fake packets, and checks that TUN mode routes only the family in use into the TUN. Each run is a subtest, `ip-family-ipv6` and `ip-family-ipv4`, and skips on a host without a route of its family that TUN mode can use (see the physical interfaces in [End-to-End Tests](#end-to-end-tests)). On FreeBSD it takes `--freebsd-fib` as the TUN test does, checking the FIB for the family in use only. The `ip-family-ipv6` run also skips when spoofdpi has exited, at startup or after it created the TUN, with an error that refuses the host's IPv6 setup: on a host with IPv4, one that starts with `TUN mode captures IPv6 only (ip-family has no ipv4): ` and ends as one of those of the TUN test; on an IPv6-only host, one of those of the TUN test. The skip quotes the error. Any other exit before the snapshot fails the run.
+
+`make test-e2e` runs it with the other root tests. To run it alone, build spoofdpi first:
+
+```console
+$ sudo -v
+$ go test -exec sudo -tags e2e -count=1 -v -run '^TestTUNIPFamily_RequireRoot$' ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
+```
+
+Each run takes snapshots of the routes, and on Linux the rules, before the start, while spoofdpi runs, and after it exits, kept as `before.txt`, `during.txt`, and `after.txt` in `tun-ip-family/<family>` of the artifacts directory, with `spoofdpi.log`.
+
+| Check | Passes when |
+| --- | --- |
+| `ipv4-untouched`, `ipv6-untouched` | The routes of the family left out, and on Linux its rules, are as before while spoofdpi runs. The IPv6 link-local and multicast routes that the kernel adds to the TUN when it comes up do not count. |
+| `ipv6-captured`, `ipv4-captured` | The prefixes that TUN mode captures for the family in use lead into the TUN while spoofdpi runs: for IPv4, `0.0.0.0/1` and `128.0.0.0/1` (`0/1` and `128.0/1` in the output of macOS), or the default route of the capture table on Linux; for IPv6, `2000::/3` and each prefix of a `nat64` line in the log, which spoofdpi logs for each usable NAT64 prefix, except those that overlap the TUN's unique local range `fd53:7064::/48`, which TUN mode does not route into the TUN. Other routes into the TUN, such as that of its own subnet, do not count. |
+| `graceful-exit` | spoofdpi exits 0 within 15 s of SIGINT. |
+| `reset-diff` | The snapshot after exit matches the one before the start; the differences are kept in `reset.diff`. |
+| `tun-removed` | The TUN interface is gone. |
+
+`ipv4-untouched`, `ipv6-untouched`, and `reset-diff` can fail when a VPN, DHCP, or another tool changes routes during the run. Read the snapshots, and rerun once if the change is unrelated.
 
 ## Rules for Root-Privileged and End-to-End Runs
 

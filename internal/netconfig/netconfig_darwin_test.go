@@ -470,9 +470,9 @@ func TestApplyJobs_Darwin_IPv6OnlyFailureIsFatal(t *testing.T) {
 func TestIPv6OnlyRoutableDarwin(t *testing.T) {
 	assert.NoError(t, ipv6OnlyRoutableDarwin(true, "", nil))
 	assert.EqualError(t, ipv6OnlyRoutableDarwin(false, "", nil),
-		"IPv6-only network: no IPv6 route to the internet was found")
+		"no IPv6 route to the internet was found")
 	assert.EqualError(t, ipv6OnlyRoutableDarwin(true, "en5", nil),
-		"IPv6-only network: interface en5 has an address in fd53:7064::/48, "+
+		"interface en5 has an address in fd53:7064::/48, "+
 			"which the TUN takes its IPv6 address from")
 	assert.ErrorContains(t,
 		ipv6OnlyRoutableDarwin(true, "", errors.New("interfaces unavailable")),

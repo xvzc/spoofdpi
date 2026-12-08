@@ -4,7 +4,6 @@ package netconfig
 
 import (
 	"net"
-	"net/netip"
 	"syscall"
 
 	"github.com/rs/zerolog"
@@ -28,13 +27,11 @@ type TUN struct {
 }
 
 // NewTUN returns the TUN network config for TUN mode on unsupported
-// platforms, for the TUN server dev.
+// platforms, for the TUN server dev. It ignores opts.
 func NewTUN(
 	logger zerolog.Logger,
 	dev TUNDevice,
-	egress4, egress6 *route.Egress,
-	nat64Prefixes []netip.Prefix,
-	fibID int,
+	opts TUNOptions,
 ) (*TUN, error) {
 	return &TUN{dev: dev}, nil
 }

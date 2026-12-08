@@ -1406,7 +1406,7 @@ func TestUdpAssociateHandler_ResolveDestination_NAT64Literal(t *testing.T) {
 		assert.Equal(t, []string{"v4"}, matchedRules(t, logs.String()))
 	})
 
-	t.Run("ip-family ipv4 keeps the NAT64 address", func(t *testing.T) {
+	t.Run("ip-family ipv4 alone dials the literal as it is", func(t *testing.T) {
 		v4Only := cidrRule("v4 only", "8.8.8.0/24")
 		v4Only.Settings.IPFamily = config.IPFamilyIPv4
 		c := newNAT64UdpConn(t, wellKnownTranslator(t), v4Only)
@@ -1414,7 +1414,7 @@ func TestUdpAssociateHandler_ResolveDestination_NAT64Literal(t *testing.T) {
 		dstAddr, _, _, ok := c.resolveDestination(context.Background(), "8.8.8.8:53")
 
 		require.True(t, ok)
-		assert.Equal(t, "[64:ff9b::808:808]:53", dstAddr.String())
+		assert.Equal(t, "8.8.8.8:53", dstAddr.String())
 	})
 
 	t.Run("nil translator: unchanged", func(t *testing.T) {

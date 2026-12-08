@@ -378,6 +378,54 @@ func TestPolicy_DNSFor(t *testing.T) {
 	}
 }
 
+// With a translator, on an IPv6-only network, an ip-family with ipv6 asks
+// for A records too, for the translator to synthesize from; ipv4 alone
+// keeps its own types.
+func TestPolicy_DNSFor_NAT64(t *testing.T) {
+	const host = "example.com"
+	tcs := []struct {
+		name      string
+		base      config.IPFamily
+		rule      config.IPFamily
+		wantQType config.DNSQueryType
+	}{
+		{name: "global ipv6", base: config.IPFamilyIPv6, wantQType: config.DNSQueryAll},
+		{name: "global both", base: bothFamilies, wantQType: config.DNSQueryAll},
+		{name: "global ipv4", base: config.IPFamilyIPv4, wantQType: config.DNSQueryIPv4},
+		{
+			name:      "a rule with ipv6",
+			base:      config.IPFamilyIPv4,
+			rule:      config.IPFamilyIPv6,
+			wantQType: config.DNSQueryAll,
+		},
+		{
+			name:      "a rule with ipv4",
+			base:      config.IPFamilyIPv6,
+			rule:      config.IPFamilyIPv4,
+			wantQType: config.DNSQueryIPv4,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			base := &config.RuntimeConfig{}
+			base.Conn.IPFamily = tc.base
+			base.DNS.QType = config.DNSQueryTypeOf(tc.base)
+			var rules config.RuleSets
+			if tc.rule != 0 {
+				rules.Conn = []config.Rule[config.ConnOptions]{
+					kindRule("c", []string{host}, nil, config.ConnOptions{IPFamily: tc.rule}),
+				}
+			}
+			p, err := NewPolicy(base, rules, wellKnownTranslator(t))
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.wantQType, p.DNSFor(zerolog.Nop(), host).QType)
+			assert.Equal(t, config.DNSQueryTypeOf(tc.base), p.base.dns.QType,
+				"the shared options keep their own types")
+		})
+	}
+}
+
 // Of two rules with the same pattern, the later one wins.
 func TestNewPolicy_samePattern(t *testing.T) {
 	p := newTestPolicy(t, config.RuleSets{

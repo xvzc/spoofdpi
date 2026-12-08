@@ -37,7 +37,7 @@ func TestUDPStack_Capture(t *testing.T) {
 		hops := NewHopEstimator()
 		stack := NewUDPStack("", zerolog.New(&logs), inject.Senders{}, hops)
 
-		captured, err := stack.Capture(iface, ipv4Required, l)
+		captured, err := stack.Capture(iface, l)
 
 		require.NoError(t, err)
 		assert.Equal(t, ipv4Only, captured)
@@ -57,7 +57,7 @@ func TestUDPStack_Capture(t *testing.T) {
 			"", zerolog.New(&logs), inject.Senders{}, NewHopEstimator(),
 		)
 
-		captured, err := stack.Capture(iface, ipv4Required, l)
+		captured, err := stack.Capture(iface, l)
 
 		require.ErrorIs(t, err, errUnsupportedLink)
 		assert.Zero(t, captured)
@@ -71,7 +71,7 @@ func TestUDPStack_Capture(t *testing.T) {
 		l := &fakeLive{startErrs: []error{errRejected}}
 		stack := NewUDPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
 
-		captured, err := stack.Capture(iface, ipv4Required, l)
+		captured, err := stack.Capture(iface, l)
 
 		assert.Same(t, errRejected, err)
 		assert.Zero(t, captured)
@@ -83,9 +83,9 @@ func TestUDPStack_Capture(t *testing.T) {
 		eth, gif := &fakeLive{}, &fakeLive{}
 		stack := NewUDPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
 
-		capturedEth, err := stack.Capture(egress("en0", ipv4Only), ipv4Required, eth)
+		capturedEth, err := stack.Capture(egress("en0", ipv4Only), eth)
 		require.NoError(t, err)
-		capturedGif, err := stack.Capture(egress("gif0", ipv6Only), ipv4Required, gif)
+		capturedGif, err := stack.Capture(egress("gif0", ipv6Only), gif)
 		require.NoError(t, err)
 
 		assert.Equal(t, ipv4Only, capturedEth)
@@ -101,7 +101,7 @@ func TestUDPStack_Capture(t *testing.T) {
 		eth := &fakeLive{}
 		stack := NewUDPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
 
-		captured, err := stack.Capture(egress("en0", bothFams), ipv4Required, eth)
+		captured, err := stack.Capture(egress("en0", bothFams), eth)
 
 		require.NoError(t, err)
 		assert.Equal(t, bothFams, captured)
@@ -115,9 +115,9 @@ func TestUDPStack_Capture(t *testing.T) {
 		sll := &fakeLive{startErrs: []error{errUnsupportedLink}}
 		stack := NewUDPStack("", zerolog.Nop(), inject.Senders{}, NewHopEstimator())
 
-		_, err := stack.Capture(egress("en0", ipv4Only), ipv4Required, eth)
+		_, err := stack.Capture(egress("en0", ipv4Only), eth)
 		require.NoError(t, err)
-		_, err = stack.Capture(egress("sll0", ipv6Only), ipv4Required, sll)
+		_, err = stack.Capture(egress("sll0", ipv6Only), sll)
 		require.ErrorIs(t, err, errUnsupportedLink)
 
 		assert.Len(t, stack.Sniffers, 1)

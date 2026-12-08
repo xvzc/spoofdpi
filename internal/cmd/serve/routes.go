@@ -2,11 +2,11 @@ package serve
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
@@ -25,16 +25,6 @@ var osRouteFinder = routeFinder{
 	hasIPv6Egress: route.IPv6Egress,
 }
 
-// ipv6OffCause is why discoverEgresses turned IPv6 off in the config.
-type ipv6OffCause uint8
-
-const (
-	// ipv6StayedOn: discoverEgresses did not turn IPv6 off.
-	ipv6StayedOn ipv6OffCause = iota
-	// ipv6OffNoRoute: no usable IPv6 route was found.
-	ipv6OffNoRoute
-)
-
 // netKind is the kind of network that discoverEgresses found at startup.
 type netKind uint8
 
@@ -48,202 +38,106 @@ const (
 )
 
 func (k netKind) String() string {
-	if k == netIPv6Only {
+	switch k {
+	case netDualStack:
+		return "dual-stack"
+	case netIPv6Only:
 		return "ipv6-only"
+	default:
+		return "unknown"
 	}
-	return "dual-stack"
 }
 
-// startupNet is what discoverEgresses found at startup.
+// startupNet is what prepareNetwork found and opened at startup.
 type startupNet struct {
 	// Kind is the kind of the network.
 	Kind netKind
-	// V4 is the IPv4 egress, or nil when the config needs none or the
-	// network is IPv6-only. The proxy modes without fake packets look it up
-	// for the log only.
+	// V4 is the IPv4 egress of the host, or nil when it has none.
 	V4 *route.Egress
-	// V6 is the IPv6 egress, or nil when IPv6 is off.
+	// V6 is the IPv6 egress of the host, or nil when it has none.
 	V6 *route.Egress
-	// IPv6Off is why discoverEgresses turned IPv6 off in the config for
-	// this run, or ipv6StayedOn.
-	IPv6Off ipv6OffCause
+	// Senders are the fake packet senders of the families in use that have
+	// an egress, opened when the config sends fake packets.
+	Senders inject.Senders
+	// FakesOffV4 and FakesOffV6 tell why fake packets are off for IPv4
+	// and IPv6, or are nil when the sender of the family is open. They are
+	// set only when the config sends fake packets.
+	FakesOffV4, FakesOffV6 error
 }
 
-// requiredFamily returns the family whose fake packet sender must open:
-// IPv4, or IPv6 on an IPv6-only network. When it is IPv4, a capture of both
-// families that fails to start falls back to IPv4 alone.
-func (n startupNet) requiredFamily() netutil.Family {
-	if n.Kind == netIPv6Only {
-		return netutil.FamilyV6
+// prepareNetwork discovers the egresses of the host and, when cfg sends
+// fake packets, opens their senders (see discoverEgresses and
+// openFakeSenders). The ip-family sets of cfg are left as they are: a
+// family that the host cannot reach fails the connections dialed to it,
+// and a family without a sender gets no fake packets. It fails only when
+// the senders need root, with no sender left open.
+func prepareNetwork(
+	logger zerolog.Logger,
+	f routeFinder,
+	openSender openSenderFunc,
+	cfg *config.Config,
+) (startupNet, error) {
+	n := discoverEgresses(logger, f, cfg.IPFamiliesInUse())
+	if !cfg.NeedsNetworkStack() {
+		return n, nil
 	}
-	return netutil.FamilyV4
+	err := openFakeSenders(logger, &n, openSender, fakeSenderOptions, cfg)
+	return n, err
 }
 
-// discoverEgresses discovers the egress of each address family that cfg
-// needs, and the kind of the network.
-//
-// The IPv4 egress is needed for fake packets and TUN mode. Without them,
-// it is looked up and logged only, and not finding it is no error.
-//
-// Without an IPv4 default route, the IPv6 egress is looked up whatever
-// cfg says: with one, the network is IPv6-only, and fake packets and TUN
-// mode use the IPv6 egress instead, which needs IPv6 on in cfg. Without
-// either, fake packets and TUN mode fail.
-//
-// Otherwise the IPv6 egress is discovered only when IPv6 is enabled. When
-// none is usable, discoverEgresses turns IPv6 off in cfg for this run.
+// discoverEgresses discovers the egresses of both families, and the kind
+// of the network, and logs them. Without an IPv4 default route and with an
+// IPv6 egress, the network is IPv6-only, which the network line tells in
+// place of a warning about IPv4. A family without an egress otherwise
+// gets a warning when it is in inUse, the families that some connection
+// may use, and a debug line when it is not.
 func discoverEgresses(
 	logger zerolog.Logger,
-	cfg *config.Config,
 	f routeFinder,
-) (startupNet, error) {
+	inUse config.IPFamily,
+) startupNet {
 	egress4, err4 := f.egress(netutil.FamilyV4)
-	if errors.Is(err4, route.ErrNoIPv4) {
-		return discoverWithoutIPv4(logger, cfg, f, err4)
-	}
-	v4, err := checkEgressV4(logger, cfg, egress4, err4)
-	if err != nil {
-		return startupNet{}, err
-	}
-	v6, ipv6Off := discoverEgressV6(logger, cfg, f)
-	return startupNet{V4: v4, V6: v6, IPv6Off: ipv6Off}, nil
-}
-
-// checkEgressV4 logs egress, the IPv4 egress that discovery found or
-// failed to find with err. It returns the egress only when cfg needs it,
-// and fails only then too.
-func checkEgressV4(
-	logger zerolog.Logger,
-	cfg *config.Config,
-	egress *route.Egress,
-	err error,
-) (*route.Egress, error) {
-	if !cfg.NeedsRoute() {
-		if err != nil {
-			logger.Debug().Err(err).Msg("no IPv4 egress was found")
-			return nil, nil
-		}
-		logEgress(logger, netutil.FamilyV4, egress)
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf(
-			"failed to find default route: %w; "+
-				"disable fake packets and use HTTP or SOCKS5 mode to run without it",
-			err,
-		)
-	}
-	logEgress(logger, netutil.FamilyV4, egress)
-	return egress, nil
-}
-
-// discoverWithoutIPv4 classifies a network without an IPv4 default route,
-// which err4 tells, by its IPv6 egress, as discoverEgresses describes.
-func discoverWithoutIPv4(
-	logger zerolog.Logger,
-	cfg *config.Config,
-	f routeFinder,
-	err4 error,
-) (startupNet, error) {
 	egress6, err6 := f.egress(netutil.FamilyV6)
-	if err6 != nil {
-		if cfg.NeedsRoute() {
-			return startupNet{}, noRouteError(err4, err6)
-		}
-		logger.Debug().Err(err4).Msg("no IPv4 egress was found")
-		if !cfg.IPv6Enabled() {
-			return startupNet{}, nil
-		}
-		logger.Warn().
-			Err(err6).
-			Msg(
-				"no usable IPv6 route was found; removing ipv6 from ip-family, " +
-					"so connections without another family fail",
-			)
-		cfg.DisableIPv6()
-		return startupNet{IPv6Off: ipv6OffNoRoute}, nil
-	}
-
-	if !cfg.IPv6Enabled() {
-		if cfg.NeedsRoute() {
-			return startupNet{}, errIPv6OnlyNeedsIPv6
-		}
-		// newNAT64Translator warns about it once the NAT64 prefix is known.
+	var n startupNet
+	switch {
+	case err4 == nil:
+		logEgress(logger, netutil.FamilyV4, egress4)
+		n.V4 = egress4
+	case errors.Is(err4, route.ErrNoIPv4) && err6 == nil:
+		n.Kind = netIPv6Only
 		logIPv6OnlyNetwork(logger, egress6)
-		return startupNet{Kind: netIPv6Only}, nil
+	default:
+		logNoEgress(logger, inUse.Has(config.IPFamilyIPv4),
+			"no usable IPv4 route was found", err4)
+	}
+	if err6 != nil {
+		logNoEgress(logger, inUse.Has(config.IPFamilyIPv6),
+			"no usable IPv6 route was found", err6)
+		return n
 	}
 	logEgress(logger, netutil.FamilyV6, egress6)
-	logIPv6OnlyNetwork(logger, egress6)
-	return startupNet{Kind: netIPv6Only, V6: egress6}, nil
+	n.V6 = egress6
+	return n
+}
+
+// logNoEgress logs msg, which tells that a family has no egress, with err,
+// why: as a warning when the family is inUse, and at debug level when no
+// connection uses it.
+func logNoEgress(logger zerolog.Logger, inUse bool, msg string, err error) {
+	event := logger.Debug()
+	if inUse {
+		event = logger.Warn()
+	}
+	event.Err(err).Msg(msg)
 }
 
 // logIPv6OnlyNetwork logs the network line of an IPv6-only network whose
-// IPv6 egress is egress6, with IPv6 on or off.
+// IPv6 egress is egress6.
 func logIPv6OnlyNetwork(logger zerolog.Logger, egress6 *route.Egress) {
 	logger.Info().
 		Str("kind", netIPv6Only.String()).
 		Str("egress6", egress6.Iface.Name).
 		Msg("network")
-}
-
-// errIPv6OnlyNeedsIPv6 is the error of fake packets or TUN mode with
-// IPv6 off on an IPv6-only network.
-var errIPv6OnlyNeedsIPv6 = errors.New(
-	"IPv6-only network detected (no IPv4 default route); spoofdpi needs " +
-		"IPv6 here: add ipv6 to ip-family (--ip-family ipv4,ipv6)",
-)
-
-// ipv6OnlyIPv6OffWarning is logged when the proxy modes without fake
-// packets run with IPv6 off on an IPv6-only network. nat64Found tells
-// whether a NAT64 prefix was found, through which IPv4 destinations are
-// reached.
-func ipv6OnlyIPv6OffWarning(nat64Found bool) string {
-	ipv4 := "IPv4 destinations are reached through NAT64"
-	if !nat64Found {
-		ipv4 = "IPv4 destinations are unreachable (no NAT64 prefix found)"
-	}
-	return "IPv6-only network detected (no IPv4 default route), but IPv6 " +
-		"is off, so names resolve to IPv4 addresses only and " + ipv4 + "; " +
-		"add ipv6 to ip-family (--ip-family ipv4,ipv6)"
-}
-
-// noRouteError explains err4 and err6, the failed discoveries of the IPv4
-// and IPv6 egresses, which fake packets and TUN mode need one of, and what
-// the user can do about it.
-func noRouteError(err4, err6 error) error {
-	return fmt.Errorf(
-		"no IPv4 or IPv6 route to the internet; fake packets and TUN mode "+
-			"need one: %w; %w; disable fake packets and use HTTP or SOCKS5 "+
-			"mode to run without it",
-		err4,
-		err6,
-	)
-}
-
-// discoverEgressV6 discovers the IPv6 egress when IPv6 is enabled, and
-// reports why it turned IPv6 off in cfg instead, if it did.
-func discoverEgressV6(
-	logger zerolog.Logger,
-	cfg *config.Config,
-	f routeFinder,
-) (*route.Egress, ipv6OffCause) {
-	if !cfg.IPv6Enabled() {
-		return nil, ipv6StayedOn
-	}
-
-	egress, err := f.egress(netutil.FamilyV6)
-	if err != nil {
-		logger.Warn().
-			Err(err).
-			Msg(
-				"no usable IPv6 route was found; removing ipv6 from ip-family, " +
-					"so connections without another family fail",
-			)
-		cfg.DisableIPv6()
-		return nil, ipv6OffNoRoute
-	}
-	logEgress(logger, netutil.FamilyV6, egress)
-	return egress, ipv6StayedOn
 }
 
 // logEgress logs the egress of fam.

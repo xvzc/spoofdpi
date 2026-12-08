@@ -11,7 +11,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6/dns64"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // discoverNAT64 returns the usable NAT64 prefixes of the network, found
@@ -74,27 +73,27 @@ func (d *nat64Discovery) logUsed(used []netip.Prefix) {
 }
 
 // newNAT64Translator returns the NAT64 translator of the run, with the
-// prefixes that discovery finds, which it logs, on an IPv6-only network, as kind tells,
-// and nil without discovering anything on any other network. When no
-// prefix is found, it warns that IPv4-only destinations are unreachable,
-// as noNAT64Warning says for cfg, and returns nil. With IPv6 off in cfg,
-// which only the proxy modes without fake packets allow there, it also
-// warns as ipv6OnlyIPv6OffWarning says.
+// prefixes that discovery finds (RFC 7050), which it logs, on an IPv6-only
+// network where inUse, the families that some connection may use, has
+// ipv6: a connection that may use IPv6 reaches IPv4 destinations over IPv6
+// through NAT64 there, as a client does on such a network (RFC 8305,
+// section 7). It returns nil without discovering anything otherwise, and
+// nil with a warning when discovery finds no prefix.
 func newNAT64Translator(
 	logger zerolog.Logger,
-	kind netKind,
-	cfg *config.Config,
+	startup startupNet,
 	discovery *nat64Discovery,
+	inUse config.IPFamily,
 ) *nat64.Translator {
-	if kind != netIPv6Only {
+	if startup.Kind != netIPv6Only || !inUse.Has(config.IPFamilyIPv6) {
 		return nil
 	}
 	prefixes := discovery.prefixes()
-	if !cfg.IPv6Enabled() {
-		logger.Warn().Msg(ipv6OnlyIPv6OffWarning(len(prefixes) > 0))
-	}
 	if len(prefixes) == 0 {
-		logger.Warn().Msg(noNAT64Warning(cfg))
+		logger.Warn().Msg(
+			"no NAT64 prefix found (" + dns64.DiscoveryHost + ") on this " +
+				"IPv6-only network; IPv4-only destinations are unreachable",
+		)
 		return nil
 	}
 	used := make([]netip.Prefix, len(prefixes))
@@ -105,34 +104,18 @@ func newNAT64Translator(
 	return nat64.NewTranslator(prefixes)
 }
 
-// noNAT64Warning is the warning of an IPv6-only network without a NAT64
-// prefix. In the proxy modes, which resolve names themselves, it adds a
-// hint when the DNS server of cfg's udp mode is an IPv4 address, which is
-// unreachable too.
-func noNAT64Warning(cfg *config.Config) string {
-	msg := "no NAT64 prefix found (" + dns64.DiscoveryHost + "); " +
-		"IPv4-only destinations are unreachable"
-	dnsOpts := &cfg.DNS
-	if cfg.App.Mode != config.AppModeTUN &&
-		dnsOpts.Mode == config.DNSModeUDP && netutil.FamilyOfIP(dnsOpts.Addr.IP) == netutil.FamilyV4 {
-		msg += "; the DNS server " + dnsOpts.Addr.String() + " is IPv4: " +
-			"set --dns-addr [2001:4860:4860::8888]:53 or --dns-mode system"
-	}
-	return msg
-}
-
 // tunNAT64Prefixes returns the NAT64 prefixes of the network that TUN mode
 // routes into the TUN with IPv6, so that IPv4-only sites reached through
 // NAT64 go through spoofdpi too: those that discovery finds, as chosen by
 // netconfig.SelectNAT64Prefixes, which it logs. It returns none without
-// discovering them unless ipv6Capture tells that TUN mode routes IPv6 into
-// the TUN.
+// discovering them unless captured tells that TUN mode routes them into
+// the TUN (see tunOptions).
 func tunNAT64Prefixes(
 	logger zerolog.Logger,
-	ipv6Capture bool,
+	captured bool,
 	discovery *nat64Discovery,
 ) []netip.Prefix {
-	if !ipv6Capture {
+	if !captured {
 		return nil
 	}
 	selected := netconfig.SelectNAT64Prefixes(logger, discovery.prefixes())

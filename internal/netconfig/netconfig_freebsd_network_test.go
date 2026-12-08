@@ -87,7 +87,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
 	require.NoError(t, err)
 
-	netConfig := &TUN{egress6: egress6, fibID: fib}
+	netConfig := &TUN{opts: TUNOptions{Egress6: egress6, FreeBSDFIB: fib}}
 	fibDefault6, err := collectIPv6FIBDefault(netConfig, tunIface.Index)
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
@@ -230,7 +230,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
 	require.NoError(t, err)
 
-	netConfig := &TUN{egress6: egress6, fibID: fib}
+	netConfig := &TUN{opts: TUNOptions{Egress6: egress6, FreeBSDFIB: fib}}
 	fibDefault6, err := collectIPv6FIBDefault(netConfig, tunIface.Index)
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
@@ -295,4 +295,57 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 		env.afterReset(zerolog.Nop(), run),
 		"no route is left after the reset",
 	)
+}
+
+// TestCollectNetworkInfo_IPv4Excluded runs collectNetworkInfo on the
+// host's IPv6 egress with ipv4 left out of ip-family, with lo0 standing in
+// for the TUN, and changes nothing. A host without an IPv6 route stands
+// in its loopback for the egress. It collects no IPv4 information, so
+// that buildJobs routes no IPv4 into the TUN, or refuses the host's IPv6
+// with the cause and the hint to add ipv4 back.
+func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
+	egress6, err := route.DiscoverEgress(netutil.FamilyV6)
+	if err != nil {
+		// Without an IPv6 route, the run must fail with the cause.
+		lo, err := net.InterfaceByName("lo0")
+		require.NoError(t, err)
+		egress6 = &route.Egress{Family: netutil.FamilyV6, Iface: *lo}
+	}
+	fibs, err := unix.SysctlUint32("net.fibs")
+	require.NoError(t, err)
+	n := &TUN{opts: TUNOptions{
+		Egress6:      egress6,
+		IPv4Excluded: true,
+		FreeBSDFIB:   int(fibs) - 1,
+	}}
+
+	info, err := collectNetworkInfo(n, "lo0")
+	if err != nil {
+		assert.True(
+			t,
+			strings.HasPrefix(
+				err.Error(),
+				"TUN mode captures IPv6 only (ip-family has no ipv4): ",
+			),
+			err,
+		)
+		assert.True(
+			t,
+			strings.HasSuffix(err.Error(), "; add ipv4 to ip-family (--ip-family ipv4,ipv6)"),
+			err,
+		)
+		return
+	}
+	assert.True(t, info.IPv6Only)
+	assert.Empty(t, info.PhysIfaceName)
+	assert.Empty(t, info.RouteTargets)
+	assert.False(t, info.TunAddr.IsValid())
+	for _, j := range buildJobs(info, newTestIPv6Switch(), zerolog.Nop()) {
+		switch a := j.Apply.(type) {
+		case routeAddAction:
+			assert.True(t, a.Route.Dst.Addr().Is6(), "no IPv4 route: %s", a)
+		case tunAddressAddAction:
+			t.Errorf("no IPv4 address: %s", a)
+		}
+	}
 }

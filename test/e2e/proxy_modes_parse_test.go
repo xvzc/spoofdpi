@@ -27,24 +27,16 @@ var (
 	logEgress6 = logLine("INF", startTrace,
 		"egress; family=ipv6 gateway=fe80::1%en0 interface=en0")
 	logNoIPv6 = logLine("WRN", startTrace,
-		`no usable IPv6 route was found; removing ipv6 from ip-family, `+
-			`so connections without another family fail; error="no route"`)
+		`no usable IPv6 route was found; error="no route"`)
+	// logNoIPv6Debug is the same line when ipv6 is used nowhere.
+	logNoIPv6Debug = logLine("DBG", startTrace,
+		`no usable IPv6 route was found; error="no route"`)
 	logNetwork6 = logLine("INF", startTrace, "network; egress6=ens5 kind=ipv6-only")
 	logNAT64    = logLine("INF", startTrace,
 		"nat64; prefix=64:ff9b::/96 source=ipv4only.arpa")
 	logNoNAT64 = logLine("WRN", startTrace,
-		"no NAT64 prefix found (ipv4only.arpa); IPv4-only destinations are "+
-			"unreachable; the DNS server 8.8.8.8:53 is IPv4: set --dns-addr "+
-			"[2001:4860:4860::8888]:53 or --dns-mode system;")
-	logIPv6OffNAT64 = logLine("WRN", startTrace,
-		"IPv6-only network detected (no IPv4 default route), but IPv6 is off, "+
-			"so names resolve to IPv4 addresses only and IPv4 destinations are "+
-			"reached through NAT64; add ipv6 to ip-family (--ip-family ipv4,ipv6);")
-	logIPv6OffNoNAT64 = logLine("WRN", startTrace,
-		"IPv6-only network detected (no IPv4 default route), but IPv6 is off, "+
-			"so names resolve to IPv4 addresses only and IPv4 destinations are "+
-			"unreachable (no NAT64 prefix found); add ipv6 to ip-family "+
-			"(--ip-family ipv4,ipv6);")
+		"no NAT64 prefix found (ipv4only.arpa) on this IPv6-only network; "+
+			"IPv4-only destinations are unreachable;")
 	logStarted = logLine("INF", startTrace, "server started on 127.0.0.1:18089;")
 )
 
@@ -85,17 +77,23 @@ func TestParseStartup_NonRoot(t *testing.T) {
 			want:  startupInfo{kind: kindIPv6Only, noNAT64: true},
 		},
 		{
+			// Without ipv6, spoofdpi looks for no NAT64 prefix.
 			name:    "ipv6-only with ipv6 off",
-			lines:   []string{logNetwork6, logIPv6OffNAT64, logNAT64, logStarted},
+			lines:   []string{logNetwork6, logEgress6, logStarted},
 			ipv6Off: true,
-			want:    startupInfo{kind: kindIPv6Only, nat64: wellKnownPrefix},
+			want:    startupInfo{kind: kindIPv6Only},
 		},
 		{
-			// The ipv6 off warning also says "no NAT64 prefix found".
-			name:    "ipv6-only with ipv6 off without nat64",
-			lines:   []string{logNetwork6, logIPv6OffNoNAT64, logNoNAT64, logStarted},
+			name:    "ipv6-only with ipv6 off and a nat64 line",
+			lines:   []string{logNetwork6, logEgress6, logNAT64, logStarted},
 			ipv6Off: true,
-			want:    startupInfo{kind: kindIPv6Only, noNAT64: true},
+			wantErr: true,
+		},
+		{
+			name:    "ipv4 with ipv6 off and the debug line of no ipv6 route",
+			lines:   []string{logEgress4, logNoIPv6Debug, logStarted},
+			ipv6Off: true,
+			want:    startupInfo{kind: kindIPv4},
 		},
 		{
 			name:    "ipv6-only without its nat64 lines",
@@ -190,6 +188,7 @@ func TestProxyLogChecks_NonRoot(t *testing.T) {
 	dualStack := startupInfo{kind: kindDualStack}
 	ipv6Only := startupInfo{kind: kindIPv6Only, nat64: wellKnownPrefix}
 	ipv6OnlyNoNAT64 := startupInfo{kind: kindIPv6Only, noNAT64: true}
+	ipv6OnlyOff := startupInfo{kind: kindIPv6Only}
 	ranTCP := map[string]caseResult{
 		"fetch-ipv4-only-site": {},
 		"fetch-ipv4-literal":   {},
@@ -360,37 +359,84 @@ func TestProxyLogChecks_NonRoot(t *testing.T) {
 			failing: []string{"log/fetch-ipv4-only-site/remote"},
 		},
 		{
-			name:  "ipv6-only, ipv6 off, no prefix: all pass",
-			run:   socks5Off,
+			name:  "ipv6-only, no prefix: all pass",
+			run:   socks5,
 			info:  ipv6OnlyNoNAT64,
-			lines: []string{logNetwork6, logIPv6OffNoNAT64, logNoNAT64, logStarted},
+			lines: []string{logNetwork6, logEgress6, logNoNAT64, logStarted},
 			ran:   map[string]caseResult{},
 		},
 		{
-			name: "ipv6-only, ipv6 off, no prefix: wrong warning tail",
-			run:  socks5Off,
-			info: ipv6OnlyNoNAT64,
-			lines: []string{
-				logNetwork6, logIPv6OffNAT64, logNoNAT64, logStarted,
-			},
-			ran:     map[string]caseResult{},
-			failing: []string{"log/ipv6-off-warning"},
+			name:  "ipv4, ipv6 off: all pass",
+			run:   socks5Off,
+			info:  startupInfo{kind: kindIPv4},
+			lines: []string{logEgress4, logStarted},
+			ran:   map[string]caseResult{},
 		},
 		{
-			name: "ipv6-only, ipv6 off: udp reply from another address",
+			name:  "ipv4, ipv6 off: the missing ipv6 route at debug level",
+			run:   socks5Off,
+			info:  startupInfo{kind: kindIPv4},
+			lines: []string{logEgress4, logNoIPv6Debug, logStarted},
+			ran:   map[string]caseResult{},
+		},
+		{
+			name:    "ipv4, ipv6 off: a warning about ipv6",
+			run:     socks5Off,
+			info:    startupInfo{kind: kindIPv4},
+			lines:   []string{logEgress4, logNoIPv6, logStarted},
+			ran:     map[string]caseResult{},
+			failing: []string{"log/no-ipv6-warning"},
+		},
+		{
+			// The failed requests log errors, which this run expects.
+			name: "ipv6-only, ipv6 off: no remote, errors allowed",
 			run:  socks5Off,
+			info: ipv6OnlyOff,
+			lines: []string{
+				logNetwork6, logEgress6, logStarted,
+				logGitHubRequest,
+				logLine("ERR", "27178a149dbdb8f0", "socks5; failed to dial; error=unreachable"),
+				logLiteralRequest,
+			},
+			ran: ranTCP,
+		},
+		{
+			name: "ipv6-only, ipv6 off: a connection",
+			run:  socks5Off,
+			info: ipv6OnlyOff,
+			lines: []string{
+				logNetwork6, logEgress6, logStarted,
+				logLiteralRequest, remoteLine("d9f677ae9bb05639", "1.1.1.1:443"),
+			},
+			ran:     ranTCP,
+			failing: []string{"log/fetch-ipv4-literal/no-remote"},
+		},
+		{
+			name: "ipv6-only, ipv6 off: a nat64 line",
+			run:  socks5Off,
+			info: ipv6OnlyOff,
+			lines: []string{
+				logNetwork6, logEgress6, logStarted,
+				logLiteralRequest,
+				logLine("DBG", "d9f677ae9bb05639",
+					"socks5; dial via nat64; dst=1.1.1.1 via=64:ff9b::101:101"),
+			},
+			ran:     ranTCP,
+			failing: []string{"log/no-nat64"},
+		},
+		{
+			name: "ipv6-only: udp reply from another address",
+			run:  socks5,
 			info: ipv6Only,
 			lines: []string{
-				logNetwork6, logIPv6OffNAT64, logNAT64, logStarted, logUDPAssociate,
-				logLine("DBG", "053eea6da3fa4257",
-					"udp_associate; dial via nat64; name=dns.google via=64:ff9b::808:808"),
+				logNetwork6, logEgress6, logNAT64, logStarted, logUDPAssociate,
 				logLine("DBG", "053eea6da3fa4257",
 					"udp_associate; new remote conn; local=[2001:db8::1]:5 "+
-						"remote=[64:ff9b::808:808]:53"),
+						"remote=[2001:4860:4860::8888]:53"),
 			},
 			ran: map[string]caseResult{"udp-dns-name": {
 				udpRelay: "127.0.0.1:58271",
-				udpFrom:  netip.MustParseAddr("64:ff9b::808:404"),
+				udpFrom:  netip.MustParseAddr("2001:4860:4860::8844"),
 			}},
 			failing: []string{"log/udp-dns-name/remote"},
 		},
@@ -443,10 +489,11 @@ func TestNeedsNAT64_NonRoot(t *testing.T) {
 			want: true,
 		},
 		{
+			// ipv4 alone is never synthesized: the run is unreachable.
 			name: "dual-stack name with ipv6 off",
 			run:  proxyRun{dnsMode: "system", ipv6Off: true},
 			c:    proxyCase{host: "www.google.com"},
-			want: true,
+			want: false,
 		},
 		{
 			name: "ipv4-only site",
@@ -465,6 +512,32 @@ func TestNeedsNAT64_NonRoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := needsNAT64(tc.run, tc.c); got != tc.want {
 				t.Errorf("needsNAT64 = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProxyRunUnreachable_NonRoot(t *testing.T) {
+	ipv6Only := startupInfo{kind: kindIPv6Only, nat64: wellKnownPrefix}
+	tcs := []struct {
+		name string
+		run  proxyRun
+		info startupInfo
+		want bool
+	}{
+		{"ipv4 alone on ipv6-only", proxyRun{ipv6Off: true}, ipv6Only, true},
+		{"default on ipv6-only", proxyRun{}, ipv6Only, false},
+		{
+			"ipv4 alone with ipv4",
+			proxyRun{ipv6Off: true},
+			startupInfo{kind: kindIPv4},
+			false,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.run.unreachable(tc.info); got != tc.want {
+				t.Errorf("unreachable = %v, want %v", got, tc.want)
 			}
 		})
 	}

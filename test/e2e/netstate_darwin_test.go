@@ -35,3 +35,13 @@ func tunIface(before string) string {
 	}
 	return ""
 }
+
+// familyState returns the part of snap, a snapshot, that holds the routes
+// of family, "ipv4" or "ipv6".
+func familyState(snap, family string) string {
+	header := "netstat -rn -f inet"
+	if family == "ipv6" {
+		header += "6"
+	}
+	return snapshotSections(snap)[header]
+}

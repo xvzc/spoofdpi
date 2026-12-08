@@ -59,10 +59,12 @@ type ResolvedHost struct {
 //
 // An IP literal is not looked up; it is normalized with
 // netutil.NormalizeAddr, so it keeps its zone only when it is link-local,
-// and dialed at the address the translator gives it. A domain name is
+// and, when the ip-family of its connection settings has ipv6, dialed at
+// the address the translator gives it (nat64LiteralAddr). A domain name is
 // looked up with the policy's DNS options for it; the connection settings
 // are selected with the name and the whole answer, which is then dialed as
-// the translator synthesizes it on an IPv6-only network.
+// the translator synthesizes it on an IPv6-only network
+// (nat64AnswerAddrs).
 //
 // An empty host is an error, and so is a failed lookup or
 // ErrNoNAT64Address.
@@ -72,14 +74,15 @@ func (r *HostResolver) Resolve(
 	host string,
 ) (ResolvedHost, error) {
 	if ip, err := netip.ParseAddr(host); err == nil {
-		addrs := []netip.Addr{
-			nat64LiteralAddr(logger, r.Translator, netutil.NormalizeAddr(ip)),
+		ip = netutil.NormalizeAddr(ip)
+		// Rules match a NAT64 address as the IPv4 address it embeds, so the
+		// literal selects the same settings before and after translation.
+		conn := r.Policy.ConnFor(logger, "", []netip.Addr{ip})
+		addrs := []netip.Addr{ip}
+		if conn.IPFamily.Has(config.IPFamilyIPv6) {
+			addrs[0] = nat64LiteralAddr(logger, r.Translator, ip)
 		}
-		return ResolvedHost{
-			RuleAddrs: addrs,
-			Conn:      r.Policy.ConnFor(logger, "", addrs),
-			Addrs:     addrs,
-		}, nil
+		return ResolvedHost{RuleAddrs: addrs, Conn: conn, Addrs: addrs}, nil
 	}
 
 	if host == "" {
@@ -108,8 +111,9 @@ func (r *HostResolver) Resolve(
 
 // nat64LiteralAddr returns the address to dial for ip, a destination that a
 // client gave as an IP literal: its NAT64 address when translator
-// translates it (nat64.Translator.DialAddr), else ip. It logs the
-// translation at debug level.
+// translates it (nat64.Translator.DialAddr), as a client synthesizes the
+// address of an IPv4 literal on an IPv6-only network (RFC 8305, section 7),
+// else ip. It logs the translation at debug level.
 func nat64LiteralAddr(
 	logger zerolog.Logger,
 	translator *nat64.Translator,
@@ -134,15 +138,19 @@ var ErrNoNAT64Address = errors.New(
 
 // nat64AnswerAddrs returns the addresses to dial for addrs, the unmapped DNS
 // answer of a name, under families, the ip-family of its connection
-// settings. On an IPv6-only network, it is the answer as translator
-// synthesizes it, as DNS64 would (nat64.Translator.SynthesizeAnswers), from
-// the addresses of the answer whose family is in families
-// (allowedFamilyAddrs); else addrs itself. When the answer has no such
-// address, it returns addrs as they are, for HostResolver.FilterByIPFamily
-// to refuse. Rules are matched with the whole answer instead, each address
-// as the real destination (nat64.Translator.RealDestinationAddrs). It fails
-// with ErrNoNAT64Address when nothing is left to dial. When it synthesizes
-// NAT64 addresses for name, it logs the first one at debug level.
+// settings. On an IPv6-only network, when families has ipv6, it is the
+// answer as translator synthesizes it (nat64.Translator.SynthesizeAnswers):
+// its IPv6 addresses, else the NAT64 address of each IPv4 one, as DNS64
+// would answer (RFC 6147, section 5.1) and as a client synthesizes them
+// itself there (RFC 8305, section 7). The synthesized addresses are IPv6
+// ones, which the ip-family filter keeps (allowedFamilyAddrs). It fails
+// with ErrNoNAT64Address when nothing is left to dial. Otherwise, as on a
+// network with IPv4 or for ipv4 alone, it returns addrs itself, for
+// HostResolver.FilterByIPFamily to filter: ipv4 alone dials the IPv4
+// addresses as they are. Rules are matched with the whole answer instead,
+// each address as the real destination
+// (nat64.Translator.RealDestinationAddrs). When it synthesizes NAT64
+// addresses for name, it logs the first one at debug level.
 func nat64AnswerAddrs(
 	logger zerolog.Logger,
 	name string,
@@ -150,14 +158,11 @@ func nat64AnswerAddrs(
 	translator *nat64.Translator,
 	families config.IPFamily,
 ) ([]netip.Addr, error) {
-	if !translator.Active() {
+	if !translator.Active() || !families.Has(config.IPFamilyIPv6) ||
+		len(addrs) == 0 {
 		return addrs, nil
 	}
-	allowed := allowedFamilyAddrs(addrs, translator, families)
-	if len(allowed) == 0 {
-		return addrs, nil
-	}
-	dial := translator.SynthesizeAnswers(allowed)
+	dial := translator.SynthesizeAnswers(addrs)
 	if len(dial) == 0 {
 		return nil, ErrNoNAT64Address
 	}

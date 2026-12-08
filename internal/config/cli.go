@@ -325,8 +325,9 @@ func CreateCommand(
 					Name: "ip-family",
 					Usage: fmt.Sprintf(`<"ipv4"|"ipv6">,...
 				IP address families that connections use, such as 'ipv4' or
-				'ipv4,ipv6'. Without an IPv6 route on the system, 'ipv6' is
-				removed, and connections without another family fail.
+				'ipv4,ipv6'. A family the system cannot reach fails when
+				dialed. On an IPv6-only network with NAT64, a set with
+				'ipv6' reaches IPv4 destinations through NAT64.
 				(default: %q)`,
 						strings.Join(defaultCfg.Conn.IPFamily.Strings(), ","),
 					),

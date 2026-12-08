@@ -114,6 +114,14 @@ type proxyRun struct {
 	ipv6Off bool   // --ip-family ipv4
 }
 
+// unreachable reports whether every request of r fails on the network
+// info tells: ip-family ipv4 alone on an IPv6-only network, where spoofdpi
+// does not synthesize NAT64 addresses, so the IPv4 addresses are dialed as
+// they are and fail at connect time.
+func (r proxyRun) unreachable(info startupInfo) bool {
+	return r.ipv6Off && info.kind == kindIPv6Only
+}
+
 func (r proxyRun) ipv6Label() string {
 	if r.ipv6Off {
 		return "ip-family-ipv4"
@@ -204,7 +212,7 @@ func needsNAT64(r proxyRun, c proxyCase) bool {
 	if !c.isLiteral() && r.dnsMode == "udp" {
 		return true // the default DNS server, 8.8.8.8, is IPv4
 	}
-	return c.ipv4Only || (!c.isLiteral() && r.ipv6Off)
+	return c.ipv4Only
 }
 
 // skipReason returns why c cannot be checked in run r on the network info
@@ -238,9 +246,13 @@ func runProxyMode(t *testing.T, r proxyRun, configPath string) {
 	t.Logf("network kind=%s nat64=%v no-nat64-warning=%v",
 		info.kind, info.nat64, info.noNAT64)
 
+	unreachable := r.unreachable(info)
 	ran := map[string]caseResult{}
 	for _, c := range proxyCases(r.mode) {
-		reason := skipReason(r, info, c, runtime.GOOS)
+		reason := ""
+		if !unreachable {
+			reason = skipReason(r, info, c, runtime.GOOS)
+		}
 		t.Run(c.name, func(t *testing.T) {
 			if reason != "" {
 				t.Skip(reason)
@@ -248,9 +260,12 @@ func runProxyMode(t *testing.T, r proxyRun, configPath string) {
 			var res caseResult
 			// A case that fails is checked in the log too.
 			defer func() { ran[c.name] = res }()
-			if c.udp {
-				res = checkUDPDNS(t, r, info, c)
-			} else {
+			switch {
+			case unreachable:
+				res = checkUnreachable(t, r, c)
+			case c.udp:
+				res = checkUDPDNS(t, info, c)
+			default:
 				checkFetch(t, r, c)
 			}
 		})
@@ -321,6 +336,30 @@ func checkFetch(t *testing.T, r proxyRun, c proxyCase) {
 	t.Logf("%s status=%d", rawURL, status)
 }
 
+// checkUnreachable checks that c fails through spoofdpi in r, a run whose
+// requests cannot reach any destination (see proxyRun.unreachable): the
+// fetch gets no HTTP response, and the UDP query no reply.
+func checkUnreachable(t *testing.T, r proxyRun, c proxyCase) caseResult {
+	if c.udp {
+		reply, err := socks5UDPQuery(proxyModesAddr(), c.host, 53, *fetchTimeoutFlag)
+		res := caseResult{udpRelay: reply.relay.String()}
+		if err == nil {
+			t.Errorf("query to %s:53: a reply from %s, want none", c.host, reply.from)
+			return res
+		}
+		t.Logf("query to %s:53 failed as expected: %v", c.host, err)
+		return res
+	}
+	rawURL := "https://" + c.host + "/"
+	status, err := proxyFetch(r.mode, rawURL)
+	if err == nil {
+		t.Fatalf("%s: status=%d, want a failure: ip-family ipv4 has no route "+
+			"on an IPv6-only network", rawURL, status)
+	}
+	t.Logf("%s failed as expected: %v", rawURL, err)
+	return caseResult{}
+}
+
 // proxyFetch fetches rawURL without following redirects through spoofdpi in
 // mode, and returns the status code. In socks5 mode, names are sent as
 // names (ATYP 3) and IP literals as addresses.
@@ -345,7 +384,7 @@ func proxyFetch(mode, rawURL string) (int, error) {
 
 // checkUDPDNS sends a DNS query for example.com A to <host>:53 through
 // SOCKS5 UDP ASSOCIATE and checks the reply and the address it comes from.
-func checkUDPDNS(t *testing.T, r proxyRun, info startupInfo, c proxyCase) caseResult {
+func checkUDPDNS(t *testing.T, info startupInfo, c proxyCase) caseResult {
 	reply, err := socks5UDPQuery(proxyModesAddr(), c.host, 53, *fetchTimeoutFlag)
 	res := caseResult{udpRelay: reply.relay.String()}
 	if err != nil {
@@ -374,11 +413,6 @@ func checkUDPDNS(t *testing.T, r proxyRun, info startupInfo, c proxyCase) caseRe
 	}
 
 	switch {
-	case info.kind == kindIPv6Only && r.ipv6Off:
-		if !info.inNAT64(from) {
-			t.Errorf("reply from %s, want an address in the NAT64 prefixes %v",
-				from, info.nat64)
-		}
 	case info.kind == kindIPv6Only:
 		if !from.Is6() || info.inNAT64(from) {
 			t.Errorf("reply from %s, want a native IPv6 address", from)

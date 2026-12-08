@@ -1485,7 +1485,7 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 			"the AAAA record is dialed")
 	})
 
-	t.Run("UDP: ip-family ipv4 dials the NAT64 form", func(t *testing.T) {
+	t.Run("UDP: ip-family ipv4 alone dials the A record as it is", func(t *testing.T) {
 		v4Only := kindRule("v4 only", domainMatch("dual.test"),
 			config.ConnOptions{IPFamily: config.IPFamilyIPv4})
 		translator := wellKnownTranslator(t)
@@ -1509,7 +1509,7 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 		)
 
 		require.True(t, ok)
-		assert.Equal(t, "[64:ff9b::102:305]:53", dstAddr.String())
+		assert.Equal(t, "1.2.3.5:53", dstAddr.String())
 		assert.Equal(t, dstAddr, peerAddr, "a name's replies come from the dialed address")
 	})
 }

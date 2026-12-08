@@ -255,36 +255,19 @@ func (c *Config) NeedsNetworkStack() bool {
 	return c.NeedsTCPStack() || c.NeedsUDPStack()
 }
 
-// IPv6Enabled reports whether IPv6 is enabled: by the global ip-family, or,
-// outside TUN mode, by the ip-family of any connection rule. TUN mode ignores
-// the rules' ip-family, as the OS and the applications choose the address
-// family there.
-func (c *Config) IPv6Enabled() bool {
-	if c.Conn.IPFamily.Has(IPFamilyIPv6) {
-		return true
-	}
+// IPFamiliesInUse returns the families that some connection may use: those
+// of the global ip-family and, outside TUN mode, those of every connection
+// rule. TUN mode ignores the rules' ip-family, as the OS and the
+// applications choose the address family there.
+func (c *Config) IPFamiliesInUse() IPFamily {
+	families := c.Conn.IPFamily
 	if c.App.Mode == AppModeTUN {
-		return false
+		return families
 	}
 	for _, r := range c.Rules.Conn {
-		if r.Settings.IPFamily.Has(IPFamilyIPv6) {
-			return true
-		}
+		families |= r.Settings.IPFamily
 	}
-	return false
-}
-
-// DisableIPv6 turns IPv6 off for this run: ipv6 leaves the global ip-family
-// and that of every connection rule, and the base's DNS record types follow,
-// as Finalize derives them; the dns rules take the base's. A set left
-// without a family stays empty, so the connections it applies to use no
-// address.
-func (c *Config) DisableIPv6() {
-	c.Conn.IPFamily &^= IPFamilyIPv6
-	c.DNS.QType = DNSQueryTypeOf(c.Conn.IPFamily)
-	for i := range c.Rules.Conn {
-		c.Rules.Conn[i].Settings.IPFamily &^= IPFamilyIPv6
-	}
+	return families
 }
 
 // safeSNIKey is the TOML path of the safe-sni option, and safeSNIRuleKey
@@ -326,14 +309,6 @@ func (c *Config) SetSafeSNI(name string) {
 		return
 	}
 	c.Desync.SafeSNI = name
-}
-
-// NeedsRoute reports whether the IPv4 egress, or the IPv6 one on an
-// IPv6-only network, must be discovered at startup: packet capture runs on
-// its interface and fake packets follow it, and TUN mode routes its own
-// traffic out of the TUN through it. The egress needs no gateway.
-func (c *Config) NeedsRoute() bool {
-	return c.NeedsNetworkStack() || c.App.Mode == AppModeTUN
 }
 
 // Finalize applies defaults that depend on other fields (e.g. ListenAddr

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -189,84 +190,33 @@ func TestFakesState(t *testing.T) {
 	assert.Equal(t, "off: boom", fakesState(errors.New("boom")))
 }
 
-func TestFakesOffV6(t *testing.T) {
-	egress6 := &route.Egress{
-		Family: netutil.FamilyV6,
-		Iface:  net.Interface{Index: 1, Name: "en0"},
-	}
-	senderErr := errors.New("listen ip6:tcp: protocol not available")
-
-	// The mode is not an input: TUN mode sends IPv6 fakes like the proxy
-	// modes (see TestOpenFakeSenders).
-	tcs := []struct {
-		name       string
-		startup    startupNet
-		senderErr  error
-		wantReason string
-	}{
-		{
-			name:    "ipv6 egress and sender",
-			startup: startupNet{V6: egress6},
-		},
-		{
-			name:       "ipv6 sender failed",
-			startup:    startupNet{V6: egress6},
-			senderErr:  senderErr,
-			wantReason: "the IPv6 sender did not open: " + senderErr.Error(),
-		},
-		{
-			name:       "ipv6 not enabled",
-			wantReason: "IPv6 is not enabled",
-		},
-		{
-			name:       "ipv6 turned off for want of a route",
-			startup:    startupNet{IPv6Off: ipv6OffNoRoute},
-			wantReason: "no usable IPv6 route was found",
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			err := fakesOffV6(tc.startup, tc.senderErr)
-
-			if tc.wantReason == "" {
-				assert.NoError(t, err)
-				return
-			}
-			assert.EqualError(t, err, tc.wantReason)
-			assert.Equal(t, "off: "+tc.wantReason, fakesState(err),
-				"the startup line says why")
-		})
-	}
-}
-
 func TestEgressIfaces(t *testing.T) {
 	en0 := net.Interface{Index: 4, Name: "en0"}
 	gif0 := net.Interface{Index: 7, Name: "gif0"}
 	egressOn := func(iface net.Interface) *route.Egress {
 		return &route.Egress{Iface: iface}
 	}
+	sender := &injecttest.Sender{}
 	v4 := netutil.NewFamilySet(netutil.FamilyV4)
 	v6 := netutil.NewFamilySet(netutil.FamilyV6)
-
-	withV6 := inject.Senders{V4: &injecttest.Sender{}, V6: &injecttest.Sender{}}
-	v4Only := inject.Senders{V4: &injecttest.Sender{}}
 
 	tcs := []struct {
 		name    string
 		startup startupNet
-		senders inject.Senders
 		want    []desync.EgressIface
 	}{
 		{
 			"ipv4 only",
-			startupNet{V4: egressOn(en0)},
-			v4Only,
+			startupNet{V4: egressOn(en0), Senders: inject.Senders{V4: sender}},
 			[]desync.EgressIface{{Iface: en0, Fams: v4}},
 		},
 		{
 			"both families on one interface",
-			startupNet{V4: egressOn(en0), V6: egressOn(en0)},
-			withV6,
+			startupNet{
+				V4:      egressOn(en0),
+				V6:      egressOn(en0),
+				Senders: inject.Senders{V4: sender, V6: sender},
+			},
 			[]desync.EgressIface{{
 				Iface: en0,
 				Fams:  netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6),
@@ -274,26 +224,35 @@ func TestEgressIfaces(t *testing.T) {
 		},
 		{
 			"ipv6 on another interface",
-			startupNet{V4: egressOn(en0), V6: egressOn(gif0)},
-			withV6,
+			startupNet{
+				V4:      egressOn(en0),
+				V6:      egressOn(gif0),
+				Senders: inject.Senders{V4: sender, V6: sender},
+			},
 			[]desync.EgressIface{{Iface: en0, Fams: v4}, {Iface: gif0, Fams: v6}},
 		},
 		{
 			"ipv6-only network",
-			startupNet{Kind: netIPv6Only, V6: egressOn(gif0)},
-			inject.Senders{V6: &injecttest.Sender{}},
+			startupNet{
+				Kind:    netIPv6Only,
+				V6:      egressOn(gif0),
+				Senders: inject.Senders{V6: sender},
+			},
 			[]desync.EgressIface{{Iface: gif0, Fams: v6}},
 		},
 		{
-			"ipv6 without its sender",
-			startupNet{V4: egressOn(en0), V6: egressOn(gif0)},
-			v4Only,
-			[]desync.EgressIface{{Iface: en0, Fams: v4}},
+			"an egress without a sender is not captured",
+			startupNet{
+				V4:      egressOn(en0),
+				V6:      egressOn(gif0),
+				Senders: inject.Senders{V6: sender},
+			},
+			[]desync.EgressIface{{Iface: gif0, Fams: v6}},
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, egressIfaces(tc.startup, tc.senders))
+			assert.Equal(t, tc.want, egressIfaces(tc.startup))
 		})
 	}
 }
@@ -305,8 +264,10 @@ func TestEgressIfaces(t *testing.T) {
 type senderOpener struct {
 	fail   map[netutil.Family]error
 	opened []netutil.Family
-	pinned map[netutil.Family]bool
-	ifaces map[netutil.Family]string
+	// senders are the senders opened, in the order of opened.
+	senders []*injecttest.Sender
+	pinned  map[netutil.Family]bool
+	ifaces  map[netutil.Family]string
 
 	// optionsIface is the interface of the route of the last options call.
 	optionsIface string
@@ -337,7 +298,9 @@ func (o *senderOpener) open(
 		return nil, err
 	}
 	o.opened = append(o.opened, fam)
-	return &injecttest.Sender{}, nil
+	sender := &injecttest.Sender{}
+	o.senders = append(o.senders, sender)
+	return sender, nil
 }
 
 func TestOpenFakeSenders(t *testing.T) {
@@ -350,15 +313,34 @@ func TestOpenFakeSenders(t *testing.T) {
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 7, Name: "gif0"},
 	}
-	withMode := func(mode config.AppModeType) *config.Config {
+	withMode := func(
+		mode config.AppModeType,
+		families config.IPFamily,
+		rules ...config.IPFamily,
+	) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = mode
+		cfg.Conn.IPFamily = families
+		for _, f := range rules {
+			cfg.Rules.Conn = append(cfg.Rules.Conn, config.Rule[config.ConnOptions]{
+				Settings: config.ConnOptions{IPFamily: f},
+				Keys:     map[string]bool{"ip-family": true},
+			})
+		}
 		// FreeBSD pins TUN mode's senders to this FIB, and to none when it
 		// is not set.
 		cfg.App.FreebsdFIB = 2
 		return cfg
 	}
+	both := config.IPFamilyIPv4 | config.IPFamilyIPv6
 	failed := errors.New("protocol not available")
+	const (
+		senderErr   = "fake packet sender: protocol not available"
+		notInUse4   = "ipv4 is not in ip-family"
+		notInUse6   = "ipv6 is not in ip-family"
+		ipv6OnlyNet = "no IPv4 route (IPv6-only network)"
+		noRoute6    = "no usable IPv6 route was found"
+	)
 
 	tcs := []struct {
 		name     string
@@ -366,168 +348,231 @@ func TestOpenFakeSenders(t *testing.T) {
 		startup  startupNet
 		fail     map[netutil.Family]error
 		wantOpen []netutil.Family
-		wantV6   bool
-		// wantOff is the reason fakes are off for IPv6, or "" when they
-		// are on.
-		wantOff  string
-		wantWarn bool
+		// wantOff4 and wantOff6 are why fake packets are off for each
+		// family, "" when its sender is open.
+		wantOff4, wantOff6 string
+		// wantWarned are the families warned about, in order.
+		wantWarned []string
 		// wantPinned is whether the opens of the senders get a socket
 		// control, which pins them to the egress of their family.
 		wantPinned bool
 	}{
 		{
 			name:     "ipv4 only",
-			cfg:      withMode(config.AppModeHTTP),
-			startup:  startupNet{V4: egress},
+			cfg:      withMode(config.AppModeHTTP, config.IPFamilyIPv4),
+			startup:  startupNet{V4: egress, V6: egress6},
 			wantOpen: []netutil.Family{netutil.FamilyV4},
-			wantOff:  "IPv6 is not enabled",
+			wantOff6: notInUse6,
 		},
 		{
-			name:     "ipv6 egress in a proxy mode",
-			cfg:      withMode(config.AppModeSOCKS5),
+			name:     "a rule puts ipv6 in use",
+			cfg:      withMode(config.AppModeHTTP, config.IPFamilyIPv4, config.IPFamilyIPv6),
 			startup:  startupNet{V4: egress, V6: egress6},
 			wantOpen: []netutil.Family{netutil.FamilyV4, netutil.FamilyV6},
-			wantV6:   true,
 		},
 		{
-			name:       "ipv6 egress in TUN mode",
-			cfg:        withMode(config.AppModeTUN),
-			startup:    startupNet{V4: egress, V6: egress6},
-			wantOpen:   []netutil.Family{netutil.FamilyV4, netutil.FamilyV6},
-			wantV6:     true,
+			name:     "TUN mode ignores the rules",
+			cfg:      withMode(config.AppModeTUN, config.IPFamilyIPv6, config.IPFamilyIPv4),
+			startup:  startupNet{V4: egress, V6: egress6},
+			wantOpen: []netutil.Family{netutil.FamilyV6},
+			wantOff4: notInUse4,
+			// The only open is pinned.
 			wantPinned: true,
 		},
 		{
-			name:       "ipv6 sender failure is not fatal in TUN mode",
-			cfg:        withMode(config.AppModeTUN),
+			name:     "both in a proxy mode",
+			cfg:      withMode(config.AppModeSOCKS5, both),
+			startup:  startupNet{V4: egress, V6: egress6},
+			wantOpen: []netutil.Family{netutil.FamilyV4, netutil.FamilyV6},
+		},
+		{
+			name:       "both in TUN mode",
+			cfg:        withMode(config.AppModeTUN, both),
+			startup:    startupNet{V4: egress, V6: egress6},
+			wantOpen:   []netutil.Family{netutil.FamilyV4, netutil.FamilyV6},
+			wantPinned: true,
+		},
+		{
+			name:       "ipv6 sender failure turns ipv6 fakes off",
+			cfg:        withMode(config.AppModeHTTP, both),
 			startup:    startupNet{V4: egress, V6: egress6},
 			fail:       map[netutil.Family]error{netutil.FamilyV6: failed},
 			wantOpen:   []netutil.Family{netutil.FamilyV4},
-			wantOff:    "the IPv6 sender did not open: " + failed.Error(),
-			wantWarn:   true,
-			wantPinned: true,
+			wantOff6:   senderErr,
+			wantWarned: []string{"ipv6"},
 		},
 		{
-			name:     "ipv6-only network in a proxy mode",
-			cfg:      withMode(config.AppModeSOCKS5),
-			startup:  startupNet{Kind: netIPv6Only, V6: egress6},
-			wantOpen: []netutil.Family{netutil.FamilyV6},
-			wantV6:   true,
+			name:       "ipv4 sender failure turns ipv4 fakes off",
+			cfg:        withMode(config.AppModeHTTP, both),
+			startup:    startupNet{V4: egress, V6: egress6},
+			fail:       map[netutil.Family]error{netutil.FamilyV4: failed},
+			wantOpen:   []netutil.Family{netutil.FamilyV6},
+			wantOff4:   senderErr,
+			wantWarned: []string{"ipv4"},
+		},
+		{
+			name:    "both senders fail",
+			cfg:     withMode(config.AppModeHTTP, both),
+			startup: startupNet{V4: egress, V6: egress6},
+			fail: map[netutil.Family]error{
+				netutil.FamilyV4: failed, netutil.FamilyV6: failed,
+			},
+			wantOff4:   senderErr,
+			wantOff6:   senderErr,
+			wantWarned: []string{"ipv4", "ipv6"},
 		},
 		{
 			name:       "ipv6-only network in TUN mode",
-			cfg:        withMode(config.AppModeTUN),
+			cfg:        withMode(config.AppModeTUN, both),
 			startup:    startupNet{Kind: netIPv6Only, V6: egress6},
 			wantOpen:   []netutil.Family{netutil.FamilyV6},
-			wantV6:     true,
+			wantOff4:   ipv6OnlyNet,
+			wantWarned: []string{"ipv4"},
 			wantPinned: true,
 		},
 		{
-			name:     "ipv6 sender failure is not fatal",
-			cfg:      withMode(config.AppModeHTTP),
-			startup:  startupNet{V4: egress, V6: egress6},
-			fail:     map[netutil.Family]error{netutil.FamilyV6: failed},
+			name:     "ipv6-only network with ipv6 alone",
+			cfg:      withMode(config.AppModeSOCKS5, config.IPFamilyIPv6),
+			startup:  startupNet{Kind: netIPv6Only, V6: egress6},
+			wantOpen: []netutil.Family{netutil.FamilyV6},
+			wantOff4: notInUse4,
+		},
+		{
+			name:       "ipv4-only host",
+			cfg:        withMode(config.AppModeHTTP, both),
+			startup:    startupNet{V4: egress},
+			wantOpen:   []netutil.Family{netutil.FamilyV4},
+			wantOff6:   noRoute6,
+			wantWarned: []string{"ipv6"},
+		},
+		{
+			name:       "no egress: only the family in use is warned about",
+			cfg:        withMode(config.AppModeHTTP, config.IPFamilyIPv4),
+			startup:    startupNet{},
+			wantOff4:   "no usable IPv4 route was found",
+			wantOff6:   notInUse6,
+			wantWarned: []string{"ipv4"},
+		},
+	}
+	errString := func(err error) string {
+		if err == nil {
+			return ""
+		}
+		return err.Error()
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			opener := &senderOpener{fail: tc.fail}
+			n := tc.startup
+
+			err := openFakeSenders(
+				zerolog.New(&logs),
+				&n,
+				opener.open,
+				opener.options,
+				tc.cfg,
+			)
+
+			require.NoError(t, err, "only a sender that needs root is fatal")
+			assert.Equal(t, tc.wantOpen, opener.opened)
+			for fam, pinned := range opener.pinned {
+				assert.Equal(t, tc.wantPinned, pinned, "control of the %v sender", fam)
+			}
+			for fam, iface := range opener.ifaces {
+				want := "en0"
+				if fam == netutil.FamilyV6 {
+					want = "gif0"
+				}
+				assert.Equal(t, want, iface,
+					"each sender's options are built from the egress of its family")
+			}
+			assert.Equal(t, tc.wantOff4 == "", n.Senders.V4 != nil)
+			assert.Equal(t, tc.wantOff6 == "", n.Senders.V6 != nil)
+			assert.Equal(t, tc.wantOff4, errString(n.FakesOffV4))
+			assert.Equal(t, tc.wantOff6, errString(n.FakesOffV6))
+			if tc.wantOff6 == senderErr {
+				assert.ErrorIs(t, n.FakesOffV6, failed)
+			}
+			assert.Equal(t, tc.startup.V4, n.V4, "the egresses are kept")
+			assert.Equal(t, tc.startup.V6, n.V6, "the egresses are kept")
+
+			var warned []string
+			for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+				if line == "" {
+					continue
+				}
+				var entry map[string]string
+				require.NoError(t, json.Unmarshal([]byte(line), &entry))
+				assert.Equal(t, "warn", entry["level"])
+				assert.Equal(t, "fake packets are disabled for this family; "+
+					"restart spoofdpi to enable them", entry["message"])
+				warned = append(warned, entry["family"])
+			}
+			assert.Equal(t, tc.wantWarned, warned, "one warning per family in use")
+		})
+	}
+}
+
+// A sender that needs root fails the startup with the remedy, as no
+// sender opens without it, and leaves no sender open.
+func TestOpenFakeSenders_NeedsRoot(t *testing.T) {
+	egress := &route.Egress{Iface: net.Interface{Index: 1, Name: "en0"}}
+	egress6 := &route.Egress{
+		Family: netutil.FamilyV6,
+		Iface:  net.Interface{Index: 7, Name: "gif0"},
+	}
+	needsRoot := fmt.Errorf("open raw socket: %w", inject.ErrNeedsRoot)
+	cfg := config.DefaultConfig()
+	cfg.Conn.IPFamily = config.IPFamilyIPv4 | config.IPFamilyIPv6
+
+	tcs := []struct {
+		name     string
+		fail     map[netutil.Family]error
+		wantOpen []netutil.Family
+	}{
+		{
+			name:     "ipv4 needs root",
+			fail:     map[netutil.Family]error{netutil.FamilyV4: needsRoot},
+			wantOpen: nil,
+		},
+		{
+			name:     "ipv6 needs root after ipv4 opened",
+			fail:     map[netutil.Family]error{netutil.FamilyV6: needsRoot},
 			wantOpen: []netutil.Family{netutil.FamilyV4},
-			wantOff:  "the IPv6 sender did not open: " + failed.Error(),
-			wantWarn: true,
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			opener := &senderOpener{fail: tc.fail}
+			n := startupNet{V4: egress, V6: egress6}
 
-			senders, fakesV6, err := openFakeSenders(
-				zerolog.New(&logs),
-				tc.cfg,
-				tc.startup,
-				opener.open,
-				opener.options,
-			)
+			err := openFakeSenders(zerolog.New(&logs), &n, opener.open, opener.options, cfg)
 
-			require.NoError(t, err)
+			require.ErrorIs(t, err, inject.ErrNeedsRoot)
+			assert.Contains(t, err.Error(), "run as root, or set desync.tls-fake-preflight")
 			assert.Equal(t, tc.wantOpen, opener.opened)
-			for fam, pinned := range opener.pinned {
-				assert.Equal(t, tc.wantPinned, pinned, "control of the %v sender", fam)
+			for _, s := range opener.senders {
+				assert.True(t, s.Closed(), "an opened sender is closed")
 			}
-			wantIfaces := map[netutil.Family]string{}
-			if tc.startup.V4 != nil {
-				wantIfaces[netutil.FamilyV4] = "en0"
-			}
-			if tc.startup.V6 != nil {
-				wantIfaces[netutil.FamilyV6] = "gif0"
-			}
-			assert.Equal(t, wantIfaces, opener.ifaces,
-				"each sender's options are built from the egress of its family")
-			assert.Equal(t, tc.startup.V4 != nil, senders.V4 != nil)
-			assert.Equal(t, tc.wantV6, senders.V6 != nil)
-			if tc.wantOff == "" {
-				assert.NoError(t, fakesV6)
-			} else {
-				assert.EqualError(t, fakesV6, tc.wantOff)
-			}
-			if tc.wantWarn {
-				assert.Contains(t, logs.String(), `"level":"warn"`)
-				assert.Contains(t, logs.String(), "protocol not available")
-				assert.Contains(t, logs.String(),
-					"failed to open the IPv6 fake packet sender; "+
-						"fake packets are off for IPv6")
-			} else {
-				assert.Empty(t, logs.String())
-			}
-		})
-	}
-
-	t.Run("ipv4 sender failure is fatal", func(t *testing.T) {
-		opener := &senderOpener{fail: map[netutil.Family]error{netutil.FamilyV4: failed}}
-
-		_, _, err := openFakeSenders(
-			zerolog.Nop(),
-			withMode(config.AppModeHTTP),
-			startupNet{V4: egress, V6: egress6},
-			opener.open,
-			opener.options,
-		)
-
-		require.ErrorIs(t, err, failed)
-		assert.Equal(t, "fake packet sender: protocol not available", err.Error())
-		assert.Empty(t, opener.opened, "no ipv6 sender is opened")
-	})
-
-	for _, mode := range []config.AppModeType{config.AppModeHTTP, config.AppModeTUN} {
-		t.Run("ipv6 sender failure is fatal on an ipv6-only network in "+
-			mode.String(), func(t *testing.T) {
-			var logs bytes.Buffer
-			opener := &senderOpener{
-				fail: map[netutil.Family]error{netutil.FamilyV6: failed},
-			}
-
-			senders, _, err := openFakeSenders(
-				zerolog.New(&logs),
-				withMode(mode),
-				startupNet{Kind: netIPv6Only, V6: egress6},
-				opener.open,
-				opener.options,
-			)
-
-			require.ErrorIs(t, err, failed)
-			assert.Equal(t, "fake packet sender: protocol not available", err.Error())
-			assert.Equal(t, inject.Senders{}, senders)
-			assert.Empty(t, logs.String(), "the failure is an error, not a warning")
+			assert.Equal(t, inject.Senders{}, n.Senders)
+			assert.NotContains(t, logs.String(), "fake packets are disabled",
+				"the error replaces the warning")
 		})
 	}
 }
 
-func TestFakesOffV4(t *testing.T) {
-	egress := &route.Egress{
-		Iface: net.Interface{Index: 1, Name: "en0"},
-	}
-	assert.NoError(t, fakesOffV4(startupNet{V4: egress}), "dual-stack")
-	assert.NoError(t, fakesOffV4(startupNet{}), "no egress needed")
+// A startup that fails after it opened the senders closes them.
+func TestCloseSenders(t *testing.T) {
+	v4, v6 := &injecttest.Sender{}, &injecttest.Sender{}
 
-	err := fakesOffV4(startupNet{Kind: netIPv6Only, V6: egress})
-	assert.EqualError(t, err, "no IPv4 route (IPv6-only network)")
-	assert.Equal(t, "off: no IPv4 route (IPv6-only network)", fakesState(err))
+	closeSenders(inject.Senders{V4: v4, V6: v6})
+
+	assert.True(t, v4.Closed())
+	assert.True(t, v6.Closed())
+	assert.NotPanics(t, func() { closeSenders(inject.Senders{V6: v6}) },
+		"a family without a sender is skipped")
 }
 
 func TestLogFakePackets(t *testing.T) {
@@ -538,7 +583,7 @@ func TestLogFakePackets(t *testing.T) {
 	}
 	tunCfg := config.DefaultConfig()
 	tunCfg.App.Mode = config.AppModeTUN
-	ipv4Off := fakesOffV4(startupNet{Kind: netIPv6Only})
+	ipv4Off := errors.New("no IPv4 route (IPv6-only network)")
 
 	tcs := []struct {
 		name    string
@@ -583,6 +628,18 @@ func TestLogFakePackets(t *testing.T) {
 				"v4":     "off: no IPv4 route (IPv6-only network)",
 				"v6":     "on",
 				"pinned": "none",
+			},
+		},
+		{
+			name:    "ipv4 fakes off with an ipv4 egress pins to the ipv6 egress",
+			cfg:     tunCfg,
+			rt:      en0,
+			rt6:     gif0,
+			fakesV4: errors.New("ipv4 is not in ip-family"),
+			want: map[string]string{
+				"v4":     "off: ipv4 is not in ip-family",
+				"v6":     "on",
+				"pinned": "gif0",
 			},
 		},
 	}
@@ -659,20 +716,21 @@ func (c *fakeCaptures) open(iface *net.Interface) (liveCapture, error) {
 	return l, nil
 }
 
-// fakeStackOpeners returns openers whose senders are recorded in senders,
-// and whose captures are opened by captures.
-func fakeStackOpeners(
-	senders *[]*injecttest.Sender,
-	captures *fakeCaptures,
-) stackOpeners {
-	return stackOpeners{
-		sender: func(netutil.Family, inject.Options) (inject.Sender, error) {
-			s := &injecttest.Sender{}
-			*senders = append(*senders, s)
-			return s, nil
-		},
-		capture: captures.open,
+// withSenders returns startup with a test sender for each of its
+// egresses, as openFakeSenders opens them, and the senders, IPv4 first.
+func withSenders(startup startupNet) (startupNet, []*injecttest.Sender) {
+	var senders []*injecttest.Sender
+	if startup.V4 != nil {
+		s := &injecttest.Sender{}
+		startup.Senders.V4 = s
+		senders = append(senders, s)
 	}
+	if startup.V6 != nil {
+		s := &injecttest.Sender{}
+		startup.Senders.V6 = s
+		senders = append(senders, s)
+	}
+	return startup, senders
 }
 
 // errRejected is the error of a capture that the system rejects.
@@ -707,19 +765,18 @@ func TestSetupNetworkStack(t *testing.T) {
 	v6Only := netutil.NewFamilySet(netutil.FamilyV6)
 
 	t.Run("logs the families of each interface", func(t *testing.T) {
-		var senders []*injecttest.Sender
 		captures := &fakeCaptures{}
 		var logs bytes.Buffer
 
-		tcp, udp, fakesV4, fakesV6, err := setupNetworkStack(
+		started, senders := withSenders(startup)
+		tcp, udp, fakesV4, fakesV6 := setupNetworkStack(
 			context.Background(),
 			zerolog.New(&logs),
-			startup,
+			started,
+			captures.open,
 			withStacks(),
-			fakeStackOpeners(&senders, captures),
 		)
 
-		require.NoError(t, err)
 		assert.NotNil(t, tcp)
 		assert.NotNil(t, udp)
 		assert.NotNil(t, tcp.Hops)
@@ -745,20 +802,19 @@ func TestSetupNetworkStack(t *testing.T) {
 	t.Run(
 		"tun mode sends ipv6 fakes and captures on the ipv6 egress",
 		func(t *testing.T) {
-			var senders []*injecttest.Sender
 			captures := &fakeCaptures{}
 			cfg := withStacks()
 			cfg.App.Mode = config.AppModeTUN
 
-			_, _, fakesV4, fakesV6, err := setupNetworkStack(
+			started, senders := withSenders(startup)
+			_, _, fakesV4, fakesV6 := setupNetworkStack(
 				context.Background(),
 				zerolog.Nop(),
-				startup,
+				started,
+				captures.open,
 				cfg,
-				fakeStackOpeners(&senders, captures),
 			)
 
-			require.NoError(t, err)
 			assert.NoError(t, fakesV4)
 			assert.NoError(t, fakesV6, "fakes are on for IPv6 in TUN mode")
 			assert.Len(t, senders, 2, "both senders open in TUN mode")
@@ -771,20 +827,23 @@ func TestSetupNetworkStack(t *testing.T) {
 	)
 
 	t.Run("ipv6-only stacks capture ipv6", func(t *testing.T) {
-		var senders []*injecttest.Sender
 		captures := &fakeCaptures{}
 		cfg := withStacks()
 		cfg.App.Mode = config.AppModeTUN
 
-		tcp, udp, fakesV4, fakesV6, err := setupNetworkStack(
+		started, senders := withSenders(startupNet{
+			Kind:       netIPv6Only,
+			V6:         startup.V6,
+			FakesOffV4: errors.New("no IPv4 route (IPv6-only network)"),
+		})
+		tcp, udp, fakesV4, fakesV6 := setupNetworkStack(
 			context.Background(),
 			zerolog.Nop(),
-			startupNet{Kind: netIPv6Only, V6: startup.V6},
+			started,
+			captures.open,
 			cfg,
-			fakeStackOpeners(&senders, captures),
 		)
 
-		require.NoError(t, err)
 		assert.NotNil(t, tcp)
 		assert.NotNil(t, udp)
 		assertFakesOff(t, fakesV4, "no IPv4 route (IPv6-only network)")
@@ -798,21 +857,20 @@ func TestSetupNetworkStack(t *testing.T) {
 	})
 
 	t.Run("a failure of either stack turns the family off for both", func(t *testing.T) {
-		var senders []*injecttest.Sender
 		// The tcp and udp stacks each open en0, then gif0: only the udp
 		// capture of gif0 fails.
 		captures := &fakeCaptures{openErrs: []error{nil, nil, nil, errRejected}}
 		var logs bytes.Buffer
 
-		tcp, udp, fakesV4, fakesV6, err := setupNetworkStack(
+		started, _ := withSenders(twoIfaces)
+		tcp, udp, fakesV4, fakesV6 := setupNetworkStack(
 			context.Background(),
 			zerolog.New(&logs),
-			twoIfaces,
+			started,
+			captures.open,
 			withStacks(),
-			fakeStackOpeners(&senders, captures),
 		)
 
-		require.NoError(t, err)
 		assert.Len(t, tcp.Sniffers, 2)
 		assert.Len(t, udp.Sniffers, 1)
 		assert.NoError(t, fakesV4)
@@ -823,57 +881,50 @@ func TestSetupNetworkStack(t *testing.T) {
 	})
 
 	t.Run("the first stack's reason is kept", func(t *testing.T) {
-		var senders []*injecttest.Sender
 		udpErr := errors.New("udp program rejected")
 		captures := &fakeCaptures{openErrs: []error{nil, errRejected, nil, udpErr}}
 		var logs bytes.Buffer
 
-		_, _, _, fakesV6, err := setupNetworkStack(
+		started, _ := withSenders(twoIfaces)
+		_, _, _, fakesV6 := setupNetworkStack(
 			context.Background(),
 			zerolog.New(&logs),
-			twoIfaces,
+			started,
+			captures.open,
 			withStacks(),
-			fakeStackOpeners(&senders, captures),
 		)
 
-		require.NoError(t, err)
 		assertFakesOff(t, fakesV6, "capture failed on gif0: program rejected")
 		assert.Equal(t, 2, bytes.Count(logs.Bytes(), []byte(`"level":"error"`)),
 			"each failure is logged")
 		assert.Contains(t, logs.String(), `"error":"udp program rejected"`)
 	})
 
-	t.Run("an ipv6 sender failure keeps its reason", func(t *testing.T) {
+	t.Run("ipv6 without a sender keeps its reason", func(t *testing.T) {
 		captures := &fakeCaptures{
-			startErrs: map[string][]error{"en0": {errRejected, errRejected}},
+			startErrs: map[string][]error{"en0": {errRejected}},
 		}
 		cfg := withStacks()
 		cfg.Desync.UDPFakePreflight = 0
-		var logs bytes.Buffer
+		started, _ := withSenders(startupNet{V4: startup.V4})
+		// The IPv6 egress stays, but its sender did not open.
+		started.V6 = startup.V6
+		started.FakesOffV6 = errors.New("fake packet sender: no ipv6 raw socket")
 
-		tcp, _, fakesV4, fakesV6, err := setupNetworkStack(
+		tcp, _, fakesV4, fakesV6 := setupNetworkStack(
 			context.Background(),
-			zerolog.New(&logs),
-			startup,
+			zerolog.Nop(),
+			started,
+			captures.open,
 			cfg,
-			stackOpeners{
-				sender: func(fam netutil.Family, _ inject.Options) (inject.Sender, error) {
-					if fam == netutil.FamilyV6 {
-						return nil, errors.New("no ipv6 raw socket")
-					}
-					return &injecttest.Sender{}, nil
-				},
-				capture: captures.open,
-			},
 		)
 
-		require.NoError(t, err)
 		require.NotNil(t, tcp)
 		require.Len(t, captures.lives, 1)
 		assert.Equal(t, []netutil.FamilySet{v4Only}, captures.lives[0].starts,
 			"ipv6 is not captured without its sender")
 		assertFakesOff(t, fakesV4, "capture failed on en0: program rejected")
-		assertFakesOff(t, fakesV6, "the IPv6 sender did not open: no ipv6 raw socket")
+		assertFakesOff(t, fakesV6, "fake packet sender: no ipv6 raw socket")
 	})
 }
 
@@ -899,8 +950,9 @@ func TestSetupNetworkStack_CaptureFailures(t *testing.T) {
 		V6: &route.Egress{Family: netutil.FamilyV6, Iface: en0},
 	}
 	ipv6Only := startupNet{
-		Kind: netIPv6Only,
-		V6:   &route.Egress{Family: netutil.FamilyV6, Iface: en0},
+		Kind:       netIPv6Only,
+		V6:         &route.Egress{Family: netutil.FamilyV6, Iface: en0},
+		FakesOffV4: errors.New("no IPv4 route (IPv6-only network)"),
 	}
 	const v4Unavailable = "off: no IPv4 route (IPv6-only network)"
 
@@ -1034,7 +1086,6 @@ func TestSetupNetworkStack_CaptureFailures(t *testing.T) {
 	for _, stack := range stacks {
 		for _, tc := range tcs {
 			t.Run(stack.name+"/"+tc.name, func(t *testing.T) {
-				var senders []*injecttest.Sender
 				captures := &fakeCaptures{
 					openErrs:  tc.openErrs,
 					startErrs: tc.startErrs,
@@ -1043,15 +1094,15 @@ func TestSetupNetworkStack_CaptureFailures(t *testing.T) {
 				var logs bytes.Buffer
 				logger := zerolog.New(&logs)
 
-				tcp, udp, fakesV4, fakesV6, err := setupNetworkStack(
+				started, senders := withSenders(tc.startup)
+				tcp, udp, fakesV4, fakesV6 := setupNetworkStack(
 					context.Background(),
 					logger,
-					tc.startup,
+					started,
+					captures.open,
 					cfg,
-					fakeStackOpeners(&senders, captures),
 				)
 
-				require.NoError(t, err, "no capture failure is fatal")
 				if stack.name == "tcp" {
 					assert.NotNil(t, tcp)
 				} else {
@@ -1100,7 +1151,6 @@ func TestCaptureEgresses(t *testing.T) {
 	tcs := []struct {
 		name     string
 		ifaces   []desync.EgressIface
-		required netutil.Family
 		openErrs []error
 		// starts are the results of the start of each interface, by name;
 		// an interface without one captures all its families.
@@ -1117,16 +1167,14 @@ func TestCaptureEgresses(t *testing.T) {
 			ifaces: []desync.EgressIface{
 				egress("en0", v4Only), egress("gif0", v6Only),
 			},
-			required:    netutil.FamilyV4,
 			wantOff:     map[netutil.Family]error{},
 			wantStarted: []string{"en0", "gif0"},
 		},
 		{
-			name: "an interface with required that does not open is skipped",
+			name: "an interface that does not open is skipped",
 			ifaces: []desync.EgressIface{
 				egress("en0", v4Only), egress("gif0", v6Only),
 			},
-			required: netutil.FamilyV4,
 			openErrs: []error{errRejected},
 			wantOff: map[netutil.Family]error{
 				netutil.FamilyV4: captureFailed("en0"),
@@ -1135,10 +1183,9 @@ func TestCaptureEgresses(t *testing.T) {
 			wantLogs:    []string{`["ipv4"]`},
 		},
 		{
-			name:     "a start that fails costs every family of its interface",
-			ifaces:   []desync.EgressIface{egress("en0", both)},
-			required: netutil.FamilyV4,
-			starts:   map[string]startResult{"en0": {0, errRejected}},
+			name:   "a start that fails costs every family of its interface",
+			ifaces: []desync.EgressIface{egress("en0", both)},
+			starts: map[string]startResult{"en0": {0, errRejected}},
 			wantOff: map[netutil.Family]error{
 				netutil.FamilyV4: captureFailed("en0"),
 				netutil.FamilyV6: captureFailed("en0"),
@@ -1147,10 +1194,9 @@ func TestCaptureEgresses(t *testing.T) {
 			wantLogs:    []string{`["ipv4","ipv6"]`},
 		},
 		{
-			name:     "a start that captures part costs the rest",
-			ifaces:   []desync.EgressIface{egress("en0", both)},
-			required: netutil.FamilyV4,
-			starts:   map[string]startResult{"en0": {v4Only, errRejected}},
+			name:   "a start that captures part costs the rest",
+			ifaces: []desync.EgressIface{egress("en0", both)},
+			starts: map[string]startResult{"en0": {v4Only, errRejected}},
 			wantOff: map[netutil.Family]error{
 				netutil.FamilyV6: captureFailed("en0"),
 			},
@@ -1162,7 +1208,6 @@ func TestCaptureEgresses(t *testing.T) {
 			ifaces: []desync.EgressIface{
 				egress("en0", v4Only), egress("gif0", v6Only),
 			},
-			required:    netutil.FamilyV6,
 			openErrs:    []error{nil, errRejected},
 			off:         map[netutil.Family]error{netutil.FamilyV6: existing},
 			wantOff:     map[netutil.Family]error{netutil.FamilyV6: existing},
@@ -1184,15 +1229,9 @@ func TestCaptureEgresses(t *testing.T) {
 				zerolog.New(&logs),
 				"tcp",
 				tc.ifaces,
-				tc.required,
 				captures.open,
 				off,
-				func(
-					e desync.EgressIface,
-					required netutil.Family,
-					live liveCapture,
-				) (netutil.FamilySet, error) {
-					assert.Equal(t, tc.required, required)
+				func(e desync.EgressIface, live liveCapture) (netutil.FamilySet, error) {
 					assert.Contains(t, captures.lives, live)
 					started = append(started, e.Iface.Name)
 					if r, ok := tc.starts[e.Iface.Name]; ok {

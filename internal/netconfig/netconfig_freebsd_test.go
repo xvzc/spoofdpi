@@ -864,12 +864,12 @@ func TestApplyJobs_FreeBSD_IPv6OnlyFailureIsFatal(t *testing.T) {
 func TestCheckIPv6OnlyRoutable_FreeBSD(t *testing.T) {
 	assert.NoError(t, checkIPv6OnlyRoutable(true, nil))
 	assert.EqualError(t, checkIPv6OnlyRoutable(false, nil),
-		"IPv6-only network: no IPv6 route to the internet was found")
+		"no IPv6 route to the internet was found")
 	fibErr := errors.New("FIB 3 already has an IPv6 default route ::/0")
 	err := checkIPv6OnlyRoutable(true, fibErr)
 	require.ErrorIs(t, err, fibErr)
 	assert.EqualError(t, err,
-		"IPv6-only network: the TUN cannot forward IPv6: "+fibErr.Error())
+		"the TUN cannot forward IPv6: "+fibErr.Error())
 }
 
 func TestEgressControl_FreeBSD(t *testing.T) {
