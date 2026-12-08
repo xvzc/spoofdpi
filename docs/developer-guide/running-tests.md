@@ -150,9 +150,9 @@ Run it with `make test-e2e-proxy`, which builds spoofdpi first, or by hand after
 $ go test -tags e2e -count=1 -timeout 30m -v -run '^TestProxyModes_NonRoot$' ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
 ```
 
-`make test-e2e` runs it too, in its `-run NonRoot` step. Both targets pass `-timeout 30m`: when every request times out, the test takes about 22 minutes, more than the default `-timeout` of 10 minutes. Before each run, the test fails if less time is left than the run may take, so that `go test` does not end the test binary without its cleanups. On Linux and FreeBSD, spoofdpi also gets SIGINT when the test binary dies; on macOS, check with `pgrep -lx spoofdpi` after a killed run. To run a part of the matrix, narrow `-run`, such as `-run 'TestProxyModes_NonRoot/socks5/udp/'` or `-run 'TestProxyModes_NonRoot/.*/.*/ipv6-false'`.
+`make test-e2e` runs it too, in its `-run NonRoot` step. Both targets pass `-timeout 30m`: when every request times out, the test takes about 22 minutes, more than the default `-timeout` of 10 minutes. Before each run, the test fails if less time is left than the run may take, so that `go test` does not end the test binary without its cleanups. On Linux and FreeBSD, spoofdpi also gets SIGINT when the test binary dies; on macOS, check with `pgrep -lx spoofdpi` after a killed run. To run a part of the matrix, narrow `-run`, such as `-run 'TestProxyModes_NonRoot/socks5/udp/'` or `-run 'TestProxyModes_NonRoot/.*/.*/ip-family-ipv4'`.
 
-The test runs spoofdpi once for each combination of the mode (`http`, `socks5`), the DNS mode (`udp`, `https`, `system`), and `ipv6` (`ipv6-default`, `ipv6-false` for `--ipv6=false`), with `--log-level trace` and the config file `proxy-modes/spoofdpi.toml` in the artifacts directory, passed with `--config`. It holds two rules: `e2e-cidrs` for the `cidrs` `104.16.0.0/12` and `1.0.0.0/24`, and `e2e-domain` for the `domains` `example.org`. At the trace level, spoofdpi logs a `match` line for each request that selects a rule, with the rule's `name` in its `summary`. An explicit `--config` loads that file alone, so the user's own config files are not read. Each run makes these requests, each a subtest such as `TestProxyModes_NonRoot/http/udp/ipv6-default/fetch-ipv4-only-site`:
+The test runs spoofdpi once for each combination of the mode (`http`, `socks5`), the DNS mode (`udp`, `https`, `system`), and `ip-family` (`ip-family-default`, `ip-family-ipv4` for `--ip-family ipv4`), with `--log-level trace` and the config file `proxy-modes/spoofdpi.toml` in the artifacts directory, passed with `--config`. It holds two rules: `e2e-cidrs` for the `cidrs` `104.16.0.0/12` and `1.0.0.0/24`, and `e2e-domain` for the `domains` `example.org`. At the trace level, spoofdpi logs a `match` line for each request that selects a rule, with the rule's `name` in its `summary`. An explicit `--config` loads that file alone, so the user's own config files are not read. Each run makes these requests, each a subtest such as `TestProxyModes_NonRoot/http/udp/ip-family-default/fetch-ipv4-only-site`:
 
 | Case | Request | Passes when |
 | --- | --- | --- |
@@ -177,22 +177,22 @@ After the requests, spoofdpi is stopped with SIGINT, and these checks read its l
 | `log/<case>/rule` | A `rule-*` case has a `match` line, and every `match` line of a case names the rule the case selects; the other cases have none. |
 | `log/no-nat64` | On a network with IPv4: no `nat64`, `via nat64`, or `no NAT64 prefix found (ipv4only.arpa)` line. |
 | `log/nat64-prefix` | IPv6-only: a `nat64` line for each prefix, none twice, each with `source=ipv4only.arpa`; or, without a prefix, one `no NAT64 prefix found (ipv4only.arpa)` warning and no `nat64` line. |
-| `log/ipv6-off-warning` | IPv6-only with `--ipv6=false`: one warning `IPv6-only network detected (no IPv4 default route), but IPv6 is off`, which says that IPv4 destinations are reached through NAT64, or, without a prefix, that they are unreachable. |
-| `log/<case>/dial-via-nat64` | IPv6-only with a NAT64 prefix: a `dial via nat64` line with a `via` in the prefix for each case dialed through NAT64: with `dst=` for an IPv4 literal, and with `name=` for the IPv4-only site, and for every name with `--ipv6=false`. A name that a DNS64 resolver, such as the system one, already answered with NAT64 addresses has no line; then every address it was dialed at must be in the prefix. Other names have no such line. |
+| `log/ipv6-off-warning` | IPv6-only with `--ip-family ipv4`: one warning `IPv6-only network detected (no IPv4 default route), but IPv6 is off`, which says that IPv4 destinations are reached through NAT64, or, without a prefix, that they are unreachable. |
+| `log/<case>/dial-via-nat64` | IPv6-only with a NAT64 prefix: a `dial via nat64` line with a `via` in the prefix for each case dialed through NAT64: with `dst=` for an IPv4 literal, and with `name=` for the IPv4-only site, and for every name with `--ip-family ipv4`. A name that a DNS64 resolver, such as the system one, already answered with NAT64 addresses has no line; then every address it was dialed at must be in the prefix. Other names have no such line. |
 | `log/dns-server-via-nat64` | IPv6-only with a NAT64 prefix and the `udp` DNS mode: a `dns server via nat64` line for `8.8.8.8:53` with a `via` in the prefix. |
 
 The network kind comes from the startup log:
 
 | Kind | Startup log | Expectations |
 | --- | --- | --- |
-| IPv6-only | `network; kind=ipv6-only`, with IPv6 on or off | Every remote address is IPv6. With `--ipv6=false`, and for the IPv4-only site and the IPv4 literal, it is in the NAT64 prefix; otherwise it is not. `udp-dns-name` replies from a native IPv6 address, or with `--ipv6=false` from the NAT64 prefix. |
+| IPv6-only | `network; kind=ipv6-only`, with IPv6 on or off | Every remote address is IPv6. With `--ip-family ipv4`, and for the IPv4-only site and the IPv4 literal, it is in the NAT64 prefix; otherwise it is not. `udp-dns-name` replies from a native IPv6 address, or with `--ip-family ipv4` from the NAT64 prefix. |
 | Dual-stack | `egress` lines for `family=ipv4` and `family=ipv6` | No NAT64 line. An IP literal is dialed as itself. Names, and `udp-dns-name`, may use either family: a DNS64 resolver, such as a phone's hotspot, gives NAT64 addresses for IPv4-only names, which the network reaches by itself. |
 | IPv4-only | `egress; family=ipv4` and the warning `no usable IPv6 route was found` | No NAT64 line. Every remote address is IPv4, and so is the reply of `udp-dns-name`. |
-| IPv4, IPv6 off | `egress; family=ipv4` in a `--ipv6=false` run, where dual-stack and IPv4-only look the same | As IPv4-only. |
+| IPv4, IPv6 off | `egress; family=ipv4` in a `--ip-family ipv4` run, where dual-stack and IPv4-only look the same | As IPv4-only. |
 
 When the startup log tells no kind, the run fails. Some cases skip with a reason:
 
-- On an IPv6-only network without a NAT64 prefix, the cases that need IPv4: the IPv4 destinations, every name with the `udp` DNS mode (its server, `8.8.8.8`, is IPv4), and every name with `--ipv6=false`.
+- On an IPv6-only network without a NAT64 prefix, the cases that need IPv4: the IPv4 destinations, every name with the `udp` DNS mode (its server, `8.8.8.8`, is IPv4), and every name with `--ip-family ipv4`.
 - On an IPv6-only macOS host with the `system` DNS mode, `rule-cidr-name`: the system resolver may give no A records there, which its rule needs. `rule-domain` still checks rule matching.
 
 Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-timeout`, and `-out` above. The sites must differ from each other and from the other hosts of the cases, as the log checks find a case by its host; the test fails otherwise. They must also select no rule of the config, or their `log/<case>/rule` check fails.
@@ -203,7 +203,7 @@ Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-time
 | `-dual-stack-site` | `www.google.com` | A site with IPv4 and IPv6 addresses, for `fetch-dual-stack-site`. |
 | `-fetch-timeout` | `10s` | Timeout of each fetch and SOCKS5 UDP query. |
 
-Each run keeps `spoofdpi.log` in `proxy-modes/<mode>/<dns mode>/<ipv6>` of the artifacts directory.
+Each run keeps `spoofdpi.log` in `proxy-modes/<mode>/<dns mode>/<ip-family>` of the artifacts directory.
 
 A fetch or a UDP query can fail because of the network, not spoofdpi: a site that is down or changed its addresses, such as an IPv4-only site that gained IPv6 or www.cloudflare.com leaving `104.16.0.0/12`, or a DNS server that is not reachable. The test does not retry. Check the error and the run's `spoofdpi.log`, try the request without spoofdpi, and rerun once; keep both results. If a site no longer fits its case, pass another one with `-ipv4-site` or `-dual-stack-site`.
 

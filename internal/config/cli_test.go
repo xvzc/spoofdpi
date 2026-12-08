@@ -39,7 +39,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, DNSModeUDP, cfg.DNS.Mode)
 				assert.Equal(t, "https://dns.google/dns-query", cfg.DNS.HTTPSURL)
 				assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
-				assert.True(t, cfg.App.IPv6)
+				assert.Equal(t, IPFamilyIPv4|IPFamilyIPv6, cfg.Conn.IPFamily)
 				assert.Equal(t, uint8(0), cfg.Desync.TLSFakePreflight)
 				assert.False(t, cfg.Desync.TLSSplitDisorder)
 				assert.Equal(t, TLSSplit{Mode: TLSSplitSNI}, cfg.Desync.TLSSplit)
@@ -58,7 +58,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--no-tui",
 				"--auto-configure-network",
 				"--listen-addr", "127.0.0.1:9090",
-				"--ipv6",
+				"--ip-family", "ipv4",
 				"--desync-fake-ttl-default", "128",
 				"--dns-timeout", "6000",
 				"--tcp-timeout", "5000",
@@ -82,7 +82,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 
 				// Server
 				assert.Equal(t, "127.0.0.1:9090", cfg.App.ListenAddr.String())
-				assert.True(t, cfg.App.IPv6)
+				assert.Equal(t, IPFamilyIPv4, cfg.Conn.IPFamily)
 				assert.Equal(t, uint8(128), cfg.Desync.FakeTTLDefault)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.TCPTimeout)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.UDPIdleTimeout)
@@ -95,7 +95,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 					"https://cloudflare-dns.com/dns-query",
 					cfg.DNS.HTTPSURL,
 				)
-				assert.Equal(t, DNSQueryAll, cfg.DNS.QType, "follows --ipv6")
+				assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType, "follows --ip-family")
 				assert.Equal(t, 6000*time.Millisecond, cfg.DNS.Timeout)
 
 				// HTTPS
@@ -175,6 +175,56 @@ func TestCreateCommand_Flags(t *testing.T) {
 			require.NotNil(t, capturedCfg, "Run function was not called")
 
 			tc.assert(t, capturedCfg)
+		})
+	}
+}
+
+func TestCreateCommand_IPFamily(t *testing.T) {
+	tcs := []struct {
+		name    string
+		args    []string
+		want    IPFamily
+		wantErr string
+	}{
+		{name: "default", args: nil, want: IPFamilyIPv4 | IPFamilyIPv6},
+		{name: "ipv4", args: []string{"--ip-family", "ipv4"}, want: IPFamilyIPv4},
+		{name: "ipv6", args: []string{"--ip-family", "ipv6"}, want: IPFamilyIPv6},
+		{
+			name: "both, comma separated",
+			args: []string{"--ip-family", "ipv6,ipv4"},
+			want: IPFamilyIPv4 | IPFamilyIPv6,
+		},
+		{
+			name:    "empty",
+			args:    []string{"--ip-family", ""},
+			wantErr: "value '' is invalid (allowed: ipv4, ipv6)",
+		},
+		{
+			name:    "duplicate",
+			args:    []string{"--ip-family", "ipv4,ipv4"},
+			wantErr: "value 'ipv4' is given twice",
+		},
+		{
+			name:    "unknown",
+			args:    []string{"--ip-family", "ipv5"},
+			wantErr: "value 'ipv5' is invalid (allowed: ipv4, ipv6)",
+		},
+		{
+			name:    "the removed --ipv6 flag",
+			args:    []string{"--ipv6"},
+			wantErr: "flag provided but not defined: -ipv6",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := runCmd(t, "", tc.args...)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.Conn.IPFamily)
 		})
 	}
 }
@@ -543,10 +593,10 @@ func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 		{"log-level", []string{"debug"}, "app.log-level", `"debug"`},
 		{"no-tui", nil, "app.no-tui", "true"},
 		{"auto-configure-network", nil, "app.auto-configure-network", "true"},
-		{"ipv6", []string{"--ipv6=false"}, "app.ipv6", "false"},
 		{"freebsd-fib", []string{"3"}, "app.freebsd-fib", "3"},
 		{"tcp-timeout", []string{"5000"}, "connection.tcp-timeout", "5000"},
 		{"udp-idle-timeout", []string{"5000"}, "connection.udp-idle-timeout", "5000"},
+		{"ip-family", []string{"ipv6"}, "connection.ip-family", `["ipv6"]`},
 		{"dns-addr", []string{"1.1.1.1:53"}, "dns.addr", `"1.1.1.1:53"`},
 		{"dns-mode", []string{"https"}, "dns.mode", `"https"`},
 		{

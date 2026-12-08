@@ -83,7 +83,7 @@ func (h *TCPHandler) Dial(
 	h.desyncer.PreparePassiveLearning(addrs)
 
 	rConn, err := h.dial(ctx, "tcp", addrs, int(dst.Port()), netutil.DialOptions{
-		Timeout: conn.Conn.TCPTimeout,
+		Timeout: conn.TCPTimeout,
 		Bind:    h.bind,
 		Control: netutil.NoAutoFlowLabelControl(logger),
 	})

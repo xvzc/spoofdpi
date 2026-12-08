@@ -22,11 +22,11 @@ type Policy struct {
 	// the policy was built.
 	base struct {
 		dns    config.DNSOptions
-		conn   config.ConnSettings
+		conn   config.ConnOptions
 		desync config.DesyncOptions
 	}
 	dns  policyKind[config.DNSOptions]
-	conn policyKind[config.ConnSettings]
+	conn policyKind[config.ConnOptions]
 	tls  policyKind[config.DesyncOptions]
 	quic policyKind[config.DesyncOptions]
 	udp  policyKind[config.DesyncOptions]
@@ -54,7 +54,7 @@ func NewPolicy(
 ) (*Policy, error) {
 	p := &Policy{}
 	p.base.dns = base.DNS
-	p.base.conn = base.BaseConn()
+	p.base.conn = base.Conn
 	p.base.desync = base.Desync
 
 	var err error
@@ -108,8 +108,8 @@ func newPolicyKind[S any](
 
 // DNSFor returns the DNS options to look name, a domain name, up with: those
 // of the dns rules it matches over the base's. The record types follow the
-// ipv6 of the connection rules that name alone matches, else they are the
-// options' own.
+// ip-family of the connection rules that name alone matches (see
+// config.DNSQueryTypeOf), else they are the options' own.
 func (p *Policy) DNSFor(logger zerolog.Logger, name string) *config.DNSOptions {
 	// Only a domain name is looked up, and rules match it by name alone.
 	if _, isIP := ipLiteral(name); isIP {
@@ -121,10 +121,7 @@ func (p *Policy) DNSFor(logger zerolog.Logger, name string) *config.DNSOptions {
 	if !matched {
 		return dns
 	}
-	qType := config.DNSQueryIPv4
-	if conn.IPv6 {
-		qType = config.DNSQueryAll
-	}
+	qType := config.DNSQueryTypeOf(conn.IPFamily)
 	if qType == dns.QType {
 		return dns
 	}
@@ -140,7 +137,7 @@ func (p *Policy) ConnFor(
 	logger zerolog.Logger,
 	name string,
 	addrs []netip.Addr,
-) *config.ConnSettings {
+) *config.ConnOptions {
 	settings, _ := p.conn.settingsFor(logger, "", name, addrs)
 	return settings
 }

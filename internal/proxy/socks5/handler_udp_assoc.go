@@ -378,7 +378,7 @@ func (c *udpAssociateConn) serveFlow(
 	defer f.cancel()
 
 	addrs := []netip.Addr{dstAddr.AddrPort().Addr().Unmap()}
-	idleTimeout := resolved.Conn.Conn.UDPIdleTimeout
+	idleTimeout := resolved.Conn.UDPIdleTimeout
 	policy := c.h.hosts.Policy
 	held := [][]byte{first}
 
@@ -659,7 +659,7 @@ func (c *udpAssociateConn) resolveDestination(
 			Msg("failed to resolve udp target")
 		return nil, nil, proxy.ResolvedHost{}, false
 	}
-	allowed, err := c.h.hosts.FilterIPv6Destinations(resolved)
+	allowed, err := c.h.hosts.FilterByIPFamily(resolved)
 	if err != nil {
 		c.logger.Debug().Err(err).Str("addr", dstAddrStr).Msg("dropped udp packet")
 		return nil, nil, proxy.ResolvedHost{}, false

@@ -27,7 +27,8 @@ var (
 	logEgress6 = logLine("INF", startTrace,
 		"egress; family=ipv6 gateway=fe80::1%en0 interface=en0")
 	logNoIPv6 = logLine("WRN", startTrace,
-		`no usable IPv6 route was found; running with IPv4 only; error="no route"`)
+		`no usable IPv6 route was found; removing ipv6 from ip-family, `+
+			`so connections without another family fail; error="no route"`)
 	logNetwork6 = logLine("INF", startTrace, "network; egress6=ens5 kind=ipv6-only")
 	logNAT64    = logLine("INF", startTrace,
 		"nat64; prefix=64:ff9b::/96 source=ipv4only.arpa")
@@ -38,12 +39,12 @@ var (
 	logIPv6OffNAT64 = logLine("WRN", startTrace,
 		"IPv6-only network detected (no IPv4 default route), but IPv6 is off, "+
 			"so names resolve to IPv4 addresses only and IPv4 destinations are "+
-			"reached through NAT64; remove ipv6 = false / --ipv6=false;")
+			"reached through NAT64; add ipv6 to ip-family (--ip-family ipv4,ipv6);")
 	logIPv6OffNoNAT64 = logLine("WRN", startTrace,
 		"IPv6-only network detected (no IPv4 default route), but IPv6 is off, "+
 			"so names resolve to IPv4 addresses only and IPv4 destinations are "+
-			"unreachable (no NAT64 prefix found); remove ipv6 = false / "+
-			"--ipv6=false;")
+			"unreachable (no NAT64 prefix found); add ipv6 to ip-family "+
+			"(--ip-family ipv4,ipv6);")
 	logStarted = logLine("INF", startTrace, "server started on 127.0.0.1:18089;")
 )
 
@@ -161,7 +162,7 @@ func matchLine(trace, rule string) string {
 	return logLine("TRC", trace, `connect; match; summary={"kind":"connection",`+
 		`"rules":[{"by":"addr","name":"`+rule+`","pattern":"1.0.0.0/24",`+
 		`"rule":"`+origin+`"}],`+
-		`"settings":{"ipv6":{"from":"base","value":true},`+
+		`"settings":{"ip-family":{"from":"base","value":["ipv4","ipv6"]},`+
 		`"tcp-timeout":{"from":"`+origin+`","value":"10s"},`+
 		`"udp-idle-timeout":{"from":"base","value":"2m0s"}},`+
 		`"target":{"addrs":["1.0.0.1"],"name":"","sni":""}}`)

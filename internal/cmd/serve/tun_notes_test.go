@@ -14,11 +14,11 @@ import (
 func TestLogTUNNotes(t *testing.T) {
 	const (
 		bypassWarn = "IPv6 traffic bypasses spoofdpi in TUN mode"
-		enableHint = "remove `ipv6 = false` or --ipv6=false, or disable IPv6 on the system"
+		enableHint = "add ipv6 to ip-family (--ip-family ipv4,ipv6), or disable IPv6 on the system"
 		noRouteOff = "IPv6 was disabled because no usable IPv6 route was found; " +
 			"IPv6 traffic bypasses spoofdpi in TUN mode; " +
 			"disable IPv6 on the system to keep it from leaking"
-		ignoredInfo = "the rules' ipv6 and the dns settings are ignored in TUN mode"
+		ignoredInfo = "the rules' ip-family and the dns settings are ignored in TUN mode"
 	)
 
 	tunConfig := func(edit func(cfg *config.Config)) *config.Config {
@@ -72,15 +72,15 @@ func TestLogTUNNotes(t *testing.T) {
 			notWant:       []string{bypassWarn, ignoredInfo},
 		},
 		{
-			name: "a connection rule setting ipv6",
-			cfg: loadConfig(t,
-				"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\nipv6 = true\n"),
+			name: "a connection rule setting ip-family",
+			cfg: loadConfig(t, "[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\n"+
+				"ip-family = [\"ipv4\", \"ipv6\"]\n"),
 			hasIPv6Egress: true,
 			want:          []string{ignoredInfo},
 			notWant:       []string{bypassWarn},
 		},
 		{
-			name: "a connection rule leaving ipv6 unset",
+			name: "a connection rule leaving ip-family unset",
 			cfg: func() *config.Config {
 				cfg := loadConfig(
 					t,
@@ -128,12 +128,12 @@ func TestTUNIgnoresSettings(t *testing.T) {
 			true,
 		},
 		{
-			"connection rule with ipv6",
-			"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\nipv6 = false\n",
+			"connection rule with ip-family",
+			"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\nip-family = [\"ipv4\"]\n",
 			true,
 		},
 		{
-			"connection rule without ipv6",
+			"connection rule without ip-family",
 			"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\ntcp-timeout = 5000\n",
 			false,
 		},

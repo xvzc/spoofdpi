@@ -159,7 +159,7 @@ func TestNewNAT64Translator(t *testing.T) {
 func TestNewNAT64Translator_IPv6Off(t *testing.T) {
 	const head = "IPv6-only network detected (no IPv4 default route), but IPv6 " +
 		"is off, so names resolve to IPv4 addresses only and "
-	const tail = "; remove ipv6 = false / --ipv6=false"
+	const tail = "; add ipv6 to ip-family (--ip-family ipv4,ipv6)"
 	tcs := []struct {
 		name     string
 		prefixes []nat64.Prefix

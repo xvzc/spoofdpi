@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,9 +35,6 @@ type AppOptions struct {
 	// FreebsdFIB is the FIB of spoofdpi's own traffic in tun mode on
 	// FreeBSD (1-15), or 0 when it is not set. It is required there.
 	FreebsdFIB int `toml:"freebsd-fib"`
-	// IPv6 is the global ipv6 option. Rules inherit it unless they set
-	// their own; RuntimeConfig.IPv6 holds the value a connection uses.
-	IPv6 bool `toml:"ipv6"`
 }
 
 func (o *AppOptions) UnmarshalTOML(data any) (err error) {
@@ -74,9 +72,6 @@ func (o *AppOptions) UnmarshalTOML(data any) (err error) {
 	) {
 		o.FreebsdFIB = *p
 	}
-	if p := findFrom(m, "ipv6", parseBoolFn(), &err); isOk(p, err) {
-		o.IPv6 = *p
-	}
 
 	return err
 }
@@ -110,17 +105,22 @@ func (t AppModeType) MarshalText() ([]byte, error) {
 type ConnOptions struct {
 	TCPTimeout     time.Duration `toml:"tcp-timeout"`
 	UDPIdleTimeout time.Duration `toml:"udp-idle-timeout"`
+	// IPFamily holds the families of the addresses that a connection may
+	// use.
+	IPFamily IPFamily `toml:"ip-family"`
 }
 
 // MarshalJSON renders durations via String() (e.g. "10s") instead of
 // raw nanoseconds so trace logs are readable.
 func (o ConnOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
-		TCPTimeout     string `json:"tcp-timeout"`
-		UDPIdleTimeout string `json:"udp-idle-timeout"`
+		TCPTimeout     string   `json:"tcp-timeout"`
+		UDPIdleTimeout string   `json:"udp-idle-timeout"`
+		IPFamily       []string `json:"ip-family"`
 	}{
 		TCPTimeout:     o.TCPTimeout.String(),
 		UDPIdleTimeout: o.UDPIdleTimeout.String(),
+		IPFamily:       o.IPFamily.Strings(),
 	})
 }
 
@@ -152,8 +152,83 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 	) {
 		o.UDPIdleTimeout = time.Duration(*p) * time.Millisecond
 	}
+	if p := findFrom(v, "ip-family", parseIPFamilyList, &err); isOk(p, err) {
+		o.IPFamily = *p
+	}
 
 	return err
+}
+
+// ┌───────────┐
+// │ IP FAMILY │
+// └───────────┘
+
+// IPFamily is a set of IP address families, the value of the ip-family
+// option. The zero value is empty.
+type IPFamily uint8
+
+// The families of an IPFamily, each a set of that family alone.
+const (
+	IPFamilyIPv4 IPFamily = 1 << iota
+	IPFamilyIPv6
+)
+
+// availableIPFamilyValues names the families, in the order of their bits.
+var availableIPFamilyValues = []string{"ipv4", "ipv6"}
+
+// Has reports whether s holds every family of f.
+func (s IPFamily) Has(f IPFamily) bool {
+	return s&f == f
+}
+
+// Strings returns the names of the families in s, ipv4 first.
+func (s IPFamily) Strings() []string {
+	names := []string{}
+	for i, name := range availableIPFamilyValues {
+		if s.Has(1 << i) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// ParseIPFamily parses values, the names of the families of a non-empty
+// set, each given once, in any order.
+func ParseIPFamily(values []string) (IPFamily, error) {
+	if len(values) == 0 {
+		return 0, fmt.Errorf("must have at least one of: %s",
+			strings.Join(availableIPFamilyValues, ", "))
+	}
+	var s IPFamily
+	for _, v := range values {
+		if err := checkOneOf(availableIPFamilyValues...)(v); err != nil {
+			return 0, err
+		}
+		f := IPFamily(1) << slices.Index(availableIPFamilyValues, v)
+		if s.Has(f) {
+			return 0, fmt.Errorf("value '%s' is given twice", v)
+		}
+		s |= f
+	}
+	return s, nil
+}
+
+// parseIPFamilyList parses v, a TOML array of family names, with
+// ParseIPFamily.
+func parseIPFamilyList(v any) (IPFamily, error) {
+	raw, ok := v.([]any)
+	if !ok {
+		return 0, fmt.Errorf("expected list, got %T", v)
+	}
+	values := make([]string, len(raw))
+	for i, item := range raw {
+		name, ok := item.(string)
+		if !ok {
+			return 0, fmt.Errorf("item %d: expected string, got %T", i, item)
+		}
+		values[i] = name
+	}
+	return ParseIPFamily(values)
 }
 
 // ┌────────────────┐
@@ -511,9 +586,8 @@ type (
 var (
 	availableDNSModeValues = []string{"udp", "https", "system"}
 	// availableDNSQueryValues names the DNSQueryType values in logs. They are
-	// no longer option values: the query type follows the ipv6 option.
-	// DNSQueryIPv6 (AAAA only) is not derived yet; it is kept for the record
-	// types chosen by the host's IPv6 egress (see dnsQueryType).
+	// not option values: the query type follows the ip-family option (see
+	// DNSQueryTypeOf).
 	availableDNSQueryValues = []string{"ipv4", "ipv6", "all"}
 )
 
@@ -550,29 +624,32 @@ type DNSOptions struct {
 	Addr     net.TCPAddr `toml:"addr"`
 	HTTPSURL string      `toml:"https-url"`
 	// QType is the record types to query. It is not an option: it is
-	// derived from the ipv6 option of the same RuntimeConfig (see
-	// dnsQueryType), and it is part of the DNS cache key.
+	// derived from the ip-family option of the connection settings (see
+	// DNSQueryTypeOf), and it is part of the DNS cache key.
 	QType DNSQueryType `toml:"-"`
 	// Timeout bounds each DNS lookup; it must be at least 1ms.
 	Timeout time.Duration `toml:"timeout"`
 }
 
-// dnsQueryType returns the record types to query for a connection whose
-// ipv6 option is ipv6.
-//
-// TODO(ipv6): with ipv6 on, pick the record types by the host's IPv6
-// egress ("auto", Phase 5 of the IPv6 plan) instead of always both.
-func dnsQueryType(ipv6 bool) DNSQueryType {
-	if ipv6 {
+// DNSQueryTypeOf returns the record types to query for a connection whose
+// ip-family option is families: A for ipv4, AAAA for ipv6, both for both.
+// An empty set, which only Config.DisableIPv6 leaves, queries A; its
+// connections use no address anyway.
+func DNSQueryTypeOf(families IPFamily) DNSQueryType {
+	switch {
+	case families.Has(IPFamilyIPv4 | IPFamilyIPv6):
 		return DNSQueryAll
+	case families.Has(IPFamilyIPv6):
+		return DNSQueryIPv6
+	default:
+		return DNSQueryIPv4
 	}
-	return DNSQueryIPv4
 }
 
 // MarshalJSON renders Addr as "host:port" (net.TCPAddr's default
 // JSON dumps each field separately), Timeout via String() (e.g. "5s")
 // and lets the enums use their MarshalText for string output. QType is
-// left out: it follows the ipv6 option, which RuntimeConfig shows.
+// left out: it follows the ip-family option, which ConnOptions shows.
 func (o DNSOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Mode     DNSModeType `json:"mode"`

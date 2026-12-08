@@ -289,7 +289,7 @@ func createProxy(
 	cfg *config.Config,
 ) (appProxy, networkConfigurator, error) {
 	// Egress discovery may turn IPv6 off in cfg, so it runs before anything
-	// reads the ipv6 option or the DNS record types.
+	// reads the ip-family option or the DNS record types.
 	startup, err := discoverEgresses(logger, cfg, osRouteFinder)
 	if err != nil {
 		return nil, nil, err

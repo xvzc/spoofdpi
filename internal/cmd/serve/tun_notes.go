@@ -28,18 +28,19 @@ func logTUNNotes(
 	default:
 		logger.Warn().Msg(
 			"IPv6 traffic bypasses spoofdpi in TUN mode; " +
-				"remove `ipv6 = false` or --ipv6=false, or disable IPv6 on the system",
+				"add ipv6 to ip-family (--ip-family ipv4,ipv6), or disable IPv6 on the system",
 		)
 	}
 	if tunIgnoresSettings(cfg) {
-		logger.Info().Msg("the rules' ipv6 and the dns settings are ignored in TUN mode")
+		logger.Info().
+			Msg("the rules' ip-family and the dns settings are ignored in TUN mode")
 	}
 }
 
 // tunIgnoresSettings reports whether cfg has settings that the proxy modes
 // apply and TUN mode ignores, as the OS and the applications resolve names
 // and choose the address family there: a [[connection.rules]] entry that
-// sets its own ipv6, any [[dns.rules]] entry, or DNS settings other than the
+// sets its own ip-family, any [[dns.rules]] entry, or DNS settings other than the
 // defaults.
 func tunIgnoresSettings(cfg *config.Config) bool {
 	defaultDNS := config.DefaultConfig().DNS
@@ -50,7 +51,7 @@ func tunIgnoresSettings(cfg *config.Config) bool {
 		return true
 	}
 	for i := range cfg.Rules.Conn {
-		if cfg.Rules.Conn[i].IsSet("ipv6") {
+		if cfg.Rules.Conn[i].IsSet("ip-family") {
 			return true
 		}
 	}
@@ -58,7 +59,7 @@ func tunIgnoresSettings(cfg *config.Config) bool {
 }
 
 // sameDNSSettings reports whether a and b have the same DNS settings.
-// QType is not one of them: it follows the ipv6 option.
+// QType is not one of them: it follows the ip-family option.
 func sameDNSSettings(a, b config.DNSOptions) bool {
 	return a.Mode == b.Mode &&
 		a.Addr.String() == b.Addr.String() &&

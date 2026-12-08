@@ -13,7 +13,7 @@ import (
 // wherever a rule could inherit them.
 func ruleTestBase() RuntimeConfig {
 	base := DefaultConfig().RuntimeConfig
-	base.IPv6 = true
+	base.Conn.IPFamily = IPFamilyIPv6
 	base.DNS.Mode = DNSModeHTTPS
 	base.Conn.UDPIdleTimeout = 30 * time.Second
 	base.Desync.TLSFakePreflight = 5
@@ -67,32 +67,29 @@ func TestResolveRuleSets(t *testing.T) {
 			},
 		},
 		{
-			name: "connection rule inherits ipv6",
+			name: "connection rule inherits ip-family",
 			raw: map[string][]map[string]any{connRulesPath: {{
 				"match": domains, "tcp-timeout": int64(100),
 			}}},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.Conn, 1)
 				s := sets.Conn[0].Settings
-				assert.Equal(t, 100*time.Millisecond, s.Conn.TCPTimeout)
-				assert.Equal(t, 30*time.Second, s.Conn.UDPIdleTimeout)
-				assert.True(t, s.IPv6)
-				assert.False(t, s.IPv4Only)
+				assert.Equal(t, 100*time.Millisecond, s.TCPTimeout)
+				assert.Equal(t, 30*time.Second, s.UDPIdleTimeout)
+				assert.Equal(t, IPFamilyIPv6, s.IPFamily)
 			},
 		},
 		{
-			name: "connection rule sets ipv6 = false",
+			name: "connection rule sets ip-family",
 			raw: map[string][]map[string]any{connRulesPath: {{
-				"match": domains, "ipv6": false,
+				"match": domains, "ip-family": []any{"ipv4"},
 			}}},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.Conn, 1)
-				assert.Equal(
-					t,
-					ConnSettings{Conn: base.Conn, IPv6: false, IPv4Only: true},
-					sets.Conn[0].Settings,
-				)
-				assert.Equal(t, map[string]bool{"ipv6": true}, sets.Conn[0].Keys)
+				want := base.Conn
+				want.IPFamily = IPFamilyIPv4
+				assert.Equal(t, want, sets.Conn[0].Settings)
+				assert.Equal(t, map[string]bool{"ip-family": true}, sets.Conn[0].Keys)
 			},
 		},
 		{
@@ -455,16 +452,22 @@ func TestResolveRuleSets_errors(t *testing.T) {
 			wantErr: "unknown key 'match.ports'",
 		},
 		{
-			name:    "ipv6 in a dns rule",
+			name:    "ip-family in a dns rule",
 			path:    dnsRulesPath,
-			rule:    map[string]any{"match": domains, "ipv6": false},
-			wantErr: "dns.rules[0]: 'ipv6' is not allowed here; set it in [[connection.rules]]",
+			rule:    map[string]any{"match": domains, "ip-family": []any{"ipv4"}},
+			wantErr: "dns.rules[0]: unknown key 'ip-family'",
 		},
 		{
-			name:    "ipv6 in a desync rule",
+			name:    "ip-family in a desync rule",
 			path:    desyncRulesPath,
+			rule:    map[string]any{"match": domains, "ip-family": []any{"ipv4"}},
+			wantErr: "desync.rules[0]: unknown key 'ip-family'",
+		},
+		{
+			name:    "the removed ipv6 in a connection rule",
+			path:    connRulesPath,
 			rule:    map[string]any{"match": domains, "ipv6": false},
-			wantErr: "desync.rules[0]: 'ipv6' is not allowed here",
+			wantErr: "connection.rules[0]: unknown key 'ipv6'",
 		},
 		{
 			name: "cidrs in a dns rule",
@@ -835,23 +838,26 @@ func TestRuleOptions_Merge(t *testing.T) {
 		})
 	}
 
-	t.Run("ipv6 sets ipv4-only too", func(t *testing.T) {
+	t.Run("connection rules merge ip-family", func(t *testing.T) {
+		match := map[string]any{"domains": []any{"a.example"}}
 		sets, err := resolveRuleSets(map[string][]map[string]any{connRulesPath: {
-			{"match": map[string]any{"domains": []any{"a.example"}}, "ipv6": false},
-			{"match": map[string]any{"domains": []any{"a.example"}}, "tcp-timeout": int64(7)},
+			{"match": match, "ip-family": []any{"ipv4", "ipv6"}},
+			{"match": match, "tcp-timeout": int64(7)},
+			{"match": match, "ip-family": []any{"ipv4"}},
 		}}, &base)
 		require.NoError(t, err)
-		baseConn := base.BaseConn()
-		merged, from := ConnRuleOptions.Merge(&baseConn, pointers(sets.Conn))
-		assert.Equal(t, ConnSettings{
-			Conn: ConnOptions{
-				TCPTimeout:     7 * time.Millisecond,
-				UDPIdleTimeout: base.Conn.UDPIdleTimeout,
-			},
-			IPv6:     false,
-			IPv4Only: true,
+		merged, from := ConnRuleOptions.Merge(&base.Conn, pointers(sets.Conn))
+		assert.Equal(t, ConnOptions{
+			TCPTimeout:     7 * time.Millisecond,
+			UDPIdleTimeout: base.Conn.UDPIdleTimeout,
+			IPFamily:       IPFamilyIPv4,
 		}, merged)
-		assert.Equal(t, map[string]int{"ipv6": 0, "tcp-timeout": 1},
+		assert.Equal(t, map[string]int{"ip-family": 2, "tcp-timeout": 1},
+			mergedFrom(&ConnRuleOptions, from))
+
+		merged, from = ConnRuleOptions.Merge(&base.Conn, pointers(sets.Conn[:2]))
+		assert.Equal(t, IPFamilyIPv4|IPFamilyIPv6, merged.IPFamily)
+		assert.Equal(t, map[string]int{"ip-family": 0, "tcp-timeout": 1},
 			mergedFrom(&ConnRuleOptions, from))
 	})
 }
@@ -861,7 +867,7 @@ func TestRuleOptions_keys(t *testing.T) {
 	assert.ElementsMatch(t, []string{"mode", "addr", "https-url", "timeout"}, dnsRuleKeys)
 	assert.ElementsMatch(
 		t,
-		[]string{"tcp-timeout", "udp-idle-timeout", "ipv6"},
+		[]string{"tcp-timeout", "udp-idle-timeout", "ip-family"},
 		connRuleKeys,
 	)
 	assert.ElementsMatch(t, []string{
@@ -876,14 +882,4 @@ func TestRuleOptions_keys(t *testing.T) {
 	for _, opt := range UDPRuleOptions.Options {
 		assert.NotEqual(t, "safe-sni", opt.Key, "safe-sni does not apply to UDP")
 	}
-}
-
-func TestRuntimeConfig_BaseConn(t *testing.T) {
-	base := ruleTestBase()
-
-	assert.Equal(
-		t,
-		ConnSettings{Conn: base.Conn, IPv6: true, IPv4Only: false},
-		base.BaseConn(),
-	)
 }

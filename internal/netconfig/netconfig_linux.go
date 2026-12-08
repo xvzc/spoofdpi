@@ -575,7 +575,7 @@ func ipv4CaptureJobs(info *tunNetworkInfoLinux) []NetworkJob {
 // ipv6Jobs returns the jobs that route IPv6 into the TUN described by info
 // and let the TUN netstack forward it.
 //
-// Without --ipv6, IPv6 is left to the system's routes. With it, the jobs
+// Without ipv6 in ip-family, IPv6 is left to the system's routes. With it, the jobs
 // are optional: IPv4 keeps working without them. On an IPv6-only network
 // they are required instead, as TUN mode carries nothing without them. The
 // jobs of

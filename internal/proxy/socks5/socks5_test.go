@@ -31,7 +31,7 @@ func TestProxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
 				listenAddr: net.TCPAddr{},
 				udpAssociateHandler: newRelayingUdpAssociateHandler(
 					t,
-					&config.RuntimeConfig{},
+					baseWithFamily(bothFamilies),
 					config.RuleSets{},
 				),
 			}
@@ -175,7 +175,7 @@ func TestProxy_StopsWithOpenConnection(t *testing.T) {
 				bindHandler: NewBindHandler(logger),
 				udpAssociateHandler: newRelayingUdpAssociateHandler(
 					t,
-					&config.RuntimeConfig{},
+					baseWithFamily(bothFamilies),
 					config.RuleSets{},
 				),
 			}
@@ -344,7 +344,7 @@ func allRuleKeys[S any]() map[string]bool {
 	switch any(*new(S)).(type) {
 	case config.DNSOptions:
 		options = append(options, optionKeys(config.DNSRuleOptions.Options))
-	case config.ConnSettings:
+	case config.ConnOptions:
 		options = append(options, optionKeys(config.ConnRuleOptions.Options))
 	case config.DesyncOptions:
 		options = append(options,
@@ -385,22 +385,34 @@ func cidrMatch(cidrs ...string) config.RuleMatch {
 }
 
 // connRules returns the rule sets of rules, connection rules alone.
-func connRules(rules ...config.Rule[config.ConnSettings]) config.RuleSets {
+func connRules(rules ...config.Rule[config.ConnOptions]) config.RuleSets {
 	return config.RuleSets{Conn: rules}
 }
 
-// ipv6Rule returns a connection rule matching match whose ipv6 is ipv6, nil
-// when the rule inherits the global value, which is off.
-func ipv6Rule(match config.RuleMatch, ipv6 *bool) config.Rule[config.ConnSettings] {
-	s := config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: 2 * time.Second}}
-	if ipv6 != nil {
-		s.IPv6, s.IPv4Only = *ipv6, !*ipv6
+// ipFamilyRule returns a connection rule matching match whose ip-family is
+// families, nil when the rule inherits the global one.
+func ipFamilyRule(
+	match config.RuleMatch,
+	families *config.IPFamily,
+) config.Rule[config.ConnOptions] {
+	s := config.ConnOptions{TCPTimeout: 2 * time.Second}
+	if families != nil {
+		s.IPFamily = *families
 	}
 	r := kindRule("rule", match, s)
-	if ipv6 == nil {
-		delete(r.Keys, "ipv6")
+	if families == nil {
+		delete(r.Keys, "ip-family")
 	}
 	return r
+}
+
+// bothFamilies is the ip-family of both IPv4 and IPv6, the default.
+const bothFamilies = config.IPFamilyIPv4 | config.IPFamilyIPv6
+
+// baseWithFamily returns a base config whose ip-family is families, and is
+// otherwise zero.
+func baseWithFamily(families config.IPFamily) *config.RuntimeConfig {
+	return &config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: families}}
 }
 
 var (
@@ -418,6 +430,6 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 }
 
 // cidrRule returns the connection rule name for cidrs.
-func cidrRule(name string, cidrs ...string) config.Rule[config.ConnSettings] {
-	return kindRule(name, cidrMatch(cidrs...), config.ConnSettings{})
+func cidrRule(name string, cidrs ...string) config.Rule[config.ConnOptions] {
+	return kindRule(name, cidrMatch(cidrs...), config.ConnOptions{IPFamily: bothFamilies})
 }

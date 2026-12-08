@@ -201,7 +201,11 @@ func newRelayingUdpAssociateHandler(
 
 func TestUdpAssociateHandler_Handle_IPv6(t *testing.T) {
 	echo := startUDPEcho(t)
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, config.RuleSets{})
+	h := newRelayingUdpAssociateHandler(
+		t,
+		baseWithFamily(bothFamilies),
+		config.RuleSets{},
+	)
 
 	a := startUdpAssociationOn(t, h, listenIPv6Loopback(t))
 
@@ -218,7 +222,7 @@ func TestUdpAssociateHandler_Handle_IdleTimeout(t *testing.T) {
 
 	loopbackRule := func(timeout time.Duration) config.RuleSets {
 		return connRules(kindRule("loopback", cidrMatch("127.0.0.0/8"),
-			config.ConnSettings{Conn: config.ConnOptions{UDPIdleTimeout: timeout}}))
+			config.ConnOptions{UDPIdleTimeout: timeout, IPFamily: bothFamilies}))
 	}
 
 	tcs := []struct {
@@ -234,7 +238,7 @@ func TestUdpAssociateHandler_Handle_IdleTimeout(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			base := &config.RuntimeConfig{}
+			base := baseWithFamily(bothFamilies)
 			base.Conn.UDPIdleTimeout = tc.baseTimeout
 
 			h := newRelayingUdpAssociateHandler(t, base, tc.rules)
@@ -314,7 +318,7 @@ func TestUdpAssociateHandler_Handle_NameLookup(t *testing.T) {
 		kindRule("rule dns", domainMatch("rule.test"),
 			config.DNSOptions{HTTPSURL: "rule"}),
 	}}
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.DNS.HTTPSURL = "base"
 
 	h := newRelayingUdpAssociateHandler(t, base, ruleDNS)
@@ -359,9 +363,13 @@ func (r *multiAddrResolver) Resolve(
 
 func TestUdpAssociateHandler_ResolveDestination_FirstResolvedAddress(t *testing.T) {
 	rules := connRules(
-		kindRule("ipv6 on", domainMatch("dual.test"), config.ConnSettings{IPv6: true}),
+		kindRule(
+			"both families",
+			domainMatch("dual.test"),
+			config.ConnOptions{IPFamily: bothFamilies},
+		),
 	)
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.DNS.QType = config.DNSQueryIPv4
 
 	resolver := &multiAddrResolver{addrs: []netip.Addr{
@@ -391,7 +399,10 @@ func TestUdpAssociateHandler_ResolveDestination_FirstResolvedAddress(t *testing.
 func TestUdpAssociateHandler_Handle_NameResolvedOnce(t *testing.T) {
 	dst := startUDPEcho(t)
 	dnsServer := startFakeDNSServer(t, dst.IP) // answers with a TTL of 60s
-	base := &config.RuntimeConfig{DNS: dnsOptionsFor(dnsServer)}
+	base := &config.RuntimeConfig{
+		Conn: config.ConnOptions{IPFamily: bothFamilies},
+		DNS:  dnsOptionsFor(dnsServer),
+	}
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		desync.NewUDPDesyncer(zerolog.Nop(), nil, nil, nil),
@@ -411,7 +422,7 @@ func TestUdpAssociateHandler_ResolveDestination_LinkLocalDropped(t *testing.T) {
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
 		nil,
-		newHosts(t, &config.RuntimeConfig{}, config.RuleSets{}, resolver, nil),
+		newHosts(t, baseWithFamily(bothFamilies), config.RuleSets{}, resolver, nil),
 	)
 	c := newUdpAssociateConn(h, nil, nil)
 	c.logger = zerolog.Nop()
@@ -457,15 +468,23 @@ func (b *lockedBuffer) String() string {
 func TestUdpAssociateHandler_Handle_NameRule(t *testing.T) {
 	const name = "rule.test"
 
-	nameRule := kindRule("name", domainMatch(name), config.ConnSettings{})
-	cidrRule := func(cidr string) *config.Rule[config.ConnSettings] {
-		r := kindRule("cidr "+cidr, cidrMatch(cidr), config.ConnSettings{})
+	nameRule := kindRule(
+		"name",
+		domainMatch(name),
+		config.ConnOptions{IPFamily: bothFamilies},
+	)
+	cidrRule := func(cidr string) *config.Rule[config.ConnOptions] {
+		r := kindRule(
+			"cidr "+cidr,
+			cidrMatch(cidr),
+			config.ConnOptions{IPFamily: bothFamilies},
+		)
 		return &r
 	}
 
 	tcs := []struct {
 		name     string
-		cidrRule *config.Rule[config.ConnSettings]
+		cidrRule *config.Rule[config.ConnOptions]
 		wantRule string
 	}{
 		{"no cidr rule", nil, "name"},
@@ -484,7 +503,7 @@ func TestUdpAssociateHandler_Handle_NameRule(t *testing.T) {
 				rules.Conn = append(rules.Conn, *tc.cidrRule)
 			}
 
-			h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules)
+			h := newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), rules)
 			logs := traceLogs(h)
 			dst := startUDPEcho(t)
 			resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
@@ -504,9 +523,11 @@ func TestUdpAssociateHandler_Handle_NameRule(t *testing.T) {
 func TestUdpAssociateHandler_Handle_NameRuleOnFlowOpenedByAddr(t *testing.T) {
 	const name = "rule.test"
 
-	nameRule := connRules(kindRule("name", domainMatch(name), config.ConnSettings{}))
+	nameRule := connRules(
+		kindRule("name", domainMatch(name), config.ConnOptions{IPFamily: bothFamilies}),
+	)
 
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, nameRule)
+	h := newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), nameRule)
 	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
@@ -531,11 +552,15 @@ func TestUdpAssociateHandler_Handle_AddrRuleOnFlowOpenedByName(t *testing.T) {
 	const name = "rule.test"
 
 	rules := connRules(
-		kindRule("name", domainMatch(name), config.ConnSettings{}),
-		kindRule("addr", cidrMatch("127.0.0.0/8"), config.ConnSettings{}),
+		kindRule("name", domainMatch(name), config.ConnOptions{IPFamily: bothFamilies}),
+		kindRule(
+			"addr",
+			cidrMatch("127.0.0.0/8"),
+			config.ConnOptions{IPFamily: bothFamilies},
+		),
 	)
 
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules)
+	h := newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), rules)
 	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
@@ -557,7 +582,11 @@ func TestUdpAssociateHandler_Handle_AddrRuleOnFlowOpenedByName(t *testing.T) {
 }
 
 func TestUdpAssociateHandler_Handle_InvalidDestination(t *testing.T) {
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, config.RuleSets{})
+	h := newRelayingUdpAssociateHandler(
+		t,
+		baseWithFamily(bothFamilies),
+		config.RuleSets{},
+	)
 	dst := startUDPEcho(t)
 	// "unset.test" resolves to no address.
 	resolver := &stubResolver{names: map[string]net.IP{}}
@@ -578,7 +607,11 @@ func TestUdpAssociateHandler_Handle_InvalidDestination(t *testing.T) {
 }
 
 func TestUdpAssociateHandler_Handle_EndReleasesFlows(t *testing.T) {
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, config.RuleSets{})
+	h := newRelayingUdpAssociateHandler(
+		t,
+		baseWithFamily(bothFamilies),
+		config.RuleSets{},
+	)
 	dst := startUDPEcho(t)
 
 	other := startUdpAssociation(t, h)
@@ -640,14 +673,14 @@ func TestUdpAssociateHandler_Handle_RulePerFlow(t *testing.T) {
 	// rulesOf returns, for nameA and nameB, connection rules of the idle
 	// timeouts and udp rules of the fakes.
 	rulesOf := func(timeoutA, timeoutB time.Duration, fakesA, fakesB uint8) config.RuleSets {
-		conn := func(timeout time.Duration) config.ConnSettings {
-			return config.ConnSettings{Conn: config.ConnOptions{UDPIdleTimeout: timeout}}
+		conn := func(timeout time.Duration) config.ConnOptions {
+			return config.ConnOptions{UDPIdleTimeout: timeout, IPFamily: bothFamilies}
 		}
 		udp := func(fakes uint8) config.DesyncOptions {
 			return config.DesyncOptions{UDPFakePreflight: fakes}
 		}
 		return config.RuleSets{
-			Conn: []config.Rule[config.ConnSettings]{
+			Conn: []config.Rule[config.ConnOptions]{
 				kindRule(nameA, domainMatch(nameA), conn(timeoutA)),
 				kindRule(nameB, domainMatch(nameB), conn(timeoutB)),
 			},
@@ -666,7 +699,7 @@ func TestUdpAssociateHandler_Handle_RulePerFlow(t *testing.T) {
 	) (*UdpAssociateHandler, *net.UDPAddr) {
 		t.Helper()
 
-		h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules)
+		h := newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), rules)
 		dst := startUDPEcho(t)
 		resolver := &stubResolver{names: map[string]net.IP{nameA: dst.IP, nameB: dst.IP}}
 		h.hosts.Names = resolver
@@ -759,14 +792,14 @@ func TestUdpAssociateHandler_Handle_RulePerFlow(t *testing.T) {
 func TestUdpAssociateHandler_Handle_DesyncSelectedPerFlow(t *testing.T) {
 	const name = "a.test"
 	rules := config.RuleSets{
-		Conn: []config.Rule[config.ConnSettings]{
-			kindRule("conn", domainMatch(name), config.ConnSettings{}),
+		Conn: []config.Rule[config.ConnOptions]{
+			kindRule("conn", domainMatch(name), config.ConnOptions{IPFamily: bothFamilies}),
 		},
 		UDP: []config.Rule[config.DesyncOptions]{
 			kindRule("udp", domainMatch(name), config.DesyncOptions{}),
 		},
 	}
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, rules)
+	h := newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), rules)
 	logs := traceLogs(h)
 	dst := startUDPEcho(t)
 	h.hosts.Names = &stubResolver{names: map[string]net.IP{name: dst.IP}}
@@ -786,9 +819,11 @@ func TestUdpAssociateHandler_Handle_DesyncSelectedPerFlow(t *testing.T) {
 func TestUdpAssociateHandler_Handle_ReplySourceIsDestination(t *testing.T) {
 	const name = "a.test"
 
-	nameRule := connRules(kindRule(name, domainMatch(name), config.ConnSettings{}))
+	nameRule := connRules(
+		kindRule(name, domainMatch(name), config.ConnOptions{IPFamily: bothFamilies}),
+	)
 
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, nameRule)
+	h := newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), nameRule)
 	dst := startUDPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: dst.IP}}
 	h.hosts.Names = resolver
@@ -823,12 +858,20 @@ func flowGoroutines() int {
 }
 
 func TestNewUdpAssociateHandler_MaxFlows(t *testing.T) {
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, config.RuleSets{})
+	h := newRelayingUdpAssociateHandler(
+		t,
+		baseWithFamily(bothFamilies),
+		config.RuleSets{},
+	)
 	assert.Equal(t, 256, h.maxFlows)
 }
 
 func TestUdpAssociateHandler_Handle_FlowLimit(t *testing.T) {
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, config.RuleSets{})
+	h := newRelayingUdpAssociateHandler(
+		t,
+		baseWithFamily(bothFamilies),
+		config.RuleSets{},
+	)
 	h.maxFlows = 2
 	a := startUdpAssociation(t, h)
 	d1, d2, d3 := startUDPEcho(t), startUDPEcho(t), startUDPEcho(t)
@@ -904,7 +947,7 @@ func TestUdpAssociateHandler_Handle_FullQueueDrops(t *testing.T) {
 				kindRule(name, domainMatch(name),
 					config.DesyncOptions{UDPFakePreflight: 1}),
 			}}
-			h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, fakesRule)
+			h := newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), fakesRule)
 			h.flowQueueBytes = tc.queueBytes
 			writer := &blockingFakeWriter{release: make(chan struct{})}
 			h.desyncer = desync.NewUDPDesyncer(zerolog.Nop(), writer, unlearnedHops{}, nil)
@@ -994,7 +1037,7 @@ func TestUdpAssociateHandler_Handle_EndedFlowSendsNothing(t *testing.T) {
 			kindRule(name, domainMatch(name),
 				config.DesyncOptions{UDPFakePreflight: 1}),
 		}}
-		h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, fakesRule)
+		h := newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), fakesRule)
 		h.maxFlows = 1
 		writer := &blockingFakeWriter{
 			release: make(chan struct{}),
@@ -1061,7 +1104,11 @@ func TestUdpAssociateHandler_Handle_EndedFlowSendsNothing(t *testing.T) {
 }
 
 func TestUdpAssociateHandler_Handle_EndClosesRelayAndFlows(t *testing.T) {
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, config.RuleSets{})
+	h := newRelayingUdpAssociateHandler(
+		t,
+		baseWithFamily(bothFamilies),
+		config.RuleSets{},
+	)
 	a := startUdpAssociation(t, h)
 	d1, d2 := startUDPEcho(t), startUDPEcho(t)
 
@@ -1082,7 +1129,11 @@ func TestUdpAssociateHandler_Handle_EndClosesRelayAndFlows(t *testing.T) {
 }
 
 func TestUdpAssociateHandler_Handle_NoFlowLimit(t *testing.T) {
-	h := newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, config.RuleSets{})
+	h := newRelayingUdpAssociateHandler(
+		t,
+		baseWithFamily(bothFamilies),
+		config.RuleSets{},
+	)
 	h.maxFlows = 0
 	a := startUdpAssociation(t, h)
 
@@ -1118,7 +1169,7 @@ func TestUdpAssociateHandler_Handle_DropsReplyTooLargeForClient(t *testing.T) {
 
 	a := startUdpAssociation(
 		t,
-		newRelayingUdpAssociateHandler(t, &config.RuntimeConfig{}, config.RuleSets{}),
+		newRelayingUdpAssociateHandler(t, baseWithFamily(bothFamilies), config.RuleSets{}),
 	)
 	dst := upstream.LocalAddr().(*net.UDPAddr)
 	a.send(t, dst, "ping")
@@ -1127,12 +1178,12 @@ func TestUdpAssociateHandler_Handle_DropsReplyTooLargeForClient(t *testing.T) {
 	assert.True(t, a.hasFlow(dst))
 }
 
-// Under a rule that sets ipv6 = false itself, a datagram to an IPv6
-// destination is dropped, and a datagram to a name goes to its first IPv4
-// address. A rule that inherits ipv6, and an IPv4-mapped literal, are not
-// affected.
-func TestUdpAssociateHandler_ResolveDestination_RuleIPv6Off(t *testing.T) {
-	off := false
+// A datagram goes to an address of its merged ip-family, whether its rule
+// matches by name or by address, or it inherits the global one: a datagram
+// to a literal of another family is dropped, and one to a name goes to its
+// first address of the family. An IPv4-mapped literal is IPv4.
+func TestUdpAssociateHandler_ResolveDestination_IPFamily(t *testing.T) {
+	ipv4, ipv6 := config.IPFamilyIPv4, config.IPFamilyIPv6
 	doc6 := cidrMatch("2001:db8::/32")
 	doc4 := cidrMatch("192.0.2.0/24")
 	dual := []netip.Addr{
@@ -1142,42 +1193,72 @@ func TestUdpAssociateHandler_ResolveDestination_RuleIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name   string
-		rule   config.Rule[config.ConnSettings]
+		base   config.IPFamily
+		rule   config.Rule[config.ConnOptions]
 		dst    string
 		answer []netip.Addr
 		want   string // "" when the datagram is dropped
 	}{
 		{
-			"set off drops an IPv6 literal",
-			ipv6Rule(doc6, &off),
+			"ipv4 drops an IPv6 literal",
+			bothFamilies,
+			ipFamilyRule(doc6, &ipv4),
 			"[2001:db8::1]:443",
 			nil,
 			"",
 		},
 		{
-			"set off sends a name to its first IPv4 address",
-			ipv6Rule(dualNameMatch, &off),
+			"ipv4 sends a name to its first IPv4 address",
+			bothFamilies,
+			ipFamilyRule(dualNameMatch, &ipv4),
 			"dual.test:443",
 			dual,
 			"192.0.2.1:443",
 		},
 		{
-			"set off drops a name with IPv6 addresses only",
-			ipv6Rule(dualNameMatch, &off),
+			"ipv4 drops a name with IPv6 addresses only",
+			bothFamilies,
+			ipFamilyRule(dualNameMatch, &ipv4),
 			"dual.test:443",
 			dual[:1],
 			"",
 		},
 		{
-			"inherited off sends to an IPv6 literal",
-			ipv6Rule(doc6, nil),
+			"ipv6 sends a name to its first IPv6 address",
+			bothFamilies,
+			ipFamilyRule(dualNameMatch, &ipv6),
+			"dual.test:443",
+			[]netip.Addr{dual[1], dual[0]},
+			"[2001:db8::1]:443",
+		},
+		{
+			"ipv6 drops an IPv4-mapped literal",
+			bothFamilies,
+			ipFamilyRule(doc4, &ipv6),
+			"[::ffff:192.0.2.1]:443",
+			nil,
+			"",
+		},
+		{
+			"an inherited both sends to an IPv6 literal",
+			bothFamilies,
+			ipFamilyRule(doc6, nil),
 			"[2001:db8::1]:443",
 			nil,
 			"[2001:db8::1]:443",
 		},
 		{
-			"set off sends to an IPv4-mapped literal",
-			ipv6Rule(doc4, &off),
+			"an inherited ipv4 drops an IPv6 literal",
+			ipv4,
+			ipFamilyRule(doc6, nil),
+			"[2001:db8::1]:443",
+			nil,
+			"",
+		},
+		{
+			"ipv4 sends to an IPv4-mapped literal",
+			bothFamilies,
+			ipFamilyRule(doc4, &ipv4),
 			"[::ffff:192.0.2.1]:443",
 			nil,
 			"192.0.2.1:443",
@@ -1192,7 +1273,7 @@ func TestUdpAssociateHandler_ResolveDestination_RuleIPv6Off(t *testing.T) {
 				nil,
 				newHosts(
 					t,
-					&config.RuntimeConfig{},
+					baseWithFamily(tc.base),
 					rules,
 					&multiAddrResolver{addrs: tc.answer},
 					nil,
@@ -1214,14 +1295,14 @@ func TestUdpAssociateHandler_ResolveDestination_RuleIPv6Off(t *testing.T) {
 
 // A datagram to a name selects its connection rules with all the name's
 // addresses, so that a more specific rule for its IPv4 address applies
-// whichever address it goes to. A rule with ipv6 = false sends it to the
+// whichever address it goes to. A rule with ip-family ipv4 sends it to the
 // IPv4 address.
 func TestUdpAssociateHandler_ResolveDestination_WholeAnswer(t *testing.T) {
-	off := false
-	v4Only := ipv6Rule(cidrMatch("2001:db8::/32"), &off)
-	v4Only.Settings.Conn.UDPIdleTimeout = 3 * time.Second
+	ipv4 := config.IPFamilyIPv4
+	v4Only := ipFamilyRule(cidrMatch("2001:db8::/32"), &ipv4)
+	v4Only.Settings.UDPIdleTimeout = 3 * time.Second
 	v4Range := kindRule("ipv4 range", cidrMatch("192.0.2.0/24"),
-		config.ConnSettings{Conn: config.ConnOptions{UDPIdleTimeout: 7 * time.Second}})
+		config.ConnOptions{UDPIdleTimeout: 7 * time.Second, IPFamily: bothFamilies})
 	dual := []netip.Addr{
 		netip.MustParseAddr("2001:db8::1"),
 		netip.MustParseAddr("192.0.2.1"),
@@ -1229,15 +1310,15 @@ func TestUdpAssociateHandler_ResolveDestination_WholeAnswer(t *testing.T) {
 
 	resolve := func(
 		t *testing.T,
-		rules ...config.Rule[config.ConnSettings],
-	) (*net.UDPAddr, *config.ConnSettings, bool) {
+		rules ...config.Rule[config.ConnOptions],
+	) (*net.UDPAddr, *config.ConnOptions, bool) {
 		t.Helper()
 		h := NewUdpAssociateHandler(
 			zerolog.Nop(),
 			nil,
 			newHosts(
 				t,
-				&config.RuntimeConfig{},
+				baseWithFamily(bothFamilies),
 				connRules(rules...),
 				&multiAddrResolver{addrs: dual},
 				nil,
@@ -1257,16 +1338,16 @@ func TestUdpAssociateHandler_ResolveDestination_WholeAnswer(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, "[2001:db8::1]:443", dstAddr.String(),
 			"the applied rules keep IPv6, so the first address is used")
-		assert.Equal(t, 7*time.Second, conn.Conn.UDPIdleTimeout)
+		assert.Equal(t, 7*time.Second, conn.UDPIdleTimeout)
 	})
 
 	t.Run(
-		"without a rule for the IPv4 address the ipv6 = false rule applies",
+		"without a rule for the IPv4 address the ipv4 rule applies",
 		func(t *testing.T) {
 			dstAddr, conn, ok := resolve(t, v4Only)
 			require.True(t, ok)
 			assert.Equal(t, "192.0.2.1:443", dstAddr.String())
-			assert.Equal(t, 3*time.Second, conn.Conn.UDPIdleTimeout)
+			assert.Equal(t, 3*time.Second, conn.UDPIdleTimeout)
 		},
 	)
 }
@@ -1274,7 +1355,7 @@ func TestUdpAssociateHandler_ResolveDestination_WholeAnswer(t *testing.T) {
 func newNAT64UdpConn(
 	t *testing.T,
 	translator *nat64.Translator,
-	rules ...config.Rule[config.ConnSettings],
+	rules ...config.Rule[config.ConnOptions],
 ) *udpAssociateConn {
 	t.Helper()
 	h := NewUdpAssociateHandler(
@@ -1282,7 +1363,7 @@ func newNAT64UdpConn(
 		nil,
 		newHosts(
 			t,
-			&config.RuntimeConfig{},
+			baseWithFamily(bothFamilies),
 			connRules(rules...),
 			&stubResolver{},
 			translator,
@@ -1325,9 +1406,9 @@ func TestUdpAssociateHandler_ResolveDestination_NAT64Literal(t *testing.T) {
 		assert.Equal(t, []string{"v4"}, matchedRules(t, logs.String()))
 	})
 
-	t.Run("ipv6 = false keeps the NAT64 address", func(t *testing.T) {
+	t.Run("ip-family ipv4 keeps the NAT64 address", func(t *testing.T) {
 		v4Only := cidrRule("v4 only", "8.8.8.0/24")
-		v4Only.Settings.IPv4Only = true
+		v4Only.Settings.IPFamily = config.IPFamilyIPv4
 		c := newNAT64UdpConn(t, wellKnownTranslator(t), v4Only)
 
 		dstAddr, _, _, ok := c.resolveDestination(context.Background(), "8.8.8.8:53")
@@ -1379,7 +1460,7 @@ func TestUdpAssociateHandler_Handle_NAT64Literal(t *testing.T) {
 	require.NoError(t, err)
 	translator := nat64.NewTranslator([]nat64.Prefix{p})
 	hops := desync.NewHopEstimator()
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.Desync.UDPFakePreflight = 1
 	h := NewUdpAssociateHandler(
 		zerolog.Nop(),
@@ -1443,7 +1524,7 @@ func TestUdpAssociateHandler_Handle_PlainUDPRegistersOnlyWithFakes(t *testing.T)
 			}()
 
 			hops := desync.NewHopEstimator()
-			base := &config.RuntimeConfig{}
+			base := baseWithFamily(bothFamilies)
 			base.Desync = tc.udp
 			h := NewUdpAssociateHandler(
 				zerolog.Nop(),
@@ -1476,21 +1557,21 @@ func TestUdpAssociateHandler_ResolveDestination_NameWholeAnswer(t *testing.T) {
 		netip.MustParseAddr("1.2.3.5"),
 	}
 	nameV4Only := kindRule("name v4 only", domainMatch("dual.test"),
-		config.ConnSettings{IPv4Only: true})
+		config.ConnOptions{IPFamily: config.IPFamilyIPv4})
 	v6Range := cidrRule("v6 range", "2001:db8::/32")
 
 	tcs := []struct {
 		name       string
 		answer     []netip.Addr
 		translator bool
-		rules      []config.Rule[config.ConnSettings]
+		rules      []config.Rule[config.ConnOptions]
 		want       string
 		wantRule   string // the names of the matched rules, "" for none
 	}{
 		{
 			name:     "dual-stack: IPv4 rule matches by the A record",
 			answer:   dual,
-			rules:    []config.Rule[config.ConnSettings]{cidrRule("v4", "1.2.3.0/24")},
+			rules:    []config.Rule[config.ConnOptions]{cidrRule("v4", "1.2.3.0/24")},
 			want:     "[2001:db8::5]:53",
 			wantRule: "v4",
 		},
@@ -1498,7 +1579,7 @@ func TestUdpAssociateHandler_ResolveDestination_NameWholeAnswer(t *testing.T) {
 			name:       "IPv6-only: IPv4 rule matches by the A record",
 			answer:     dual,
 			translator: true,
-			rules:      []config.Rule[config.ConnSettings]{cidrRule("v4", "1.2.3.0/24")},
+			rules:      []config.Rule[config.ConnOptions]{cidrRule("v4", "1.2.3.0/24")},
 			want:       "[2001:db8::5]:53",
 			wantRule:   "v4",
 		},
@@ -1508,9 +1589,9 @@ func TestUdpAssociateHandler_ResolveDestination_NameWholeAnswer(t *testing.T) {
 			want:   "[2001:db8::5]:53",
 		},
 		{
-			name:     "ipv6 = false name rule applies over an address rule",
+			name:     "an ipv4 name rule applies over an address rule",
 			answer:   dual,
-			rules:    []config.Rule[config.ConnSettings]{nameV4Only, v6Range},
+			rules:    []config.Rule[config.ConnOptions]{nameV4Only, v6Range},
 			want:     "1.2.3.5:53",
 			wantRule: "v6 range,name v4 only",
 		},
@@ -1521,7 +1602,7 @@ func TestUdpAssociateHandler_ResolveDestination_NameWholeAnswer(t *testing.T) {
 				netip.MustParseAddr("10.0.0.1"),
 			},
 			translator: true,
-			rules:      []config.Rule[config.ConnSettings]{v6Range},
+			rules:      []config.Rule[config.ConnOptions]{v6Range},
 			want:       "[2001:db8::5]:53",
 			wantRule:   "v6 range",
 		},
@@ -1538,7 +1619,7 @@ func TestUdpAssociateHandler_ResolveDestination_NameWholeAnswer(t *testing.T) {
 				nil,
 				newHosts(
 					t,
-					&config.RuntimeConfig{},
+					baseWithFamily(bothFamilies),
 					connRules(tc.rules...),
 					&multiAddrResolver{addrs: tc.answer},
 					translator,
@@ -1626,7 +1707,7 @@ const quicTestSafeSNI = "safe.test"
 
 // quicConfig returns a config that sends fakes fake QUIC Initials.
 func quicConfig(fakes uint8) *config.RuntimeConfig {
-	cfg := &config.RuntimeConfig{}
+	cfg := baseWithFamily(bothFamilies)
 	cfg.Desync.QUICFakePreflight = fakes
 	cfg.Desync.SafeSNI = quicTestSafeSNI
 	return cfg
@@ -1777,9 +1858,9 @@ func TestUdpAssociateHandler_Handle_QUICDrop(t *testing.T) {
 	sniRule := quicRule("sni", domainMatch("quic.test"), 3)
 	sniRule.Settings.QUICMode = config.QUICModeDrop
 	rules := quicRules(sniRule)
-	rules.Conn = []config.Rule[config.ConnSettings]{
+	rules.Conn = []config.Rule[config.ConnOptions]{
 		kindRule("addr", cidrMatch("127.0.0.0/8"),
-			config.ConnSettings{Conn: config.ConnOptions{UDPIdleTimeout: idle}}),
+			config.ConnOptions{UDPIdleTimeout: idle, IPFamily: bothFamilies}),
 	}
 	h, writer := newQUICUdpAssociateHandler(t, base, rules)
 	logs := traceLogs(h)
@@ -1901,11 +1982,11 @@ func TestUdpAssociateHandler_Handle_QUICIdleTimeoutFromConnRule(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			timeout := func(d time.Duration) config.ConnSettings {
-				return config.ConnSettings{Conn: config.ConnOptions{UDPIdleTimeout: d}}
+			timeout := func(d time.Duration) config.ConnOptions {
+				return config.ConnOptions{UDPIdleTimeout: d, IPFamily: bothFamilies}
 			}
 			rules := quicRules(quicRule("sni", domainMatch("quic.test"), 2))
-			rules.Conn = []config.Rule[config.ConnSettings]{
+			rules.Conn = []config.Rule[config.ConnOptions]{
 				kindRule("sni", domainMatch("quic.test"), timeout(tc.sniTimeout)),
 				kindRule("addr", cidrMatch("127.0.0.0/8"), timeout(tc.addrTimeout)),
 			}

@@ -48,9 +48,9 @@ func TestResolveRuleSets_connTimeoutRange(t *testing.T) {
 		{value: 3600000, want: time.Hour},
 		{value: 3600001, wantErr: "value 3600001 out of range[1-3600000]"},
 	}
-	keys := map[string]func(ConnSettings) time.Duration{
-		"tcp-timeout":      func(c ConnSettings) time.Duration { return c.Conn.TCPTimeout },
-		"udp-idle-timeout": func(c ConnSettings) time.Duration { return c.Conn.UDPIdleTimeout },
+	keys := map[string]func(ConnOptions) time.Duration{
+		"tcp-timeout":      func(c ConnOptions) time.Duration { return c.TCPTimeout },
+		"udp-idle-timeout": func(c ConnOptions) time.Duration { return c.UDPIdleTimeout },
 	}
 	for key, get := range keys {
 		for _, tc := range tcs {
@@ -523,9 +523,9 @@ match = { domains = ["file:` + dir + `"] }
 			toml: `
 [[desync.rules]]
 match = { domains = ["a.example"] }
-ipv6 = false
+ip-family = ["ipv4"]
 `,
-			wantErr: "desync.rules[0]: 'ipv6' is not allowed here",
+			wantErr: "desync.rules[0]: unknown key 'ip-family'",
 		},
 		{
 			name: "fake-ttl range is validated",

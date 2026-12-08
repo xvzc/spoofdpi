@@ -159,7 +159,10 @@ func TestConnectHandler_Handle(t *testing.T) {
 
 	echo, accepted := startTCPEcho(t)
 
-	timeout := config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: 2 * time.Second}}
+	timeout := config.ConnOptions{
+		TCPTimeout: 2 * time.Second,
+		IPFamily:   config.IPFamilyIPv4,
+	}
 	domainRule := kindRule("domain", domainMatch(name), timeout)
 	addrRule := kindRule("addr", cidrMatch("127.0.0.0/8"), timeout)
 
@@ -179,7 +182,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 	tcs := []struct {
 		name        string
 		req         *proto.SOCKS5Request
-		rules       []config.Rule[config.ConnSettings]
+		rules       []config.Rule[config.ConnOptions]
 		wantRule    string // the names of the matched rules, "" for none
 		wantLookups int32  // through the base DNS options
 	}{
@@ -188,28 +191,28 @@ func TestConnectHandler_Handle(t *testing.T) {
 		{
 			"address rule",
 			byAddr,
-			[]config.Rule[config.ConnSettings]{addrRule},
+			[]config.Rule[config.ConnOptions]{addrRule},
 			"addr",
 			0,
 		},
 		{
 			"domain rule",
 			byName,
-			[]config.Rule[config.ConnSettings]{domainRule},
+			[]config.Rule[config.ConnOptions]{domainRule},
 			"domain",
 			1,
 		},
 		{
 			"a domain rule applies over an address rule",
 			byName,
-			[]config.Rule[config.ConnSettings]{addrRule, domainRule},
+			[]config.Rule[config.ConnOptions]{addrRule, domainRule},
 			"addr,domain",
 			1,
 		},
 		{
 			"a domain rule applies over an address rule listed after it",
 			byName,
-			[]config.Rule[config.ConnSettings]{domainRule, addrRule},
+			[]config.Rule[config.ConnOptions]{domainRule, addrRule},
 			"addr,domain",
 			1,
 		},
@@ -218,7 +221,10 @@ func TestConnectHandler_Handle(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			baseDNS := startFakeDNSServer(t, echo.IP)
-			base := &config.RuntimeConfig{DNS: dnsOptionsFor(baseDNS)}
+			base := &config.RuntimeConfig{
+				Conn: config.ConnOptions{IPFamily: bothFamilies},
+				DNS:  dnsOptionsFor(baseDNS),
+			}
 			base.Conn.TCPTimeout = 2 * time.Second
 
 			rules := connRules(tc.rules...)
@@ -277,8 +283,12 @@ func TestConnectHandler_Handle_TLSRuleBySNI(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			echo, _ := startTCPEcho(t)
 			rules := config.RuleSets{
-				Conn: []config.Rule[config.ConnSettings]{
-					kindRule("conn", domainMatch(name), config.ConnSettings{}),
+				Conn: []config.Rule[config.ConnOptions]{
+					kindRule(
+						"conn",
+						domainMatch(name),
+						config.ConnOptions{IPFamily: bothFamilies},
+					),
 				},
 				TLS: []config.Rule[config.DesyncOptions]{
 					kindRule("name rule", domainMatch(name), config.DesyncOptions{}),
@@ -291,7 +301,7 @@ func TestConnectHandler_Handle_TLSRuleBySNI(t *testing.T) {
 				zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				newHosts(t, &config.RuntimeConfig{}, rules,
+				newHosts(t, baseWithFamily(bothFamilies), rules,
 					&stubResolver{names: map[string]net.IP{name: echo.IP}}, nil),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
@@ -372,7 +382,7 @@ func startRegistrationEcho(
 func TestConnectHandler_Handle_PreparesPassiveLearning(t *testing.T) {
 	hops := &hopRegistrar{}
 	echo, atAccept := startRegistrationEcho(t, hops)
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.Desync.TLSSkip = true
 	h := NewConnectHandler(
 		zerolog.Nop(),
@@ -411,7 +421,10 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	baseDNS := startFakeDNSServer(t, echo.IP)
 	ruleDNS := startFakeDNSServer(t, echo.IP)
 
-	base := &config.RuntimeConfig{DNS: dnsOptionsFor(baseDNS)}
+	base := &config.RuntimeConfig{
+		Conn: config.ConnOptions{IPFamily: bothFamilies},
+		DNS:  dnsOptionsFor(baseDNS),
+	}
 	base.Conn.TCPTimeout = 2 * time.Second
 
 	rules := config.RuleSets{DNS: []config.Rule[config.DNSOptions]{
@@ -447,7 +460,7 @@ func TestConnectHandler_Handle_EmptyName(t *testing.T) {
 		zerolog.Nop(),
 		desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 		proxy.NewTLSAlertWatcher(),
-		newHosts(t, &config.RuntimeConfig{}, config.RuleSets{}, resolver, nil),
+		newHosts(t, baseWithFamily(bothFamilies), config.RuleSets{}, resolver, nil),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -474,7 +487,7 @@ func TestConnectHandler_Handle_SingleCharName(t *testing.T) {
 	const name = "x"
 	echo, _ := startTCPEcho(t)
 	resolver := &stubResolver{names: map[string]net.IP{name: echo.IP}}
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.Conn.TCPTimeout = 2 * time.Second
 
 	h := NewConnectHandler(
@@ -502,7 +515,10 @@ func TestConnectHandler_Handle_SingleCharName(t *testing.T) {
 func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	echo, _ := startTCPEcho(t)
 	baseDNS := startFakeDNSServer(t, echo.IP)
-	base := &config.RuntimeConfig{DNS: dnsOptionsFor(baseDNS)}
+	base := &config.RuntimeConfig{
+		Conn: config.ConnOptions{IPFamily: bothFamilies},
+		DNS:  dnsOptionsFor(baseDNS),
+	}
 	base.Conn.TCPTimeout = 2 * time.Second
 
 	literal := echo.IP.String()
@@ -510,7 +526,11 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	// A domain rule for the literal doesn't apply: an address sent as a
 	// name is matched only as an address.
 	rules := connRules(
-		kindRule("literal as domain", domainMatch(literal), config.ConnSettings{}),
+		kindRule(
+			"literal as domain",
+			domainMatch(literal),
+			config.ConnOptions{IPFamily: bothFamilies},
+		),
 	)
 
 	var logs bytes.Buffer
@@ -575,7 +595,7 @@ func TestConnectHandler_Handle_LinkLocalWithoutZone(t *testing.T) {
 				zerolog.Nop(),
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				newHosts(t, &config.RuntimeConfig{}, config.RuleSets{}, resolver, nil),
+				newHosts(t, baseWithFamily(bothFamilies), config.RuleSets{}, resolver, nil),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 
@@ -610,7 +630,7 @@ func TestConnectHandler_Handle_LinkLocalNameWithZone(t *testing.T) {
 	addr := ln.Addr().(*net.TCPAddr)
 
 	resolver := &stubResolver{}
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.Conn.TCPTimeout = 2 * time.Second
 	h := NewConnectHandler(
 		zerolog.Nop(),
@@ -668,7 +688,13 @@ func TestConnectHandler_Handle_Unspecified(t *testing.T) {
 					zerolog.Nop(),
 					desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 					proxy.NewTLSAlertWatcher(),
-					newHosts(t, &config.RuntimeConfig{}, config.RuleSets{}, &stubResolver{}, nil),
+					newHosts(
+						t,
+						baseWithFamily(bothFamilies),
+						config.RuleSets{},
+						&stubResolver{},
+						nil,
+					),
 					l.listen,
 				)
 
@@ -685,7 +711,7 @@ func TestConnectHandler_Handle_Unspecified(t *testing.T) {
 func TestConnectHandler_Handle_LookupError(t *testing.T) {
 	errLookup := errors.New("lookup failed")
 	resolver := &stubResolver{errs: map[string]error{"fail.test": errLookup}}
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 
 	h := NewConnectHandler(
 		zerolog.Nop(),
@@ -774,7 +800,7 @@ func TestConnectHandler_Handle_TLSAlertReply(t *testing.T) {
 	}()
 
 	var logs bytes.Buffer
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.Conn.TCPTimeout = 2 * time.Second
 	base.Desync.TLSSkip = true
 	h := NewConnectHandler(
@@ -835,7 +861,7 @@ func TestConnectHandler_Handle_PlainTCPReplyIsNotWatched(t *testing.T) {
 	}()
 
 	var logs bytes.Buffer
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.Conn.TCPTimeout = 2 * time.Second
 	h := NewConnectHandler(
 		zerolog.New(&logs),
@@ -936,7 +962,7 @@ func TestConnectHandler_Handle_RelayDirections(t *testing.T) {
 	}()
 
 	var logs bytes.Buffer
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.Conn.TCPTimeout = 2 * time.Second
 	h := NewConnectHandler(
 		zerolog.New(zerolog.SyncWriter(&logs)),
@@ -1004,12 +1030,13 @@ func startDualTCPEcho(t *testing.T) (port int, v4, v6 *atomic.Int32) {
 	return port, v4, v6
 }
 
-// A rule that sets ipv6 = false itself keeps its connections to IPv4: an
-// IPv6 destination gets "connection not allowed by ruleset", and the IPv6
-// addresses of a name are not dialed. A rule that inherits ipv6, and an
-// IPv4-mapped literal, are not affected.
-func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
-	off := false
+// A connection uses only the addresses of its merged ip-family, whether its
+// rule matches by name or by address, or it inherits the global one: a
+// destination of another family gets "connection not allowed by ruleset",
+// and the addresses of a name of another family are not dialed. An
+// IPv4-mapped literal is IPv4.
+func TestConnectHandler_Handle_IPFamily(t *testing.T) {
+	ipv4, ipv6 := config.IPFamilyIPv4, config.IPFamilyIPv6
 	port, v4, v6 := startDualTCPEcho(t)
 
 	atyp6 := func(ip string) *proto.SOCKS5Request {
@@ -1033,7 +1060,8 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name     string
-		rule     config.Rule[config.ConnSettings]
+		base     config.IPFamily
+		rule     config.Rule[config.ConnOptions]
 		req      *proto.SOCKS5Request
 		answer   []netip.Addr
 		wantFail bool
@@ -1041,8 +1069,9 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 		wantV6   int32
 	}{
 		{
-			"set off refuses ATYP 4",
-			ipv6Rule(loopback6Match, &off),
+			"ipv4 refuses ATYP 4",
+			bothFamilies,
+			ipFamilyRule(loopback6Match, &ipv4),
 			atyp6("::1"),
 			nil,
 			true,
@@ -1050,8 +1079,9 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 			0,
 		},
 		{
-			"set off refuses an IPv6 literal name",
-			ipv6Rule(loopback6Match, &off),
+			"ipv4 refuses an IPv6 literal name",
+			bothFamilies,
+			ipFamilyRule(loopback6Match, &ipv4),
 			byName("::1"),
 			nil,
 			true,
@@ -1059,8 +1089,9 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 			0,
 		},
 		{
-			"set off drops the IPv6 addresses of a name",
-			ipv6Rule(dualNameMatch, &off),
+			"ipv4 drops the IPv6 addresses of a name",
+			bothFamilies,
+			ipFamilyRule(dualNameMatch, &ipv4),
 			byName("dual.test"),
 			dual,
 			false,
@@ -1068,8 +1099,9 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 			0,
 		},
 		{
-			"set off refuses a name with IPv6 addresses only",
-			ipv6Rule(dualNameMatch, &off),
+			"ipv4 refuses a name with IPv6 addresses only",
+			bothFamilies,
+			ipFamilyRule(dualNameMatch, &ipv4),
 			byName("dual.test"),
 			only6,
 			true,
@@ -1077,8 +1109,9 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 			0,
 		},
 		{
-			"set off refuses a zoned link-local name",
-			ipv6Rule(cidrMatch("fe80::/10"), &off),
+			"ipv4 refuses a zoned link-local name",
+			bothFamilies,
+			ipFamilyRule(cidrMatch("fe80::/10"), &ipv4),
 			byName("fe80::1%lo0"),
 			nil,
 			true,
@@ -1086,8 +1119,9 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 			0,
 		},
 		{
-			"inherited off proxies ATYP 4",
-			ipv6Rule(loopback6Match, nil),
+			"an inherited both proxies ATYP 4",
+			bothFamilies,
+			ipFamilyRule(loopback6Match, nil),
 			atyp6("::1"),
 			nil,
 			false,
@@ -1095,12 +1129,43 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 			1,
 		},
 		{
-			"set off proxies an IPv4-mapped literal name",
-			ipv6Rule(loopback4Match, &off),
+			"ipv4 proxies an IPv4-mapped literal name",
+			bothFamilies,
+			ipFamilyRule(loopback4Match, &ipv4),
 			byName("::ffff:127.0.0.1"),
 			nil,
 			false,
 			1,
+			0,
+		},
+		{
+			"an inherited ipv4 refuses ATYP 4",
+			ipv4,
+			ipFamilyRule(loopback6Match, nil),
+			atyp6("::1"),
+			nil,
+			true,
+			0,
+			0,
+		},
+		{
+			"ipv6 drops the IPv4 addresses of a name",
+			bothFamilies,
+			ipFamilyRule(dualNameMatch, &ipv6),
+			byName("dual.test"),
+			dual,
+			false,
+			0,
+			1,
+		},
+		{
+			"ipv6 refuses an IPv4-mapped literal name",
+			bothFamilies,
+			ipFamilyRule(loopback4Match, &ipv6),
+			byName("::ffff:127.0.0.1"),
+			nil,
+			true,
+			0,
 			0,
 		},
 	}
@@ -1110,7 +1175,7 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 			v4Before, v6Before := v4.Load(), v6.Load()
 
 			rules := connRules(tc.rule)
-			base := &config.RuntimeConfig{}
+			base := baseWithFamily(tc.base)
 			base.Conn.TCPTimeout = 2 * time.Second
 			h := NewConnectHandler(
 				zerolog.Nop(),
@@ -1124,7 +1189,7 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 
 			if tc.wantFail {
 				assert.Equal(t, byte(proto.SOCKS5RCodeNotAllowed), readReply(t, client))
-				assert.ErrorIs(t, <-done, proxy.ErrIPv4Only)
+				assert.ErrorIs(t, <-done, proxy.ErrNoAvailableAddrs)
 			} else {
 				require.Equal(t, byte(proto.SOCKS5RCodeSuccess), readReply(t, client))
 				_, err := client.Write([]byte("ping"))
@@ -1144,12 +1209,12 @@ func TestConnectHandler_Handle_RuleIPv6Off(t *testing.T) {
 }
 
 // The proxy refuses its own address and an unspecified address before the
-// rule's ipv6 = false filter applies, so a destination that is the proxy
+// ip-family filter applies, so a destination that is the proxy
 // itself gets a general failure reply with the validation error, not
 // "connection not allowed by ruleset", and the answers that the filter
 // would drop still count.
-func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
-	off := false
+func TestConnectHandler_Handle_SelfBeforeIPFamily(t *testing.T) {
+	ipv4 := config.IPFamilyIPv4
 	port, v4, v6 := startDualTCPEcho(t)
 
 	atyp6 := &proto.SOCKS5Request{
@@ -1173,42 +1238,42 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name       string
-		rule       config.Rule[config.ConnSettings]
+		rule       config.Rule[config.ConnOptions]
 		req        *proto.SOCKS5Request
 		answer     []netip.Addr
 		listenPort int
 	}{
 		{
-			"set off refuses the proxy's own ATYP 4 as self",
-			ipv6Rule(loopback6Match, &off),
+			"ipv4 refuses the proxy's own ATYP 4 as self",
+			ipFamilyRule(loopback6Match, &ipv4),
 			atyp6,
 			nil,
 			port,
 		},
 		{
-			"set off refuses the proxy's own IPv6 literal name as self",
-			ipv6Rule(loopback6Match, &off),
+			"ipv4 refuses the proxy's own IPv6 literal name as self",
+			ipFamilyRule(loopback6Match, &ipv4),
 			byName("::1"),
 			nil,
 			port,
 		},
 		{
-			"inherited off refuses the proxy's own ATYP 4 as self",
-			ipv6Rule(loopback6Match, nil),
+			"an inherited ipv4 refuses the proxy's own ATYP 4 as self",
+			ipFamilyRule(loopback6Match, nil),
 			atyp6,
 			nil,
 			port,
 		},
 		{
-			"set off refuses a name answered with :: as unspecified",
-			ipv6Rule(dualNameMatch, &off),
+			"ipv4 refuses a name answered with :: as unspecified",
+			ipFamilyRule(dualNameMatch, &ipv4),
 			byName("dual.test"),
 			unspecifiedAndV4,
 			1,
 		},
 		{
-			"inherited off refuses a name answered with :: as unspecified",
-			ipv6Rule(dualNameMatch, nil),
+			"an inherited ipv4 refuses a name answered with :: as unspecified",
+			ipFamilyRule(dualNameMatch, nil),
 			byName("dual.test"),
 			unspecifiedAndV4,
 			1,
@@ -1220,7 +1285,7 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 			v4Before, v6Before := v4.Load(), v6.Load()
 
 			rules := connRules(tc.rule)
-			base := &config.RuntimeConfig{}
+			base := baseWithFamily(ipv4)
 			base.Conn.TCPTimeout = 2 * time.Second
 			h := NewConnectHandler(
 				zerolog.Nop(),
@@ -1237,7 +1302,7 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 			_ = client.Close()
 			err := <-done
 			require.Error(t, err)
-			assert.NotErrorIs(t, err, proxy.ErrIPv4Only)
+			assert.NotErrorIs(t, err, proxy.ErrNoAvailableAddrs)
 			assert.Regexp(t, "unspecified addr detected|loopback addr detected", err.Error())
 
 			assert.Equal(t, int32(0), v4.Load()-v4Before, "IPv4 connections")
@@ -1250,7 +1315,7 @@ func TestConnectHandler_Handle_SelfBeforeIPv6Off(t *testing.T) {
 // name of a domain request, and the address of an address request. Only an
 // IPv6 address is refused, as an IPv4 one always has an IPv4 address.
 func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
-	off := false
+	ipv4 := config.IPFamilyIPv4
 	tcs := []struct {
 		name    string
 		rule    config.RuleMatch
@@ -1277,14 +1342,14 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			rules := connRules(ipv6Rule(tc.rule, &off))
+			rules := connRules(ipFamilyRule(tc.rule, &ipv4))
 			var logs bytes.Buffer
 			logger := zerolog.New(&logs)
 			h := NewConnectHandler(
 				logger,
 				desync.NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil),
 				proxy.NewTLSAlertWatcher(),
-				newHosts(t, &config.RuntimeConfig{}, rules, &multiAddrResolver{
+				newHosts(t, baseWithFamily(bothFamilies), rules, &multiAddrResolver{
 					addrs: []netip.Addr{netip.MustParseAddr("2001:db8::1")},
 				}, nil),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
@@ -1294,7 +1359,7 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 			t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
 			c := &connectConn{h: h, conn: server, req: tc.req, logger: logger}
 
-			require.ErrorIs(t, c.resolve(context.Background()), proxy.ErrIPv4Only)
+			require.ErrorIs(t, c.resolve(context.Background()), proxy.ErrNoAvailableAddrs)
 
 			assert.Contains(t, logs.String(), `"dst":"`+tc.wantDst+`"`)
 			assert.Contains(t, logs.String(), "request is refused by policy")
@@ -1305,9 +1370,9 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 // v4Rule returns the connection rule "v4" for cidr, whose settings differ
 // from the zero settings in their tcp-timeout, so a test can tell it
 // applies.
-func v4Rule(cidr string) config.Rule[config.ConnSettings] {
+func v4Rule(cidr string) config.Rule[config.ConnOptions] {
 	r := cidrRule("v4", cidr)
-	r.Settings.Conn.TCPTimeout = time.Minute
+	r.Settings.TCPTimeout = time.Minute
 	return r
 }
 
@@ -1360,7 +1425,7 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 			if tc.translator {
 				translator = wellKnownTranslator(t)
 			}
-			base := &config.RuntimeConfig{}
+			base := baseWithFamily(bothFamilies)
 			v4 := v4Rule("1.2.3.0/24")
 			h := NewConnectHandler(
 				zerolog.Nop(),
@@ -1378,7 +1443,7 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 			if tc.wantMatched {
 				assert.Equal(t, v4.Settings, *c.dst.Conn, "the v4 rule's settings apply")
 			} else {
-				assert.Equal(t, base.BaseConn(), *c.dst.Conn, "the base settings apply")
+				assert.Equal(t, base.Conn, *c.dst.Conn, "the base settings apply")
 			}
 		})
 	}
@@ -1386,7 +1451,7 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 
 // An A and AAAA name on an IPv6-only network: a rule for the A record's
 // range applies to CONNECT, which dials the AAAA record, and a datagram
-// under ipv6 = false goes to the NAT64 form of the A record.
+// under ip-family ipv4 goes to the NAT64 form of the A record.
 func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 	answer := []netip.Addr{
 		netip.MustParseAddr("2001:db8::5"),
@@ -1402,7 +1467,7 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 			nil,
 			newHosts(
 				t,
-				&config.RuntimeConfig{},
+				baseWithFamily(bothFamilies),
 				connRules(v4),
 				&multiAddrResolver{addrs: answer},
 				translator,
@@ -1420,16 +1485,16 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 			"the AAAA record is dialed")
 	})
 
-	t.Run("UDP: ipv6 = false dials the NAT64 form", func(t *testing.T) {
+	t.Run("UDP: ip-family ipv4 dials the NAT64 form", func(t *testing.T) {
 		v4Only := kindRule("v4 only", domainMatch("dual.test"),
-			config.ConnSettings{IPv4Only: true})
+			config.ConnOptions{IPFamily: config.IPFamilyIPv4})
 		translator := wellKnownTranslator(t)
 		h := NewUdpAssociateHandler(
 			zerolog.Nop(),
 			nil,
 			newHosts(
 				t,
-				&config.RuntimeConfig{},
+				baseWithFamily(bothFamilies),
 				connRules(v4Only),
 				&multiAddrResolver{addrs: answer},
 				translator,

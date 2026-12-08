@@ -111,14 +111,14 @@ func requireTimeLeft(t *testing.T, need time.Duration) {
 type proxyRun struct {
 	mode    string // http or socks5
 	dnsMode string // udp, https or system
-	ipv6Off bool   // --ipv6=false
+	ipv6Off bool   // --ip-family ipv4
 }
 
 func (r proxyRun) ipv6Label() string {
 	if r.ipv6Off {
-		return "ipv6-false"
+		return "ip-family-ipv4"
 	}
-	return "ipv6-default"
+	return "ip-family-default"
 }
 
 // budget is the longest a run can take when every request times out.
@@ -138,7 +138,7 @@ func (r proxyRun) args(configPath string) []string {
 		"--desync-tls-fake-preflight", "0", "--desync-udp-fake-preflight", "0",
 	}
 	if r.ipv6Off {
-		args = append(args, "--ipv6=false")
+		args = append(args, "--ip-family", "ipv4")
 	}
 	return args
 }

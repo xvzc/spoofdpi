@@ -209,10 +209,10 @@ func TestConfig_UnmarshalTOML_acceptsEveryListedKey(t *testing.T) {
 		"app.no-tui": "true", "app.log-level": `"debug"`, "app.silent": "true",
 		"app.auto-configure-network": "true", "app.mode": `"socks5"`,
 		"app.listen-addr": `"127.0.0.1:9090"`, "app.freebsd-fib": "2",
-		"app.ipv6":               "false",
 		"connection.tcp-timeout": "1000", "connection.udp-idle-timeout": "1000",
-		"connection.rules": "[]",
-		"dns.mode":         `"https"`, "dns.addr": `"1.1.1.1:53"`,
+		"connection.ip-family": `["ipv4"]`,
+		"connection.rules":     "[]",
+		"dns.mode":             `"https"`, "dns.addr": `"1.1.1.1:53"`,
 		"dns.https-url": `"https://1.1.1.1/dns-query"`, "dns.timeout": "1000",
 		"dns.rules":               "[]",
 		"desync.safe-sni":         `"example.org"`,
@@ -670,19 +670,24 @@ func TestConfig_NeedsRoute(t *testing.T) {
 func TestConfig_DisableIPv6(t *testing.T) {
 	const rules = `
 [[connection.rules]]
-name = "on"
+name = "both"
 match = { domains = ["b.example"] }
-ipv6 = true
+ip-family = ["ipv4", "ipv6"]
 
 [[connection.rules]]
-name = "off"
+name = "ipv4"
 match = { domains = ["c.example"] }
-ipv6 = false
+ip-family = ["ipv4"]
 
 [[connection.rules]]
-name = "new"
+name = "ipv6"
 match = { domains = ["d.example"] }
-ipv6 = true
+ip-family = ["ipv6"]
+
+[[connection.rules]]
+name = "unset"
+match = { domains = ["e.example"] }
+tcp-timeout = 1000
 
 [[dns.rules]]
 name = "dns"
@@ -692,34 +697,38 @@ mode = "https"
 	for _, mode := range []string{"http", "tun"} {
 		t.Run(mode, func(t *testing.T) {
 			// tun mode needs a FIB on FreeBSD.
-			cfg, _ := runWithTOML(
-				t,
-				rules,
-				"--ipv6",
-				"--app-mode",
-				mode,
-				"--freebsd-fib",
-				"2",
-			)
+			cfg, _ := runWithTOML(t, rules, "--app-mode", mode, "--freebsd-fib", "2")
 			require.True(t, cfg.IPv6Enabled())
 			require.Equal(t, DNSQueryAll, cfg.DNS.QType)
 
 			cfg.DisableIPv6()
 
 			assert.False(t, cfg.IPv6Enabled())
-			assert.False(t, cfg.App.IPv6)
-			assert.False(t, cfg.IPv6)
+			assert.Equal(t, IPFamilyIPv4, cfg.Conn.IPFamily)
 			assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
 
+			want := map[string]IPFamily{
+				"both": IPFamilyIPv4, "ipv4": IPFamilyIPv4, "ipv6": 0, "unset": IPFamilyIPv4,
+			}
 			names := []string{}
 			for _, r := range cfg.Rules.Conn {
 				names = append(names, r.Name)
-				assert.False(t, r.Settings.IPv6, r.Name)
-				assert.Equal(t, r.Name == "off", r.Settings.IPv4Only, r.Name)
+				assert.Equal(t, want[r.Name], r.Settings.IPFamily, r.Name)
 			}
-			assert.Equal(t, []string{"on", "off", "new"}, names)
+			assert.Equal(t, []string{"both", "ipv4", "ipv6", "unset"}, names)
 		})
 	}
+
+	t.Run("global ipv6 alone", func(t *testing.T) {
+		cfg, _ := runWithTOML(t, "", "--ip-family", "ipv6")
+		require.Equal(t, DNSQueryIPv6, cfg.DNS.QType)
+
+		cfg.DisableIPv6()
+
+		assert.Equal(t, IPFamily(0), cfg.Conn.IPFamily)
+		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
+		assert.False(t, cfg.IPv6Enabled())
+	})
 }
 
 func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
@@ -998,15 +1007,19 @@ safe-sni = "rule.example"
 }
 
 func TestConfig_IPv6Enabled(t *testing.T) {
-	rulesWith := func(ipv6 ...bool) RuleSets {
+	rulesWith := func(families ...IPFamily) RuleSets {
 		var sets RuleSets
-		for _, v := range ipv6 {
-			sets.Conn = append(
-				sets.Conn,
-				Rule[ConnSettings]{Settings: ConnSettings{IPv6: v}, Keys: ruleKeys("ipv6")},
-			)
+		for _, f := range families {
+			sets.Conn = append(sets.Conn, Rule[ConnOptions]{
+				Settings: ConnOptions{IPFamily: f}, Keys: ruleKeys("ip-family"),
+			})
 		}
 		return sets
+	}
+	withFamily := func(mode AppModeType, global IPFamily, rules RuleSets) Config {
+		cfg := Config{App: AppOptions{Mode: mode}, Rules: rules}
+		cfg.Conn.IPFamily = global
+		return cfg
 	}
 
 	tcs := []struct {
@@ -1015,42 +1028,42 @@ func TestConfig_IPv6Enabled(t *testing.T) {
 		expect bool
 	}{
 		{
-			name:   "off",
-			config: Config{App: AppOptions{Mode: AppModeHTTP}},
+			name:   "global ipv4",
+			config: withFamily(AppModeHTTP, IPFamilyIPv4, RuleSets{}),
 			expect: false,
 		},
 		{
-			name:   "global on",
-			config: Config{App: AppOptions{Mode: AppModeHTTP, IPv6: true}},
+			name:   "global both",
+			config: withFamily(AppModeHTTP, IPFamilyIPv4|IPFamilyIPv6, RuleSets{}),
 			expect: true,
 		},
 		{
-			name: "a rule on",
-			config: Config{
-				App:   AppOptions{Mode: AppModeSOCKS5},
-				Rules: rulesWith(false, true),
-			},
+			name:   "global ipv6",
+			config: withFamily(AppModeHTTP, IPFamilyIPv6, RuleSets{}),
 			expect: true,
 		},
 		{
-			name: "rules off",
-			config: Config{
-				App:   AppOptions{Mode: AppModeSOCKS5},
-				Rules: rulesWith(false),
-			},
+			name: "a rule with ipv6",
+			config: withFamily(
+				AppModeSOCKS5, IPFamilyIPv4, rulesWith(IPFamilyIPv4, IPFamilyIPv6),
+			),
+			expect: true,
+		},
+		{
+			name:   "rules without ipv6",
+			config: withFamily(AppModeSOCKS5, IPFamilyIPv4, rulesWith(IPFamilyIPv4)),
 			expect: false,
 		},
 		{
-			name:   "tun with global on",
-			config: Config{App: AppOptions{Mode: AppModeTUN, IPv6: true}},
+			name:   "tun with global ipv6",
+			config: withFamily(AppModeTUN, IPFamilyIPv4|IPFamilyIPv6, RuleSets{}),
 			expect: true,
 		},
 		{
 			name: "tun ignores the rules",
-			config: Config{
-				App:   AppOptions{Mode: AppModeTUN},
-				Rules: rulesWith(true),
-			},
+			config: withFamily(
+				AppModeTUN, IPFamilyIPv4, rulesWith(IPFamilyIPv4|IPFamilyIPv6),
+			),
 			expect: false,
 		},
 	}
@@ -1102,14 +1115,16 @@ func TestConfig_RuleMethods(t *testing.T) {
 		},
 		{
 			name: "connection rule with ipv6",
-			toml: "[[connection.rules]]\n" + match + "ipv6 = true\n",
+			toml: "[[connection.rules]]\n" + match + "ip-family = [\"ipv6\"]\n",
 			ipv6: true,
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			// ipv6 is off globally, so only a rule can turn it on.
-			cfg, _ := runWithTOML(t, tc.toml, append([]string{"--ipv6=false"}, tc.args...)...)
+			cfg, _ := runWithTOML(
+				t, tc.toml, append([]string{"--ip-family", "ipv4"}, tc.args...)...,
+			)
 			assert.Equal(t, tc.tcp, cfg.NeedsTCPStack(), "NeedsTCPStack")
 			assert.Equal(t, tc.udp, cfg.NeedsUDPStack(), "NeedsUDPStack")
 			assert.Equal(t, tc.picked, cfg.NeedsPickedSafeSNI(), "NeedsPickedSafeSNI")
@@ -1118,140 +1133,160 @@ func TestConfig_RuleMethods(t *testing.T) {
 	}
 }
 
-func TestIPv6Option(t *testing.T) {
-	const warnExperimental = "'ipv6' is an experimental feature"
-
-	t.Run("default config has ipv6 on", func(t *testing.T) {
-		cfg := DefaultConfig()
-		assert.True(t, cfg.App.IPv6)
-		assert.True(t, cfg.IPv6)
-	})
-
-	t.Run("on by default", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "")
-		assert.True(t, cfg.App.IPv6)
-		assert.True(t, cfg.IPv6)
-		assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
-		assert.NotContains(t, warns, warnExperimental)
-	})
-
-	t.Run("on by default in every mode", func(t *testing.T) {
-		for _, mode := range []string{"http", "socks5", "tun"} {
-			// tun mode needs a FIB on FreeBSD.
-			cfg, _ := runWithTOML(t, "", "--app-mode", mode, "--freebsd-fib", "2")
-			assert.True(t, cfg.App.IPv6, mode)
-			assert.True(t, cfg.IPv6Enabled(), mode)
-		}
-	})
-
-	t.Run("app section off", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[app]\nipv6 = false\n")
-		assert.False(t, cfg.App.IPv6)
-		assert.False(t, cfg.IPv6)
-		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
-		assert.False(t, cfg.IPv6Enabled())
-		assert.NotContains(t, warns, warnExperimental)
-	})
-
-	t.Run("flag off", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--ipv6=false")
-		assert.False(t, cfg.App.IPv6)
-		assert.False(t, cfg.IPv6)
-		assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType)
-		assert.False(t, cfg.IPv6Enabled())
-		assert.NotContains(t, warns, warnExperimental)
-	})
-
-	t.Run("flag on wins over the app section off", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[app]\nipv6 = false\n", "--ipv6")
-		assert.True(t, cfg.App.IPv6)
-		assert.NotContains(t, warns, warnExperimental)
-	})
-
-	t.Run("flag", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "", "--ipv6")
-		assert.True(t, cfg.App.IPv6)
-		assert.True(t, cfg.IPv6)
-		assert.NotContains(t, warns, warnExperimental)
-	})
-
-	t.Run("app section", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[app]\nipv6 = true\n")
-		assert.True(t, cfg.App.IPv6)
-		assert.True(t, cfg.IPv6)
-		assert.NotContains(t, warns, warnExperimental)
-	})
-
-	t.Run("flag wins over the app section", func(t *testing.T) {
-		cfg, warns := runWithTOML(t, "[app]\nipv6 = true\n", "--ipv6=false")
-		assert.False(t, cfg.App.IPv6)
-		assert.False(t, cfg.IPv6)
-		assert.NotContains(t, warns, warnExperimental)
-	})
-
-	t.Run("non-bool value", func(t *testing.T) {
-		_, _, err := runCmd(t, "[app]\nipv6 = \"yes\"\n")
-		assert.ErrorContains(t, err, `field "ipv6"`)
-	})
+func TestIPFamilyOption(t *testing.T) {
+	tcs := []struct {
+		name    string
+		toml    string
+		args    []string
+		want    IPFamily
+		qType   DNSQueryType
+		wantErr string
+	}{
+		{
+			name:  "default",
+			want:  IPFamilyIPv4 | IPFamilyIPv6,
+			qType: DNSQueryAll,
+		},
+		{
+			name:  "ipv4",
+			toml:  "[connection]\nip-family = [\"ipv4\"]\n",
+			want:  IPFamilyIPv4,
+			qType: DNSQueryIPv4,
+		},
+		{
+			name:  "ipv6",
+			toml:  "[connection]\nip-family = [\"ipv6\"]\n",
+			want:  IPFamilyIPv6,
+			qType: DNSQueryIPv6,
+		},
+		{
+			name:  "both in any order",
+			toml:  "[connection]\nip-family = [\"ipv6\", \"ipv4\"]\n",
+			want:  IPFamilyIPv4 | IPFamilyIPv6,
+			qType: DNSQueryAll,
+		},
+		{
+			name:  "flag wins over the toml",
+			toml:  "[connection]\nip-family = [\"ipv4\"]\n",
+			args:  []string{"--ip-family", "ipv6"},
+			want:  IPFamilyIPv6,
+			qType: DNSQueryIPv6,
+		},
+		{
+			name:    "empty",
+			toml:    "[connection]\nip-family = []\n",
+			wantErr: `field "ip-family": must have at least one of: ipv4, ipv6`,
+		},
+		{
+			name:    "duplicate",
+			toml:    "[connection]\nip-family = [\"ipv6\", \"ipv6\"]\n",
+			wantErr: `field "ip-family": value 'ipv6' is given twice`,
+		},
+		{
+			name:    "unknown",
+			toml:    "[connection]\nip-family = [\"inet\"]\n",
+			wantErr: `field "ip-family": value 'inet' is invalid (allowed: ipv4, ipv6)`,
+		},
+		{
+			name:    "not a list",
+			toml:    "[connection]\nip-family = \"ipv4\"\n",
+			wantErr: `field "ip-family": expected list, got string`,
+		},
+		{
+			name:    "not a string",
+			toml:    "[connection]\nip-family = [4]\n",
+			wantErr: `field "ip-family": item 0: expected string, got int64`,
+		},
+		{
+			name:    "the removed app ipv6",
+			toml:    "[app]\nipv6 = false\n",
+			wantErr: "unknown key 'app.ipv6'",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := runCmd(t, tc.toml, tc.args...)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.Conn.IPFamily)
+			assert.Equal(t, tc.qType, cfg.DNS.QType)
+		})
+	}
 }
 
-func TestIPv6Option_Rules(t *testing.T) {
+func TestIPFamilyOption_Rules(t *testing.T) {
 	const rules = `
 [[connection.rules]]
 name = "unset"
 match = { domains = ["a.example"] }
+tcp-timeout = 1000
 
 [[connection.rules]]
-name = "on"
+name = "ipv6"
 match = { domains = ["b.example"] }
-ipv6 = true
+ip-family = ["ipv6"]
 
 [[connection.rules]]
-name = "off"
+name = "ipv4"
 match = { domains = ["c.example"] }
-ipv6 = false
+ip-family = ["ipv4"]
 `
 
 	tcs := []struct {
 		name   string
 		global string
-		want   []bool // per rule: unset, on, off
+		want   []IPFamily // per rule: unset, ipv6, ipv4
 	}{
-		{"global off", "[app]\nipv6 = false\n", []bool{false, true, false}},
-		{"global on", "", []bool{true, true, false}},
+		{
+			name:   "global ipv4",
+			global: "[connection]\nip-family = [\"ipv4\"]\n",
+			want:   []IPFamily{IPFamilyIPv4, IPFamilyIPv6, IPFamilyIPv4},
+		},
+		{
+			name:   "global default",
+			global: "",
+			want:   []IPFamily{IPFamilyIPv4 | IPFamilyIPv6, IPFamilyIPv6, IPFamilyIPv4},
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, _ := runWithTOML(t, tc.global+rules)
 			require.Len(t, cfg.Rules.Conn, len(tc.want))
 			for i, want := range tc.want {
-				assert.Equal(t, want, cfg.Rules.Conn[i].Settings.IPv6, cfg.Rules.Conn[i].Name)
+				r := cfg.Rules.Conn[i]
+				assert.Equal(t, want, r.Settings.IPFamily, r.Name)
+				assert.Equal(t, r.Name != "unset", r.IsSet("ip-family"), r.Name)
 			}
 		})
 	}
 
-	t.Run("only a rule's own ipv6 is kept", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, rules, "--ipv6")
-		require.Len(t, cfg.Rules.Conn, 3)
-		assert.False(t, cfg.Rules.Conn[0].Settings.IPv4Only)
-		assert.False(t, cfg.Rules.Conn[1].Settings.IPv4Only)
-		assert.True(t, cfg.Rules.Conn[2].Settings.IPv4Only)
-	})
+	for _, tc := range []struct {
+		name, value, wantErr string
+	}{
+		{"empty", "[]", "must have at least one of"},
+		{"duplicate", `["ipv4", "ipv4"]`, "is given twice"},
+		{"unknown", `["ipv5"]`, "is invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := runCmd(t, `
+[[connection.rules]]
+match = { domains = ["a.example"] }
+ip-family = `+tc.value+"\n")
+			assert.ErrorContains(t, err, "connection.rules[0]")
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 
-	t.Run("rule inherits the flag", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, rules, "--ipv6")
-		require.Len(t, cfg.Rules.Conn, 3)
-		assert.True(t, cfg.Rules.Conn[0].Settings.IPv6)
-		assert.False(t, cfg.Rules.Conn[2].Settings.IPv6)
-	})
-
-	t.Run("non-bool value", func(t *testing.T) {
+	t.Run("the removed ipv6", func(t *testing.T) {
 		_, _, err := runCmd(t, `
 [[connection.rules]]
 match = { domains = ["a.example"] }
-ipv6 = 1
+ipv6 = false
 `)
-		assert.ErrorContains(t, err, "connection.rules[0]")
+		assert.ErrorContains(t, err, "connection.rules[0]: unknown key 'ipv6'")
 	})
 }
 

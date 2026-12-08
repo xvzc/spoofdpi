@@ -46,7 +46,7 @@ func TestHTTPSHandler_Handle_UnusableClientHelloFirstRecord(t *testing.T) {
 				zerolog.Nop(),
 				&fakeResolver{},
 				config.RuleSets{},
-				&config.RuntimeConfig{},
+				baseWithFamily(bothFamilies),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 			)
 
@@ -105,7 +105,7 @@ func TestHTTPSHandler_Handle_UnusableClientHelloIsNotDesynced(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			echo, _ := startTCPEcho(t)
-			base := &config.RuntimeConfig{}
+			base := baseWithFamily(bothFamilies)
 			base.Desync.TLSSplit = config.TLSSplit{
 				Mode:       config.TLSSplitChunk,
 				ChunkSizes: []int{5},

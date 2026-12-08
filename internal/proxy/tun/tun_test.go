@@ -926,8 +926,8 @@ func (r *traceRecorder) trace(msg string) (string, bool) {
 // The logs of the dial and of the handler of a connection carry the same
 // trace ID.
 func TestProxy_TCPDialSharesTraceID(t *testing.T) {
-	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
-		kindRule("addr", cidrMatch(testDstCIDR), config.ConnSettings{}),
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
+		kindRule("addr", cidrMatch(testDstCIDR), config.ConnOptions{}),
 	}}
 	recorder := &traceRecorder{traces: map[string]string{}}
 	h := NewTCPHandler(
@@ -1050,7 +1050,7 @@ func allRuleKeys[S any]() map[string]bool {
 	switch any(*new(S)).(type) {
 	case config.DNSOptions:
 		options = append(options, optionKeys(config.DNSRuleOptions.Options))
-	case config.ConnSettings:
+	case config.ConnOptions:
 		options = append(options, optionKeys(config.ConnRuleOptions.Options))
 	case config.DesyncOptions:
 		options = append(options,
