@@ -59,10 +59,10 @@ const (
 
 // NewSet returns the Set of rules, the rule array named kind, which it reads
 // and which must not change after. The translator, which may be nil, makes
-// CIDR rules match the IPv4 addresses that NAT64 addresses embed too
-// (nat64.Translator.PolicyAddrs), so that a rule for an IPv4 range applies to
-// the destinations of that range reached through NAT64. It fails on a rule
-// without domains or CIDRs.
+// CIDR rules match a NAT64 address as the IPv4 address that it embeds
+// (nat64.Translator.RealDestinationAddrs), so that a rule for an IPv4 range
+// applies to the destinations of that range reached through NAT64. It fails
+// on a rule without domains or CIDRs.
 func NewSet[S any](
 	kind string,
 	rules []config.Rule[S],
@@ -182,8 +182,8 @@ func labelKind(labels []string, i int) int {
 }
 
 // Match returns every rule that matches name, a domain name, or any of
-// addrs and, with a translator, any of the IPv4 addresses that the NAT64
-// addresses among them embed. Each rule comes once, with its most specific
+// addrs, where, with a translator, a NAT64 address counts as the IPv4
+// address that it embeds. Each rule comes once, with its most specific
 // matching pattern, and the rules come from the least specific to the most
 // specific, those of equal specificity in their order in the Set. An empty
 // name matches no domain pattern. It returns nil when no rule matches, and
@@ -212,7 +212,7 @@ func (s *Set[S]) Match(name string, addrs []netip.Addr) []Match[S] {
 		}
 	}
 	if len(addrs) > 0 {
-		for _, addr := range s.translator.PolicyAddrs(addrs) {
+		for _, addr := range s.translator.RealDestinationAddrs(addrs) {
 			for _, p := range s.cidr.SearchAll(addr) {
 				add(p)
 			}

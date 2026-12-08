@@ -137,9 +137,10 @@ var ErrNoNAT64Address = errors.New(
 // synthesizes it, as DNS64 would (nat64.Translator.SynthesizeAnswers),
 // from the addresses that count as IPv4 alone when ipv4Only, the
 // connection rule's ipv6 = false, is set and the answer has any; else
-// addrs itself. Rules are matched with the whole answer instead
-// (rule.NewSet, nat64.Translator.PolicyAddrs). It fails with
-// ErrNoNAT64Address when nothing is left to dial. When it synthesizes
+// addrs itself. Rules are matched with the whole answer instead, each
+// address as the real destination
+// (nat64.Translator.RealDestinationAddrs). It fails with ErrNoNAT64Address
+// when nothing is left to dial. When it synthesizes
 // NAT64 addresses for name, it logs the first one at debug level.
 func nat64AnswerAddrs(
 	logger zerolog.Logger,

@@ -82,7 +82,7 @@ func TestTranslator_DialAddrs(t *testing.T) {
 	})
 }
 
-func TestTranslator_PolicyAddrs(t *testing.T) {
+func TestTranslator_RealDestinationAddrs(t *testing.T) {
 	tr := newTestTranslator(t, "64:ff9b::/96", "2001:db8:64::/96")
 	tcs := []struct {
 		name string
@@ -92,52 +92,49 @@ func TestTranslator_PolicyAddrs(t *testing.T) {
 		{
 			name: "synthesizing prefix",
 			in:   addrs("64:ff9b::102:304"),
-			want: addrs("64:ff9b::102:304", "1.2.3.4"),
+			want: addrs("1.2.3.4"),
 		},
 		{
 			name: "other prefix",
 			in:   addrs("2001:db8:64::808:808"),
-			want: addrs("2001:db8:64::808:808", "8.8.8.8"),
+			want: addrs("8.8.8.8"),
 		},
 		{
 			name: "zoned NAT64 address",
 			in:   addrs("64:ff9b::102:304%en0"),
-			want: addrs("64:ff9b::102:304%en0", "1.2.3.4"),
+			want: addrs("1.2.3.4"),
 		},
 		{
-			name: "outside the prefixes",
-			in:   addrs("2001:db8::1", "10.0.0.1"),
-			want: addrs("2001:db8::1", "10.0.0.1"),
+			name: "plain IPv6 address as it is",
+			in:   addrs("2001:db8::1"),
+			want: addrs("2001:db8::1"),
 		},
 		{
-			name: "IPv4 address: NAT64 form first",
-			in:   addrs("1.2.3.4"),
-			want: addrs("64:ff9b::102:304", "1.2.3.4"),
+			name: "IPv4 address is not synthesized",
+			in:   addrs("1.2.3.4", "10.0.0.1"),
+			want: addrs("1.2.3.4", "10.0.0.1"),
 		},
 		{
-			name: "IPv4-mapped address: NAT64 form first",
+			name: "IPv4-mapped address as it is",
 			in:   addrs("::ffff:1.2.3.4"),
-			want: addrs("64:ff9b::102:304", "::ffff:1.2.3.4"),
+			want: addrs("::ffff:1.2.3.4"),
 		},
 		{
-			name: "mixed",
-			in:   addrs("2001:db8::1", "64:ff9b::808:808", "1.1.1.1"),
-			want: addrs(
-				"2001:db8::1", "64:ff9b::808:808", "64:ff9b::101:101",
-				"1.1.1.1", "8.8.8.8",
-			),
+			name: "mixed, each address once",
+			in:   addrs("2001:db8::1", "64:ff9b::808:808", "8.8.8.8", "2001:db8::1"),
+			want: addrs("2001:db8::1", "8.8.8.8"),
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tr.PolicyAddrs(tc.in))
+			assert.Equal(t, tc.want, tr.RealDestinationAddrs(tc.in))
 		})
 	}
 
 	t.Run("nil receiver", func(t *testing.T) {
 		var nilT *Translator
 		in := addrs("64:ff9b::102:304")
-		assert.Equal(t, in, nilT.PolicyAddrs(in))
+		assert.Equal(t, in, nilT.RealDestinationAddrs(in))
 	})
 }
 
