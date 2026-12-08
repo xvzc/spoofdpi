@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+
+	"github.com/xvzc/spoofdpi/internal/config"
+	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 )
 
-// ErrIPv4Only is the error of a destination that has no IPv4 address, while
-// its connection rule sets ipv6 = false.
-var ErrIPv4Only = errors.New(
-	"the rule sets ipv6 = false and the destination has no IPv4 address",
+// ErrNoAvailableAddrs is the error of a destination that has no address of
+// the IP families that its connection settings allow.
+var ErrNoAvailableAddrs = errors.New(
+	"the destination has no address of the allowed IP families",
 )
 
 // ValidateRecursiveDestinations returns an error when addrs on port may not
@@ -20,9 +23,9 @@ var ErrIPv4Only = errors.New(
 // proxy itself. It also returns the error when the local interface
 // addresses to compare addrs with cannot be listed.
 //
-// HTTP and SOCKS5 CONNECT call it first, then FilterIPv6Destinations, so
-// that all the addresses of the host count, including the IPv6 ones that
-// the connection rule's ipv6 = false filter drops.
+// HTTP and SOCKS5 CONNECT call it first, then FilterByIPFamily, so that
+// all the addresses of the host count, including those of the IP families
+// that its connection settings leave out.
 func ValidateRecursiveDestinations(
 	addrs []netip.Addr,
 	port int,
@@ -65,31 +68,45 @@ func ValidateRecursiveDestinations(
 	return nil
 }
 
-// FilterIPv6Destinations returns the addresses of resolved that a
-// connection under its connection settings may use: only the IPv4 ones
-// when its connection rule sets ipv6 = false itself, else all of them, in
-// the same order. An IPv4-mapped IPv6 address counts as IPv4, and so does a
-// NAT64 address of the translator (nat64.Translator.CountsAsIPv4), which is
-// nil on a network with IPv4. It returns ErrIPv4Only when the rule leaves
-// no address.
+// FilterByIPFamily returns the addresses of resolved that a connection
+// under its connection settings may use: those of the families in its
+// ip-family, in the same order (see allowedFamilyAddrs). It returns
+// ErrNoAvailableAddrs when no address is left.
 //
 // HTTP and SOCKS5 CONNECT call ValidateRecursiveDestinations first, then
 // this, so that the addresses it drops are validated too.
-func (r *HostResolver) FilterIPv6Destinations(
+func (r *HostResolver) FilterByIPFamily(
 	resolved ResolvedHost,
 ) ([]netip.Addr, error) {
-	if !resolved.Conn.IPv4Only {
-		return resolved.Addrs, nil
+	allowed := allowedFamilyAddrs(resolved.Addrs, r.Translator, resolved.Conn.IPFamily)
+	if len(allowed) == 0 {
+		return nil, ErrNoAvailableAddrs
 	}
+	return allowed, nil
+}
 
-	allowed := make([]netip.Addr, 0, len(resolved.Addrs))
-	for _, a := range resolved.Addrs {
-		if r.Translator.CountsAsIPv4(a) {
+// allowedFamilyAddrs returns the addresses of addrs whose family is in
+// families, in the same order. The family of an address is that of its real
+// destination: an IPv4-mapped IPv6 address counts as IPv4, and so does a
+// NAT64 address of translator (nat64.Translator.CountsAsIPv4), which is nil
+// on a network with IPv4.
+func allowedFamilyAddrs(
+	addrs []netip.Addr,
+	translator *nat64.Translator,
+	families config.IPFamily,
+) []netip.Addr {
+	if families.Has(config.IPFamilyIPv4 | config.IPFamilyIPv6) {
+		return addrs
+	}
+	allowed := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		family := config.IPFamilyIPv6
+		if translator.CountsAsIPv4(a) {
+			family = config.IPFamilyIPv4
+		}
+		if families.Has(family) {
 			allowed = append(allowed, a)
 		}
 	}
-	if len(allowed) == 0 {
-		return nil, ErrIPv4Only
-	}
-	return allowed, nil
+	return allowed
 }

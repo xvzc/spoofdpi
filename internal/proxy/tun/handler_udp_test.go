@@ -55,8 +55,8 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 
 	match := cidrMatch(testDstCIDR)
 	rules := config.RuleSets{
-		Conn: []config.Rule[config.ConnSettings]{
-			kindRule("conn", match, config.ConnSettings{}),
+		Conn: []config.Rule[config.ConnOptions]{
+			kindRule("conn", match, config.ConnOptions{}),
 		},
 		QUIC: []config.Rule[config.DesyncOptions]{
 			kindRule("quic", match, config.DesyncOptions{}),
@@ -643,10 +643,12 @@ func TestUDPHandler_Handle_ConnRuleIdleTimeout(t *testing.T) {
 			quic := tc.quic
 			quic.SafeSNI = testSafeSNI
 			rules := config.RuleSets{
-				Conn: []config.Rule[config.ConnSettings]{
-					kindRule("conn", cidrMatch("127.0.0.0/8"), config.ConnSettings{
-						Conn: config.ConnOptions{UDPIdleTimeout: 100 * time.Millisecond},
-					}),
+				Conn: []config.Rule[config.ConnOptions]{
+					kindRule(
+						"conn",
+						cidrMatch("127.0.0.0/8"),
+						config.ConnOptions{UDPIdleTimeout: 100 * time.Millisecond},
+					),
 				},
 				QUIC: []config.Rule[config.DesyncOptions]{
 					kindRule("domain", domainMatch(quicTestSNI), quic),

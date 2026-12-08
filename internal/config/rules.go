@@ -53,15 +53,6 @@ type RuleMatch struct {
 	CIDRs   []netip.Prefix `json:"cidrs,omitempty"`
 }
 
-// ConnSettings are the settings of a [[connection.rules]] entry.
-type ConnSettings struct {
-	Conn ConnOptions `json:"connection"`
-	// IPv6 is the rule's own ipv6, else the global one.
-	IPv6 bool `json:"ipv6"`
-	// IPv4Only is true when the rule itself sets ipv6 = false.
-	IPv4Only bool `json:"ipv4-only"`
-}
-
 // RuleSets holds the rules of each kind, in the order of the TOML. A
 // [[dns.rules]] entry takes the DNSOptions as they are. TLS, QUIC and UDP
 // hold the [[desync.rules]] entries that apply to the flows of their kind
@@ -70,7 +61,7 @@ type ConnSettings struct {
 // the base DesyncOptions.
 type RuleSets struct {
 	DNS  []Rule[DNSOptions]
-	Conn []Rule[ConnSettings]
+	Conn []Rule[ConnOptions]
 	TLS  []Rule[DesyncOptions]
 	QUIC []Rule[DesyncOptions]
 	UDP  []Rule[DesyncOptions]
@@ -212,22 +203,17 @@ var (
 			}, showDuration),
 		},
 	}
-	ConnRuleOptions = RuleOptions[ConnSettings]{
-		Options: []RuleOption[ConnSettings]{
-			shownRuleOption("tcp-timeout", func(s *ConnSettings) *time.Duration {
-				return &s.Conn.TCPTimeout
+	ConnRuleOptions = RuleOptions[ConnOptions]{
+		Options: []RuleOption[ConnOptions]{
+			shownRuleOption("tcp-timeout", func(s *ConnOptions) *time.Duration {
+				return &s.TCPTimeout
 			}, showDuration),
-			shownRuleOption("udp-idle-timeout", func(s *ConnSettings) *time.Duration {
-				return &s.Conn.UDPIdleTimeout
+			shownRuleOption("udp-idle-timeout", func(s *ConnOptions) *time.Duration {
+				return &s.UDPIdleTimeout
 			}, showDuration),
-			// ipv6 sets IPv4Only too.
-			{
-				Key: "ipv6",
-				Copy: func(dst, src *ConnSettings) {
-					dst.IPv6, dst.IPv4Only = src.IPv6, src.IPv4Only
-				},
-				Value: func(s *ConnSettings) any { return s.IPv6 },
-			},
+			shownRuleOption("ip-family", func(s *ConnOptions) *IPFamily {
+				return &s.IPFamily
+			}, func(v IPFamily) any { return v.Strings() }),
 		},
 	}
 	TLSRuleOptions = RuleOptions[DesyncOptions]{
@@ -327,11 +313,6 @@ func showDuration(v time.Duration) any { return v.String() }
 // bytes are noise in trace logs.
 func showDataLen(v []byte) any { return len(v) }
 
-// BaseConn returns the connection settings of the base config.
-func (rc *RuntimeConfig) BaseConn() ConnSettings {
-	return ConnSettings{Conn: rc.Conn, IPv6: rc.IPv6, IPv4Only: false}
-}
-
 // ruleKind describes one kind of rule: where its array is, which keys it
 // takes, which of its entries apply, and how their keys overlay the
 // settings inherited from the base.
@@ -360,9 +341,9 @@ func resolveRuleSets(
 	}, raw[dnsRulesPath]); err != nil {
 		return RuleSets{}, err
 	}
-	if sets.Conn, err = resolveKindRules(ruleKind[ConnSettings]{
-		path: connRulesPath, keys: connRuleKeys, cidrs: true, takes: nil,
-		base: base.BaseConn(), apply: applyConnRule,
+	if sets.Conn, err = resolveKindRules(ruleKind[ConnOptions]{
+		path: connRulesPath, keys: connRuleKeys, cidrs: true, takes: nil, base: base.Conn,
+		apply: func(s *ConnOptions, m map[string]any) error { return s.UnmarshalTOML(m) },
 	}, raw[connRulesPath]); err != nil {
 		return RuleSets{}, err
 	}
@@ -542,8 +523,6 @@ func (k ruleKind[S]) checkKeys(item map[string]any) error {
 			if err := checkTableKeys(key, item[key], allowed); err != nil {
 				return err
 			}
-		case key == "ipv6" && k.path != connRulesPath:
-			return fmt.Errorf("'ipv6' is not allowed here; set it in [[%s]]", connRulesPath)
 		case !slices.Contains(k.keys, key):
 			return fmt.Errorf("unknown key '%s'", key)
 		}
@@ -601,18 +580,6 @@ func newRuleMatch(attrs MatchAttrs) (RuleMatch, error) {
 		match.CIDRs = append(match.CIDRs, prefix)
 	}
 	return match, nil
-}
-
-// applyConnRule overlays a [[connection.rules]] entry m on s.
-func applyConnRule(s *ConnSettings, m map[string]any) (err error) {
-	if err = s.Conn.UnmarshalTOML(m); err != nil {
-		return err
-	}
-	if p := findFrom(m, "ipv6", parseBoolFn(), &err); isOk(p, err) {
-		s.IPv6 = *p
-		s.IPv4Only = !*p
-	}
-	return err
 }
 
 // applyDesyncRule overlays a [[desync.rules]] entry m on s: the keys of its

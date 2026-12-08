@@ -196,8 +196,8 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 	ipLiteralHello := bytes.Replace(clientHello, []byte(sni), []byte(ipLiteral), 1)
 	require.NotEqual(t, clientHello, ipLiteralHello)
 
-	connAddr := kindRule("addr", cidrMatch(testDstCIDR), config.ConnSettings{})
-	connDomain := kindRule("domain", domainMatch(sni), config.ConnSettings{})
+	connAddr := kindRule("addr", cidrMatch(testDstCIDR), config.ConnOptions{})
+	connDomain := kindRule("domain", domainMatch(sni), config.ConnOptions{})
 	tlsAddr := kindRule("addr", cidrMatch(testDstCIDR), config.DesyncOptions{})
 	tlsDomain := func(domain string) config.Rule[config.DesyncOptions] {
 		return kindRule("domain", domainMatch(domain), config.DesyncOptions{})
@@ -217,7 +217,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 		{
 			"tls: the connection rule of the address, then the tls rule",
 			config.RuleSets{
-				Conn: []config.Rule[config.ConnSettings]{connAddr},
+				Conn: []config.Rule[config.ConnOptions]{connAddr},
 				TLS:  []config.Rule[config.DesyncOptions]{tlsAddr},
 			},
 			clientHello,
@@ -226,7 +226,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 		{
 			"plain tcp: no tls rule is selected",
 			config.RuleSets{
-				Conn: []config.Rule[config.ConnSettings]{connAddr},
+				Conn: []config.Rule[config.ConnOptions]{connAddr},
 				TLS:  []config.Rule[config.DesyncOptions]{tlsAddr},
 			},
 			plain,
@@ -234,7 +234,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 		},
 		{
 			"a domain connection rule does not apply, there is no name",
-			config.RuleSets{Conn: []config.Rule[config.ConnSettings]{connDomain}},
+			config.RuleSets{Conn: []config.Rule[config.ConnOptions]{connDomain}},
 			clientHello,
 			nil,
 		},
@@ -355,17 +355,15 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 		name string,
 		match config.RuleMatch,
 		timeout time.Duration,
-	) config.Rule[config.ConnSettings] {
-		return kindRule(name, match, config.ConnSettings{
-			Conn: config.ConnOptions{TCPTimeout: timeout},
-		})
+	) config.Rule[config.ConnOptions] {
+		return kindRule(name, match, config.ConnOptions{TCPTimeout: timeout})
 	}
 	addrRule := connRule("addr", cidrMatch(testDstCIDR), addrRuleTCPTimeout)
 	domainRule := connRule("domain", domainMatch(sni), domainRuleTCPTimeout)
 
 	tcs := []struct {
 		name      string
-		rules     []config.Rule[config.ConnSettings]
+		rules     []config.Rule[config.ConnOptions]
 		firstData []byte
 		// wantTimeout is the TCP timeout the dial must carry.
 		wantTimeout time.Duration
@@ -373,22 +371,22 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 		{"tls: no rule, the base", nil, clientHello, baseTCPTimeout},
 		{
 			"tls: the address rule",
-			[]config.Rule[config.ConnSettings]{addrRule},
+			[]config.Rule[config.ConnOptions]{addrRule},
 			clientHello, addrRuleTCPTimeout,
 		},
 		{
 			"plain tcp: the address rule",
-			[]config.Rule[config.ConnSettings]{addrRule},
+			[]config.Rule[config.ConnOptions]{addrRule},
 			plain, addrRuleTCPTimeout,
 		},
 		{
 			"tls: the address rule, though a more specific domain rule matches the sni",
-			[]config.Rule[config.ConnSettings]{addrRule, domainRule},
+			[]config.Rule[config.ConnOptions]{addrRule, domainRule},
 			clientHello, addrRuleTCPTimeout,
 		},
 		{
 			"tls: a domain rule matching the sni does not apply",
-			[]config.Rule[config.ConnSettings]{domainRule},
+			[]config.Rule[config.ConnOptions]{domainRule},
 			clientHello, baseTCPTimeout,
 		},
 	}

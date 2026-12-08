@@ -36,17 +36,14 @@ type RuntimeConfig struct {
 	Conn   ConnOptions   `json:"conn"`
 	DNS    DNSOptions    `json:"dns"`
 	Desync DesyncOptions `json:"desync"`
-	// IPv6 is the ipv6 option of the connection: the rule's own value, else
-	// the global one (AppOptions.IPv6), which Finalize copies here.
-	IPv6 bool `json:"ipv6"`
 }
 
 // configKeys is the tree of keys that the config file accepts. A key whose
 // value is nil is an option, or an array of rules that Load resolves itself.
 var configKeys = keyTree{
 	"app": leafKeys("no-tui", "log-level", "silent", "auto-configure-network",
-		"mode", "listen-addr", "freebsd-fib", "ipv6"),
-	"connection": leafKeys("tcp-timeout", "udp-idle-timeout", "rules"),
+		"mode", "listen-addr", "freebsd-fib"),
+	"connection": leafKeys(append(slices.Clone(connRuleKeys), "rules")...),
 	"dns":        leafKeys("mode", "addr", "https-url", "timeout", "rules"),
 	"desync":     leafKeys(append(slices.Clone(desyncKeys), "rules")...),
 }
@@ -258,36 +255,35 @@ func (c *Config) NeedsNetworkStack() bool {
 	return c.NeedsTCPStack() || c.NeedsUDPStack()
 }
 
-// IPv6Enabled reports whether IPv6 is enabled: by the global ipv6 option,
-// or, outside TUN mode, by any connection rule. TUN mode ignores the rules'
-// ipv6, as the OS and the applications choose the address family there.
+// IPv6Enabled reports whether IPv6 is enabled: by the global ip-family, or,
+// outside TUN mode, by the ip-family of any connection rule. TUN mode ignores
+// the rules' ip-family, as the OS and the applications choose the address
+// family there.
 func (c *Config) IPv6Enabled() bool {
-	if c.App.IPv6 {
+	if c.Conn.IPFamily.Has(IPFamilyIPv6) {
 		return true
 	}
 	if c.App.Mode == AppModeTUN {
 		return false
 	}
 	for _, r := range c.Rules.Conn {
-		if r.Settings.IPv6 {
+		if r.Settings.IPFamily.Has(IPFamilyIPv6) {
 			return true
 		}
 	}
 	return false
 }
 
-// DisableIPv6 turns IPv6 off for this run, as if the ipv6 option were off
-// everywhere: the global option and the ipv6 that the base config and every
-// connection rule apply become false, and the base's DNS record types
-// follow, as Finalize derives them; the dns rules take the base's. IPv4Only
-// is kept, so a rule that sets ipv6 = false still keeps its connections on
-// IPv4.
+// DisableIPv6 turns IPv6 off for this run: ipv6 leaves the global ip-family
+// and that of every connection rule, and the base's DNS record types follow,
+// as Finalize derives them; the dns rules take the base's. A set left
+// without a family stays empty, so the connections it applies to use no
+// address.
 func (c *Config) DisableIPv6() {
-	c.App.IPv6 = false
-	c.IPv6 = false
-	c.DNS.QType = dnsQueryType(c.IPv6)
+	c.Conn.IPFamily &^= IPFamilyIPv6
+	c.DNS.QType = DNSQueryTypeOf(c.Conn.IPFamily)
 	for i := range c.Rules.Conn {
-		c.Rules.Conn[i].Settings.IPv6 = false
+		c.Rules.Conn[i].Settings.IPFamily &^= IPFamilyIPv6
 	}
 }
 
@@ -365,9 +361,8 @@ func (c *Config) Finalize() error {
 	}
 
 	// Rules are resolved from the base RuntimeConfig after Finalize, so
-	// they inherit the global value unless they set their own.
-	c.IPv6 = c.App.IPv6
-	c.DNS.QType = dnsQueryType(c.IPv6)
+	// the dns rules take the base's record types.
+	c.DNS.QType = DNSQueryTypeOf(c.Conn.IPFamily)
 
 	return nil
 }

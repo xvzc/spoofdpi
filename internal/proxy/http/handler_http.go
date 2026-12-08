@@ -89,7 +89,7 @@ func (c *httpConn) serve(ctx context.Context) error {
 func (c *httpConn) dial(ctx context.Context) error {
 	rConn, err := netutil.DialFastest(
 		ctx, "tcp", c.addrs, c.port, netutil.DialOptions{
-			Timeout: c.dst.Conn.Conn.TCPTimeout,
+			Timeout: c.dst.Conn.TCPTimeout,
 			Control: netutil.NoAutoFlowLabelControl(c.logger),
 		},
 	)

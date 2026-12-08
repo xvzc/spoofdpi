@@ -284,7 +284,7 @@ func buildJobs(
 		jobs = append(jobs, ipv4Jobs(logger, info)...)
 	}
 
-	// Without --ipv6, IPv6 is left to the system's routes, and so it is
+	// Without ipv6 in ip-family, IPv6 is left to the system's routes, and so it is
 	// when another interface has an address in the TUN's ULA range or the
 	// check for one fails. With it, the TUN netstack forwards IPv6 or, when
 	// that fails, refuses it so that applications fall back to IPv4. The

@@ -31,7 +31,6 @@ func TestAppOptions_UnmarshalTOML(t *testing.T) {
 				"no-tui":                 true,
 				"auto-configure-network": true,
 				"mode":                   "socks5",
-				"ipv6":                   true,
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o AppOptions) {
@@ -39,17 +38,11 @@ func TestAppOptions_UnmarshalTOML(t *testing.T) {
 				assert.True(t, o.NoTUI)
 				assert.True(t, o.AutoConfigureNetwork)
 				assert.Equal(t, AppModeSOCKS5, o.Mode)
-				assert.True(t, o.IPv6)
 			},
 		},
 		{
 			name:    "invalid type",
 			input:   "invalid",
-			wantErr: true,
-		},
-		{
-			name:    "invalid ipv6 type",
-			input:   map[string]any{"ipv6": "yes"},
 			wantErr: true,
 		},
 		{
@@ -102,12 +95,24 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 			input: map[string]any{
 				"tcp-timeout":      int64(1000),
 				"udp-idle-timeout": int64(1000),
+				"ip-family":        []any{"ipv6"},
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o ConnOptions) {
 				assert.Equal(t, 1000*time.Millisecond, o.TCPTimeout)
 				assert.Equal(t, 1000*time.Millisecond, o.UDPIdleTimeout)
+				assert.Equal(t, IPFamilyIPv6, o.IPFamily)
 			},
+		},
+		{
+			name:    "empty ip-family",
+			input:   map[string]any{"ip-family": []any{}},
+			wantErr: true,
+		},
+		{
+			name:    "ip-family not a list",
+			input:   map[string]any{"ip-family": "ipv4"},
+			wantErr: true,
 		},
 		{
 			name:    "zero tcp-timeout",
@@ -558,10 +563,12 @@ func TestConnOptions_MarshalJSON_durationsAsString(t *testing.T) {
 	o := ConnOptions{
 		TCPTimeout:     10000 * time.Millisecond,
 		UDPIdleTimeout: 120000 * time.Millisecond,
+		IPFamily:       IPFamilyIPv4 | IPFamilyIPv6,
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
-	const want = `{"tcp-timeout":"10s","udp-idle-timeout":"2m0s"}`
+	const want = `{"tcp-timeout":"10s","udp-idle-timeout":"2m0s",` +
+		`"ip-family":["ipv4","ipv6"]}`
 	assert.JSONEq(t, want, string(b))
 }
 
@@ -895,19 +902,99 @@ func TestDesyncOptions_MarshalJSON_customSplitAsWritten(t *testing.T) {
 	assert.NotContains(t, got, `"Positions":`)
 }
 
-func TestDNSQueryType_followsIPv6(t *testing.T) {
+func TestDNSQueryTypeOf(t *testing.T) {
 	tcs := []struct {
-		name string
-		args []string
-		want DNSQueryType
+		name     string
+		families IPFamily
+		want     DNSQueryType
 	}{
-		{"ipv6 off", []string{"--ipv6=false"}, DNSQueryIPv4},
-		{"ipv6 on", []string{"--ipv6"}, DNSQueryAll},
+		{"ipv4", IPFamilyIPv4, DNSQueryIPv4},
+		{"ipv6", IPFamilyIPv6, DNSQueryIPv6},
+		{"both", IPFamilyIPv4 | IPFamilyIPv6, DNSQueryAll},
+		{"empty", 0, DNSQueryIPv4},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, _ := runWithTOML(t, "", tc.args...)
-			assert.Equal(t, tc.want, cfg.DNS.QType)
+			assert.Equal(t, tc.want, DNSQueryTypeOf(tc.families))
+		})
+	}
+}
+
+func TestParseIPFamily(t *testing.T) {
+	tcs := []struct {
+		name    string
+		values  []string
+		want    IPFamily
+		wantErr string
+	}{
+		{name: "ipv4", values: []string{"ipv4"}, want: IPFamilyIPv4},
+		{name: "ipv6", values: []string{"ipv6"}, want: IPFamilyIPv6},
+		{
+			name:   "both",
+			values: []string{"ipv4", "ipv6"},
+			want:   IPFamilyIPv4 | IPFamilyIPv6,
+		},
+		{
+			name:   "order has no meaning",
+			values: []string{"ipv6", "ipv4"},
+			want:   IPFamilyIPv4 | IPFamilyIPv6,
+		},
+		{name: "nil", values: nil, wantErr: "must have at least one of: ipv4, ipv6"},
+		{name: "empty", values: []string{}, wantErr: "must have at least one of"},
+		{
+			name:    "duplicate",
+			values:  []string{"ipv6", "ipv4", "ipv6"},
+			wantErr: "value 'ipv6' is given twice",
+		},
+		{
+			name:    "unknown",
+			values:  []string{"ipv4", "IPv6"},
+			wantErr: "value 'IPv6' is invalid (allowed: ipv4, ipv6)",
+		},
+		{
+			name:    "empty name",
+			values:  []string{""},
+			wantErr: "value '' is invalid",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseIPFamily(tc.values)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestIPFamily_Has(t *testing.T) {
+	both := IPFamilyIPv4 | IPFamilyIPv6
+	assert.True(t, both.Has(IPFamilyIPv4))
+	assert.True(t, both.Has(IPFamilyIPv6))
+	assert.True(t, both.Has(both))
+	assert.True(t, IPFamilyIPv4.Has(IPFamilyIPv4))
+	assert.False(t, IPFamilyIPv4.Has(IPFamilyIPv6))
+	assert.False(t, IPFamilyIPv6.Has(both))
+	assert.False(t, IPFamily(0).Has(IPFamilyIPv4))
+}
+
+func TestIPFamily_Strings(t *testing.T) {
+	tcs := []struct {
+		name     string
+		families IPFamily
+		want     []string
+	}{
+		{"ipv4", IPFamilyIPv4, []string{"ipv4"}},
+		{"ipv6", IPFamilyIPv6, []string{"ipv6"}},
+		{"both", IPFamilyIPv6 | IPFamilyIPv4, []string{"ipv4", "ipv6"}},
+		{"empty", 0, []string{}},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.families.Strings())
 		})
 	}
 }

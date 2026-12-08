@@ -32,19 +32,19 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 			Mode:                 AppModeHTTP,
 			ListenAddr:           net.TCPAddr{},
 			FreebsdFIB:           0,
-			IPv6:                 true,
 		},
 		Rules: RuleSets{DNS: nil, Conn: nil, TLS: nil, QUIC: nil, UDP: nil},
 		RuntimeConfig: RuntimeConfig{ //exhaustruct:enforce
 			Conn: ConnOptions{ //exhaustruct:enforce
 				TCPTimeout:     10000 * time.Millisecond,
 				UDPIdleTimeout: 120000 * time.Millisecond,
+				IPFamily:       IPFamilyIPv4 | IPFamilyIPv6,
 			},
 			DNS: DNSOptions{ //exhaustruct:enforce
 				Mode:     DNSModeUDP,
 				Addr:     net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 53, Zone: ""},
 				HTTPSURL: "https://dns.google/dns-query",
-				QType:    DNSQueryIPv4,
+				QType:    DNSQueryAll,
 				Timeout:  5000 * time.Millisecond,
 			},
 			Desync: DesyncOptions{ //exhaustruct:enforce
@@ -78,7 +78,6 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				UDPFakePreflight:     0,
 				UDPFakePreflightData: make([]byte, 64),
 			},
-			IPv6: true,
 		},
 		set: nil,
 	}
@@ -322,22 +321,25 @@ func CreateCommand(
 					},
 				},
 
-				&cli.BoolFlag{
-					Name: "ipv6",
-					Usage: fmt.Sprintf(`
-				Use IPv6 when the system has an IPv6 route: DNS lookups ask for
-				IPv6 addresses too, and tun mode routes IPv6 into the TUN. Without
-				an IPv6 route, spoofdpi runs with IPv4 only. Pass '--ipv6=false'
-				to not use IPv6. Rules without their own 'ipv6' follow this
-				option. (default: %v)`,
-						defaultCfg.App.IPv6,
+				&cli.StringSliceFlag{
+					Name: "ip-family",
+					Usage: fmt.Sprintf(`<"ipv4"|"ipv6">,...
+				IP address families that connections use, such as 'ipv4' or
+				'ipv4,ipv6'. Without an IPv6 route on the system, 'ipv6' is
+				removed, and connections without another family fail.
+				(default: %q)`,
+						strings.Join(defaultCfg.Conn.IPFamily.Strings(), ","),
 					),
-					OnlyOnce: true,
-					Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
-						ipv6 := v
+					OnlyOnce:  true,
+					Validator: func(v []string) error { _, err := ParseIPFamily(v); return err },
+					Action: func(ctx context.Context, cmd *cli.Command, v []string) error {
+						families, err := ParseIPFamily(v)
+						if err != nil {
+							return err
+						}
 						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.App.IPv6 = ipv6
-							cfg.markSet("app.ipv6")
+							cfg.Conn.IPFamily = families
+							cfg.markSet("connection.ip-family")
 						})
 						return nil
 					},

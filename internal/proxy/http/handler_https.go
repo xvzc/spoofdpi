@@ -127,7 +127,7 @@ func (c *httpsConn) reply() (bool, error) {
 func (c *httpsConn) dial(ctx context.Context) error {
 	rConn, err := netutil.DialFastest(
 		ctx, "tcp", c.addrs, c.port, netutil.DialOptions{
-			Timeout: c.dst.Conn.Conn.TCPTimeout,
+			Timeout: c.dst.Conn.TCPTimeout,
 			Control: netutil.NoAutoFlowLabelControl(c.logger),
 		},
 	)

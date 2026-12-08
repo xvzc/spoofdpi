@@ -75,7 +75,7 @@ func (h *UDPHandler) Handle(
 
 	// Rules match the address alone; no name is given.
 	addrs := []netip.Addr{dst.Addr()}
-	timeout := h.policy.ConnFor(logger, "", addrs).Conn.UDPIdleTimeout
+	timeout := h.policy.ConnFor(logger, "", addrs).UDPIdleTimeout
 
 	// The flow is held before the dial: the quic settings, which decide
 	// whether the flow is dropped and which fakes go before it, may come

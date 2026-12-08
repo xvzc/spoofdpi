@@ -156,7 +156,10 @@ func discoverWithoutIPv4(
 		}
 		logger.Warn().
 			Err(err6).
-			Msg("no usable IPv6 route was found; running with IPv4 only")
+			Msg(
+				"no usable IPv6 route was found; removing ipv6 from ip-family, " +
+					"so connections without another family fail",
+			)
 		cfg.DisableIPv6()
 		return startupNet{IPv6Off: ipv6OffNoRoute}, nil
 	}
@@ -187,7 +190,7 @@ func logIPv6OnlyNetwork(logger zerolog.Logger, egress6 *route.Egress) {
 // IPv6 off on an IPv6-only network.
 var errIPv6OnlyNeedsIPv6 = errors.New(
 	"IPv6-only network detected (no IPv4 default route); spoofdpi needs " +
-		"IPv6 here: remove ipv6 = false / --ipv6=false",
+		"IPv6 here: add ipv6 to ip-family (--ip-family ipv4,ipv6)",
 )
 
 // ipv6OnlyIPv6OffWarning is logged when the proxy modes without fake
@@ -201,7 +204,7 @@ func ipv6OnlyIPv6OffWarning(nat64Found bool) string {
 	}
 	return "IPv6-only network detected (no IPv4 default route), but IPv6 " +
 		"is off, so names resolve to IPv4 addresses only and " + ipv4 + "; " +
-		"remove ipv6 = false / --ipv6=false"
+		"add ipv6 to ip-family (--ip-family ipv4,ipv6)"
 }
 
 // noRouteError explains err4 and err6, the failed discoveries of the IPv4
@@ -232,7 +235,10 @@ func discoverEgressV6(
 	if err != nil {
 		logger.Warn().
 			Err(err).
-			Msg("no usable IPv6 route was found; running with IPv4 only")
+			Msg(
+				"no usable IPv6 route was found; removing ipv6 from ip-family, " +
+					"so connections without another family fail",
+			)
 		cfg.DisableIPv6()
 		return nil, ipv6OffNoRoute
 	}

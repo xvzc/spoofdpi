@@ -215,8 +215,13 @@ func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 			kindRule("domain rule", []string{"rule.test"}, nil,
 				config.DNSOptions{HTTPSURL: "rule"}),
 		},
-		Conn: []config.Rule[config.ConnSettings]{
-			kindRule("addr rule", nil, []string{"127.0.0.0/8"}, config.ConnSettings{}),
+		Conn: []config.Rule[config.ConnOptions]{
+			kindRule(
+				"addr rule",
+				nil,
+				[]string{"127.0.0.0/8"},
+				config.ConnOptions{IPFamily: bothFamilies},
+			),
 		},
 	}
 	// Every request goes to the proxy's own port at a loopback address, so
@@ -282,7 +287,7 @@ func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 	for _, req := range requests {
 		for _, tc := range tcs {
 			t.Run(req.method+"/"+tc.name, func(t *testing.T) {
-				base := &config.RuntimeConfig{}
+				base := baseWithFamily(bothFamilies)
 				base.DNS.HTTPSURL = "base"
 				resolver := &fakeResolver{addrs: tc.addrs, err: tc.lookupErr}
 
@@ -328,7 +333,7 @@ func TestProxy_HandleNewConnection_PlainHTTP(t *testing.T) {
 		zerolog.Nop(),
 		resolver,
 		config.RuleSets{},
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -358,7 +363,7 @@ func TestProxy_HandleNewConnection_Connect(t *testing.T) {
 		zerolog.Nop(),
 		resolver,
 		config.RuleSets{},
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -418,7 +423,7 @@ func TestProxy_HandleNewConnection_ConnectLinkLocal(t *testing.T) {
 		zerolog.Nop(),
 		resolver,
 		config.RuleSets{},
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -466,7 +471,7 @@ func TestProxy_HandleNewConnection_ForbiddenSelf(t *testing.T) {
 				zerolog.Nop(),
 				&fakeResolver{},
 				config.RuleSets{},
-				&config.RuntimeConfig{},
+				baseWithFamily(bothFamilies),
 				*echo, // the destination is the proxy itself
 			)
 
@@ -509,7 +514,7 @@ func TestProxy_HandleNewConnection_ForbiddenUnspecified(t *testing.T) {
 					zerolog.Nop(),
 					&fakeResolver{},
 					config.RuleSets{},
-					&config.RuntimeConfig{},
+					baseWithFamily(bothFamilies),
 					l.listen,
 				)
 				req := build(host, echo.Port)
@@ -597,7 +602,7 @@ func TestProxy_HandleNewConnection_BracketedHostWithoutPort(t *testing.T) {
 				zerolog.Nop(),
 				resolver,
 				config.RuleSets{},
-				&config.RuntimeConfig{},
+				baseWithFamily(bothFamilies),
 				net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: r.defaultPort},
 			)
 
@@ -628,8 +633,13 @@ func TestProxy_HandleNewConnection_BracketedHostWithoutPort(t *testing.T) {
 func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
-	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
-		kindRule("second", []string{"second.test"}, nil, config.ConnSettings{}),
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
+		kindRule(
+			"second",
+			[]string{"second.test"},
+			nil,
+			config.ConnOptions{IPFamily: bothFamilies},
+		),
 	}}
 	var logs bytes.Buffer
 	p := newTestProxy(
@@ -637,7 +647,7 @@ func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		resolver,
 		rules,
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 	// The trace "match" summary names the rule selected for a request.
@@ -696,8 +706,13 @@ func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
-	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
-		kindRule("second", []string{"second.test"}, nil, config.ConnSettings{}),
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
+		kindRule(
+			"second",
+			[]string{"second.test"},
+			nil,
+			config.ConnOptions{IPFamily: bothFamilies},
+		),
 	}}
 	var logs bytes.Buffer
 	p := newTestProxy(
@@ -705,7 +720,7 @@ func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		resolver,
 		rules,
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -741,7 +756,7 @@ func TestProxy_HandleNewConnection_PlainUpgradeTunnels(t *testing.T) {
 		zerolog.Nop(),
 		&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
 		config.RuleSets{},
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -810,16 +825,16 @@ func startUnreachableTCP(t *testing.T) *net.TCPAddr {
 func TestProxy_HandleNewConnection_PlainDialTimeoutFromRule(t *testing.T) {
 	unreachable := startUnreachableTCP(t)
 	const ruleTimeout = 100 * time.Millisecond
-	rules := config.RuleSets{Conn: []config.Rule[config.ConnSettings]{
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
 		kindRule("slow", []string{"slow.test"}, nil,
-			config.ConnSettings{Conn: config.ConnOptions{TCPTimeout: ruleTimeout}}),
+			config.ConnOptions{TCPTimeout: ruleTimeout, IPFamily: bothFamilies}),
 	}}
 	p := newTestProxy(
 		t,
 		zerolog.Nop(),
 		&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
 		rules,
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -906,7 +921,7 @@ func TestProxy_HandleNewConnection_RequestTimeout(t *testing.T) {
 		zerolog.Nop(),
 		&fakeResolver{},
 		config.RuleSets{},
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 	p.requestTimeout = 50 * time.Millisecond
@@ -929,7 +944,7 @@ func TestProxy_HandleNewConnection_RequestTimeoutSparesTunnel(t *testing.T) {
 		zerolog.Nop(),
 		&fakeResolver{},
 		config.RuleSets{},
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 	// Long enough for the CONNECT request to arrive in time on a slow machine.
@@ -967,7 +982,7 @@ func TestProxy_HandleNewConnection_ConnectWithEarlyData(t *testing.T) {
 		zerolog.Nop(),
 		&fakeResolver{},
 		config.RuleSets{},
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -997,8 +1012,8 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 	echo, _ := startTCPEcho(t)
 	const host = "origin.test" // the SNI of clientHelloRecord is www.google.com
 	rules := config.RuleSets{
-		Conn: []config.Rule[config.ConnSettings]{
-			kindRule("conn", []string{host}, nil, config.ConnSettings{}),
+		Conn: []config.Rule[config.ConnOptions]{
+			kindRule("conn", []string{host}, nil, config.ConnOptions{IPFamily: bothFamilies}),
 		},
 		TLS: []config.Rule[config.DesyncOptions]{
 			kindRule("host rule", []string{host}, nil, config.DesyncOptions{}),
@@ -1011,7 +1026,7 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 		zerolog.New(zerolog.SyncWriter(&logs)).Level(zerolog.TraceLevel),
 		&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
 		rules,
-		&config.RuntimeConfig{},
+		baseWithFamily(bothFamilies),
 		net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 	)
 
@@ -1091,7 +1106,7 @@ func startRegistrationEcho(
 func TestProxy_HandleNewConnection_ConnectPreparesPassiveLearning(t *testing.T) {
 	hops := &hopRegistrar{}
 	echo, atAccept := startRegistrationEcho(t, hops)
-	base := &config.RuntimeConfig{}
+	base := baseWithFamily(bothFamilies)
 	base.Desync.TLSSkip = true
 	policy, err := proxy.NewPolicy(base, config.RuleSets{}, nil)
 	require.NoError(t, err)
@@ -1181,7 +1196,7 @@ func allRuleKeys[S any]() map[string]bool {
 	switch any(*new(S)).(type) {
 	case config.DNSOptions:
 		options = append(options, optionKeys(config.DNSRuleOptions.Options))
-	case config.ConnSettings:
+	case config.ConnOptions:
 		options = append(options, optionKeys(config.ConnRuleOptions.Options))
 	case config.DesyncOptions:
 		options = append(options,
@@ -1207,27 +1222,37 @@ func optionKeys[S any](options []config.RuleOption[S]) []string {
 	return keys
 }
 
-// ipv6Rule returns the rule sets of one connection rule matching domains
-// and cidrs whose ipv6 is ipv6, nil when the rule inherits the global value,
-// which is off.
-func ipv6Rule(domains, cidrs []string, ipv6 *bool) config.RuleSets {
-	var s config.ConnSettings
-	if ipv6 != nil {
-		s.IPv6, s.IPv4Only = *ipv6, !*ipv6
+// ipFamilyRule returns the rule sets of one connection rule matching
+// domains and cidrs whose ip-family is families, nil when the rule inherits
+// the global one.
+func ipFamilyRule(domains, cidrs []string, families *config.IPFamily) config.RuleSets {
+	var s config.ConnOptions
+	if families != nil {
+		s.IPFamily = *families
 	}
 	r := kindRule("rule", domains, cidrs, s)
-	if ipv6 == nil {
-		delete(r.Keys, "ipv6")
+	if families == nil {
+		delete(r.Keys, "ip-family")
 	}
-	return config.RuleSets{Conn: []config.Rule[config.ConnSettings]{r}}
+	return config.RuleSets{Conn: []config.Rule[config.ConnOptions]{r}}
 }
 
-// A connection rule that sets ipv6 = false itself keeps its connections to
-// IPv4, whether it matches by name or by address: an IPv6 literal gets a
-// 502, and the IPv6 addresses of a name are not dialed. A rule that
-// inherits ipv6, and an IPv4-mapped literal, are not affected.
-func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
-	off := false
+// bothFamilies is the ip-family of both IPv4 and IPv6, the default.
+const bothFamilies = config.IPFamilyIPv4 | config.IPFamilyIPv6
+
+// baseWithFamily returns a base config whose ip-family is families, and is
+// otherwise zero.
+func baseWithFamily(families config.IPFamily) *config.RuntimeConfig {
+	return &config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: families}}
+}
+
+// A connection uses only the addresses of its merged ip-family, whether its
+// rule matches by name or by address, or it inherits the global one: an
+// address literal of another family gets a 502, and the addresses of a name
+// of another family are not dialed. An IPv4-mapped literal is IPv4.
+func TestProxy_HandleNewConnection_IPFamily(t *testing.T) {
+	ipv4, ipv6 := config.IPFamilyIPv4, config.IPFamilyIPv6
+	both := ipv4 | ipv6
 	port, v4, v6 := startDualEcho(t)
 
 	loopback6 := []string{"::1/128"}
@@ -1238,6 +1263,7 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 
 	tcs := []struct {
 		name     string
+		base     config.IPFamily
 		rules    config.RuleSets
 		host     string
 		answer   []netip.Addr
@@ -1246,8 +1272,9 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 		wantV6   int32
 	}{
 		{
-			"set off refuses an IPv6 literal",
-			ipv6Rule(nil, loopback6, &off),
+			"ipv4 refuses an IPv6 literal",
+			both,
+			ipFamilyRule(nil, loopback6, &ipv4),
 			"::1",
 			nil,
 			true,
@@ -1255,8 +1282,9 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 			0,
 		},
 		{
-			"set off drops the IPv6 addresses of a name",
-			ipv6Rule(byName, nil, &off),
+			"ipv4 drops the IPv6 addresses of a name",
+			both,
+			ipFamilyRule(byName, nil, &ipv4),
 			"dual.test",
 			dual,
 			false,
@@ -1264,8 +1292,9 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 			0,
 		},
 		{
-			"set off refuses a name with IPv6 addresses only",
-			ipv6Rule(byName, nil, &off),
+			"ipv4 refuses a name with IPv6 addresses only",
+			both,
+			ipFamilyRule(byName, nil, &ipv4),
 			"dual.test",
 			only6,
 			true,
@@ -1273,8 +1302,49 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 			0,
 		},
 		{
-			"inherited off proxies an IPv6 literal",
-			ipv6Rule(nil, loopback6, nil),
+			"ipv6 drops the IPv4 addresses of a name",
+			both,
+			ipFamilyRule(byName, nil, &ipv6),
+			"dual.test",
+			dual,
+			false,
+			0,
+			1,
+		},
+		{
+			"ipv6 refuses an IPv4-mapped literal",
+			both,
+			ipFamilyRule(nil, loopback4, &ipv6),
+			"::ffff:127.0.0.1",
+			nil,
+			true,
+			0,
+			0,
+		},
+		{
+			"ipv4 proxies an IPv4-mapped literal",
+			both,
+			ipFamilyRule(nil, loopback4, &ipv4),
+			"::ffff:127.0.0.1",
+			nil,
+			false,
+			1,
+			0,
+		},
+		{
+			"an inherited ipv4 refuses an IPv6 literal",
+			ipv4,
+			ipFamilyRule(nil, loopback6, nil),
+			"::1",
+			nil,
+			true,
+			0,
+			0,
+		},
+		{
+			"an inherited both proxies an IPv6 literal",
+			both,
+			ipFamilyRule(nil, loopback6, nil),
 			"::1",
 			nil,
 			false,
@@ -1282,13 +1352,14 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 			1,
 		},
 		{
-			"set off proxies an IPv4-mapped literal",
-			ipv6Rule(nil, loopback4, &off),
-			"::ffff:127.0.0.1",
+			"a rule's both widens the global ipv4",
+			ipv4,
+			ipFamilyRule(nil, loopback6, &both),
+			"::1",
 			nil,
 			false,
-			1,
 			0,
+			1,
 		},
 	}
 
@@ -1306,7 +1377,7 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 					zerolog.Nop(),
 					&fakeResolver{addrs: tc.answer},
 					tc.rules,
-					&config.RuntimeConfig{},
+					baseWithFamily(tc.base),
 					net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1},
 				)
 
@@ -1348,11 +1419,11 @@ func TestProxy_HandleNewConnection_RuleIPv6Off(t *testing.T) {
 }
 
 // The proxy refuses its own address and an unspecified address before the
-// rule's ipv6 = false filter applies, so a destination that is the proxy
-// itself gets a 403 whether or not the rule would also refuse it as
-// IPv4-only, and the answers that the filter would drop still count.
-func TestProxy_HandleNewConnection_SelfBeforeIPv6Off(t *testing.T) {
-	off := false
+// ip-family filter applies, so a destination that is the proxy itself gets
+// a 403 whether or not the filter would also refuse it, and the answers
+// that the filter would drop still count.
+func TestProxy_HandleNewConnection_SelfBeforeIPFamily(t *testing.T) {
+	ipv4 := config.IPFamilyIPv4
 	port, v4, v6 := startDualEcho(t)
 
 	loopback6 := []string{"::1/128"}
@@ -1370,29 +1441,29 @@ func TestProxy_HandleNewConnection_SelfBeforeIPv6Off(t *testing.T) {
 		listenPort int
 	}{
 		{
-			"set off refuses the proxy's own IPv6 literal as self",
-			ipv6Rule(nil, loopback6, &off),
+			"ipv4 refuses the proxy's own IPv6 literal as self",
+			ipFamilyRule(nil, loopback6, &ipv4),
 			"::1",
 			nil,
 			port,
 		},
 		{
-			"inherited off refuses the proxy's own IPv6 literal as self",
-			ipv6Rule(nil, loopback6, nil),
+			"an inherited ipv4 refuses the proxy's own IPv6 literal as self",
+			ipFamilyRule(nil, loopback6, nil),
 			"::1",
 			nil,
 			port,
 		},
 		{
-			"set off refuses a name answered with :: as unspecified",
-			ipv6Rule(byName, nil, &off),
+			"ipv4 refuses a name answered with :: as unspecified",
+			ipFamilyRule(byName, nil, &ipv4),
 			"dual.test",
 			unspecifiedAndV4,
 			1,
 		},
 		{
-			"inherited off refuses a name answered with :: as unspecified",
-			ipv6Rule(byName, nil, nil),
+			"an inherited ipv4 refuses a name answered with :: as unspecified",
+			ipFamilyRule(byName, nil, nil),
 			"dual.test",
 			unspecifiedAndV4,
 			1,
@@ -1413,7 +1484,7 @@ func TestProxy_HandleNewConnection_SelfBeforeIPv6Off(t *testing.T) {
 					zerolog.Nop(),
 					&fakeResolver{addrs: tc.answer},
 					tc.rules,
-					&config.RuntimeConfig{},
+					baseWithFamily(ipv4),
 					net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: tc.listenPort},
 				)
 

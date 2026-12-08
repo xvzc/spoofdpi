@@ -271,7 +271,7 @@ func TestServerRejectsPositionalArguments(t *testing.T) {
 		},
 		{
 			"value after an on/off option",
-			[]string{"spoofdpi", "--ipv6", "false"},
+			[]string{"spoofdpi", "--no-tui", "false"},
 			`unexpected argument "false"`,
 		},
 		{

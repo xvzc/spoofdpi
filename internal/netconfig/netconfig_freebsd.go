@@ -461,7 +461,7 @@ func buildJobs(
 		jobs = append(jobs, ipv4RouteJobs(info)...)
 	}
 
-	// Without --ipv6, IPv6 is left to the system's routes. With it, the TUN
+	// Without ipv6 in ip-family, IPv6 is left to the system's routes. With it, the TUN
 	// netstack forwards IPv6 through the FIB's IPv6 default route, or
 	// refuses it without one, so that applications fall back to IPv4. The
 	// IPv6 jobs are optional: IPv4 keeps working without them. On an

@@ -45,7 +45,11 @@ func TestResolveRequest_Literal(t *testing.T) {
 				translator = wellKnownTranslator(t)
 			}
 			resolver := &fakeResolver{}
-			policy, err := proxy.NewPolicy(&config.RuntimeConfig{}, config.RuleSets{}, nil)
+			policy, err := proxy.NewPolicy(
+				baseWithFamily(bothFamilies),
+				config.RuleSets{},
+				nil,
+			)
 			require.NoError(t, err)
 			hosts := &proxy.HostResolver{
 				Policy:     policy,

@@ -18,8 +18,8 @@ import (
 // It writes the failure reply to conn and reports false when the request
 // must not go on: a 400 for a request without a usable port, a 502 for a
 // failed lookup, a 403 for a destination that is the proxy itself, and a
-// 502 for one that the connection rule's ipv6 = false leaves no address
-// of.
+// 502 for one without an address of the IP families that its connection
+// settings allow.
 func resolveRequest(
 	ctx context.Context,
 	logger zerolog.Logger,
@@ -53,7 +53,7 @@ func resolveRequest(
 		return nil, 0, proxy.ResolvedHost{}, false
 	}
 
-	allowed, err := hosts.FilterIPv6Destinations(resolved)
+	allowed, err := hosts.FilterByIPFamily(resolved)
 	if err != nil {
 		logger.Info().Str("host", host).Err(err).Msg("request is refused by policy")
 		_ = proto.HTTPBadGatewayResponse().Write(conn)

@@ -135,11 +135,12 @@ func TestValidateRecursiveDestinations_Errors(t *testing.T) {
 }
 
 // A connection is validated on all the addresses of its host, before the
-// connection rule's ipv6 = false filter drops any: an address of the proxy itself or
-// an unspecified one is refused as such, not as IPv4-only. HTTP and SOCKS5
-// CONNECT call the two in this order; their SelfBeforeIPv6Off tests pin it.
-func TestValidateRecursiveDestinations_BeforeFilterIPv6Destinations(t *testing.T) {
-	ipv4Only := &config.ConnSettings{IPv4Only: true}
+// ip-family filter drops any: an address of the proxy itself or an
+// unspecified one is refused as such, not as an address of another family.
+// HTTP and SOCKS5 CONNECT call the two in this order; their
+// SelfBeforeIPv6Off tests pin it.
+func TestValidateRecursiveDestinations_BeforeFilterByIPFamily(t *testing.T) {
+	ipv4Only := &config.ConnOptions{IPFamily: config.IPFamilyIPv4}
 	const listenPort = 8080
 	listen := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listenPort}
 	hosts := &HostResolver{}
@@ -157,7 +158,7 @@ func TestValidateRecursiveDestinations_BeforeFilterIPv6Destinations(t *testing.T
 			ips("::1"),
 			listenPort,
 			"loopback addr detected ::1",
-			ErrIPv4Only,
+			ErrNoAvailableAddrs,
 		},
 		{
 			"an unspecified AAAA that the filter drops",
@@ -174,186 +175,206 @@ func TestValidateRecursiveDestinations_BeforeFilterIPv6Destinations(t *testing.T
 			err := ValidateRecursiveDestinations(resolved.Addrs, tc.port, listen)
 			assert.EqualError(t, err, tc.wantErr)
 
-			_, err = hosts.FilterIPv6Destinations(resolved)
+			_, err = hosts.FilterByIPFamily(resolved)
 			assert.ErrorIs(t, err, tc.wantFilterErr)
 		})
 	}
 }
 
-func TestFilterIPv6Destinations_Rules(t *testing.T) {
-	ipv4Only := &config.ConnSettings{IPv4Only: true}
-
-	tcs := []struct {
-		name    string
-		conn    *config.ConnSettings
-		addrs   []netip.Addr
-		want    []netip.Addr
-		wantErr error
-	}{
-		{
-			"base settings",
-			&config.ConnSettings{},
-			ips("2001:db8::1", "192.0.2.1"),
-			ips("2001:db8::1", "192.0.2.1"),
-			nil,
-		},
-		{
-			"rule on",
-			&config.ConnSettings{IPv6: true},
-			ips("2001:db8::1"),
-			ips("2001:db8::1"),
-			nil,
-		},
-		{
-			"rule off drops IPv6",
-			ipv4Only,
-			ips("2001:db8::1", "192.0.2.1", "2001:db8::2", "192.0.2.2"),
-			ips("192.0.2.1", "192.0.2.2"),
-			nil,
-		},
-		{
-			"rule off keeps an IPv4-mapped address",
-			ipv4Only,
-			ips("::ffff:192.0.2.1"),
-			ips("::ffff:192.0.2.1"),
-			nil,
-		},
-		{"rule off without IPv4", ipv4Only, ips("2001:db8::1"), nil, ErrIPv4Only},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			hosts := &HostResolver{}
-			got, err := hosts.FilterIPv6Destinations(
-				ResolvedHost{Conn: tc.conn, Addrs: tc.addrs},
-			)
-			assert.ErrorIs(t, err, tc.wantErr)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
-func TestFilterIPv6Destinations_NAT64(t *testing.T) {
-	ipv4Only := &config.ConnSettings{IPv4Only: true}
-	translator := wellKnownTranslator(t)
-
-	hosts := &HostResolver{Translator: translator}
-	got, err := hosts.FilterIPv6Destinations(ResolvedHost{
-		Conn:  ipv4Only,
-		Addrs: ips("2001:db8::1", "64:ff9b::102:304", "192.0.2.1"),
-	})
-	require.NoError(t, err)
-	assert.Equal(t, ips("64:ff9b::102:304", "192.0.2.1"), got,
-		"a NAT64 address counts as IPv4")
-
-	hosts = &HostResolver{}
-	_, err = hosts.FilterIPv6Destinations(
-		ResolvedHost{Conn: ipv4Only, Addrs: ips("64:ff9b::102:304")},
+// A connection uses the addresses of its host whose family is in its
+// ip-family. An IPv4-mapped address counts as IPv4, and so does a NAT64
+// address of the translator.
+func TestHostResolver_FilterByIPFamily(t *testing.T) {
+	addrs := ips(
+		"2001:db8::1", "64:ff9b::102:304", "::ffff:192.0.2.9", "192.0.2.1", "2001:db8::2",
 	)
-	assert.ErrorIs(t, err, ErrIPv4Only, "without a translator it is IPv6")
-}
-
-// The addresses of a host that an IPv4-only connection rule matches are
-// its IPv4 ones, NAT64 addresses of the translator included.
-func TestHostResolver_FilterIPv6Destinations(t *testing.T) {
-	ipv4Only := &config.ConnSettings{IPv4Only: true}
-	addrs := ips("2001:db8::1", "64:ff9b::102:304", "192.0.2.1")
+	zoned := []netip.Addr{netip.MustParseAddr("fe80::1%lo0")}
 
 	tcs := []struct {
 		name       string
-		conn       *config.ConnSettings
+		families   config.IPFamily
 		translator *nat64.Translator
 		addrs      []netip.Addr
 		want       []netip.Addr
 		wantErr    error
 	}{
-		{"no rule: all", &config.ConnSettings{}, nil, addrs, addrs, nil},
+		{"both: all", bothFamilies, nil, addrs, addrs, nil},
 		{
-			"ipv6 = false with a translator",
-			ipv4Only,
+			"both with a translator: all",
+			bothFamilies,
 			wellKnownTranslator(t),
 			addrs,
-			ips("64:ff9b::102:304", "192.0.2.1"),
+			addrs,
 			nil,
 		},
 		{
-			"ipv6 = false without a translator",
-			ipv4Only,
+			"ipv4 with a translator",
+			config.IPFamilyIPv4,
+			wellKnownTranslator(t),
+			addrs,
+			ips("64:ff9b::102:304", "::ffff:192.0.2.9", "192.0.2.1"),
+			nil,
+		},
+		{
+			"ipv4 without a translator: a NAT64 address is IPv6",
+			config.IPFamilyIPv4,
 			nil,
 			addrs,
-			ips("192.0.2.1"),
+			ips("::ffff:192.0.2.9", "192.0.2.1"),
 			nil,
 		},
-		{"ipv6 = false without IPv4", ipv4Only, nil, ips("2001:db8::1"), nil, ErrIPv4Only},
+		{
+			"ipv6 with a translator",
+			config.IPFamilyIPv6,
+			wellKnownTranslator(t),
+			addrs,
+			ips("2001:db8::1", "2001:db8::2"),
+			nil,
+		},
+		{
+			"ipv6 without a translator: a NAT64 address is IPv6",
+			config.IPFamilyIPv6,
+			nil,
+			addrs,
+			ips("2001:db8::1", "64:ff9b::102:304", "2001:db8::2"),
+			nil,
+		},
+		{
+			"ipv4 without IPv4",
+			config.IPFamilyIPv4,
+			nil,
+			ips("2001:db8::1"),
+			nil,
+			ErrNoAvailableAddrs,
+		},
+		{
+			"ipv6 without IPv6",
+			config.IPFamilyIPv6,
+			wellKnownTranslator(t),
+			ips("192.0.2.1", "::ffff:192.0.2.9", "64:ff9b::102:304"),
+			nil,
+			ErrNoAvailableAddrs,
+		},
+		{
+			"empty: none",
+			0,
+			nil,
+			addrs,
+			nil,
+			ErrNoAvailableAddrs,
+		},
 		{
 			// A zoned link-local literal is an IPv6 address like any other.
-			"ipv6 = false refuses a zoned link-local literal",
-			ipv4Only,
+			"ipv4 refuses a zoned link-local literal",
+			config.IPFamilyIPv4,
 			nil,
-			[]netip.Addr{netip.MustParseAddr("fe80::1%lo0")},
+			zoned,
 			nil,
-			ErrIPv4Only,
+			ErrNoAvailableAddrs,
+		},
+		{
+			"ipv6 keeps a zoned link-local literal",
+			config.IPFamilyIPv6,
+			nil,
+			zoned,
+			zoned,
+			nil,
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			hosts := &HostResolver{Translator: tc.translator}
 			resolved := ResolvedHost{
-				Conn:  tc.conn,
+				Conn:  &config.ConnOptions{IPFamily: tc.families},
 				Addrs: tc.addrs,
 			}
 
-			got, err := hosts.FilterIPv6Destinations(resolved)
+			got, err := hosts.FilterByIPFamily(resolved)
 
 			assert.ErrorIs(t, err, tc.wantErr)
 			if tc.wantErr != nil {
-				assert.Same(t, tc.wantErr, err, "ErrIPv4Only is not wrapped")
+				assert.Same(t, tc.wantErr, err, "ErrNoAvailableAddrs is not wrapped")
 			}
 			assert.Equal(t, tc.want, got)
 		})
 	}
 }
 
-// A connection rule with ipv6 = false filters the IPv6 addresses of the
-// hosts it matches, by name or by address, as Resolve selects it.
-func TestHostResolver_FilterIPv6Destinations_ConnRule(t *testing.T) {
+// The ip-family of a connection rule filters the addresses of the hosts it
+// matches, by name or by address, as Resolve selects it; the global
+// ip-family filters the others.
+func TestHostResolver_FilterByIPFamily_ConnRule(t *testing.T) {
 	answer := ips("2001:db8::1", "192.0.2.1")
 	tcs := []struct {
 		name    string
-		match   config.Rule[config.ConnSettings]
+		base    config.IPFamily
+		match   config.Rule[config.ConnOptions]
 		host    string
 		want    []netip.Addr
 		wantErr error
 	}{
 		{
 			name:  "matched by name",
-			match: connRule(0, []string{"a.test"}, nil, true),
+			base:  bothFamilies,
+			match: connRule(0, []string{"a.test"}, nil, config.IPFamilyIPv4),
 			host:  "a.test",
 			want:  ips("192.0.2.1"),
 		},
 		{
 			name:  "matched by an address of the answer",
-			match: connRule(0, nil, []string{"2001:db8::/32"}, true),
+			base:  bothFamilies,
+			match: connRule(0, nil, []string{"2001:db8::/32"}, config.IPFamilyIPv4),
 			host:  "a.test",
 			want:  ips("192.0.2.1"),
 		},
 		{
 			name:    "an IPv6 literal matched by address",
-			match:   connRule(0, nil, []string{"2001:db8::/32"}, true),
+			base:    bothFamilies,
+			match:   connRule(0, nil, []string{"2001:db8::/32"}, config.IPFamilyIPv4),
 			host:    "2001:db8::1",
-			wantErr: ErrIPv4Only,
+			wantErr: ErrNoAvailableAddrs,
 		},
 		{
-			name:  "another name keeps IPv6",
-			match: connRule(0, []string{"a.test"}, nil, true),
+			name:  "a rule with ipv6 alone",
+			base:  bothFamilies,
+			match: connRule(0, []string{"a.test"}, nil, config.IPFamilyIPv6),
+			host:  "a.test",
+			want:  ips("2001:db8::1"),
+		},
+		{
+			name:  "another name keeps both",
+			base:  bothFamilies,
+			match: connRule(0, []string{"a.test"}, nil, config.IPFamilyIPv4),
 			host:  "b.test",
 			want:  answer,
+		},
+		{
+			name:  "a rule widens the global ipv4",
+			base:  config.IPFamilyIPv4,
+			match: connRule(0, []string{"a.test"}, nil, bothFamilies),
+			host:  "a.test",
+			want:  answer,
+		},
+		{
+			name:  "the global ipv4 filters another name",
+			base:  config.IPFamilyIPv4,
+			match: connRule(0, []string{"a.test"}, nil, bothFamilies),
+			host:  "b.test",
+			want:  ips("192.0.2.1"),
+		},
+		{
+			name:    "the global ipv4 refuses an IPv6 literal",
+			base:    config.IPFamilyIPv4,
+			match:   connRule(0, []string{"a.test"}, nil, bothFamilies),
+			host:    "2001:db8::1",
+			wantErr: ErrNoAvailableAddrs,
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			policy, err := NewPolicy(
-				&config.RuntimeConfig{},
-				config.RuleSets{Conn: []config.Rule[config.ConnSettings]{tc.match}},
+				&config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: tc.base}},
+				config.RuleSets{Conn: []config.Rule[config.ConnOptions]{tc.match}},
 				nil,
 			)
 			require.NoError(t, err)
@@ -361,7 +382,7 @@ func TestHostResolver_FilterIPv6Destinations_ConnRule(t *testing.T) {
 
 			resolved, err := hosts.Resolve(context.Background(), zerolog.Nop(), tc.host)
 			require.NoError(t, err)
-			got, err := hosts.FilterIPv6Destinations(resolved)
+			got, err := hosts.FilterByIPFamily(resolved)
 
 			assert.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(t, tc.want, got)

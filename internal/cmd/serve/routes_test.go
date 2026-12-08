@@ -93,9 +93,10 @@ func egress6(e *route.Egress) *route.Egress {
 
 const (
 	egressInfo    = "info: egress"
-	fallback6Warn = "warn: no usable IPv6 route was found; running with IPv4 only"
-	callV4        = "ipv4"
-	callV6        = "ipv6"
+	fallback6Warn = "warn: no usable IPv6 route was found; removing ipv6 " +
+		"from ip-family, so connections without another family fail"
+	callV4 = "ipv4"
+	callV6 = "ipv6"
 )
 
 type startupMode string
@@ -116,11 +117,11 @@ func startupConfig(mode startupMode, ipv6 bool) *config.Config {
 	case tunMode:
 		cfg.App.Mode = config.AppModeTUN
 	}
-	cfg.App.IPv6 = ipv6
-	cfg.IPv6 = ipv6
-	if !ipv6 {
-		cfg.DNS.QType = config.DNSQueryIPv4
+	cfg.Conn.IPFamily = config.IPFamilyIPv4
+	if ipv6 {
+		cfg.Conn.IPFamily |= config.IPFamilyIPv6
 	}
+	cfg.DNS.QType = config.DNSQueryTypeOf(cfg.Conn.IPFamily)
 	return cfg
 }
 
@@ -243,7 +244,7 @@ func TestDiscoverEgresses_IPv4Errors(t *testing.T) {
 // TestDiscoverEgresses_ProxyIPv4Lookup checks that a failed IPv4 lookup is
 // no error without fake packets or TUN mode, and is logged at debug level.
 // Without an IPv4 default route, the IPv6 egress is looked up as well,
-// whatever the ipv6 option says.
+// whatever the ip-family option says.
 func TestDiscoverEgresses_ProxyIPv4Lookup(t *testing.T) {
 	for _, tc := range []struct {
 		err4      error
@@ -335,7 +336,7 @@ func TestDiscoverEgresses_IPv6Only(t *testing.T) {
 	})
 }
 
-// TestDiscoverEgresses_IPv6OnlyIPv6Off checks that ipv6 = false on an
+// TestDiscoverEgresses_IPv6OnlyIPv6Off checks that IPv6 off on an
 // IPv6-only network fails fake packets and TUN mode, and lets the proxy
 // modes without fake packets run, which newNAT64Translator warns about, with
 // the same network line as with IPv6 on.
@@ -352,7 +353,7 @@ func TestDiscoverEgresses_IPv6OnlyIPv6Off(t *testing.T) {
 			require.ErrorIs(t, err, errIPv6OnlyNeedsIPv6)
 			assert.EqualError(t, err,
 				"IPv6-only network detected (no IPv4 default route); spoofdpi "+
-					"needs IPv6 here: remove ipv6 = false / --ipv6=false")
+					"needs IPv6 here: add ipv6 to ip-family (--ip-family ipv4,ipv6)")
 		})
 	}
 
@@ -543,17 +544,22 @@ func TestDiscoverEgresses_IPv6(t *testing.T) {
 	}
 }
 
-// TestDiscoverEgresses_RuleEnablesIPv6 checks that a rule's ipv6 makes the
-// proxy modes discover the IPv6 egress, and that the fallback turns IPv6
-// off in the whole config, rules included, before the servers read it.
+// TestDiscoverEgresses_RuleEnablesIPv6 checks that a rule's ip-family makes
+// the proxy modes discover the IPv6 egress, and that the fallback turns IPv6
+// off in the whole config, rules included, before the servers read it. A
+// rule left without a family stays empty.
 func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Rules.Conn = []config.Rule[config.ConnSettings]{
-		{Name: "on", Settings: config.ConnSettings{IPv6: true}},
-		{Name: "off", Settings: config.ConnSettings{IPv4Only: true}},
+	cfg.Rules.Conn = []config.Rule[config.ConnOptions]{
+		{
+			Name:     "both",
+			Settings: config.ConnOptions{IPFamily: config.IPFamilyIPv4 | config.IPFamilyIPv6},
+		},
+		{Name: "ipv4", Settings: config.ConnOptions{IPFamily: config.IPFamilyIPv4}},
+		{Name: "ipv6", Settings: config.ConnOptions{IPFamily: config.IPFamilyIPv6}},
 	}
-	// Only the rule turns IPv6 on.
-	cfg.App.IPv6 = false
+	// Only the rules turn IPv6 on.
+	cfg.Conn.IPFamily = config.IPFamilyIPv4
 	require.True(t, cfg.IPv6Enabled())
 	finder := fakeRouteFinder{egress4: directEgress, err6: route.ErrNoIPv6}
 
@@ -563,21 +569,23 @@ func TestDiscoverEgresses_RuleEnablesIPv6(t *testing.T) {
 	assert.Equal(t, ipv6OffNoRoute, got.IPv6Off)
 	assert.Equal(t, []string{callV4, callV6}, finder.calls)
 	assert.False(t, cfg.IPv6Enabled())
-	for _, r := range cfg.Rules.Conn {
-		assert.False(t, r.Settings.IPv6, r.Name)
+	assert.Equal(t, config.IPFamilyIPv4, cfg.Conn.IPFamily)
+	want := []config.IPFamily{config.IPFamilyIPv4, config.IPFamilyIPv4, 0}
+	for i, r := range cfg.Rules.Conn {
+		assert.Equal(t, want[i], r.Settings.IPFamily, r.Name)
 	}
-	assert.True(t, cfg.Rules.Conn[1].Settings.IPv4Only,
-		"a connection rule with ipv6 = false keeps to IPv4")
 }
 
 // TestDiscoverEgresses_DefaultIPv6 checks that the default config, with
 // ipv6 on, looks for the IPv6 route and runs IPv4-only with a warning when
-// there is none, and that ipv6 = false never looks for it. The IPv4 egress
+// there is none, and that ip-family ipv4 never looks for it. The IPv4 egress
 // is looked up in every case, for the log.
 func TestDiscoverEgresses_DefaultIPv6(t *testing.T) {
 	t.Run("no IPv6 route", func(t *testing.T) {
 		var buf bytes.Buffer
 		cfg := config.DefaultConfig()
+		require.Equal(t, config.IPFamilyIPv4|config.IPFamilyIPv6, cfg.Conn.IPFamily)
+		require.Equal(t, config.DNSQueryAll, cfg.DNS.QType)
 		finder := fakeRouteFinder{egress4: directEgress, err6: route.ErrNoIPv6}
 
 		got, err := discoverEgresses(zerolog.New(&buf), cfg, finder.finder())
@@ -588,6 +596,7 @@ func TestDiscoverEgresses_DefaultIPv6(t *testing.T) {
 		assert.Equal(t, []string{callV4, callV6}, finder.calls)
 		assert.Equal(t, []string{egressInfo, fallback6Warn}, logLines(t, &buf))
 		assert.False(t, cfg.IPv6Enabled())
+		assert.Equal(t, config.IPFamilyIPv4, cfg.Conn.IPFamily)
 		assert.Equal(t, config.DNSQueryIPv4, cfg.DNS.QType)
 	})
 

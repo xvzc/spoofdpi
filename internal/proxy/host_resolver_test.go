@@ -53,14 +53,14 @@ func resolveHost(
 	return hosts.Resolve(context.Background(), logger, host)
 }
 
-// ipv6Only returns r that sets the ipv6 option alone.
-func ipv6Only(r config.Rule[config.ConnSettings]) config.Rule[config.ConnSettings] {
-	r.Keys = map[string]bool{"ipv6": true}
+// ipFamilyOnly returns r that sets the ip-family option alone.
+func ipFamilyOnly(r config.Rule[config.ConnOptions]) config.Rule[config.ConnOptions] {
+	r.Keys = map[string]bool{"ip-family": true}
 	return r
 }
 
 func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
-	v4 := connRule(time.Second, nil, []string{"1.2.3.0/24"}, false)
+	v4 := connRule(time.Second, nil, []string{"1.2.3.0/24"}, bothFamilies)
 	tcs := []struct {
 		name        string
 		host        string
@@ -95,7 +95,7 @@ func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
 				connRules(v4),
 				resolver,
 				translator,
-				&config.RuntimeConfig{},
+				baseWithBothFamilies(),
 				tc.host,
 			)
 
@@ -105,7 +105,7 @@ func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
 			assert.Equal(t, res.Addrs, res.RuleAddrs)
 			assert.False(t, res.IsName)
 			assert.Empty(t, res.Name)
-			assert.Equal(t, tc.wantMatched, res.Conn.Conn.TCPTimeout == time.Second)
+			assert.Equal(t, tc.wantMatched, res.Conn.TCPTimeout == time.Second)
 			assert.Empty(t, resolver.lookups, "an ip literal is not looked up")
 		})
 	}
@@ -120,13 +120,13 @@ func TestHostResolver_Resolve_NAT64Name(t *testing.T) {
 
 	res, err := resolveHost(
 		t, zerolog.Nop(),
-		connRules(connRule(time.Second, nil, []string{"1.2.3.0/24"}, false)),
-		resolver, translator, &config.RuntimeConfig{}, "v4only.test",
+		connRules(connRule(time.Second, nil, []string{"1.2.3.0/24"}, bothFamilies)),
+		resolver, translator, baseWithBothFamilies(), "v4only.test",
 	)
 	require.NoError(t, err)
 	assert.True(t, res.IsName)
 	assert.Equal(t, "v4only.test", res.Name)
-	assert.Equal(t, time.Second, res.Conn.Conn.TCPTimeout)
+	assert.Equal(t, time.Second, res.Conn.TCPTimeout)
 }
 
 // On an IPv6-only network, the connection rule is selected with the whole
@@ -134,12 +134,12 @@ func TestHostResolver_Resolve_NAT64Name(t *testing.T) {
 // dialed; on a network with IPv4, the answer is dialed as it is.
 func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 	answer := ips("2001:db8::5", "1.2.3.5")
-	v4 := connRule(time.Second, nil, []string{"1.2.3.0/24"}, false)
-	v4Only := connRule(2*time.Second, []string{"dual.test"}, nil, true)
+	v4 := connRule(time.Second, nil, []string{"1.2.3.0/24"}, bothFamilies)
+	v4Only := connRule(2*time.Second, []string{"dual.test"}, nil, config.IPFamilyIPv4)
 
 	tcs := []struct {
 		name        string
-		rule        config.Rule[config.ConnSettings]
+		rule        config.Rule[config.ConnOptions]
 		translator  bool
 		wantAddrs   []string
 		wantTimeout time.Duration
@@ -152,7 +152,7 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 			time.Second,
 		},
 		{
-			"ipv6 = false dials the NAT64 form",
+			"ip-family ipv4 dials the NAT64 form",
 			v4Only,
 			true,
 			[]string{"64:ff9b::102:305"},
@@ -175,7 +175,7 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 
 			res, err := resolveHost(
 				t, zerolog.Nop(), connRules(tc.rule), &fakeResolver{addrs: answer},
-				translator, &config.RuntimeConfig{}, "dual.test",
+				translator, baseWithBothFamilies(), "dual.test",
 			)
 
 			require.NoError(t, err)
@@ -185,7 +185,7 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantAddrs, got)
 			assert.Equal(t, answer, res.RuleAddrs, "rules match the whole answer")
-			assert.Equal(t, tc.wantTimeout, res.Conn.Conn.TCPTimeout)
+			assert.Equal(t, tc.wantTimeout, res.Conn.TCPTimeout)
 		})
 	}
 }
@@ -211,7 +211,7 @@ func TestHostResolver_Resolve_Zone(t *testing.T) {
 				config.RuleSets{},
 				resolver,
 				nil,
-				&config.RuntimeConfig{},
+				baseWithBothFamilies(),
 				tc.host,
 			)
 			require.NoError(t, err)
@@ -241,7 +241,7 @@ func TestHostResolver_Resolve_LiteralWithTranslator(t *testing.T) {
 
 			res, err := resolveHost(
 				t, zerolog.Nop(), config.RuleSets{}, resolver, translator,
-				&config.RuntimeConfig{}, tc.host,
+				baseWithBothFamilies(), tc.host,
 			)
 
 			require.NoError(t, err)
@@ -262,7 +262,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 
 	tcs := []struct {
 		name        string
-		conn        []config.Rule[config.ConnSettings]
+		conn        []config.Rule[config.ConnOptions]
 		wantQType   config.DNSQueryType
 		wantTimeout time.Duration
 	}{
@@ -273,26 +273,26 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		},
 		{
 			name: "the name's connection rule gives the types",
-			conn: []config.Rule[config.ConnSettings]{
-				connRule(time.Second, []string{host}, nil, false),
+			conn: []config.Rule[config.ConnOptions]{
+				connRule(time.Second, []string{host}, nil, bothFamilies),
 			},
 			wantQType:   config.DNSQueryAll,
 			wantTimeout: time.Second,
 		},
 		{
 			name: "the name's rule is more specific than an address rule",
-			conn: []config.Rule[config.ConnSettings]{
-				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, false),
-				connRule(time.Second, []string{host}, nil, false),
+			conn: []config.Rule[config.ConnOptions]{
+				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, bothFamilies),
+				connRule(time.Second, []string{host}, nil, bothFamilies),
 			},
 			wantQType:   config.DNSQueryAll,
 			wantTimeout: time.Second,
 		},
 		{
 			name: "an address rule matched after the lookup applies too",
-			conn: []config.Rule[config.ConnSettings]{
-				ipv6Only(connRule(time.Second, []string{host}, nil, false)),
-				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, false),
+			conn: []config.Rule[config.ConnOptions]{
+				ipFamilyOnly(connRule(time.Second, []string{host}, nil, bothFamilies)),
+				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, bothFamilies),
 			},
 			wantQType:   config.DNSQueryAll,
 			wantTimeout: 2 * time.Second,
@@ -307,14 +307,14 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 			}
 
 			res, err := resolveHost(
-				t, zerolog.Nop(), rules, resolver, nil, &config.RuntimeConfig{}, host,
+				t, zerolog.Nop(), rules, resolver, nil, baseWithBothFamilies(), host,
 			)
 
 			require.NoError(t, err)
 			require.Len(t, resolver.lookups, 1)
 			assert.Equal(t, "rule-url", resolver.lookups[0].HTTPSURL)
 			assert.Equal(t, tc.wantQType, resolver.lookups[0].QType)
-			assert.Equal(t, tc.wantTimeout, res.Conn.Conn.TCPTimeout)
+			assert.Equal(t, tc.wantTimeout, res.Conn.TCPTimeout)
 			assert.Equal(t, answer, res.Addrs)
 		})
 	}
@@ -325,7 +325,7 @@ func TestHostResolver_Resolve_Errors(t *testing.T) {
 		resolver := &fakeResolver{}
 		_, err := resolveHost(
 			t, zerolog.Nop(), config.RuleSets{}, resolver, nil,
-			&config.RuntimeConfig{}, "",
+			baseWithBothFamilies(), "",
 		)
 		assert.EqualError(t, err, "no host to look up")
 		assert.Empty(t, resolver.lookups)
@@ -335,7 +335,7 @@ func TestHostResolver_Resolve_Errors(t *testing.T) {
 		lookupErr := errors.New("lookup failed")
 		_, err := resolveHost(
 			t, zerolog.Nop(), config.RuleSets{},
-			&fakeResolver{err: lookupErr}, nil, &config.RuntimeConfig{}, "a.test",
+			&fakeResolver{err: lookupErr}, nil, baseWithBothFamilies(), "a.test",
 		)
 		assert.ErrorIs(t, err, lookupErr)
 	})
@@ -345,7 +345,7 @@ func TestHostResolver_Resolve_Errors(t *testing.T) {
 		_, err := resolveHost(
 			t, zerolog.Nop(), config.RuleSets{},
 			&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("10.0.0.1")}},
-			translator, &config.RuntimeConfig{}, "private.test",
+			translator, baseWithBothFamilies(), "private.test",
 		)
 		assert.ErrorIs(t, err, ErrNoNAT64Address)
 	})
@@ -369,9 +369,9 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 				DNS: []config.Rule[config.DNSOptions]{
 					kindRule("dns", []string{"v4.test"}, nil, config.DNSOptions{}),
 				},
-				Conn: []config.Rule[config.ConnSettings]{
-					connRule(time.Second, []string{"v4.test"}, nil, false),
-					connRule(2*time.Second, nil, []string{"1.2.3.0/24"}, false),
+				Conn: []config.Rule[config.ConnOptions]{
+					connRule(time.Second, []string{"v4.test"}, nil, bothFamilies),
+					connRule(2*time.Second, nil, []string{"1.2.3.0/24"}, bothFamilies),
 				},
 			}
 			var logs bytes.Buffer
@@ -380,7 +380,7 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 			_, err := resolveHost(
 				t, logger, rules,
 				&fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("1.2.3.4")}},
-				translator, &config.RuntimeConfig{}, tc.host,
+				translator, baseWithBothFamilies(), tc.host,
 			)
 
 			require.NoError(t, err)
@@ -443,7 +443,7 @@ func TestNAT64AnswerAddrs(t *testing.T) {
 	translator := wellKnownTranslator(t)
 	tcs := []struct {
 		name     string
-		ipv4Only bool
+		families config.IPFamily
 		in       []netip.Addr
 		want     []netip.Addr
 		wantErr  error
@@ -451,38 +451,84 @@ func TestNAT64AnswerAddrs(t *testing.T) {
 		wantVia string
 	}{
 		{
-			name: "A and AAAA: AAAA dialed",
-			in:   ips("2001:db8::5", "1.2.3.5"),
-			want: ips("2001:db8::5"),
+			name:     "both, A and AAAA: AAAA dialed",
+			families: bothFamilies,
+			in:       ips("2001:db8::5", "1.2.3.5"),
+			want:     ips("2001:db8::5"),
 		},
 		{
-			name:    "A only: synthesized",
-			in:      ips("1.2.3.5", "1.2.3.6"),
-			want:    ips("64:ff9b::102:305", "64:ff9b::102:306"),
-			wantVia: "64:ff9b::102:305",
+			name:     "both, A only: synthesized",
+			families: bothFamilies,
+			in:       ips("1.2.3.5", "1.2.3.6"),
+			want:     ips("64:ff9b::102:305", "64:ff9b::102:306"),
+			wantVia:  "64:ff9b::102:305",
 		},
 		{
-			name: "DNS64 answer: NAT64 address dialed",
-			in:   ips("64:ff9b::102:305", "1.2.3.5"),
-			want: ips("64:ff9b::102:305"),
+			name:     "both, DNS64 answer: NAT64 address dialed",
+			families: bothFamilies,
+			in:       ips("64:ff9b::102:305", "1.2.3.5"),
+			want:     ips("64:ff9b::102:305"),
 		},
 		{
-			name:     "ipv6 = false, A and AAAA: NAT64 form of the A record",
-			ipv4Only: true,
+			name:     "both, private A only: not found",
+			families: bothFamilies,
+			in:       ips("10.0.0.1"),
+			wantErr:  ErrNoNAT64Address,
+		},
+		{
+			name:     "ipv4, A and AAAA: NAT64 form of the A record",
+			families: config.IPFamilyIPv4,
 			in:       ips("2001:db8::5", "1.2.3.5"),
 			want:     ips("64:ff9b::102:305"),
 			wantVia:  "64:ff9b::102:305",
 		},
 		{
-			name:     "ipv6 = false, AAAA only: left to FilterIPv6Destinations",
-			ipv4Only: true,
+			name:     "ipv4, DNS64 answer and AAAA: the DNS64 address",
+			families: config.IPFamilyIPv4,
+			in:       ips("2001:db8::5", "64:ff9b::102:305"),
+			want:     ips("64:ff9b::102:305"),
+		},
+		{
+			name:     "ipv4, AAAA only: left to FilterByIPFamily",
+			families: config.IPFamilyIPv4,
 			in:       ips("2001:db8::5"),
 			want:     ips("2001:db8::5"),
 		},
 		{
-			name:    "private A only: not found",
-			in:      ips("10.0.0.1"),
-			wantErr: ErrNoNAT64Address,
+			name:     "ipv4, private A only: not found",
+			families: config.IPFamilyIPv4,
+			in:       ips("10.0.0.1"),
+			wantErr:  ErrNoNAT64Address,
+		},
+		{
+			name:     "ipv6, A and AAAA: AAAA dialed",
+			families: config.IPFamilyIPv6,
+			in:       ips("1.2.3.5", "2001:db8::5"),
+			want:     ips("2001:db8::5"),
+		},
+		{
+			name:     "ipv6, DNS64 answer and AAAA: the AAAA record",
+			families: config.IPFamilyIPv6,
+			in:       ips("64:ff9b::102:305", "2001:db8::5"),
+			want:     ips("2001:db8::5"),
+		},
+		{
+			name:     "ipv6, A only: not synthesized, left to FilterByIPFamily",
+			families: config.IPFamilyIPv6,
+			in:       ips("1.2.3.5"),
+			want:     ips("1.2.3.5"),
+		},
+		{
+			name:     "ipv6, DNS64 answer only: left to FilterByIPFamily",
+			families: config.IPFamilyIPv6,
+			in:       ips("64:ff9b::102:305"),
+			want:     ips("64:ff9b::102:305"),
+		},
+		{
+			name:     "empty: left to FilterByIPFamily",
+			families: 0,
+			in:       ips("2001:db8::5", "1.2.3.5"),
+			want:     ips("2001:db8::5", "1.2.3.5"),
 		},
 	}
 	for _, tc := range tcs {
@@ -492,10 +538,10 @@ func TestNAT64AnswerAddrs(t *testing.T) {
 
 			got, err := nat64AnswerAddrs(
 				logger,
-				tc.ipv4Only,
 				"example.com",
 				tc.in,
 				translator,
+				tc.families,
 			)
 
 			assert.ErrorIs(t, err, tc.wantErr)
@@ -516,7 +562,7 @@ func TestNAT64AnswerAddrs(t *testing.T) {
 		logger := zerolog.New(&buf).Level(zerolog.DebugLevel)
 		in := ips("2001:db8::5", "1.2.3.5", "10.0.0.1")
 
-		got, err := nat64AnswerAddrs(logger, true, "example.com", in, nil)
+		got, err := nat64AnswerAddrs(logger, "example.com", in, nil, config.IPFamilyIPv4)
 
 		require.NoError(t, err)
 		assert.Equal(t, in, got)

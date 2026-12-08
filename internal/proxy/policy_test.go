@@ -189,17 +189,26 @@ func TestPolicy_ConnFor(t *testing.T) {
 	l := zerolog.Nop()
 	cidr, host := []string{"192.0.2.0/24"}, []string{"example.com"}
 	p := newTestPolicy(t, config.RuleSets{
-		Conn: []config.Rule[config.ConnSettings]{
-			kindRule("conn-domain", host, nil, config.ConnSettings{IPv6: true}),
-			kindRule("conn-addr", nil, cidr, config.ConnSettings{IPv4Only: true}),
+		Conn: []config.Rule[config.ConnOptions]{
+			kindRule("conn-domain", host, nil, config.ConnOptions{IPFamily: bothFamilies}),
+			kindRule(
+				"conn-addr",
+				nil,
+				cidr,
+				config.ConnOptions{IPFamily: config.IPFamilyIPv4},
+			),
 		},
 	})
 
 	// The domain rule is the more specific.
-	assert.Equal(t, config.ConnSettings{IPv6: true},
+	assert.Equal(t, config.ConnOptions{IPFamily: bothFamilies},
 		*p.ConnFor(l, "example.com", ips("192.0.2.7")))
-	assert.True(t, p.ConnFor(l, "other.test", ips("192.0.2.7")).IPv4Only)
-	assert.True(t, p.ConnFor(l, "example.com", nil).IPv6)
+	assert.Equal(
+		t,
+		config.IPFamilyIPv4,
+		p.ConnFor(l, "other.test", ips("192.0.2.7")).IPFamily,
+	)
+	assert.Equal(t, bothFamilies, p.ConnFor(l, "example.com", nil).IPFamily)
 	assert.Same(t, &p.base.conn, p.ConnFor(l, "other.test", nil))
 }
 
@@ -234,9 +243,9 @@ func TestPolicy_UDPFor(t *testing.T) {
 
 func TestPolicy_DNSFor(t *testing.T) {
 	const host = "example.com"
-	connRule := func(domain string, s config.ConnSettings) []config.Rule[config.ConnSettings] {
-		return []config.Rule[config.ConnSettings]{
-			kindRule("c", []string{domain}, nil, s),
+	connRule := func(domain string, families config.IPFamily) []config.Rule[config.ConnOptions] {
+		return []config.Rule[config.ConnOptions]{
+			kindRule("c", []string{domain}, nil, config.ConnOptions{IPFamily: families}),
 		}
 	}
 	// dnsRule has the record types qType, which are not an option: the
@@ -249,7 +258,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 	tcs := []struct {
 		name      string
 		dns       []config.Rule[config.DNSOptions]
-		conn      []config.Rule[config.ConnSettings]
+		conn      []config.Rule[config.ConnOptions]
 		query     string
 		wantURL   string
 		wantQType config.DNSQueryType
@@ -282,47 +291,54 @@ func TestPolicy_DNSFor(t *testing.T) {
 			wantShare: true,
 		},
 		{
-			name:      "ipv6 on gives both types",
-			conn:      connRule(host, config.ConnSettings{IPv6: true}),
+			name:      "both families give both types",
+			conn:      connRule(host, bothFamilies),
 			query:     host,
 			wantURL:   "base-url",
 			wantQType: config.DNSQueryAll,
 		},
 		{
-			name:      "ipv6 off keeps the base A type without a copy",
-			conn:      connRule(host, config.ConnSettings{IPv4Only: true}),
+			name:      "ipv6 alone gives AAAA",
+			conn:      connRule(host, config.IPFamilyIPv6),
+			query:     host,
+			wantURL:   "base-url",
+			wantQType: config.DNSQueryIPv6,
+		},
+		{
+			name:      "ipv4 alone keeps the base A type without a copy",
+			conn:      connRule(host, config.IPFamilyIPv4),
 			query:     host,
 			wantURL:   "base-url",
 			wantQType: config.DNSQueryIPv4,
 			wantShare: true,
 		},
 		{
-			name: "ipv6 on overrides the types of the dns rule",
+			name: "both families override the types of the dns rule",
 			dns: []config.Rule[config.DNSOptions]{
 				dnsRule(host, config.DNSQueryIPv4),
 			},
-			conn:      connRule(host, config.ConnSettings{IPv6: true}),
+			conn:      connRule(host, bothFamilies),
 			query:     host,
 			wantURL:   "rule-url",
 			wantQType: config.DNSQueryAll,
 		},
 		{
-			name: "ipv6 off overrides the types of the dns rule",
+			name: "ipv4 alone overrides the types of the dns rule",
 			dns: []config.Rule[config.DNSOptions]{
 				dnsRule(host, config.DNSQueryAll),
 			},
-			conn:      connRule(host, config.ConnSettings{IPv4Only: true}),
+			conn:      connRule(host, config.IPFamilyIPv4),
 			query:     host,
 			wantURL:   "rule-url",
 			wantQType: config.DNSQueryIPv4,
 		},
 		{
 			name: "an address rule is not matched by name",
-			conn: []config.Rule[config.ConnSettings]{
+			conn: []config.Rule[config.ConnOptions]{
 				kindRule("c",
 					nil,
 					[]string{"192.0.2.0/24"},
-					config.ConnSettings{IPv6: true},
+					config.ConnOptions{IPFamily: bothFamilies},
 				),
 			},
 			query:     "192.0.2.7",
@@ -559,11 +575,11 @@ tcp-timeout = 200
 	assert.Equal(t, 200*time.Millisecond, p.DNSFor(log, "b.example.com").Timeout)
 
 	conn := p.ConnFor(log, "a.example.com", ips("192.0.2.7"))
-	assert.Equal(t, 300*time.Millisecond, conn.Conn.TCPTimeout)
-	assert.Equal(t, 100*time.Millisecond, conn.Conn.UDPIdleTimeout)
+	assert.Equal(t, 300*time.Millisecond, conn.TCPTimeout)
+	assert.Equal(t, 100*time.Millisecond, conn.UDPIdleTimeout)
 	conn = p.ConnFor(log, "b.example.com", ips("192.0.2.7"))
-	assert.Equal(t, 200*time.Millisecond, conn.Conn.TCPTimeout)
-	assert.Equal(t, 100*time.Millisecond, conn.Conn.UDPIdleTimeout)
+	assert.Equal(t, 200*time.Millisecond, conn.TCPTimeout)
+	assert.Equal(t, 100*time.Millisecond, conn.UDPIdleTimeout)
 }
 
 // A kind's skip is off when a matched rule sets a key of the kind and none
@@ -762,7 +778,7 @@ func TestPolicy_ConnFor_LogsMatch(t *testing.T) {
 	cfg := loadConfig(t, `
 [[connection.rules]]
 match.domains = ["example.com"]
-ipv6 = false
+ip-family = ["ipv4"]
 
 [[dns.rules]]
 match.domains = ["example.com"]
@@ -779,8 +795,10 @@ timeout = 300
 	assert.Equal(t, "connection", line.Summary.Kind)
 	assert.Equal(t, []string{}, line.Summary.Target.Addrs)
 	assert.Len(t, line.Summary.Settings, 3)
-	assert.Equal(t, false, line.Summary.Settings["ipv6"].Value)
-	assert.Equal(t, "connection.rules[0]", line.Summary.Settings["ipv6"].From)
+	assert.Equal(t, []any{"ipv4"}, line.Summary.Settings["ip-family"].Value)
+	assert.Equal(t, "connection.rules[0]", line.Summary.Settings["ip-family"].From)
+	assert.Equal(t, "10s", line.Summary.Settings["tcp-timeout"].Value)
+	assert.Equal(t, "2m0s", line.Summary.Settings["udp-idle-timeout"].Value)
 	assert.Equal(t, "base", line.Summary.Settings["tcp-timeout"].From)
 
 	buf.Reset()

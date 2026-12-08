@@ -111,7 +111,7 @@ func (c *connectConn) dial(ctx context.Context) error {
 
 	rConn, err := netutil.DialFastest(
 		ctx, "tcp", c.addrs, c.req.Port, netutil.DialOptions{
-			Timeout: c.dst.Conn.Conn.TCPTimeout,
+			Timeout: c.dst.Conn.TCPTimeout,
 			Control: netutil.NoAutoFlowLabelControl(c.logger),
 		},
 	)
@@ -217,8 +217,8 @@ func (c *connectConn) tunnel(ctx context.Context, bufConn *netutil.BufferedConn)
 // address, such as an empty domain name, gets the failure reply, and
 // dst.Conn stays nil without an error.
 //
-// It refuses a destination that is the proxy itself, that has no IPv4
-// address while its connection rule sets ipv6 = false, or that is a
+// It refuses a destination that is the proxy itself, that has no address
+// of the IP families that its connection settings allow, or that is a
 // link-local address without a zone, and writes the failure reply for it.
 func (c *connectConn) resolve(ctx context.Context) error {
 	h, req, logger := c.h, c.req, c.logger
@@ -261,7 +261,7 @@ func (c *connectConn) resolve(ctx context.Context) error {
 		return err
 	}
 
-	addrs, err := h.hosts.FilterIPv6Destinations(resolved)
+	addrs, err := h.hosts.FilterByIPFamily(resolved)
 	if err != nil {
 		logger.Info().
 			Str("dst", net.JoinHostPort(host, strconv.Itoa(req.Port))).

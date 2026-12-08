@@ -48,7 +48,7 @@ func allRuleKeys[S any]() map[string]bool {
 	switch any(*new(S)).(type) {
 	case config.DNSOptions:
 		keys = optionKeys(config.DNSRuleOptions.Options)
-	case config.ConnSettings:
+	case config.ConnOptions:
 		keys = optionKeys(config.ConnRuleOptions.Options)
 	case config.DesyncOptions:
 		keys = slices.Concat(
@@ -72,21 +72,30 @@ func optionKeys[S any](options []config.RuleOption[S]) []string {
 	return keys
 }
 
-// connRule returns a connection rule that tags its settings with timeout,
-// as the tcp-timeout, so that a test tells which rule applies.
+// bothFamilies is the ip-family of both IPv4 and IPv6, the default.
+const bothFamilies = config.IPFamilyIPv4 | config.IPFamilyIPv6
+
+// connRule returns a connection rule of the ip-family families that tags its
+// settings with timeout, as the tcp-timeout, so that a test tells which rule
+// applies.
 func connRule(
 	timeout time.Duration,
 	domains, cidrs []string,
-	ipv4Only bool,
-) config.Rule[config.ConnSettings] {
-	return kindRule("conn", domains, cidrs, config.ConnSettings{
-		Conn:     config.ConnOptions{TCPTimeout: timeout},
-		IPv6:     !ipv4Only,
-		IPv4Only: ipv4Only,
+	families config.IPFamily,
+) config.Rule[config.ConnOptions] {
+	return kindRule("conn", domains, cidrs, config.ConnOptions{
+		TCPTimeout: timeout,
+		IPFamily:   families,
 	})
 }
 
+// baseWithBothFamilies returns a base config whose connections use both IP
+// families, as by default, and is otherwise zero.
+func baseWithBothFamilies() *config.RuntimeConfig {
+	return &config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: bothFamilies}}
+}
+
 // connRules returns the rule sets of rules, connection rules alone.
-func connRules(rules ...config.Rule[config.ConnSettings]) config.RuleSets {
+func connRules(rules ...config.Rule[config.ConnOptions]) config.RuleSets {
 	return config.RuleSets{Conn: rules}
 }

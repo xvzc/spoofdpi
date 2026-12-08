@@ -406,7 +406,7 @@ func TestIPv6OnlyRefusal_NonRoot(t *testing.T) {
 		{
 			name: "ipv6 off is no refusal",
 			log: started + "IPv6-only network detected (no IPv4 default route); " +
-				"spoofdpi needs IPv6 here: remove ipv6 = false / --ipv6=false\n",
+				"spoofdpi needs IPv6 here: add ipv6 to ip-family (--ip-family ipv4,ipv6)\n",
 		},
 		{name: "empty", log: ""},
 	}
