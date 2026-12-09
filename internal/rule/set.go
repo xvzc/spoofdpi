@@ -77,6 +77,9 @@ func NewSet[S any](
 
 	domains := map[string]*pattern{}
 	cidrs := map[netip.Prefix]*pattern{}
+	// cidrOrder holds the CIDRs in the order they first appear, so that the
+	// trie takes them in the same order on every build.
+	var cidrOrder []netip.Prefix
 	for i := range rules {
 		r := &rules[i]
 		if len(r.Match.Domains) == 0 && len(r.Match.CIDRs) == 0 {
@@ -102,6 +105,7 @@ func NewSet[S any](
 				}
 				p = &pattern{text: prefix.String(), rank: bits}
 				cidrs[prefix] = p
+				cidrOrder = append(cidrOrder, prefix)
 			}
 			p.addRule(i)
 		}
@@ -123,8 +127,8 @@ func NewSet[S any](
 			return nil, err
 		}
 	}
-	for prefix, p := range cidrs {
-		s.cidr.Add(prefix, p)
+	for _, prefix := range cidrOrder {
+		s.cidr.Add(prefix, cidrs[prefix])
 	}
 	return s, nil
 }
