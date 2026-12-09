@@ -9,6 +9,10 @@ E2E_BIN = out/e2e/spoofdpi
 # about 22 minutes, more than go test's default of 10.
 E2E_PROXY_TIMEOUT = 30m
 
+# spoofdpi arguments added to every run of the end-to-end tests, such as
+# APP_ARGS="--desync-fake-ttl-offset=-2".
+APP_ARGS ?=
+
 # The command that runs root steps. Without a terminal, use
 # SUDO="sudo -A" with SUDO_ASKPASS set.
 SUDO ?= sudo
@@ -40,16 +44,16 @@ test-root:
 test-e2e:
 	mkdir -p out/e2e
 	go build -o $(E2E_BIN) ./cmd/spoofdpi
-	go test -tags e2e -count=1 -timeout $(E2E_PROXY_TIMEOUT) -v -run NonRoot ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" $(E2E_ARGS)
+	go test -tags e2e -count=1 -timeout $(E2E_PROXY_TIMEOUT) -v -run NonRoot ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" -app-args='$(APP_ARGS)' $(E2E_ARGS)
 	$(SUDO) -v
-	go test -exec "$(SUDO)" -tags e2e -count=1 -v -run RequireRoot ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" $(E2E_ARGS)
+	go test -exec "$(SUDO)" -tags e2e -count=1 -v -run RequireRoot ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" -app-args='$(APP_ARGS)' $(E2E_ARGS)
 
 # The HTTP and SOCKS5 modes alone, without fakes and without root, on the
 # network the host is on.
 test-e2e-proxy:
 	mkdir -p out/e2e
 	go build -o $(E2E_BIN) ./cmd/spoofdpi
-	go test -tags e2e -count=1 -timeout $(E2E_PROXY_TIMEOUT) -v -run '^TestProxyModes_NonRoot$$' ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" $(E2E_ARGS)
+	go test -tags e2e -count=1 -timeout $(E2E_PROXY_TIMEOUT) -v -run '^TestProxyModes_NonRoot$$' ./test/e2e/ -args -bin="$$(pwd)/$(E2E_BIN)" -app-args='$(APP_ARGS)' $(E2E_ARGS)
 
 # Everything a change to fake packets, capture, routes, or TUN setup needs.
 test-all: test test-root test-e2e

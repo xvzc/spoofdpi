@@ -63,6 +63,12 @@ var (
 		"",
 		"artifacts dir of all tests (default out/e2e/fake-egress-<time>)",
 	)
+	appArgsFlag = flag.String(
+		"app-args",
+		"",
+		"spoofdpi arguments added to every run, after the test's own; "+
+			"split on white space",
+	)
 	urlsFlag urlList
 
 	repoRoot string
@@ -180,6 +186,7 @@ func startSpoofdpi(t *testing.T, logPath string, args ...string) *spoofdpiProc {
 	}
 	defer func() { _ = logFile.Close() }()
 
+	args = append(args, strings.Fields(*appArgsFlag)...)
 	cmd := exec.Command(requireBin(t), args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

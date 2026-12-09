@@ -14,7 +14,7 @@ This document describes how to run the tests in spoofdpi, from the unit tests to
 | `make test-e2e-proxy` | Builds spoofdpi, then runs the [proxy mode test](#proxy-mode-test) alone | no |
 | `make test-all` | `test`, `test-root`, and `test-e2e`, in that order | yes |
 
-Pass extra `go test` flags with `ARGS`, such as `make test ARGS="-run TestFoo"`, and end-to-end flags with `E2E_ARGS`, such as `make test-e2e E2E_ARGS="-url https://example.org/"`. The sections below show the commands each target runs.
+Pass extra `go test` flags with `ARGS`, such as `make test ARGS="-run TestFoo"`, and end-to-end flags with `E2E_ARGS`, such as `make test-e2e E2E_ARGS="-url https://example.org/"`, and spoofdpi options for every end-to-end run with `APP_ARGS`, such as `make test-e2e APP_ARGS="--desync-fake-ttl-offset=-2"`. The sections below show the commands each target runs, without `-app-args`, which `make` adds to every end-to-end command.
 
 ## Common Commands
 
@@ -117,6 +117,7 @@ Options, passed after `-args`:
 | `-proxy-modes-port` | `18090` | The proxy port of the [proxy mode test](#proxy-mode-test). It differs from `-port`: after a run as root, macOS refuses the port to another user while the root run's connections are in `TIME_WAIT`, for about 30 seconds. |
 | `-start-timeout` | `20s` | How long to wait for spoofdpi to start. |
 | `-out` | `out/e2e/fake-egress-<time>` | Where the artifacts of all tests go. |
+| `-app-args` | none | spoofdpi options added to every spoofdpi run of the end-to-end tests, after the test's own, split on white space. `TestFakeEgress_NonRoot`, which checks how spoofdpi refuses to start without root, does not get them. `make` passes `APP_ARGS` here. An option that a test sets itself, such as `--app-mode`, breaks that test. |
 
 Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, and logs its evidence (counts, interfaces, TTLs or hop limits). spoofdpi runs with `--log-level trace`. Each mode keeps `spoofdpi.log`, `before.txt`, `after.txt`, and on a failed reset `reset.diff` in its artifacts directory.
 
