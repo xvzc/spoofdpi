@@ -1,7 +1,9 @@
 package rule
 
 import (
+	"fmt"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -280,6 +282,31 @@ func TestSet_Match_Addrs(t *testing.T) {
 			assert.Equal(t, tc.want, matched(s.Match("", tc.addrs)))
 		})
 	}
+}
+
+// TestNewSet_cidrOrder pins the order in which NewSet adds CIDRs to the
+// trie, so that builds are reproducible. Matching does not depend on it.
+func TestNewSet_cidrOrder(t *testing.T) {
+	var first, second, repeated []string
+	for i := range 10 {
+		first = append(first, fmt.Sprintf("10.%d.0.0/16", i))
+		second = append(second, fmt.Sprintf("172.%d.0.0/16", 16+i))
+	}
+	// A prefix that a later rule lists again keeps its first position.
+	repeated = append(repeated, first[3], "192.168.0.0/16", second[0])
+
+	s := newTestSet(t, nil,
+		mkRule(t, "a", nil, first),
+		mkRule(t, "b", nil, second),
+		mkRule(t, "c", nil, repeated),
+	)
+
+	var got []string
+	for _, p := range s.cidr.values {
+		got = append(got, p.text)
+	}
+	want := slices.Concat(first, second, []string{"192.168.0.0/16"})
+	assert.Equal(t, want, got)
 }
 
 func TestNewSet_Translator(t *testing.T) {
