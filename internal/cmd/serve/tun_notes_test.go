@@ -172,9 +172,9 @@ func TestTUNIgnoresSettings(t *testing.T) {
 		cfg.DNS.Timeout = time.Second
 		assert.True(t, tunIgnoresSettings(cfg))
 	})
-	t.Run("query type alone", func(t *testing.T) {
+	t.Run("global ip-family alone", func(t *testing.T) {
 		cfg := config.DefaultConfig()
-		cfg.DNS.QType = config.DNSQueryAll
+		cfg.Conn.IPFamily = config.IPFamilyIPv4
 		assert.False(t, tunIgnoresSettings(cfg))
 	})
 	t.Run("addr", func(t *testing.T) {

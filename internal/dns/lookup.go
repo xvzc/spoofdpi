@@ -26,17 +26,17 @@ type msgChan struct {
 	err error
 }
 
-func parseQueryTypes(qtype config.DNSQueryType) []uint16 {
-	switch qtype {
-	case config.DNSQueryIPv4:
-		return []uint16{dns.TypeA}
-	case config.DNSQueryIPv6:
-		return []uint16{dns.TypeAAAA}
-	case config.DNSQueryAll:
-		return []uint16{dns.TypeA, dns.TypeAAAA}
-	default:
-		return []uint16{dns.TypeA}
+// queryTypes returns the record types to query for the families: A for
+// ipv4, AAAA for ipv6, in that order. It returns none for an empty set.
+func queryTypes(families config.IPFamily) []uint16 {
+	var qTypes []uint16
+	if families.Has(config.IPFamilyIPv4) {
+		qTypes = append(qTypes, dns.TypeA)
 	}
+	if families.Has(config.IPFamilyIPv6) {
+		qTypes = append(qTypes, dns.TypeAAAA)
+	}
+	return qTypes
 }
 
 func newMsg(domain string, qType uint16) *dns.Msg {

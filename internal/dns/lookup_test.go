@@ -9,7 +9,26 @@ import (
 	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/config"
 )
+
+func TestQueryTypes(t *testing.T) {
+	tcs := []struct {
+		name     string
+		families config.IPFamily
+		want     []uint16
+	}{
+		{"ipv4", config.IPFamilyIPv4, []uint16{dns.TypeA}},
+		{"ipv6", config.IPFamilyIPv6, []uint16{dns.TypeAAAA}},
+		{"both", bothFamilies, []uint16{dns.TypeA, dns.TypeAAAA}},
+		{"empty", 0, nil},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, queryTypes(tc.families))
+		})
+	}
+}
 
 // answerMsg returns a reply to a query for qType with rcode, holding one
 // record with ttl when a is valid.

@@ -350,18 +350,15 @@ func TestDNSOptions_DefaultsWithFlagOverrides(t *testing.T) {
 		Mode:     config.DNSModeUDP,
 		Addr:     config.DefaultConfig().DNS.Addr,
 		HTTPSURL: config.DefaultConfig().DNS.HTTPSURL,
-		QType:    config.DNSQueryIPv4,
 		Timeout:  config.DefaultConfig().DNS.Timeout,
 	}, dnsOptions(nil))
 
 	got := dnsOptions([]func(*config.DNSOptions){
 		func(o *config.DNSOptions) { o.Mode = config.DNSModeHTTPS },
 		func(o *config.DNSOptions) { o.Timeout = 3 * time.Second },
-		func(o *config.DNSOptions) { o.QType = config.DNSQueryAll },
 	})
 	assert.Equal(t, config.DNSModeHTTPS, got.Mode, "the flag wins")
 	assert.Equal(t, 3*time.Second, got.Timeout, "the flag wins")
-	assert.Equal(t, config.DNSQueryIPv4, got.QType, "IPv4 is forced")
 }
 
 // parsedOptions runs the probe command with args and returns the Options
@@ -398,7 +395,6 @@ func TestCommand_Options(t *testing.T) {
 	assert.Equal(t, []string{"a.test"}, opts.Hosts)
 	assert.Equal(t, Config{MaxTTL: 8, Timeout: 3 * time.Second}, opts.Config)
 	assert.Equal(t, config.DNSModeHTTPS, opts.DNS.Mode)
-	assert.Equal(t, config.DNSQueryIPv4, opts.DNS.QType)
 	assert.Nil(t, opts.QUICHosts, "without --quic-host, every target's QUIC is checked")
 
 	opts = parsedOptions(t, "--host", "b.test:8443", "--quic-host", "b.test:8443")

@@ -578,29 +578,14 @@ func (o *DesyncOptions) unmarshalQUIC(m map[string]any) (err error) {
 // │ DNS OPTIONS │
 // └─────────────┘
 
-type (
-	DNSModeType  int
-	DNSQueryType int
-)
+type DNSModeType int
 
-var (
-	availableDNSModeValues = []string{"udp", "https", "system"}
-	// availableDNSQueryValues names the DNSQueryType values in logs. They are
-	// not option values: the query type follows the ip-family option (see
-	// DNSQueryTypeOf).
-	availableDNSQueryValues = []string{"ipv4", "ipv6", "all"}
-)
+var availableDNSModeValues = []string{"udp", "https", "system"}
 
 const (
 	DNSModeUDP DNSModeType = iota
 	DNSModeHTTPS
 	DNSModeSystem
-)
-
-const (
-	DNSQueryIPv4 DNSQueryType = iota
-	DNSQueryIPv6
-	DNSQueryAll
 )
 
 func (t DNSModeType) String() string {
@@ -611,44 +596,17 @@ func (t DNSModeType) MarshalText() ([]byte, error) {
 	return []byte(t.String()), nil
 }
 
-func (t DNSQueryType) String() string {
-	return availableDNSQueryValues[t]
-}
-
-func (t DNSQueryType) MarshalText() ([]byte, error) {
-	return []byte(t.String()), nil
-}
-
 type DNSOptions struct {
 	Mode     DNSModeType `toml:"mode"`
 	Addr     net.TCPAddr `toml:"addr"`
 	HTTPSURL string      `toml:"https-url"`
-	// QType is the record types to query. It is not an option: it is
-	// derived from the ip-family option of the connection settings (see
-	// DNSQueryTypeOf), and it is part of the DNS cache key.
-	QType DNSQueryType `toml:"-"`
 	// Timeout bounds each DNS lookup; it must be at least 1ms.
 	Timeout time.Duration `toml:"timeout"`
 }
 
-// DNSQueryTypeOf returns the record types to query for a connection whose
-// ip-family option is families: A for ipv4, AAAA for ipv6, both for both.
-// An empty set, which ParseIPFamily refuses, queries A.
-func DNSQueryTypeOf(families IPFamily) DNSQueryType {
-	switch {
-	case families.Has(IPFamilyIPv4 | IPFamilyIPv6):
-		return DNSQueryAll
-	case families.Has(IPFamilyIPv6):
-		return DNSQueryIPv6
-	default:
-		return DNSQueryIPv4
-	}
-}
-
 // MarshalJSON renders Addr as "host:port" (net.TCPAddr's default
 // JSON dumps each field separately), Timeout via String() (e.g. "5s")
-// and lets the enums use their MarshalText for string output. QType is
-// left out: it follows the ip-family option, which ConnOptions shows.
+// and lets the enum use its MarshalText for string output.
 func (o DNSOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		Mode     DNSModeType `json:"mode"`

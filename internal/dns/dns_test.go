@@ -5,8 +5,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 )
+
+const bothFamilies = config.IPFamilyIPv4 | config.IPFamilyIPv6
 
 func parseAddrs(ss ...string) []netip.Addr {
 	out := make([]netip.Addr, 0, len(ss))

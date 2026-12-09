@@ -18,20 +18,26 @@ import (
 )
 
 // fakeResolver answers every lookup with addrs and err, and records the
-// DNS options of each lookup.
+// IP families and DNS options of each lookup.
 type fakeResolver struct {
 	addrs []netip.Addr
 	err   error
 
-	lookups []*config.DNSOptions
+	lookups []fakeLookup
+}
+
+type fakeLookup struct {
+	families config.IPFamily
+	opts     *config.DNSOptions
 }
 
 func (r *fakeResolver) Resolve(
 	_ context.Context,
-	opts *config.DNSOptions,
 	_ string,
+	families config.IPFamily,
+	opts *config.DNSOptions,
 ) ([]netip.Addr, error) {
-	r.lookups = append(r.lookups, opts)
+	r.lookups = append(r.lookups, fakeLookup{families: families, opts: opts})
 	return r.addrs, r.err
 }
 
@@ -225,7 +231,6 @@ func TestHostResolver_IPv6OnlyNAT64_IPv6ReachesIPv4OnlyHost(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			base := &config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: tc.base}}
-			base.DNS.QType = config.DNSQueryTypeOf(tc.base)
 			translator := wellKnownTranslator(t)
 			policy, err := NewPolicy(base, tc.rules, translator)
 			require.NoError(t, err)
@@ -239,7 +244,7 @@ func TestHostResolver_IPv6OnlyNAT64_IPv6ReachesIPv4OnlyHost(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, ips("64:ff9b::102:305"), got)
 			require.Len(t, names.lookups, 1)
-			assert.Equal(t, config.DNSQueryAll, names.lookups[0].QType)
+			assert.Equal(t, bothFamilies, names.lookups[0].families)
 		})
 	}
 }
@@ -306,50 +311,51 @@ func TestHostResolver_Resolve_LiteralWithTranslator(t *testing.T) {
 }
 
 // A name is looked up with the options of the dns rule it matches and the
-// record types of the connection rule it matches by name alone; its
+// IP families of the connection rule it matches by name alone; its
 // connection rule is then selected with the whole answer.
 func TestHostResolver_Resolve_NameRules(t *testing.T) {
 	const host = "a.test"
 	answer := ips("192.0.2.1")
 	dnsRule := kindRule("dns", []string{host}, nil,
-		config.DNSOptions{HTTPSURL: "rule-url", QType: config.DNSQueryIPv4})
+		config.DNSOptions{HTTPSURL: "rule-url"})
 
 	tcs := []struct {
-		name        string
-		conn        []config.Rule[config.ConnOptions]
-		wantQType   config.DNSQueryType
-		wantTimeout time.Duration
+		name         string
+		conn         []config.Rule[config.ConnOptions]
+		wantFamilies config.IPFamily
+		wantTimeout  time.Duration
 	}{
 		{
-			name:        "no connection rule: the types of the dns rule",
-			wantQType:   config.DNSQueryIPv4,
-			wantTimeout: 0,
+			name:         "no connection rule: the base families",
+			wantFamilies: bothFamilies,
+			wantTimeout:  0,
 		},
 		{
-			name: "the name's connection rule gives the types",
+			name: "the name's connection rule gives the families",
 			conn: []config.Rule[config.ConnOptions]{
-				connRule(time.Second, []string{host}, nil, bothFamilies),
+				connRule(time.Second, []string{host}, nil, config.IPFamilyIPv4),
 			},
-			wantQType:   config.DNSQueryAll,
-			wantTimeout: time.Second,
+			wantFamilies: config.IPFamilyIPv4,
+			wantTimeout:  time.Second,
 		},
 		{
 			name: "the name's rule is more specific than an address rule",
 			conn: []config.Rule[config.ConnOptions]{
 				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, bothFamilies),
-				connRule(time.Second, []string{host}, nil, bothFamilies),
+				connRule(time.Second, []string{host}, nil, config.IPFamilyIPv4),
 			},
-			wantQType:   config.DNSQueryAll,
-			wantTimeout: time.Second,
+			wantFamilies: config.IPFamilyIPv4,
+			wantTimeout:  time.Second,
 		},
 		{
-			name: "an address rule matched after the lookup applies too",
+			name: "an address rule matched after the lookup applies too, " +
+				"but not to the lookup families",
 			conn: []config.Rule[config.ConnOptions]{
 				ipFamilyOnly(connRule(time.Second, []string{host}, nil, bothFamilies)),
-				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, bothFamilies),
+				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, config.IPFamilyIPv4),
 			},
-			wantQType:   config.DNSQueryAll,
-			wantTimeout: 2 * time.Second,
+			wantFamilies: bothFamilies,
+			wantTimeout:  2 * time.Second,
 		},
 	}
 	for _, tc := range tcs {
@@ -366,8 +372,8 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Len(t, resolver.lookups, 1)
-			assert.Equal(t, "rule-url", resolver.lookups[0].HTTPSURL)
-			assert.Equal(t, tc.wantQType, resolver.lookups[0].QType)
+			assert.Equal(t, "rule-url", resolver.lookups[0].opts.HTTPSURL)
+			assert.Equal(t, tc.wantFamilies, resolver.lookups[0].families)
 			assert.Equal(t, tc.wantTimeout, res.Conn.TCPTimeout)
 			assert.Equal(t, answer, res.Addrs)
 		})

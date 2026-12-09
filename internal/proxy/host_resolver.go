@@ -12,14 +12,15 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-// NameResolver looks a domain name up with the given DNS options.
-// *dns.Client implements it. The addresses of a name are unmapped and
-// have no zones, in a slice that the caller owns.
+// NameResolver looks a domain name up for the given IP families with the
+// given DNS options. *dns.Client implements it. The addresses of a name are
+// unmapped and have no zones, in a slice that the caller owns.
 type NameResolver interface {
 	Resolve(
 		ctx context.Context,
-		opts *config.DNSOptions,
 		name string,
+		families config.IPFamily,
+		opts *config.DNSOptions,
 	) ([]netip.Addr, error)
 }
 
@@ -61,9 +62,9 @@ type ResolvedHost struct {
 // netutil.NormalizeAddr, so it keeps its zone only when it is link-local,
 // and, when the ip-family of its connection settings has ipv6, dialed at
 // the address the translator gives it (nat64LiteralAddr). A domain name is
-// looked up with the policy's DNS options for it; the connection settings
-// are selected with the name and the whole answer, which is then dialed as
-// the translator synthesizes it on an IPv6-only network
+// looked up with the policy's DNS options and IP families for it; the
+// connection settings are selected with the name and the whole answer, which
+// is then dialed as the translator synthesizes it on an IPv6-only network
 // (nat64AnswerAddrs).
 //
 // An empty host is an error, and so is a failed lookup or
@@ -89,7 +90,8 @@ func (r *HostResolver) Resolve(
 		return ResolvedHost{}, errors.New("no host to look up")
 	}
 
-	answer, err := r.Names.Resolve(ctx, r.Policy.DNSFor(logger, host), host)
+	dnsOpts, families := r.Policy.DNSFor(logger, host)
+	answer, err := r.Names.Resolve(ctx, host, families, dnsOpts)
 	if err != nil {
 		return ResolvedHost{}, err
 	}

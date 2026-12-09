@@ -106,8 +106,9 @@ type fakeResolver struct {
 
 func (r *fakeResolver) Resolve(
 	_ context.Context,
-	opts *config.DNSOptions,
 	_ string,
+	_ config.IPFamily,
+	opts *config.DNSOptions,
 ) ([]netip.Addr, error) {
 	r.lookups = append(r.lookups, opts)
 	return r.addrs, r.err

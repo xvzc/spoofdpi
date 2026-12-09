@@ -180,7 +180,8 @@ func TestNewPolicy_NoRules(t *testing.T) {
 	l := zerolog.Nop()
 	addrs := ips("192.0.2.7")
 
-	assert.Same(t, &p.base.dns, p.DNSFor(l, "example.com"))
+	dnsOpts, _ := p.DNSFor(l, "example.com")
+	assert.Same(t, &p.base.dns, dnsOpts)
 	assert.Same(t, &p.base.conn, p.ConnFor(l, "example.com", addrs))
 	assert.Same(t, &p.base.desync, p.TLSFor(l, "example.com", "example.com", addrs))
 	assert.Same(t, &p.base.desync, p.QUICFor(l, "example.com", "example.com", addrs))
@@ -245,94 +246,99 @@ func TestPolicy_UDPFor(t *testing.T) {
 
 func TestPolicy_DNSFor(t *testing.T) {
 	const host = "example.com"
-	connRule := func(domain string, families config.IPFamily) []config.Rule[config.ConnOptions] {
+	connRule := func(
+		domain string,
+		families config.IPFamily,
+	) []config.Rule[config.ConnOptions] {
 		return []config.Rule[config.ConnOptions]{
 			kindRule("c", []string{domain}, nil, config.ConnOptions{IPFamily: families}),
 		}
 	}
-	// dnsRule has the record types qType, which are not an option: the
-	// merged options keep the base's.
-	dnsRule := func(domain string, qType config.DNSQueryType) config.Rule[config.DNSOptions] {
-		return kindRule("dns", []string{domain}, nil,
-			config.DNSOptions{HTTPSURL: "rule-url", QType: qType})
+	dnsRule := func(domain string) config.Rule[config.DNSOptions] {
+		return kindRule(
+			"dns",
+			[]string{domain},
+			nil,
+			config.DNSOptions{HTTPSURL: "rule-url"},
+		)
 	}
 
 	tcs := []struct {
-		name      string
-		dns       []config.Rule[config.DNSOptions]
-		conn      []config.Rule[config.ConnOptions]
-		query     string
-		wantURL   string
-		wantQType config.DNSQueryType
-		wantShare bool // the result is the shared options, not a copy
+		name         string
+		dns          []config.Rule[config.DNSOptions]
+		conn         []config.Rule[config.ConnOptions]
+		query        string
+		wantURL      string
+		wantFamilies config.IPFamily
+		wantShare    bool // the result is the shared options
 	}{
 		{
-			name:      "no rule gives the base options",
-			query:     "other.test",
-			wantURL:   "base-url",
-			wantQType: config.DNSQueryIPv4,
-			wantShare: true,
+			name:         "no rule gives the base options",
+			query:        "other.test",
+			wantURL:      "base-url",
+			wantFamilies: config.IPFamilyIPv4,
+			wantShare:    true,
 		},
 		{
-			name: "a dns rule alone gives its own options and the base types",
+			name: "a dns rule alone gives its own options and the base families",
 			dns: []config.Rule[config.DNSOptions]{
-				dnsRule(host, config.DNSQueryAll),
+				dnsRule(host),
 			},
-			query:     host,
-			wantURL:   "rule-url",
-			wantQType: config.DNSQueryIPv4,
+			query:        host,
+			wantURL:      "rule-url",
+			wantFamilies: config.IPFamilyIPv4,
 		},
 		{
 			name: "an IP-literal name is not matched as a domain",
 			dns: []config.Rule[config.DNSOptions]{
-				dnsRule("**", config.DNSQueryAll),
+				dnsRule("**"),
 			},
-			query:     "192.0.2.7",
-			wantURL:   "base-url",
-			wantQType: config.DNSQueryIPv4,
-			wantShare: true,
+			query:        "192.0.2.7",
+			wantURL:      "base-url",
+			wantFamilies: config.IPFamilyIPv4,
+			wantShare:    true,
 		},
 		{
-			name:      "both families give both types",
-			conn:      connRule(host, bothFamilies),
-			query:     host,
-			wantURL:   "base-url",
-			wantQType: config.DNSQueryAll,
+			name:         "a rule with both families gives both",
+			conn:         connRule(host, bothFamilies),
+			query:        host,
+			wantURL:      "base-url",
+			wantFamilies: bothFamilies,
 		},
 		{
-			name:      "ipv6 alone gives AAAA",
-			conn:      connRule(host, config.IPFamilyIPv6),
-			query:     host,
-			wantURL:   "base-url",
-			wantQType: config.DNSQueryIPv6,
+			name:         "a rule with ipv6 alone gives ipv6",
+			conn:         connRule(host, config.IPFamilyIPv6),
+			query:        host,
+			wantURL:      "base-url",
+			wantFamilies: config.IPFamilyIPv6,
 		},
 		{
-			name:      "ipv4 alone keeps the base A type without a copy",
-			conn:      connRule(host, config.IPFamilyIPv4),
-			query:     host,
-			wantURL:   "base-url",
-			wantQType: config.DNSQueryIPv4,
-			wantShare: true,
+			name:         "a rule with ipv4 alone gives ipv4",
+			conn:         connRule(host, config.IPFamilyIPv4),
+			query:        host,
+			wantURL:      "base-url",
+			wantFamilies: config.IPFamilyIPv4,
+			wantShare:    true,
 		},
 		{
-			name: "both families override the types of the dns rule",
+			name: "the families come from the conn rule, not the dns rule",
 			dns: []config.Rule[config.DNSOptions]{
-				dnsRule(host, config.DNSQueryIPv4),
+				dnsRule(host),
 			},
-			conn:      connRule(host, bothFamilies),
-			query:     host,
-			wantURL:   "rule-url",
-			wantQType: config.DNSQueryAll,
+			conn:         connRule(host, bothFamilies),
+			query:        host,
+			wantURL:      "rule-url",
+			wantFamilies: bothFamilies,
 		},
 		{
-			name: "ipv4 alone overrides the types of the dns rule",
+			name: "ipv4 alone from the conn rule with a dns rule",
 			dns: []config.Rule[config.DNSOptions]{
-				dnsRule(host, config.DNSQueryAll),
+				dnsRule(host),
 			},
-			conn:      connRule(host, config.IPFamilyIPv4),
-			query:     host,
-			wantURL:   "rule-url",
-			wantQType: config.DNSQueryIPv4,
+			conn:         connRule(host, config.IPFamilyIPv4),
+			query:        host,
+			wantURL:      "rule-url",
+			wantFamilies: config.IPFamilyIPv4,
 		},
 		{
 			name: "an address rule is not matched by name",
@@ -343,75 +349,64 @@ func TestPolicy_DNSFor(t *testing.T) {
 					config.ConnOptions{IPFamily: bothFamilies},
 				),
 			},
-			query:     "192.0.2.7",
-			wantURL:   "base-url",
-			wantQType: config.DNSQueryIPv4,
-			wantShare: true,
+			query:        "192.0.2.7",
+			wantURL:      "base-url",
+			wantFamilies: config.IPFamilyIPv4,
+			wantShare:    true,
 		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			base := &config.RuntimeConfig{}
-			base.DNS = config.DNSOptions{HTTPSURL: "base-url", QType: config.DNSQueryIPv4}
+			base.DNS = config.DNSOptions{HTTPSURL: "base-url"}
+			base.Conn.IPFamily = config.IPFamilyIPv4
 			rules := config.RuleSets{DNS: tc.dns, Conn: tc.conn}
 			p, err := NewPolicy(base, rules, nil)
 			require.NoError(t, err)
-			wantRuleQTypes := map[string]config.DNSQueryType{}
-			for _, r := range tc.dns {
-				wantRuleQTypes[r.Name] = r.Settings.QType
-			}
 
-			got := p.DNSFor(zerolog.Nop(), tc.query)
+			got, families := p.DNSFor(zerolog.Nop(), tc.query)
 			require.NotNil(t, got)
 			assert.Equal(t, tc.wantURL, got.HTTPSURL)
-			assert.Equal(t, tc.wantQType, got.QType)
+			assert.Equal(t, tc.wantFamilies, families)
 			if tc.wantShare {
 				assert.Same(t, &p.base.dns, got)
-			}
-
-			// The shared options keep their own types.
-			assert.Equal(t, config.DNSQueryIPv4, base.DNS.QType)
-			assert.Equal(t, config.DNSQueryIPv4, p.base.dns.QType)
-			for _, r := range tc.dns {
-				assert.Equal(t, wantRuleQTypes[r.Name], r.Settings.QType)
 			}
 		})
 	}
 }
 
 // With a translator, on an IPv6-only network, an ip-family with ipv6 asks
-// for A records too, for the translator to synthesize from; ipv4 alone
-// keeps its own types.
+// for ipv4 too, for the translator to synthesize from; ipv4 alone stays as
+// it is.
 func TestPolicy_DNSFor_NAT64(t *testing.T) {
 	const host = "example.com"
 	tcs := []struct {
-		name      string
-		base      config.IPFamily
-		rule      config.IPFamily
-		wantQType config.DNSQueryType
+		name         string
+		base         config.IPFamily
+		rule         config.IPFamily
+		wantFamilies config.IPFamily
 	}{
-		{name: "global ipv6", base: config.IPFamilyIPv6, wantQType: config.DNSQueryAll},
-		{name: "global both", base: bothFamilies, wantQType: config.DNSQueryAll},
-		{name: "global ipv4", base: config.IPFamilyIPv4, wantQType: config.DNSQueryIPv4},
+		{name: "global ipv6", base: config.IPFamilyIPv6, wantFamilies: bothFamilies},
+		{name: "global both", base: bothFamilies, wantFamilies: bothFamilies},
+		{name: "global ipv4", base: config.IPFamilyIPv4, wantFamilies: config.IPFamilyIPv4},
 		{
-			name:      "a rule with ipv6",
-			base:      config.IPFamilyIPv4,
-			rule:      config.IPFamilyIPv6,
-			wantQType: config.DNSQueryAll,
+			name:         "a rule with ipv6",
+			base:         config.IPFamilyIPv4,
+			rule:         config.IPFamilyIPv6,
+			wantFamilies: bothFamilies,
 		},
 		{
-			name:      "a rule with ipv4",
-			base:      config.IPFamilyIPv6,
-			rule:      config.IPFamilyIPv4,
-			wantQType: config.DNSQueryIPv4,
+			name:         "a rule with ipv4",
+			base:         config.IPFamilyIPv6,
+			rule:         config.IPFamilyIPv4,
+			wantFamilies: config.IPFamilyIPv4,
 		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			base := &config.RuntimeConfig{}
 			base.Conn.IPFamily = tc.base
-			base.DNS.QType = config.DNSQueryTypeOf(tc.base)
 			var rules config.RuleSets
 			if tc.rule != 0 {
 				rules.Conn = []config.Rule[config.ConnOptions]{
@@ -421,9 +416,9 @@ func TestPolicy_DNSFor_NAT64(t *testing.T) {
 			p, err := NewPolicy(base, rules, wellKnownTranslator(t))
 			require.NoError(t, err)
 
-			assert.Equal(t, tc.wantQType, p.DNSFor(zerolog.Nop(), host).QType)
-			assert.Equal(t, config.DNSQueryTypeOf(tc.base), p.base.dns.QType,
-				"the shared options keep their own types")
+			_, families := p.DNSFor(zerolog.Nop(), host)
+			assert.Equal(t, tc.wantFamilies, families)
+			assert.Equal(t, tc.base, base.Conn.IPFamily, "the base ip-family is kept")
 		})
 	}
 }
@@ -619,10 +614,11 @@ tcp-timeout = 200
 	require.NoError(t, err)
 	log := zerolog.Nop()
 
-	dns := p.DNSFor(log, "a.example.com")
+	dns, _ := p.DNSFor(log, "a.example.com")
 	assert.Equal(t, config.DNSModeHTTPS, dns.Mode)
 	assert.Equal(t, 300*time.Millisecond, dns.Timeout)
-	assert.Equal(t, 200*time.Millisecond, p.DNSFor(log, "b.example.com").Timeout)
+	dns, _ = p.DNSFor(log, "b.example.com")
+	assert.Equal(t, 200*time.Millisecond, dns.Timeout)
 
 	conn := p.ConnFor(log, "a.example.com", ips("192.0.2.7"))
 	assert.Equal(t, 300*time.Millisecond, conn.TCPTimeout)

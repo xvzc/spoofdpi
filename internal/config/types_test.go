@@ -547,7 +547,6 @@ func TestEnums_MarshalText_StringForms(t *testing.T) {
 	}{
 		{"DNSMode udp", DNSModeUDP, `"udp"`},
 		{"DNSMode https", DNSModeHTTPS, `"https"`},
-		{"DNSQuery ipv4", DNSQueryIPv4, `"ipv4"`},
 		{"AppMode socks5", AppModeSOCKS5, `"socks5"`},
 	}
 	for _, tc := range tcs {
@@ -608,7 +607,6 @@ func TestDNSOptions_MarshalJSON_addrAsString(t *testing.T) {
 		Mode:     DNSModeHTTPS,
 		Addr:     net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 53},
 		HTTPSURL: "https://dns.google/dns-query",
-		QType:    DNSQueryAll,
 		Timeout:  5000 * time.Millisecond,
 	}
 	b, err := json.Marshal(o)
@@ -900,24 +898,6 @@ func TestDesyncOptions_MarshalJSON_customSplitAsWritten(t *testing.T) {
 	// The plan structs must NOT appear.
 	assert.NotContains(t, got, `"Anchor":`)
 	assert.NotContains(t, got, `"Positions":`)
-}
-
-func TestDNSQueryTypeOf(t *testing.T) {
-	tcs := []struct {
-		name     string
-		families IPFamily
-		want     DNSQueryType
-	}{
-		{"ipv4", IPFamilyIPv4, DNSQueryIPv4},
-		{"ipv6", IPFamilyIPv6, DNSQueryIPv6},
-		{"both", IPFamilyIPv4 | IPFamilyIPv6, DNSQueryAll},
-		{"empty", 0, DNSQueryIPv4},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, DNSQueryTypeOf(tc.families))
-		})
-	}
 }
 
 func TestParseIPFamily(t *testing.T) {

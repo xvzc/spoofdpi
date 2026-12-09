@@ -83,7 +83,6 @@ func dnsOptionsFor(s *fakeDNSServer) config.DNSOptions {
 	opts := config.DefaultConfig().DNS
 	opts.Mode = config.DNSModeUDP
 	opts.Addr = s.addr
-	opts.QType = config.DNSQueryIPv4
 	opts.Timeout = 2 * time.Second
 	return opts
 }
@@ -222,7 +221,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			baseDNS := startFakeDNSServer(t, echo.IP)
 			base := &config.RuntimeConfig{
-				Conn: config.ConnOptions{IPFamily: bothFamilies},
+				Conn: config.ConnOptions{IPFamily: config.IPFamilyIPv4},
 				DNS:  dnsOptionsFor(baseDNS),
 			}
 			base.Conn.TCPTimeout = 2 * time.Second
@@ -422,7 +421,7 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	ruleDNS := startFakeDNSServer(t, echo.IP)
 
 	base := &config.RuntimeConfig{
-		Conn: config.ConnOptions{IPFamily: bothFamilies},
+		Conn: config.ConnOptions{IPFamily: config.IPFamilyIPv4},
 		DNS:  dnsOptionsFor(baseDNS),
 	}
 	base.Conn.TCPTimeout = 2 * time.Second
@@ -516,7 +515,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	echo, _ := startTCPEcho(t)
 	baseDNS := startFakeDNSServer(t, echo.IP)
 	base := &config.RuntimeConfig{
-		Conn: config.ConnOptions{IPFamily: bothFamilies},
+		Conn: config.ConnOptions{IPFamily: config.IPFamilyIPv4},
 		DNS:  dnsOptionsFor(baseDNS),
 	}
 	base.Conn.TCPTimeout = 2 * time.Second

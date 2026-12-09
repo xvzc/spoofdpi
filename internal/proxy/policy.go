@@ -48,9 +48,9 @@ type policyKind[S any] struct {
 // values: the policy does not follow later changes, such as
 // Config.SetSafeSNI. The translator, which may be nil, makes address matches
 // see a NAT64 address as the IPv4 address behind it, and DNSFor ask for the
-// A records it synthesizes from. The
-// TLS, QUIC and UDP selections each take the [[desync.rules]] entries that
-// rules holds for their kind. It fails on a rule that matches nothing.
+// A records it synthesizes from. The TLS, QUIC and UDP selections each take
+// the [[desync.rules]] entries that rules holds for their kind. It fails on a
+// rule that matches nothing.
 func NewPolicy(
 	base *config.RuntimeConfig,
 	rules config.RuleSets,
@@ -110,36 +110,29 @@ func newPolicyKind[S any](
 	return policyKind[S]{name: name, set: set, base: base, options: options}, nil
 }
 
-// DNSFor returns the DNS options to look name, a domain name, up with: those
-// of the dns rules it matches over the base's. The record types follow the
-// ip-family of the connection rules that name alone matches (see
-// config.DNSQueryTypeOf), else they are the options' own. When the
-// translator synthesizes, an ip-family with ipv6 asks for A records too:
-// the translator synthesizes NAT64 addresses from them for a name without
-// AAAA records, as a client does on an IPv6-only network (RFC 8305,
-// section 7).
-func (p *Policy) DNSFor(logger zerolog.Logger, name string) *config.DNSOptions {
+// DNSFor returns the DNS options to look name, a domain name, up with, those
+// of the dns rules it matches over the base's, and the IP families to look
+// it up for. The families are the ip-family of the connection rules that
+// name alone matches, else the base's. When the translator synthesizes, an
+// ip-family with ipv6 asks for ipv4 too: the translator synthesizes NAT64
+// addresses from A records for a name without AAAA records, as a client
+// does on an IPv6-only network (RFC 8305, section 7; RFC 6147, section 5.1).
+func (p *Policy) DNSFor(
+	logger zerolog.Logger,
+	name string,
+) (*config.DNSOptions, config.IPFamily) {
 	// Only a domain name is looked up, and rules match it by name alone.
 	if _, isIP := ipLiteral(name); isIP {
 		name = ""
 	}
 	dns, _ := p.dns.settingsFor(logger, "", name, nil)
 
-	conn, matched := p.conn.settingsFor(zerolog.Nop(), "", name, nil)
-	qType := dns.QType
-	if matched {
-		qType = config.DNSQueryTypeOf(conn.IPFamily)
+	conn, _ := p.conn.settingsFor(zerolog.Nop(), "", name, nil)
+	families := conn.IPFamily
+	if p.synthesizes && families.Has(config.IPFamilyIPv6) {
+		families |= config.IPFamilyIPv4
 	}
-	if p.synthesizes && conn.IPFamily.Has(config.IPFamilyIPv6) {
-		qType = config.DNSQueryAll
-	}
-	if qType == dns.QType {
-		return dns
-	}
-	// The options may be shared, so the types go on a copy.
-	withTypes := *dns
-	withTypes.QType = qType
-	return &withTypes
+	return dns, families
 }
 
 // ConnFor returns the connection settings for a destination given by its
