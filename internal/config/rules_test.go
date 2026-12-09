@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -881,5 +882,30 @@ func TestRuleOptions_keys(t *testing.T) {
 	}, desyncKeys)
 	for _, opt := range UDPRuleOptions.Options {
 		assert.NotEqual(t, "safe-sni", opt.Key, "safe-sni does not apply to UDP")
+	}
+}
+
+func BenchmarkRuleOptions_Merge(b *testing.B) {
+	base := ruleTestBase()
+	options := TLSRuleOptions.Options
+
+	for _, n := range []int{1, 3, 8} {
+		// Each rule sets 3 keys of the kind, starting where the previous
+		// rule's stopped.
+		rules := make([]*Rule[DesyncOptions], n)
+		for i := range rules {
+			keys := map[string]bool{}
+			for k := range 3 {
+				keys[options[(3*i+k)%len(options)].Key] = true
+			}
+			rules[i] = &Rule[DesyncOptions]{Name: "rule", Keys: keys}
+		}
+
+		b.Run(fmt.Sprintf("%d rules", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				TLSRuleOptions.Merge(&base.Desync, rules)
+			}
+		})
 	}
 }

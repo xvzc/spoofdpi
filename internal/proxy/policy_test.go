@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -440,7 +442,7 @@ func TestNewPolicy_samePattern(t *testing.T) {
 }
 
 // loadConfig loads the config of the TOML text src as the server does.
-func loadConfig(t *testing.T, src string) *config.Config {
+func loadConfig(t testing.TB, src string) *config.Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "spoofdpi.toml")
 	require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
@@ -857,4 +859,43 @@ timeout = 300
 	assert.Len(t, line.Summary.Settings, 4)
 	assert.Equal(t, "300ms", line.Summary.Settings["timeout"].Value)
 	assert.Equal(t, "dns.rules[0]", line.Summary.Settings["timeout"].From)
+}
+
+func BenchmarkPolicy_TLSFor(b *testing.B) {
+	var src strings.Builder
+	for i := range 63 {
+		fmt.Fprintf(
+			&src,
+			"[[desync.rules]]\nname = \"domain-%d\"\nmatch.domains = [\"d%d.example\"]\ntls-fake-preflight = %d\n\n",
+			i,
+			i,
+			i%8,
+		)
+	}
+	for i := range 16 {
+		fmt.Fprintf(
+			&src,
+			"[[desync.rules]]\nname = \"cidr-%d\"\nmatch.cidrs = [\"10.%d.0.0/16\"]\ntls-fake-stutter = %d\n\n",
+			i,
+			i,
+			i%8,
+		)
+	}
+	// 63 literal names and a wildcard make 64 domain rules. Three match: the
+	// literal name, the wildcard that includes it, and a CIDR that holds the
+	// address.
+	src.WriteString(
+		"[[desync.rules]]\nname = \"wildcard\"\nmatch.domains = [\"*.example\"]\ntls-split-disorder = true\n",
+	)
+	cfg := loadConfig(b, src.String())
+	p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+	require.NoError(b, err)
+
+	logger := zerolog.Nop()
+	addrs := ips("10.3.1.1")
+	require.Len(b, p.tls.set.Match("d5.example", addrs), 3)
+	b.ReportAllocs()
+	for b.Loop() {
+		p.TLSFor(logger, "d5.example", "d5.example", addrs)
+	}
 }
