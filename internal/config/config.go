@@ -335,9 +335,5 @@ func (c *Config) Finalize() error {
 		AddWarnMsg("'tun' mode is an experimental feature")
 	}
 
-	// Rules are resolved from the base RuntimeConfig after Finalize, so
-	// the dns rules take the base's record types.
-	c.DNS.QType = DNSQueryTypeOf(c.Conn.IPFamily)
-
 	return nil
 }

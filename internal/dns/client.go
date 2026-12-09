@@ -2,6 +2,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/netip"
@@ -31,15 +32,14 @@ type internalResolver interface {
 // plain UDP, or an IPv4-only lookup the IPv6 addresses of a lookup for
 // both families.
 type cacheKey struct {
-	domain string
-	mode   config.DNSModeType
-	server string
-	qtype  config.DNSQueryType
+	domain   string
+	mode     config.DNSModeType
+	server   string
+	families config.IPFamily
 }
 
-// Bytes returns the bytes the cache picks the key's shard by. The mode and
-// qtype are left out: they only select the shard, and keys that differ
-// only in them still compare unequal.
+// Bytes only selects the shard, so the mode and families are left out; keys
+// that differ only in them still compare unequal.
 func (k cacheKey) Bytes() []byte { return []byte(k.domain + "\x00" + k.server) }
 
 // systemCacheTTL is how long an answer of the system resolver is cached.
@@ -81,8 +81,9 @@ type Client struct {
 
 // NewClient creates a Client. Each lookup uses the options passed to
 // Resolve. translator, nil on a network with IPv4, makes the DNS servers
-// reachable through NAT64 on an IPv6-only network. The answers are returned as the servers give them; the callers
-// turn them into the addresses to dial (proxy.HostResolver.Resolve).
+// reachable through NAT64 on an IPv6-only network. The answers are returned
+// as the servers give them; the callers turn them into the addresses to dial
+// (proxy.HostResolver.Resolve).
 func NewClient(
 	logger zerolog.Logger,
 	translator *nat64.Translator,
@@ -104,27 +105,34 @@ func NewClient(
 	}
 }
 
-// Resolve returns the addresses of domain, looked up as opts says, or as
-// cached from an earlier lookup with the same options. An IP literal is
+// Resolve returns the addresses of domain of the given families, looked up
+// as opts says, or as cached from an earlier lookup with the same families
+// and options. It is an error for families to be empty. An IP literal is
 // returned as is. The addresses of a name are unmapped and stripped of
 // zones, in a slice that the caller owns. The lookup is bounded by
 // opts.Timeout (an unset, zero Timeout leaves it unbounded).
 func (c *Client) Resolve(
 	ctx context.Context,
-	opts *config.DNSOptions,
 	domain string,
+	families config.IPFamily,
+	opts *config.DNSOptions,
 ) ([]netip.Addr, error) {
 	logger := logging.WithLocalScope(ctx, c.logger, "client")
+
+	qTypes := queryTypes(families)
+	if len(qTypes) == 0 {
+		return nil, errors.New("no ip family to look up")
+	}
 
 	if ip, err := netip.ParseAddr(domain); err == nil {
 		return []netip.Addr{ip}, nil
 	}
 
 	key := cacheKey{
-		domain: domain,
-		mode:   opts.Mode,
-		server: c.serverFor(opts),
-		qtype:  opts.QType,
+		domain:   domain,
+		mode:     opts.Mode,
+		server:   c.serverFor(opts),
+		families: families,
 	}
 	if addrs, ok := c.cache.Get(key); ok {
 		logger.Debug().Str("domain", domain).Msg("cache hit")
@@ -139,8 +147,6 @@ func (c *Client) Resolve(
 	}
 
 	resolver := c.pick(opts.Mode)
-	qTypes := parseQueryTypes(opts.QType)
-
 	t1 := time.Now()
 	addrs, ttl, err := resolver.resolve(ctx, key.server, domain, qTypes)
 	if err != nil {

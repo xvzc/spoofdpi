@@ -38,7 +38,6 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, "8.8.8.8:53", cfg.DNS.Addr.String())
 				assert.Equal(t, DNSModeUDP, cfg.DNS.Mode)
 				assert.Equal(t, "https://dns.google/dns-query", cfg.DNS.HTTPSURL)
-				assert.Equal(t, DNSQueryAll, cfg.DNS.QType)
 				assert.Equal(t, IPFamilyIPv4|IPFamilyIPv6, cfg.Conn.IPFamily)
 				assert.Equal(t, uint8(0), cfg.Desync.TLSFakePreflight)
 				assert.False(t, cfg.Desync.TLSSplitDisorder)
@@ -95,7 +94,6 @@ func TestCreateCommand_Flags(t *testing.T) {
 					"https://cloudflare-dns.com/dns-query",
 					cfg.DNS.HTTPSURL,
 				)
-				assert.Equal(t, DNSQueryIPv4, cfg.DNS.QType, "follows --ip-family")
 				assert.Equal(t, 6000*time.Millisecond, cfg.DNS.Timeout)
 
 				// HTTPS

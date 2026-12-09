@@ -350,7 +350,7 @@ func createProxy(
 
 	// --- DNS resolver ---
 	resolver := dns.NewClient(logger, translator)
-	logDNSInfo(logger, &cfg.DNS)
+	logDNSInfo(logger, cfg.Conn.IPFamily, &cfg.DNS)
 
 	tcpStack, udpStack, fakesV4, fakesV6 := setupNetworkStack(
 		appctx,

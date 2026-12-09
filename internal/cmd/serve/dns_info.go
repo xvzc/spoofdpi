@@ -1,14 +1,21 @@
 package serve
 
 import (
+	"strings"
+
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
 )
 
-// logDNSInfo logs the DNS query type and the resolvers that opts sets up.
-func logDNSInfo(logger zerolog.Logger, opts *config.DNSOptions) {
+// logDNSInfo logs the IP families to look names up for and the resolvers
+// that opts sets up.
+func logDNSInfo(
+	logger zerolog.Logger,
+	families config.IPFamily,
+	opts *config.DNSOptions,
+) {
 	logger.Info().Msg("dns info")
-	logger.Info().Msgf(" query type '%s'", opts.QType.String())
+	logger.Info().Msgf(" ip families '%s'", strings.Join(families.Strings(), ", "))
 	logger.Info().Msgf(" resolvers")
 	for _, info := range []struct{ name, dst string }{
 		{"udp", opts.Addr.String()},

@@ -288,8 +288,9 @@ type stubResolver struct {
 
 func (r *stubResolver) Resolve(
 	_ context.Context,
-	opts *config.DNSOptions,
 	domain string,
+	_ config.IPFamily,
+	opts *config.DNSOptions,
 ) ([]netip.Addr, error) {
 	r.lookups.Add(1)
 	r.opts.Store(domain, opts)
@@ -345,19 +346,20 @@ func TestUdpAssociateHandler_Handle_NameLookup(t *testing.T) {
 	assert.Equal(t, &base.DNS, resolver.lookupOpts("fail.test"))
 }
 
-// multiAddrResolver resolves every name to addrs and records the DNS
-// options of the latest lookup.
+// multiAddrResolver resolves every name to addrs and records the IP families
+// of the latest lookup.
 type multiAddrResolver struct {
-	addrs []netip.Addr
-	opts  atomic.Pointer[config.DNSOptions]
+	addrs    []netip.Addr
+	families atomic.Uint32
 }
 
 func (r *multiAddrResolver) Resolve(
 	_ context.Context,
-	opts *config.DNSOptions,
 	_ string,
+	families config.IPFamily,
+	_ *config.DNSOptions,
 ) ([]netip.Addr, error) {
-	r.opts.Store(opts)
+	r.families.Store(uint32(families))
 	return r.addrs, nil
 }
 
@@ -369,8 +371,7 @@ func TestUdpAssociateHandler_ResolveDestination_FirstResolvedAddress(t *testing.
 			config.ConnOptions{IPFamily: bothFamilies},
 		),
 	)
-	base := baseWithFamily(bothFamilies)
-	base.DNS.QType = config.DNSQueryIPv4
+	base := baseWithFamily(config.IPFamilyIPv4)
 
 	resolver := &multiAddrResolver{addrs: []netip.Addr{
 		netip.MustParseAddr("2001:db8::1"),
@@ -387,11 +388,9 @@ func TestUdpAssociateHandler_ResolveDestination_FirstResolvedAddress(t *testing.
 	dstAddr, _, _, ok := c.resolveDestination(context.Background(), "dual.test:443")
 	require.True(t, ok)
 	assert.Equal(t, "[2001:db8::1]:443", dstAddr.String())
-	// The record types of the connection rule the name matches reach the
+	// The IP families of the connection rule the name matches reach the
 	// resolver.
-	if opts := resolver.opts.Load(); assert.NotNil(t, opts) {
-		assert.Equal(t, config.DNSQueryAll, opts.QType)
-	}
+	assert.Equal(t, bothFamilies, config.IPFamily(resolver.families.Load()))
 }
 
 // With the DNS client the server uses, datagrams to one name are resolved
@@ -400,7 +399,7 @@ func TestUdpAssociateHandler_Handle_NameResolvedOnce(t *testing.T) {
 	dst := startUDPEcho(t)
 	dnsServer := startFakeDNSServer(t, dst.IP) // answers with a TTL of 60s
 	base := &config.RuntimeConfig{
-		Conn: config.ConnOptions{IPFamily: bothFamilies},
+		Conn: config.ConnOptions{IPFamily: config.IPFamilyIPv4},
 		DNS:  dnsOptionsFor(dnsServer),
 	}
 	h := NewUdpAssociateHandler(

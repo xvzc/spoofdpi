@@ -13,16 +13,17 @@ import (
 
 func TestSystemNetwork(t *testing.T) {
 	tcs := []struct {
-		qtype config.DNSQueryType
-		want  string
+		name     string
+		families config.IPFamily
+		want     string
 	}{
-		{config.DNSQueryIPv4, "ip4"},
-		{config.DNSQueryIPv6, "ip6"},
-		{config.DNSQueryAll, "ip"},
+		{"ipv4", config.IPFamilyIPv4, "ip4"},
+		{"ipv6", config.IPFamilyIPv6, "ip6"},
+		{"both", bothFamilies, "ip"},
 	}
 	for _, tc := range tcs {
-		t.Run(tc.qtype.String(), func(t *testing.T) {
-			assert.Equal(t, tc.want, systemNetwork(parseQueryTypes(tc.qtype)))
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, systemNetwork(queryTypes(tc.families)))
 		})
 	}
 	assert.Equal(t, "ip", systemNetwork([]uint16{dns.TypeA, dns.TypeAAAA}))
@@ -35,7 +36,7 @@ func TestSystemResolver_Localhost(t *testing.T) {
 		context.Background(),
 		"",
 		"localhost",
-		parseQueryTypes(config.DNSQueryIPv4),
+		queryTypes(config.IPFamilyIPv4),
 	)
 	if err != nil {
 		t.Skipf("localhost does not resolve here: %v", err)

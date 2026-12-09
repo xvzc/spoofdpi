@@ -69,7 +69,6 @@ func tunIgnoresSettings(cfg *config.Config) bool {
 }
 
 // sameDNSSettings reports whether a and b have the same DNS settings.
-// QType is not one of them: it follows the ip-family option.
 func sameDNSSettings(a, b config.DNSOptions) bool {
 	return a.Mode == b.Mode &&
 		a.Addr.String() == b.Addr.String() &&

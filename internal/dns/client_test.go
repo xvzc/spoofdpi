@@ -72,7 +72,6 @@ func udpOptions(addr net.TCPAddr, timeout time.Duration) *config.DNSOptions {
 	opts := config.DefaultConfig().DNS
 	opts.Mode = config.DNSModeUDP
 	opts.Addr = addr
-	opts.QType = config.DNSQueryIPv4
 	opts.Timeout = timeout
 	return &opts
 }
@@ -85,7 +84,12 @@ func TestResolve_UDPWaitsUpToTimeout(t *testing.T) {
 	opts := udpOptions(startUDPServer(t, 3200*time.Millisecond), 5*time.Second)
 	c := NewClient(zerolog.Nop(), nil)
 
-	addrs, err := c.Resolve(context.Background(), opts, "example.com")
+	addrs, err := c.Resolve(
+		context.Background(),
+		"example.com",
+		config.IPFamilyIPv4,
+		opts,
+	)
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr("192.0.2.1")}, addrs)
 }
@@ -97,7 +101,7 @@ func TestResolve_UDPStopsAtTimeout(t *testing.T) {
 	c := NewClient(zerolog.Nop(), nil)
 
 	start := time.Now()
-	_, err := c.Resolve(context.Background(), opts, "example.com")
+	_, err := c.Resolve(context.Background(), "example.com", config.IPFamilyIPv4, opts)
 	assert.Error(t, err)
 	assert.Less(t, time.Since(start), time.Second)
 }
@@ -108,7 +112,12 @@ func TestResolve_IPLiteral(t *testing.T) {
 	opts := udpOptions(net.TCPAddr{}, time.Second)
 	c := NewClient(zerolog.Nop(), nil)
 
-	addrs, err := c.Resolve(context.Background(), opts, "2001:db8::1")
+	addrs, err := c.Resolve(
+		context.Background(),
+		"2001:db8::1",
+		config.IPFamilyIPv4,
+		opts,
+	)
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr("2001:db8::1")}, addrs)
 }
@@ -142,9 +151,8 @@ func newFixedClient(
 
 func udpLookupOptions() *config.DNSOptions {
 	return &config.DNSOptions{
-		Mode:  config.DNSModeUDP,
-		Addr:  config.MustParseTCPAddr("192.0.2.53:53"),
-		QType: config.DNSQueryAll,
+		Mode: config.DNSModeUDP,
+		Addr: config.MustParseTCPAddr("192.0.2.53:53"),
 	}
 }
 
@@ -164,7 +172,7 @@ func TestClient_Resolve_NAT64(t *testing.T) {
 			opts := udpLookupOptions()
 
 			for range 2 {
-				got, err := c.Resolve(context.Background(), opts, "example.test")
+				got, err := c.Resolve(context.Background(), "example.test", bothFamilies, opts)
 				require.NoError(t, err)
 				assert.Equal(t, parseAddrs(answer...), got)
 			}
@@ -179,14 +187,14 @@ func TestClient_Resolve_NAT64CacheKey(t *testing.T) {
 	opts := udpLookupOptions()
 	opts.Addr = config.MustParseTCPAddr("8.8.8.8:53")
 
-	_, err := c.Resolve(context.Background(), opts, "example.test")
+	_, err := c.Resolve(context.Background(), "example.test", bothFamilies, opts)
 	require.NoError(t, err)
 
 	_, ok := c.cache.Get(cacheKey{
-		domain: "example.test",
-		mode:   opts.Mode,
-		server: "8.8.8.8:53",
-		qtype:  opts.QType,
+		domain:   "example.test",
+		mode:     opts.Mode,
+		server:   "8.8.8.8:53",
+		families: bothFamilies,
 	})
 	assert.True(t, ok)
 }
@@ -228,38 +236,82 @@ func TestClient_CacheKeyedByOptions(t *testing.T) {
 		Mode:     config.DNSModeUDP,
 		Addr:     config.MustParseTCPAddr("192.0.2.53:53"),
 		HTTPSURL: "https://dns.test/dns-query",
-		QType:    config.DNSQueryIPv4,
 	}
 	otherServer := base
 	otherServer.Addr = config.MustParseTCPAddr("192.0.2.54:53")
-	otherQType := base
-	otherQType.QType = config.DNSQueryAll
 	doh := base
 	doh.Mode = config.DNSModeHTTPS
 	sys := base
 	sys.Mode = config.DNSModeSystem
 
 	// Each set of options is looked up: none is served another's answer.
-	all := []*config.DNSOptions{&base, &otherServer, &otherQType, &doh, &sys}
+	all := []*config.DNSOptions{&base, &otherServer, &doh, &sys}
 	first := map[*config.DNSOptions]netip.Addr{}
 	for _, opts := range all {
-		addrs, err := c.Resolve(context.Background(), opts, "example.test")
+		addrs, err := c.Resolve(context.Background(), "example.test", bothFamilies, opts)
 		require.NoError(t, err)
 		first[opts] = addrs[0]
 	}
-	assert.Equal(t, int32(3), udp.lookups.Load())
+	assert.Equal(t, int32(2), udp.lookups.Load())
 	assert.Equal(t, int32(1), https.lookups.Load())
 	assert.Equal(t, int32(1), system.lookups.Load())
 
 	// Asked again, each is answered from the cache with its own answer.
 	for _, opts := range all {
-		addrs, err := c.Resolve(context.Background(), opts, "example.test")
+		addrs, err := c.Resolve(context.Background(), "example.test", bothFamilies, opts)
 		require.NoError(t, err)
 		assert.Equal(t, first[opts], addrs[0])
 	}
-	assert.Equal(t, int32(3), udp.lookups.Load())
+	assert.Equal(t, int32(2), udp.lookups.Load())
 	assert.Equal(t, int32(1), https.lookups.Load())
 	assert.Equal(t, int32(1), system.lookups.Load())
+}
+
+// A lookup for some families is not served the answer of a lookup for
+// others of the same name, in either order.
+func TestClient_CacheKeyedByFamilies(t *testing.T) {
+	opts := &config.DNSOptions{
+		Mode: config.DNSModeUDP,
+		Addr: config.MustParseTCPAddr("192.0.2.53:53"),
+	}
+	for _, tc := range []struct {
+		name          string
+		first, second config.IPFamily
+	}{
+		{"ipv4 then both", config.IPFamilyIPv4, bothFamilies},
+		{"both then ipv4", bothFamilies, config.IPFamilyIPv4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, udp, _, _ := newCountingClient(60)
+
+			firstAddrs, err := c.Resolve(context.Background(), "example.test", tc.first, opts)
+			require.NoError(t, err)
+			secondAddrs, err := c.Resolve(
+				context.Background(),
+				"example.test",
+				tc.second,
+				opts,
+			)
+			require.NoError(t, err)
+
+			assert.Equal(t, int32(2), udp.lookups.Load(), "each set of families is looked up")
+			assert.NotEqual(t, firstAddrs, secondAddrs)
+
+			_, err = c.Resolve(context.Background(), "example.test", tc.first, opts)
+			require.NoError(t, err)
+			assert.Equal(t, int32(2), udp.lookups.Load(), "the same families are cached")
+		})
+	}
+}
+
+func TestClient_Resolve_EmptyFamilies(t *testing.T) {
+	c, udp, _, _ := newCountingClient(60)
+	opts := &config.DNSOptions{Mode: config.DNSModeUDP}
+
+	_, err := c.Resolve(context.Background(), "example.test", 0, opts)
+
+	assert.Error(t, err)
+	assert.Zero(t, udp.lookups.Load())
 }
 
 func TestClient_CacheHonoursTTL(t *testing.T) {
@@ -271,13 +323,18 @@ func TestClient_CacheHonoursTTL(t *testing.T) {
 	t.Run("cached for the record TTL", func(t *testing.T) {
 		c, udp, _, _ := newCountingClient(1)
 		for range 2 {
-			_, err := c.Resolve(context.Background(), opts, "example.test")
+			_, err := c.Resolve(
+				context.Background(),
+				"example.test",
+				config.IPFamilyIPv4,
+				opts,
+			)
 			require.NoError(t, err)
 		}
 		assert.Equal(t, int32(1), udp.lookups.Load())
 
 		time.Sleep(1100 * time.Millisecond)
-		_, err := c.Resolve(context.Background(), opts, "example.test")
+		_, err := c.Resolve(context.Background(), "example.test", config.IPFamilyIPv4, opts)
 		require.NoError(t, err)
 		assert.Equal(t, int32(2), udp.lookups.Load())
 	})
@@ -285,7 +342,12 @@ func TestClient_CacheHonoursTTL(t *testing.T) {
 	t.Run("a TTL above 2^31-1 is not cached", func(t *testing.T) {
 		c, udp, _, _ := newCountingClient(math.MaxUint32)
 		for range 2 {
-			_, err := c.Resolve(context.Background(), opts, "example.test")
+			_, err := c.Resolve(
+				context.Background(),
+				"example.test",
+				config.IPFamilyIPv4,
+				opts,
+			)
 			require.NoError(t, err)
 		}
 		assert.Equal(t, int32(2), udp.lookups.Load())
@@ -294,7 +356,12 @@ func TestClient_CacheHonoursTTL(t *testing.T) {
 	t.Run("a zero TTL is not cached", func(t *testing.T) {
 		c, udp, _, _ := newCountingClient(0)
 		for range 2 {
-			_, err := c.Resolve(context.Background(), opts, "example.test")
+			_, err := c.Resolve(
+				context.Background(),
+				"example.test",
+				config.IPFamilyIPv4,
+				opts,
+			)
 			require.NoError(t, err)
 		}
 		assert.Equal(t, int32(2), udp.lookups.Load())
@@ -309,13 +376,13 @@ func TestClient_SystemCachedForFixedTTL(t *testing.T) {
 	opts := &config.DNSOptions{Mode: config.DNSModeSystem}
 
 	for range 2 {
-		_, err := c.Resolve(context.Background(), opts, "example.test")
+		_, err := c.Resolve(context.Background(), "example.test", config.IPFamilyIPv4, opts)
 		require.NoError(t, err)
 	}
 	assert.Equal(t, int32(1), system.lookups.Load())
 
 	time.Sleep(c.systemTTL + 100*time.Millisecond)
-	_, err := c.Resolve(context.Background(), opts, "example.test")
+	_, err := c.Resolve(context.Background(), "example.test", config.IPFamilyIPv4, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), system.lookups.Load())
 }
@@ -372,7 +439,7 @@ func TestResolve_AnswerForm(t *testing.T) {
 	}
 
 	for _, phase := range []string{"miss", "hit"} {
-		got, err := c.Resolve(context.Background(), opts, "a.test")
+		got, err := c.Resolve(context.Background(), "a.test", config.IPFamilyIPv4, opts)
 
 		require.NoError(t, err, phase)
 		assert.Equal(t, want, got, phase)
@@ -387,14 +454,14 @@ func TestResolve_DoesNotAliasAnswer(t *testing.T) {
 	other := netip.MustParseAddr("198.51.100.1")
 
 	for _, phase := range []string{"miss", "hit"} {
-		got, err := c.Resolve(context.Background(), opts, "a.test")
+		got, err := c.Resolve(context.Background(), "a.test", config.IPFamilyIPv4, opts)
 		require.NoError(t, err, phase)
 		require.Len(t, got, 1, phase)
 		got[0] = other
 	}
 
 	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), answer[0])
-	got, err := c.Resolve(context.Background(), opts, "a.test")
+	got, err := c.Resolve(context.Background(), "a.test", config.IPFamilyIPv4, opts)
 	require.NoError(t, err)
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr("192.0.2.1")}, got)
 }

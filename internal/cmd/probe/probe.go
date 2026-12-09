@@ -152,7 +152,7 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	client := dns.NewClient(zerolog.Nop(), nil)
 	return run(ctx, opts, deps{
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return client.Resolve(ctx, &dnsOpts, host)
+			return client.Resolve(ctx, host, config.IPFamilyIPv4, &dnsOpts)
 		},
 		openCapture: openCapture,
 		openFakes:   openFakeStack,

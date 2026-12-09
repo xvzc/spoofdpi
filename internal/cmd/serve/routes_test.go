@@ -135,7 +135,6 @@ func familyConfig(
 		cfg.App.Mode = config.AppModeTUN
 	}
 	cfg.Conn.IPFamily = global
-	cfg.DNS.QType = config.DNSQueryTypeOf(global)
 	for i, f := range rules {
 		cfg.Rules.Conn = append(cfg.Rules.Conn, config.Rule[config.ConnOptions]{
 			Origin:   fmt.Sprintf("connection.rules[%d]", i),
@@ -371,7 +370,6 @@ func TestPrepareNetwork(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, both, cfg.Conn.IPFamily)
 		assert.Equal(t, config.IPFamilyIPv6, cfg.Rules.Conn[0].Settings.IPFamily)
-		assert.Equal(t, config.DNSQueryAll, cfg.DNS.QType)
 		assert.NotNil(t, got.V4)
 		assert.NotNil(t, got.V6)
 		assert.Equal(t, inject.Senders{}, got.Senders)

@@ -946,38 +946,32 @@ func TestIPFamilyOption(t *testing.T) {
 		toml    string
 		args    []string
 		want    IPFamily
-		qType   DNSQueryType
 		wantErr string
 	}{
 		{
-			name:  "default",
-			want:  IPFamilyIPv4 | IPFamilyIPv6,
-			qType: DNSQueryAll,
+			name: "default",
+			want: IPFamilyIPv4 | IPFamilyIPv6,
 		},
 		{
-			name:  "ipv4",
-			toml:  "[connection]\nip-family = [\"ipv4\"]\n",
-			want:  IPFamilyIPv4,
-			qType: DNSQueryIPv4,
+			name: "ipv4",
+			toml: "[connection]\nip-family = [\"ipv4\"]\n",
+			want: IPFamilyIPv4,
 		},
 		{
-			name:  "ipv6",
-			toml:  "[connection]\nip-family = [\"ipv6\"]\n",
-			want:  IPFamilyIPv6,
-			qType: DNSQueryIPv6,
+			name: "ipv6",
+			toml: "[connection]\nip-family = [\"ipv6\"]\n",
+			want: IPFamilyIPv6,
 		},
 		{
-			name:  "both in any order",
-			toml:  "[connection]\nip-family = [\"ipv6\", \"ipv4\"]\n",
-			want:  IPFamilyIPv4 | IPFamilyIPv6,
-			qType: DNSQueryAll,
+			name: "both in any order",
+			toml: "[connection]\nip-family = [\"ipv6\", \"ipv4\"]\n",
+			want: IPFamilyIPv4 | IPFamilyIPv6,
 		},
 		{
-			name:  "flag wins over the toml",
-			toml:  "[connection]\nip-family = [\"ipv4\"]\n",
-			args:  []string{"--ip-family", "ipv6"},
-			want:  IPFamilyIPv6,
-			qType: DNSQueryIPv6,
+			name: "flag wins over the toml",
+			toml: "[connection]\nip-family = [\"ipv4\"]\n",
+			args: []string{"--ip-family", "ipv6"},
+			want: IPFamilyIPv6,
 		},
 		{
 			name:    "empty",
@@ -1019,7 +1013,6 @@ func TestIPFamilyOption(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, cfg.Conn.IPFamily)
-			assert.Equal(t, tc.qType, cfg.DNS.QType)
 		})
 	}
 }

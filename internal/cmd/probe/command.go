@@ -225,14 +225,12 @@ func checkTargets(values []string) error {
 }
 
 // dnsOptions returns the DNS options probe resolves with: the defaults
-// with the given flag overrides applied. Lookups are always IPv4, since
-// only an IPv4 address is probed.
+// with the given flag overrides applied.
 func dnsOptions(overrides []func(*config.DNSOptions)) config.DNSOptions {
 	opts := config.DefaultConfig().DNS
 	for _, apply := range overrides {
 		apply(&opts)
 	}
-	opts.QType = config.DNSQueryIPv4
 	return opts
 }
 

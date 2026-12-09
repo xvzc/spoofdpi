@@ -44,7 +44,6 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				Mode:     DNSModeUDP,
 				Addr:     net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 53, Zone: ""},
 				HTTPSURL: "https://dns.google/dns-query",
-				QType:    DNSQueryAll,
 				Timeout:  5000 * time.Millisecond,
 			},
 			Desync: DesyncOptions{ //exhaustruct:enforce
