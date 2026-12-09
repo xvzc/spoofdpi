@@ -155,6 +155,18 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 
 	applied, err := ApplyJobs(logger, jobs)
 	require.NoError(t, err)
+	ipv6 := info.IPv6MainRulePref != 0 && !info.TunIPv6Disabled
+	if ipv6 {
+		// The kernel adds the local route of the ULA asynchronously, after
+		// the address: when duplicate address detection (RFC 4862) ends or
+		// the link becomes ready. Without this wait, it can appear between
+		// the snapshots compared below.
+		require.True(
+			t,
+			waitLocalRoute(nl, tunULA, 10*time.Second),
+			"no local route of %s within 10s", tunULA,
+		)
+	}
 	applySnap := liveSnapshot(t, nl)
 	if ipv6Only {
 		assert.Equal(t, before.rules[netutil.FamilyV4], applySnap.rules[netutil.FamilyV4],
@@ -163,7 +175,6 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 			assert.NotEqual(t, info.CaptureTableID, e.Table, "no IPv4 route is added")
 		}
 	}
-	ipv6 := info.IPv6MainRulePref != 0 && !info.TunIPv6Disabled
 	if ipv6 {
 		assertLiveIPv6(t, info, applySnap)
 		assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
@@ -279,6 +290,25 @@ func waitTUNGone(nl systemNetlink, timeout time.Duration) bool {
 	for deadline := time.Now().Add(timeout); ; {
 		if index, err := nl.TUNIndex(); err == nil && index == 0 {
 			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// waitLocalRoute polls, on the calling goroutine, until the local table has
+// the local route of prefix or timeout passes, and reports whether it has.
+func waitLocalRoute(nl systemNetlink, prefix netip.Prefix, timeout time.Duration) bool {
+	for deadline := time.Now().Add(timeout); ; {
+		if routes, err := nl.Routes(netutil.FamilyV6); err == nil {
+			for _, e := range routes {
+				if e.Dst == prefix && e.Table == unix.RT_TABLE_LOCAL &&
+					e.Type == unix.RTN_LOCAL {
+					return true
+				}
+			}
 		}
 		if time.Now().After(deadline) {
 			return false
