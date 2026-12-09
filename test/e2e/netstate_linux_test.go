@@ -29,7 +29,8 @@ func physicalIface6() string {
 func snapshot() string {
 	var b strings.Builder
 	for _, cmd := range [][]string{
-		{"ip", "route", "show", "table", "all"},
+		// Without -4, "table all" lists the IPv6 routes too.
+		{"ip", "-4", "route", "show", "table", "all"},
 		{"ip", "-6", "route", "show", "table", "all"},
 		{"ip", "rule"},
 		{"ip", "-6", "rule"},
@@ -66,5 +67,5 @@ func familyState(snap, family string) string {
 	if family == "ipv6" {
 		return sections["ip -6 route show table all"] + sections["ip -6 rule"]
 	}
-	return sections["ip route show table all"] + sections["ip rule"]
+	return sections["ip -4 route show table all"] + sections["ip rule"]
 }
