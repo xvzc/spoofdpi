@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"net/netip"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -863,25 +865,82 @@ func TestRuleOptions_Merge(t *testing.T) {
 	})
 }
 
-// The options of the kinds list every option that a rule takes.
+// The options of each kind of rule are the options of the tags: those of the
+// DNS and conn tables, and of the desync table by the kinds of flow.
 func TestRuleOptions_keys(t *testing.T) {
-	assert.ElementsMatch(t, []string{"mode", "addr", "https-url", "timeout"}, dnsRuleKeys)
-	assert.ElementsMatch(
-		t,
-		[]string{"tcp-timeout", "udp-idle-timeout", "ip-families"},
-		connRuleKeys,
-	)
-	assert.ElementsMatch(t, []string{
-		"safe-sni",
-		"fake-ttl-default", "fake-ttl-offset", "fake-ttl-min", "fake-ttl-max",
-		"tls-skip", "tls-split", "tls-split-disorder", "tls-fake-preflight",
-		"tls-fake-preflight-data", "tls-fake-stutter", "tls-fake-seq-offset",
-		"tls-fake-ack-offset", "tls-fake-bad-md5sig", "tls-syn-ack-timeout",
-		"quic-skip", "quic-mode", "quic-fake-preflight",
-		"udp-skip", "udp-fake-preflight", "udp-fake-preflight-data",
-	}, desyncKeys)
-	for _, opt := range UDPRuleOptions.Options {
-		assert.NotEqual(t, "safe-sni", opt.Key, "safe-sni does not apply to UDP")
+	dns, conn, desync := optionSections[0], optionSections[1], optionSections[2]
+	assert.ElementsMatch(t, dns.tags(), ruleOptionKeys(DNSRuleOptions.Options))
+	assert.ElementsMatch(t, conn.tags(), ruleOptionKeys(ConnRuleOptions.Options))
+	assert.ElementsMatch(t, desync.tags(), desyncKeys)
+
+	// The options of a kind of flow are its own, which start with its prefix,
+	// and the common ones.
+	common := []string{
+		"safe-sni", "fake-ttl-default", "fake-ttl-offset",
+		"fake-ttl-min", "fake-ttl-max",
+	}
+	tcs := []struct {
+		name    string
+		options RuleOptions[DesyncOptions]
+		prefix  string
+		common  []string
+	}{
+		{"tls", TLSRuleOptions, "tls-", common},
+		{"quic", QUICRuleOptions, "quic-", common},
+		// No UDP fake carries a server name, so safe-sni does not apply.
+		{"udp", UDPRuleOptions, "udp-", common[1:]},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			want := slices.Clone(tc.common)
+			for _, key := range desync.tags() {
+				if strings.HasPrefix(key, tc.prefix) {
+					want = append(want, key)
+				}
+			}
+			assert.ElementsMatch(t, want, ruleOptionKeys(tc.options.Options))
+		})
+	}
+}
+
+// The Copy of each option sets the field of the option, and no other.
+func TestRuleOptions_Copy(t *testing.T) {
+	dns, conn, desync := optionSections[0], optionSections[1], optionSections[2]
+	defaults, _ := runWithTOML(t, "")
+	testRuleOptionsCopy(t, dns, DNSRuleOptions, defaults.DNS,
+		func(c *Config) DNSOptions { return c.DNS })
+	testRuleOptionsCopy(t, conn, ConnRuleOptions, defaults.Conn,
+		func(c *Config) ConnOptions { return c.Conn })
+	for name, options := range map[string]RuleOptions[DesyncOptions]{
+		"tls": TLSRuleOptions, "quic": QUICRuleOptions, "udp": UDPRuleOptions,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testRuleOptionsCopy(t, desync, options, defaults.Desync,
+				func(c *Config) DesyncOptions { return c.Desync })
+		})
+	}
+}
+
+// testRuleOptionsCopy checks that copying each of the options from the
+// settings of its sample, over defaults, changes the field of its tag.
+func testRuleOptionsCopy[S any](
+	t *testing.T,
+	section optionSection,
+	options RuleOptions[S],
+	defaults S,
+	settingsOf func(c *Config) S,
+) {
+	t.Helper()
+
+	for _, opt := range options.Options {
+		t.Run(section.name+"."+opt.Key, func(t *testing.T) {
+			src := settingsOf(section.loadSample(t, opt.Key))
+			dst := defaults
+			opt.Copy(&dst, &src)
+
+			assert.Equal(t, []string{section.fieldName(opt.Key)},
+				changedFields(dst, defaults))
+		})
 	}
 }
 

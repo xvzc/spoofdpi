@@ -589,7 +589,6 @@ func TestDesyncOptions_MarshalJSON(t *testing.T) {
 
 	var got map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(b, &got))
-	assert.ElementsMatch(t, desyncKeys, slices.Collect(maps.Keys(got)))
 	assert.JSONEq(t, `8`, string(got["fake-ttl-default"]))
 	assert.JSONEq(t, `-1`, string(got["fake-ttl-offset"]))
 	assert.JSONEq(t, `1`, string(got["fake-ttl-min"]))
@@ -1029,4 +1028,39 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 		o := DefaultConfig().Desync
 		assert.EqualError(t, o.UnmarshalTOML(1), "'desync' must be table type")
 	})
+}
+
+// Every field of the option structs is an option of a TOML key, which its toml
+// tag names.
+func TestOptionTags(t *testing.T) {
+	for _, section := range optionSections {
+		t.Run(section.name, func(t *testing.T) {
+			seen := map[string]bool{}
+			for i := range section.typ.NumField() {
+				field := section.typ.Field(i)
+				t.Run(field.Name, func(t *testing.T) {
+					tag := field.Tag.Get("toml")
+					assert.NotEmpty(t, tag)
+					assert.NotEqual(t, "-", tag)
+					assert.False(t, seen[tag], "tag %q is used twice", tag)
+					seen[tag] = true
+				})
+			}
+		})
+	}
+}
+
+// The options are written as JSON under the keys of their tags.
+func TestOptionsMarshalJSON_keys(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, section := range optionSections {
+		t.Run(section.name, func(t *testing.T) {
+			b, err := json.Marshal(section.of(cfg))
+			require.NoError(t, err)
+			var got map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(b, &got))
+
+			assert.ElementsMatch(t, section.tags(), slices.Collect(maps.Keys(got)))
+		})
+	}
 }

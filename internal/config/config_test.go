@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -215,69 +217,194 @@ tls-skip = true
 	})
 }
 
-// Every key of configKeys is read by its section parser: each key, set alone
-// to a value that differs from its default, changes the loaded config, and
-// each test value has a listed key. A key listed but not read, or read but
-// not listed, fails here.
-func TestConfig_UnmarshalTOML_acceptsEveryListedKey(t *testing.T) {
-	values := map[string]string{
-		"app.no-tui": "true", "app.log-level": `"debug"`, "app.silent": "true",
-		"app.auto-configure-network": "true", "app.mode": `"socks5"`,
-		"app.listen-addr": `"127.0.0.1:9090"`, "app.freebsd-fib": "2",
-		"conn.tcp-timeout": "1000", "conn.udp-idle-timeout": "1000",
-		"conn.ip-families": `["ipv4"]`,
-		"conn.rules":       "[]",
-		"dns.mode":         `"https"`, "dns.addr": `"1.1.1.1:53"`,
-		"dns.https-url": `"https://1.1.1.1/dns-query"`, "dns.timeout": "1000",
-		"dns.rules":               "[]",
-		"desync.safe-sni":         `"example.org"`,
-		"desync.fake-ttl-default": "5", "desync.fake-ttl-offset": "-1",
-		"desync.fake-ttl-min": "2", "desync.fake-ttl-max": "20",
-		"desync.tls-split-disorder": "true", "desync.tls-fake-preflight": "1",
-		"desync.tls-fake-stutter": "1", "desync.tls-fake-preflight-data": "[0x16]",
-		"desync.tls-fake-seq-offset": "1", "desync.tls-fake-ack-offset": "1",
-		"desync.tls-fake-bad-md5sig": "true", "desync.tls-syn-ack-timeout": "10",
-		"desync.tls-split": `"mode=chunk:size=8"`, "desync.tls-skip": "true",
-		"desync.udp-skip": "true", "desync.udp-fake-preflight": "1",
-		"desync.udp-fake-preflight-data": "[0x01]",
-		"desync.quic-skip":               "true", "desync.quic-mode": `"drop"`,
-		"desync.quic-fake-preflight": "1", "desync.rules": "[]",
-	}
+// optionSection is one of the option structs: the TOML table, the prefix of
+// the flags, and the type whose toml tags are the keys of the option.
+type optionSection struct {
+	name string
+	typ  reflect.Type
+	of   func(c *Config) any
+}
 
-	var paths []string
-	var walk func(prefix string, tree keyTree)
-	walk = func(prefix string, tree keyTree) {
-		for key, sub := range tree {
-			if sub == nil {
-				paths = append(paths, prefix+key)
-				continue
-			}
-			walk(prefix+key+".", sub)
+// appSection is the [app] table. It has no rules, flags named after it, or JSON
+// form, so it is not one of optionSections.
+var appSection = optionSection{
+	"app", reflect.TypeFor[AppOptions](), func(c *Config) any { return c.App },
+}
+
+// appFlags maps each tag of the app options to its flag, which is empty for
+// silent, the one option that has none. A tag missing here fails the tests.
+var appFlags = map[string]string{
+	"no-tui":                 "no-tui",
+	"log-level":              "log-level",
+	"silent":                 "",
+	"auto-configure-network": "auto-configure-network",
+	"mode":                   "app-mode",
+	"listen-addr":            "listen-addr",
+	"freebsd-fib":            "freebsd-fib",
+}
+
+var optionSections = []optionSection{
+	{"dns", reflect.TypeFor[DNSOptions](), func(c *Config) any { return c.DNS }},
+	{"conn", reflect.TypeFor[ConnOptions](), func(c *Config) any { return c.Conn }},
+	{
+		"desync", reflect.TypeFor[DesyncOptions](),
+		func(c *Config) any { return c.Desync },
+	},
+}
+
+// tags returns the toml tag of each field of the section, in field order.
+func (s optionSection) tags() []string {
+	tags := make([]string, s.typ.NumField())
+	for i := range tags {
+		tags[i] = s.typ.Field(i).Tag.Get("toml")
+	}
+	return tags
+}
+
+// fieldName returns the name of the field of the section with the toml tag.
+func (s optionSection) fieldName(tag string) string {
+	for i := range s.typ.NumField() {
+		if s.typ.Field(i).Tag.Get("toml") == tag {
+			return s.typ.Field(i).Name
 		}
 	}
-	walk("", configKeys)
+	return ""
+}
 
-	var src strings.Builder
-	for _, path := range paths {
-		v, ok := values[path]
-		require.True(t, ok, "no test value for the listed key %q", path)
-		src.WriteString(path + " = " + v + "\n")
+// optionSample is a value of an option that differs from its default: the
+// TOML literal, and the value of its flag, which is empty for a flag that
+// takes none.
+type optionSample struct {
+	toml string
+	flag string
+}
+
+// optionSamples holds a sample of every option, by its dotted TOML path.
+var optionSamples = map[string]optionSample{
+	"app.no-tui":                 {"true", ""},
+	"app.log-level":              {`"debug"`, "debug"},
+	"app.silent":                 {"true", ""},
+	"app.auto-configure-network": {"true", ""},
+	"app.mode":                   {`"socks5"`, "socks5"},
+	"app.listen-addr":            {`"127.0.0.1:9090"`, "127.0.0.1:9090"},
+	"app.freebsd-fib":            {"2", "2"},
+
+	"dns.mode":      {`"https"`, "https"},
+	"dns.addr":      {`"1.1.1.1:53"`, "1.1.1.1:53"},
+	"dns.https-url": {`"https://1.1.1.1/dns-query"`, "https://1.1.1.1/dns-query"},
+	"dns.timeout":   {"1000", "1000"},
+
+	"conn.tcp-timeout":      {"1000", "1000"},
+	"conn.udp-idle-timeout": {"1000", "1000"},
+	"conn.ip-families":      {`["ipv4"]`, "ipv4"},
+
+	"desync.safe-sni":                {`"example.org"`, "example.org"},
+	"desync.fake-ttl-default":        {"5", "5"},
+	"desync.fake-ttl-offset":         {"-1", "-1"},
+	"desync.fake-ttl-min":            {"2", "2"},
+	"desync.fake-ttl-max":            {"20", "20"},
+	"desync.tls-skip":                {"true", ""},
+	"desync.tls-split":               {`"mode=chunk:size=8"`, "mode=chunk:size=8"},
+	"desync.tls-split-disorder":      {"true", ""},
+	"desync.tls-fake-preflight":      {"1", "1"},
+	"desync.tls-fake-preflight-data": {"[0x16, 0x03]", "0x16,0x03"},
+	"desync.tls-fake-stutter":        {"1", "1"},
+	"desync.tls-fake-seq-offset":     {"1", "1"},
+	"desync.tls-fake-ack-offset":     {"1", "1"},
+	"desync.tls-fake-bad-md5sig":     {"true", ""},
+	"desync.tls-syn-ack-timeout":     {"50", "50"},
+	"desync.quic-skip":               {"true", ""},
+	"desync.quic-mode":               {`"drop"`, "drop"},
+	"desync.quic-fake-preflight":     {"1", "1"},
+	"desync.udp-skip":                {"true", ""},
+	"desync.udp-fake-preflight":      {"1", "1"},
+	"desync.udp-fake-preflight-data": {"[0x01, 0x02]", "0x01,0x02"},
+}
+
+// derivedFields holds the fields besides its own that setting an option
+// changes, by the dotted TOML path of the option. The mode sets the default
+// listen-addr: see Config.Finalize.
+var derivedFields = map[string][]string{"app.mode": {"ListenAddr"}}
+
+// sample returns the sample of the option with the tag. A tag without one
+// fails the test that asks for it.
+func (s optionSection) sample(t *testing.T, tag string) optionSample {
+	t.Helper()
+
+	sample, ok := optionSamples[s.name+"."+tag]
+	require.True(t, ok, "no sample for %s.%s", s.name, tag)
+	return sample
+}
+
+// loadSample loads the config that sets the option with the tag in the
+// TOML file to its sample, and no other option.
+func (s optionSection) loadSample(t *testing.T, tag string) *Config {
+	t.Helper()
+
+	src := fmt.Sprintf("[%s]\n%s = %s\n", s.name, tag, s.sample(t, tag).toml)
+	cfg, _ := runWithTOML(t, src)
+	return cfg
+}
+
+// changedFields returns the names of the fields of the struct values a and
+// b of one type that differ.
+func changedFields(a, b any) []string {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	var names []string
+	for i := range va.NumField() {
+		if !reflect.DeepEqual(va.Field(i).Interface(), vb.Field(i).Interface()) {
+			names = append(names, va.Type().Field(i).Name)
+		}
 	}
-	assert.Len(t, paths, len(values), "a test value has no listed key")
+	return names
+}
 
-	cfg, _, err := runCmd(t, src.String(), "--freebsd-fib", "2")
-	require.NoError(t, err)
+// Every option is read from the TOML key of its tag: the key, set alone to its
+// sample, changes the field of the option and no other.
+func TestConfig_UnmarshalTOML_everyTag(t *testing.T) {
 	defaults, _ := runWithTOML(t, "")
-	for _, path := range paths {
-		if strings.HasSuffix(path, ".rules") {
-			continue
-		}
-		assert.True(t, cfg.IsSet(path), "%s is marked", path)
+	for _, section := range append([]optionSection{appSection}, optionSections...) {
+		for _, tag := range section.tags() {
+			t.Run(section.name+"."+tag, func(t *testing.T) {
+				cfg := section.loadSample(t, tag)
 
-		alone, _ := runWithTOML(t, path+" = "+values[path]+"\n")
-		unmarked := *alone
-		unmarked.set = nil
-		assert.NotEqual(t, defaults, &unmarked, "%s is read", path)
+				assert.True(t, cfg.IsSet(section.name+"."+tag))
+				assert.ElementsMatch(t,
+					append(derivedFields[section.name+"."+tag], section.fieldName(tag)),
+					changedFields(section.of(cfg), section.of(defaults)))
+			})
+		}
+	}
+}
+
+// The samples are those of the options: none is stale, and each derived field
+// is of a sample.
+func TestOptionSamples_noneStale(t *testing.T) {
+	var paths []string
+	for _, section := range append([]optionSection{appSection}, optionSections...) {
+		for _, tag := range section.tags() {
+			paths = append(paths, section.name+"."+tag)
+		}
+	}
+
+	assert.ElementsMatch(t, paths, slices.Collect(maps.Keys(optionSamples)))
+	for path := range derivedFields {
+		assert.Contains(t, paths, path)
+	}
+}
+
+// The keys that configKeys lists for a section are its options and rules.
+func TestConfigKeys_optionTags(t *testing.T) {
+	t.Run("app", func(t *testing.T) {
+		assert.ElementsMatch(t, appSection.tags(),
+			slices.Collect(maps.Keys(configKeys["app"])))
+	})
+	for _, section := range optionSections {
+		t.Run(section.name, func(t *testing.T) {
+			assert.ElementsMatch(t,
+				append(section.tags(), "rules"),
+				slices.Collect(maps.Keys(configKeys[section.name])))
+		})
 	}
 }
 
