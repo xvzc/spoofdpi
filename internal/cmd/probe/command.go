@@ -40,11 +40,9 @@ func newCommand(
 	runLivetest livetest.RunFunc,
 	run func(ctx context.Context, opts Options, stdout, stderr io.Writer) error,
 ) *cli.Command {
-	var dnsOverrides []func(*config.DNSOptions)
+	var dnsPatch config.DNSPatch
 	var dnsFlags []cli.Flag
-	for _, f := range config.DNSFlags(func(apply func(*config.DNSOptions)) {
-		dnsOverrides = append(dnsOverrides, apply)
-	}) {
+	for _, f := range config.DNSFlags(&dnsPatch) {
 		// Their usage already states the default, which is not the flag's
 		// zero value: the server's help does not print the latter either.
 		switch f := f.(type) {
@@ -128,7 +126,7 @@ func newCommand(
 					MaxTTL:  cmd.Int("max-ttl"),
 					Timeout: cmd.Duration("timeout"),
 				},
-				DNS:            dnsOptions(dnsOverrides),
+				DNS:            dnsOptions(&dnsPatch),
 				DNSArgs:        dnsArgs(cmd, dnsFlags),
 				SafeSNI:        cmd.String("safe-sni"),
 				TryRecommended: cmd.Bool("try-recommended"),
@@ -225,12 +223,10 @@ func checkTargets(values []string) error {
 }
 
 // dnsOptions returns the DNS options probe resolves with: the defaults
-// with the given flag overrides applied.
-func dnsOptions(overrides []func(*config.DNSOptions)) config.DNSOptions {
+// with the options that the flags set in patch applied.
+func dnsOptions(patch *config.DNSPatch) config.DNSOptions {
 	opts := config.DefaultConfig().DNS
-	for _, apply := range overrides {
-		apply(&opts)
-	}
+	patch.ApplyTo(&opts)
 	return opts
 }
 

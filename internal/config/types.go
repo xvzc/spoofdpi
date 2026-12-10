@@ -124,37 +124,44 @@ func (o ConnOptions) MarshalJSON() ([]byte, error) {
 	})
 }
 
-func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
+// ConnPatch holds the conn options that one layer sets: the [conn] table, the
+// flags or a [[conn.rules]] entry. A nil field is unset. Each field mirrors
+// the ConnOptions field of the same name and tag.
+type ConnPatch struct {
+	TCPTimeout     *time.Duration `toml:"tcp-timeout"`
+	UDPIdleTimeout *time.Duration `toml:"udp-idle-timeout"`
+	IPFamilies     *IPFamily      `toml:"ip-families"`
+}
+
+// ApplyTo sets each option of o that p sets.
+func (p *ConnPatch) ApplyTo(o *ConnOptions) {
+	if p.TCPTimeout != nil {
+		o.TCPTimeout = *p.TCPTimeout
+	}
+	if p.UDPIdleTimeout != nil {
+		o.UDPIdleTimeout = *p.UDPIdleTimeout
+	}
+	if p.IPFamilies != nil {
+		o.IPFamilies = *p.IPFamilies
+	}
+}
+
+// UnmarshalTOML sets the options of the keys that the [conn] table data has.
+func (p *ConnPatch) UnmarshalTOML(data any) (err error) {
 	v, ok := data.(map[string]any)
 	if !ok {
 		return fmt.Errorf("non-table type conn config")
 	}
 
-	if p := findFrom(
-		v,
-		"tcp-timeout",
-		parseIntFn[uint32](checkConnTimeout),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.TCPTimeout = time.Duration(*p) * time.Millisecond
-	}
-	if p := findFrom(
-		v,
-		"udp-idle-timeout",
-		parseIntFn[uint32](checkConnTimeout),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.UDPIdleTimeout = time.Duration(*p) * time.Millisecond
-	}
-	if p := findFrom(v, "ip-families", parseIPFamilyList, &err); isOk(p, err) {
-		o.IPFamilies = *p
-	}
+	p.TCPTimeout = mapPtr(
+		findFrom(v, "tcp-timeout", parseIntFn[uint32](checkConnTimeout), &err),
+		millis[uint32],
+	)
+	p.UDPIdleTimeout = mapPtr(
+		findFrom(v, "udp-idle-timeout", parseIntFn[uint32](checkConnTimeout), &err),
+		millis[uint32],
+	)
+	p.IPFamilies = findFrom(v, "ip-families", parseIPFamilyList, &err)
 
 	return err
 }
@@ -354,90 +361,155 @@ func (o DesyncOptions) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// UnmarshalTOML reads the options of the [desync] table, which holds the
-// keys of every kind of flow side by side: safe-sni, fake-ttl-*, tls-*,
-// udp-* and quic-*.
-func (o *DesyncOptions) UnmarshalTOML(data any) (err error) {
+// DesyncPatch holds the desync options that one layer sets: the [desync]
+// table, the flags or a [[desync.rules]] entry. A nil field is unset. Each
+// field mirrors the DesyncOptions field of the same name and tag.
+type DesyncPatch struct {
+	SafeSNI *string `toml:"safe-sni"`
+
+	FakeTTLDefault *uint8 `toml:"fake-ttl-default"`
+	FakeTTLOffset  *int8  `toml:"fake-ttl-offset"`
+	FakeTTLMin     *uint8 `toml:"fake-ttl-min"`
+	FakeTTLMax     *uint8 `toml:"fake-ttl-max"`
+
+	TLSSkip              *bool          `toml:"tls-skip"`
+	TLSSplit             *TLSSplit      `toml:"tls-split"`
+	TLSSplitDisorder     *bool          `toml:"tls-split-disorder"`
+	TLSFakePreflight     *uint8         `toml:"tls-fake-preflight"`
+	TLSFakePreflightData *[]byte        `toml:"tls-fake-preflight-data"`
+	TLSFakeStutter       *uint8         `toml:"tls-fake-stutter"`
+	TLSFakeSeqOffset     *int64         `toml:"tls-fake-seq-offset"`
+	TLSFakeAckOffset     *int64         `toml:"tls-fake-ack-offset"`
+	TLSFakeBadMD5Sig     *bool          `toml:"tls-fake-bad-md5sig"`
+	TLSSynAckTimeout     *time.Duration `toml:"tls-syn-ack-timeout"`
+
+	QUICSkip          *bool     `toml:"quic-skip"`
+	QUICMode          *QUICMode `toml:"quic-mode"`
+	QUICFakePreflight *uint8    `toml:"quic-fake-preflight"`
+
+	UDPSkip              *bool   `toml:"udp-skip"`
+	UDPFakePreflight     *uint8  `toml:"udp-fake-preflight"`
+	UDPFakePreflightData *[]byte `toml:"udp-fake-preflight-data"`
+}
+
+// ApplyTo sets each option of o that p sets.
+func (p *DesyncPatch) ApplyTo(o *DesyncOptions) {
+	if p.SafeSNI != nil {
+		o.SafeSNI = *p.SafeSNI
+	}
+	if p.FakeTTLDefault != nil {
+		o.FakeTTLDefault = *p.FakeTTLDefault
+	}
+	if p.FakeTTLOffset != nil {
+		o.FakeTTLOffset = *p.FakeTTLOffset
+	}
+	if p.FakeTTLMin != nil {
+		o.FakeTTLMin = *p.FakeTTLMin
+	}
+	if p.FakeTTLMax != nil {
+		o.FakeTTLMax = *p.FakeTTLMax
+	}
+	if p.TLSSkip != nil {
+		o.TLSSkip = *p.TLSSkip
+	}
+	if p.TLSSplit != nil {
+		o.TLSSplit = *p.TLSSplit
+	}
+	if p.TLSSplitDisorder != nil {
+		o.TLSSplitDisorder = *p.TLSSplitDisorder
+	}
+	if p.TLSFakePreflight != nil {
+		o.TLSFakePreflight = *p.TLSFakePreflight
+	}
+	if p.TLSFakePreflightData != nil {
+		o.TLSFakePreflightData = *p.TLSFakePreflightData
+	}
+	if p.TLSFakeStutter != nil {
+		o.TLSFakeStutter = *p.TLSFakeStutter
+	}
+	if p.TLSFakeSeqOffset != nil {
+		o.TLSFakeSeqOffset = *p.TLSFakeSeqOffset
+	}
+	if p.TLSFakeAckOffset != nil {
+		o.TLSFakeAckOffset = *p.TLSFakeAckOffset
+	}
+	if p.TLSFakeBadMD5Sig != nil {
+		o.TLSFakeBadMD5Sig = *p.TLSFakeBadMD5Sig
+	}
+	if p.TLSSynAckTimeout != nil {
+		o.TLSSynAckTimeout = *p.TLSSynAckTimeout
+	}
+	if p.QUICSkip != nil {
+		o.QUICSkip = *p.QUICSkip
+	}
+	if p.QUICMode != nil {
+		o.QUICMode = *p.QUICMode
+	}
+	if p.QUICFakePreflight != nil {
+		o.QUICFakePreflight = *p.QUICFakePreflight
+	}
+	if p.UDPSkip != nil {
+		o.UDPSkip = *p.UDPSkip
+	}
+	if p.UDPFakePreflight != nil {
+		o.UDPFakePreflight = *p.UDPFakePreflight
+	}
+	if p.UDPFakePreflightData != nil {
+		o.UDPFakePreflightData = *p.UDPFakePreflightData
+	}
+}
+
+// UnmarshalTOML sets the options of the keys that the [desync] table data
+// has, which holds the keys of every kind of flow side by side: safe-sni,
+// fake-ttl-*, tls-*, udp-* and quic-*.
+func (p *DesyncPatch) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
 		return fmt.Errorf("'desync' must be table type")
 	}
 
-	if err = o.unmarshalFakeTTL(m); err != nil {
+	if err = p.unmarshalFakeTTL(m); err != nil {
 		return err
 	}
-	if err = o.unmarshalTLS(m); err != nil {
+	if err = p.unmarshalTLS(m); err != nil {
 		return err
 	}
-	if err = o.unmarshalUDP(m); err != nil {
+	if err = p.unmarshalUDP(m); err != nil {
 		return err
 	}
-	if err = o.unmarshalQUIC(m); err != nil {
+	if err = p.unmarshalQUIC(m); err != nil {
 		return err
 	}
-	return o.unmarshalSafeSNI(m)
+	return p.unmarshalSafeSNI(m)
 }
 
-// unmarshalSafeSNI reads the safe-sni key of a [desync] table or a
-// [[desync.rules]] entry, and ignores its other keys.
-func (o *DesyncOptions) unmarshalSafeSNI(m map[string]any) (err error) {
-	if p := findFrom(m, "safe-sni", parseStringFn(CheckHostname), &err); isOk(p, err) {
-		o.SafeSNI = *p
-	}
+// unmarshalSafeSNI sets safe-sni from a [desync] table or a [[desync.rules]]
+// entry, and ignores its other keys.
+func (p *DesyncPatch) unmarshalSafeSNI(m map[string]any) (err error) {
+	p.SafeSNI = findFrom(m, "safe-sni", parseStringFn(CheckHostname), &err)
 	return err
 }
 
-// unmarshalFakeTTL reads the fake-ttl-* keys of a [desync] table or a
+// unmarshalFakeTTL sets the fake-ttl-* options from a [desync] table or a
 // [[desync.rules]] entry, and ignores its other keys.
-func (o *DesyncOptions) unmarshalFakeTTL(m map[string]any) (err error) {
-	if p := findFrom(
-		m,
-		"fake-ttl-default",
-		parseIntFn[uint8](checkUint8NonZero),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.FakeTTLDefault = *p
-	}
-	if p := findFrom(
-		m,
-		"fake-ttl-min",
-		parseIntFn[uint8](checkUint8NonZero),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.FakeTTLMin = *p
-	}
-	if p := findFrom(
-		m,
-		"fake-ttl-max",
-		parseIntFn[uint8](checkUint8NonZero),
-		&err,
-	); isOk(p, err) {
-		o.FakeTTLMax = *p
-	}
-	if p := findFrom(
-		m,
-		"fake-ttl-offset",
-		parseIntFn[int8](checkInt8),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.FakeTTLOffset = *p
-	}
+func (p *DesyncPatch) unmarshalFakeTTL(m map[string]any) (err error) {
+	p.FakeTTLDefault = findFrom(
+		m, "fake-ttl-default", parseIntFn[uint8](checkUint8NonZero), &err,
+	)
+	p.FakeTTLMin = findFrom(
+		m, "fake-ttl-min", parseIntFn[uint8](checkUint8NonZero), &err,
+	)
+	p.FakeTTLMax = findFrom(
+		m, "fake-ttl-max", parseIntFn[uint8](checkUint8NonZero), &err,
+	)
+	p.FakeTTLOffset = findFrom(m, "fake-ttl-offset", parseIntFn[int8](checkInt8), &err)
 
 	return err
 }
 
-// unmarshalTLS reads the tls-* keys of a [desync] table or a
+// unmarshalTLS sets the tls-* options from a [desync] table or a
 // [[desync.rules]] entry, and ignores its other keys.
-func (o *DesyncOptions) unmarshalTLS(m map[string]any) (err error) {
+func (p *DesyncPatch) unmarshalTLS(m map[string]any) (err error) {
 	parseSplit := func(v any) (TLSSplit, error) {
 		s, err := parseStringFn(nil)(v)
 		if err != nil {
@@ -445,131 +517,69 @@ func (o *DesyncOptions) unmarshalTLS(m map[string]any) (err error) {
 		}
 		return ParseTLSSplit(s)
 	}
-	if p := findFrom(m, "tls-split", parseSplit, &err); isOk(p, err) {
-		o.TLSSplit = *p
-	}
-	if p := findFrom(m, "tls-split-disorder", parseBoolFn(), &err); isOk(p, err) {
-		o.TLSSplitDisorder = *p
-	}
-	if p := findFrom(
-		m,
-		"tls-fake-preflight",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(p, err) {
-		o.TLSFakePreflight = *p
-	}
-
-	if p := findFrom(
-		m,
-		"tls-fake-stutter",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.TLSFakeStutter = *p
-	}
-
+	p.TLSSplit = findFrom(m, "tls-split", parseSplit, &err)
+	p.TLSSplitDisorder = findFrom(m, "tls-split-disorder", parseBoolFn(), &err)
+	p.TLSFakePreflight = findFrom(
+		m, "tls-fake-preflight", parseIntFn[uint8](checkUint8), &err,
+	)
+	p.TLSFakeStutter = findFrom(
+		m, "tls-fake-stutter", parseIntFn[uint8](checkUint8), &err,
+	)
+	// findSliceFrom returns nil only for an absent key. An empty list sets
+	// empty data, which asks for the default fakes even over the data of a
+	// lower layer.
 	if data := findSliceFrom(
-		m,
-		"tls-fake-preflight-data",
-		parseByteFn(nil),
-		&err,
+		m, "tls-fake-preflight-data", parseByteFn(nil), &err,
 	); data != nil {
-		o.TLSFakePreflightData = data
+		p.TLSFakePreflightData = &data
 	}
+	p.TLSFakeSeqOffset = findFrom(
+		m, "tls-fake-seq-offset", parseIntFn[int64](checkSeqOffset), &err,
+	)
+	p.TLSFakeAckOffset = findFrom(
+		m, "tls-fake-ack-offset", parseIntFn[int64](checkSeqOffset), &err,
+	)
+	p.TLSFakeBadMD5Sig = findFrom(m, "tls-fake-bad-md5sig", parseBoolFn(), &err)
+	p.TLSSynAckTimeout = mapPtr(
+		findFrom(m, "tls-syn-ack-timeout", parseIntFn[uint16](checkUint16), &err),
+		millis[uint16],
+	)
+	p.TLSSkip = findFrom(m, "tls-skip", parseBoolFn(), &err)
 
-	if p := findFrom(
-		m,
-		"tls-fake-seq-offset",
-		parseIntFn[int64](checkSeqOffset),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.TLSFakeSeqOffset = *p
-	}
-	if p := findFrom(
-		m,
-		"tls-fake-ack-offset",
-		parseIntFn[int64](checkSeqOffset),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.TLSFakeAckOffset = *p
-	}
-	if p := findFrom(m, "tls-fake-bad-md5sig", parseBoolFn(), &err); isOk(p, err) {
-		o.TLSFakeBadMD5Sig = *p
-	}
-	if p := findFrom(
-		m,
-		"tls-syn-ack-timeout",
-		parseIntFn[uint16](checkUint16),
-		&err,
-	); isOk(p, err) {
-		o.TLSSynAckTimeout = time.Duration(*p) * time.Millisecond
-	}
+	return err
+}
 
-	if p := findFrom(m, "tls-skip", parseBoolFn(), &err); isOk(p, err) {
-		o.TLSSkip = *p
+// unmarshalUDP sets the udp-* options from a [desync] table or a
+// [[desync.rules]] entry, and ignores its other keys.
+func (p *DesyncPatch) unmarshalUDP(m map[string]any) (err error) {
+	p.UDPSkip = findFrom(m, "udp-skip", parseBoolFn(), &err)
+	p.UDPFakePreflight = findFrom(
+		m, "udp-fake-preflight", parseIntFn[uint8](checkUint8), &err,
+	)
+	// findSliceFrom returns nil only for an absent key, so an empty list sets
+	// empty data, even over the data of a lower layer.
+	if data := findSliceFrom(
+		m, "udp-fake-preflight-data", parseByteFn(nil), &err,
+	); data != nil {
+		p.UDPFakePreflightData = &data
 	}
 
 	return err
 }
 
-// unmarshalUDP reads the udp-* keys of a [desync] table or a
+// unmarshalQUIC sets the quic-* options from a [desync] table or a
 // [[desync.rules]] entry, and ignores its other keys.
-func (o *DesyncOptions) unmarshalUDP(m map[string]any) (err error) {
-	if p := findFrom(m, "udp-skip", parseBoolFn(), &err); isOk(p, err) {
-		o.UDPSkip = *p
-	}
-	if p := findFrom(
-		m,
-		"udp-fake-preflight",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(p, err) {
-		o.UDPFakePreflight = *p
-	}
-	if data := findSliceFrom(
-		m,
-		"udp-fake-preflight-data",
-		parseByteFn(nil),
-		&err,
-	); data != nil {
-		o.UDPFakePreflightData = data
-	}
-
-	return err
-}
-
-// unmarshalQUIC reads the quic-* keys of a [desync] table or a
-// [[desync.rules]] entry, and ignores its other keys.
-func (o *DesyncOptions) unmarshalQUIC(m map[string]any) (err error) {
-	if p := findFrom(m, "quic-skip", parseBoolFn(), &err); isOk(p, err) {
-		o.QUICSkip = *p
-	}
-	if p := findFrom(
-		m,
-		"quic-mode",
-		parseStringFn(checkOneOf(availableQUICModeValues...)),
-		&err,
-	); isOk(p, err) {
-		o.QUICMode = mustParseQUICMode(*p)
-	}
-	if p := findFrom(
-		m,
-		"quic-fake-preflight",
-		parseIntFn[uint8](checkUint8),
-		&err,
-	); isOk(p, err) {
-		o.QUICFakePreflight = *p
-	}
+func (p *DesyncPatch) unmarshalQUIC(m map[string]any) (err error) {
+	p.QUICSkip = findFrom(m, "quic-skip", parseBoolFn(), &err)
+	p.QUICMode = mapPtr(
+		findFrom(
+			m, "quic-mode", parseStringFn(checkOneOf(availableQUICModeValues...)), &err,
+		),
+		mustParseQUICMode,
+	)
+	p.QUICFakePreflight = findFrom(
+		m, "quic-fake-preflight", parseIntFn[uint8](checkUint8), &err,
+	)
 
 	return err
 }
@@ -621,42 +631,94 @@ func (o DNSOptions) MarshalJSON() ([]byte, error) {
 	})
 }
 
-func (o *DNSOptions) UnmarshalTOML(data any) (err error) {
+// DNSPatch holds the DNS options that one layer sets: the [dns] table, the
+// flags or a [[dns.rules]] entry. A nil field is unset. Each field mirrors the
+// DNSOptions field of the same name and tag.
+type DNSPatch struct {
+	Mode     *DNSModeType   `toml:"mode"`
+	Addr     *net.TCPAddr   `toml:"addr"`
+	HTTPSURL *string        `toml:"https-url"`
+	Timeout  *time.Duration `toml:"timeout"`
+}
+
+// ApplyTo sets each option of o that p sets.
+func (p *DNSPatch) ApplyTo(o *DNSOptions) {
+	if p.Mode != nil {
+		o.Mode = *p.Mode
+	}
+	if p.Addr != nil {
+		o.Addr = *p.Addr
+	}
+	if p.HTTPSURL != nil {
+		o.HTTPSURL = *p.HTTPSURL
+	}
+	if p.Timeout != nil {
+		o.Timeout = *p.Timeout
+	}
+}
+
+// UnmarshalTOML sets the options of the keys that the [dns] table data has.
+func (p *DNSPatch) UnmarshalTOML(data any) (err error) {
 	m, ok := data.(map[string]any)
 	if !ok {
 		return fmt.Errorf("'dns' must be table type")
 	}
 
-	if p := findFrom(m, "mode", parseStringFn(checkDNSMode), &err); isOk(p, err) {
-		o.Mode = MustParseDNSModeType(*p)
-	}
-	if p := findFrom(m, "addr", parseStringFn(checkHostPort), &err); isOk(p, err) {
-		o.Addr = MustParseTCPAddr(*p)
-	}
-	if p := findFrom(
-		m,
-		"https-url",
-		parseStringFn(checkHTTPSEndpoint),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.HTTPSURL = *p
-	}
-	if p := findFrom(
-		m,
-		"timeout",
-		parseIntFn[uint16](checkDNSTimeout),
-		&err,
-	); isOk(
-		p,
-		err,
-	) {
-		o.Timeout = time.Duration(*p) * time.Millisecond
+	p.Mode = mapPtr(
+		findFrom(m, "mode", parseStringFn(checkDNSMode), &err),
+		MustParseDNSModeType,
+	)
+	p.Addr = mapPtr(
+		findFrom(m, "addr", parseStringFn(checkHostPort), &err),
+		MustParseTCPAddr,
+	)
+	p.HTTPSURL = findFrom(m, "https-url", parseStringFn(checkHTTPSEndpoint), &err)
+	p.Timeout = mapPtr(
+		findFrom(m, "timeout", parseIntFn[uint16](checkDNSTimeout), &err),
+		millis[uint16],
+	)
+
+	return err
+}
+
+// ┌───────────────┐
+// │ RUNTIME PATCH │
+// └───────────────┘
+
+// RuntimePatch holds the options of the runtime sections that one layer sets:
+// the config file or the flags.
+type RuntimePatch struct {
+	Conn   ConnPatch
+	DNS    DNSPatch
+	Desync DesyncPatch
+}
+
+// ApplyTo sets each option of c that p sets.
+func (p *RuntimePatch) ApplyTo(c *RuntimeConfig) {
+	p.Conn.ApplyTo(&c.Conn)
+	p.DNS.ApplyTo(&c.DNS)
+	p.Desync.ApplyTo(&c.Desync)
+}
+
+// UnmarshalTOML sets the options of the [conn], [dns] and [desync] tables of
+// the top-level table data, and ignores its other keys.
+func (p *RuntimePatch) UnmarshalTOML(data any) (err error) {
+	m, ok := data.(map[string]any)
+	if !ok {
+		return fmt.Errorf("non-table type config file")
 	}
 
-	return
+	if v, ok := m["conn"]; ok && err == nil {
+		err = p.Conn.UnmarshalTOML(v)
+	}
+	if v, ok := m["dns"]; ok && err == nil {
+		err = p.DNS.UnmarshalTOML(v)
+	}
+	if v, ok := m["desync"]; ok && err == nil {
+		err = p.Desync.UnmarshalTOML(v)
+	}
+
+	return err
 }
 
 // ┌───────────┐

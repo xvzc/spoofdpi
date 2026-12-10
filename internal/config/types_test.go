@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,7 +85,7 @@ func TestAppOptions_UnmarshalTOML(t *testing.T) {
 // ┌────────────────┐
 // │ SERVER OPTIONS │
 // └────────────────┘
-func TestConnOptions_UnmarshalTOML(t *testing.T) {
+func TestConnPatch_UnmarshalTOML(t *testing.T) {
 	tcs := []struct {
 		name    string
 		input   any
@@ -133,12 +135,14 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			var o ConnOptions
-			err := o.UnmarshalTOML(tc.input)
+			var p ConnPatch
+			err := p.UnmarshalTOML(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+				var o ConnOptions
+				p.ApplyTo(&o)
 				if tc.assert != nil {
 					tc.assert(t, o)
 				}
@@ -147,16 +151,18 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 	}
 }
 
-func TestDesyncOptions_unmarshalFakeTTL(t *testing.T) {
+func TestDesyncPatch_unmarshalFakeTTL(t *testing.T) {
 	t.Run("reads the fake-ttl keys", func(t *testing.T) {
-		var o DesyncOptions
-		err := o.unmarshalFakeTTL(map[string]any{
+		var p DesyncPatch
+		err := p.unmarshalFakeTTL(map[string]any{
 			"fake-ttl-default": int64(64),
 			"fake-ttl-min":     int64(3),
 			"fake-ttl-max":     int64(20),
 			"fake-ttl-offset":  int64(-2),
 		})
 		assert.NoError(t, err)
+		var o DesyncOptions
+		p.ApplyTo(&o)
 		assert.Equal(
 			t,
 			DesyncOptions{
@@ -176,7 +182,9 @@ func TestDesyncOptions_unmarshalFakeTTL(t *testing.T) {
 			FakeTTLMax:     255,
 			FakeTTLOffset:  -1,
 		}
-		require.NoError(t, o.unmarshalFakeTTL(map[string]any{"tls-skip": "not read"}))
+		var p DesyncPatch
+		require.NoError(t, p.unmarshalFakeTTL(map[string]any{"tls-skip": "not read"}))
+		p.ApplyTo(&o)
 		assert.Equal(
 			t,
 			DesyncOptions{
@@ -196,7 +204,9 @@ func TestDesyncOptions_unmarshalFakeTTL(t *testing.T) {
 			FakeTTLMax:     255,
 			FakeTTLOffset:  -1,
 		}
-		require.NoError(t, o.unmarshalFakeTTL(map[string]any{"fake-ttl-max": int64(20)}))
+		var p DesyncPatch
+		require.NoError(t, p.unmarshalFakeTTL(map[string]any{"fake-ttl-max": int64(20)}))
+		p.ApplyTo(&o)
 		assert.Equal(
 			t,
 			DesyncOptions{
@@ -228,8 +238,8 @@ func TestDesyncOptions_unmarshalFakeTTL(t *testing.T) {
 			{"fake-ttl-offset", -129, true},
 			{"fake-ttl-offset", 128, true},
 		} {
-			var o DesyncOptions
-			err := o.unmarshalFakeTTL(map[string]any{tc.key: tc.value})
+			var p DesyncPatch
+			err := p.unmarshalFakeTTL(map[string]any{tc.key: tc.value})
 			if tc.wantErr {
 				assert.ErrorContains(t, err, fmt.Sprintf("field %q", tc.key),
 					"%s = %d", tc.key, tc.value)
@@ -240,7 +250,7 @@ func TestDesyncOptions_unmarshalFakeTTL(t *testing.T) {
 	})
 }
 
-func TestConnOptions_UnmarshalTOML_timeoutRange(t *testing.T) {
+func TestConnPatch_UnmarshalTOML_timeoutRange(t *testing.T) {
 	tcs := []struct {
 		value   int64
 		want    time.Duration
@@ -259,13 +269,15 @@ func TestConnOptions_UnmarshalTOML_timeoutRange(t *testing.T) {
 	for key, get := range keys {
 		for _, tc := range tcs {
 			t.Run(fmt.Sprintf("%s=%d", key, tc.value), func(t *testing.T) {
-				var o ConnOptions
-				err := o.UnmarshalTOML(map[string]any{key: tc.value})
+				var p ConnPatch
+				err := p.UnmarshalTOML(map[string]any{key: tc.value})
 				if tc.wantErr != "" {
 					assert.ErrorContains(t, err, tc.wantErr)
 					return
 				}
 				require.NoError(t, err)
+				var o ConnOptions
+				p.ApplyTo(&o)
 				assert.Equal(t, tc.want, get(o))
 			})
 		}
@@ -275,7 +287,7 @@ func TestConnOptions_UnmarshalTOML_timeoutRange(t *testing.T) {
 // ┌─────────────┐
 // │ DNS OPTIONS │
 // └─────────────┘
-func TestDNSOptions_UnmarshalTOML(t *testing.T) {
+func TestDNSPatch_UnmarshalTOML(t *testing.T) {
 	tcs := []struct {
 		name    string
 		input   any
@@ -312,12 +324,14 @@ func TestDNSOptions_UnmarshalTOML(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			var o DNSOptions
-			err := o.UnmarshalTOML(tc.input)
+			var p DNSPatch
+			err := p.UnmarshalTOML(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+				var o DNSOptions
+				p.ApplyTo(&o)
 				if tc.assert != nil {
 					tc.assert(t, o)
 				}
@@ -329,7 +343,7 @@ func TestDNSOptions_UnmarshalTOML(t *testing.T) {
 // ┌──────────┐
 // │ TLS KEYS │
 // └──────────┘
-func TestDesyncOptions_unmarshalTLS(t *testing.T) {
+func TestDesyncPatch_unmarshalTLS(t *testing.T) {
 	tcs := []struct {
 		name    string
 		input   map[string]any
@@ -394,18 +408,32 @@ func TestDesyncOptions_unmarshalTLS(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			var o DesyncOptions
-			err := o.unmarshalTLS(tc.input)
+			var p DesyncPatch
+			err := p.unmarshalTLS(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+				var o DesyncOptions
+				p.ApplyTo(&o)
 				if tc.assert != nil {
 					tc.assert(t, o)
 				}
 			}
 		})
 	}
+
+	t.Run("empty fake-preflight-data is set", func(t *testing.T) {
+		var p DesyncPatch
+		require.NoError(t, p.unmarshalTLS(map[string]any{
+			"tls-fake-preflight-data": []any{},
+		}))
+		require.NotNil(t, p.TLSFakePreflightData)
+		o := DesyncOptions{TLSFakePreflightData: []byte{0x16}}
+		p.ApplyTo(&o)
+		assert.NotNil(t, o.TLSFakePreflightData)
+		assert.Empty(t, o.TLSFakePreflightData)
+	})
 }
 
 // ┌─────────────┐
@@ -632,7 +660,7 @@ func TestDesyncOptions_MarshalJSON_tlsFakePreflightDataAsLength(t *testing.T) {
 	assert.Contains(t, got, `"tls-split-disorder":true`)
 }
 
-func TestDesyncOptions_unmarshalUDP(t *testing.T) {
+func TestDesyncPatch_unmarshalUDP(t *testing.T) {
 	tcs := []struct {
 		name    string
 		input   map[string]any
@@ -657,12 +685,14 @@ func TestDesyncOptions_unmarshalUDP(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			var o DesyncOptions
-			err := o.unmarshalUDP(tc.input)
+			var p DesyncPatch
+			err := p.unmarshalUDP(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
+				var o DesyncOptions
+				p.ApplyTo(&o)
 				if tc.assert != nil {
 					tc.assert(t, o)
 				}
@@ -671,7 +701,7 @@ func TestDesyncOptions_unmarshalUDP(t *testing.T) {
 	}
 }
 
-func TestDesyncOptions_unmarshalQUIC(t *testing.T) {
+func TestDesyncPatch_unmarshalQUIC(t *testing.T) {
 	// withQUIC returns the default options with the quic-* options given.
 	withQUIC := func(skip bool, mode QUICMode, fakePreflight uint8) DesyncOptions {
 		o := DefaultConfig().Desync
@@ -724,13 +754,15 @@ func TestDesyncOptions_unmarshalQUIC(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			o := DefaultConfig().Desync
-			err := o.unmarshalQUIC(tc.input)
+			var p DesyncPatch
+			err := p.unmarshalQUIC(tc.input)
 			if tc.wantErr {
 				assert.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
+			o := DefaultConfig().Desync
+			p.ApplyTo(&o)
 			assert.Equal(t, tc.want, o)
 		})
 	}
@@ -978,15 +1010,17 @@ func TestIPFamily_Strings(t *testing.T) {
 	}
 }
 
-func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
+func TestDesyncPatch_UnmarshalTOML(t *testing.T) {
 	t.Run("reads the fake-ttl, tls and udp keys", func(t *testing.T) {
-		o := DefaultConfig().Desync
-		err := o.UnmarshalTOML(map[string]any{
+		var p DesyncPatch
+		err := p.UnmarshalTOML(map[string]any{
 			"fake-ttl-offset":    int64(-3),
 			"tls-split-disorder": true,
 			"udp-fake-preflight": int64(4),
 		})
 		require.NoError(t, err)
+		o := DefaultConfig().Desync
+		p.ApplyTo(&o)
 		assert.Equal(t, int8(-3), o.FakeTTLOffset)
 		assert.Equal(t, DefaultConfig().Desync.FakeTTLDefault, o.FakeTTLDefault)
 		assert.Equal(t, DefaultConfig().Desync.FakeTTLMin, o.FakeTTLMin)
@@ -996,18 +1030,23 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 	})
 
 	t.Run("reads the quic keys and safe-sni", func(t *testing.T) {
-		o := DefaultConfig().Desync
-		require.NoError(t, o.UnmarshalTOML(map[string]any{
+		var p DesyncPatch
+		require.NoError(t, p.UnmarshalTOML(map[string]any{
 			"quic-mode": "drop",
 			"safe-sni":  "example.org",
 		}))
+		o := DefaultConfig().Desync
+		p.ApplyTo(&o)
 		assert.Equal(t, QUICModeDrop, o.QUICMode)
 		assert.Equal(t, "example.org", o.SafeSNI)
 	})
 
 	t.Run("keeps the values of absent keys", func(t *testing.T) {
+		var p DesyncPatch
+		require.NoError(t, p.UnmarshalTOML(map[string]any{}))
+		assert.Equal(t, DesyncPatch{}, p)
 		o := DefaultConfig().Desync
-		require.NoError(t, o.UnmarshalTOML(map[string]any{}))
+		p.ApplyTo(&o)
 		assert.Equal(t, DefaultConfig().Desync, o)
 	})
 
@@ -1022,11 +1061,11 @@ func TestDesyncOptions_UnmarshalTOML(t *testing.T) {
 			"invalid fake ttl":      map[string]any{"fake-ttl-max": int64(0)},
 			"fake ttl not a number": map[string]any{"fake-ttl-min": "x"},
 		} {
-			o := DefaultConfig().Desync
-			assert.Error(t, o.UnmarshalTOML(in), name)
+			var p DesyncPatch
+			assert.Error(t, p.UnmarshalTOML(in), name)
 		}
-		o := DefaultConfig().Desync
-		assert.EqualError(t, o.UnmarshalTOML(1), "'desync' must be table type")
+		var p DesyncPatch
+		assert.EqualError(t, p.UnmarshalTOML(1), "'desync' must be table type")
 	})
 }
 
@@ -1062,5 +1101,86 @@ func TestOptionsMarshalJSON_keys(t *testing.T) {
 
 			assert.ElementsMatch(t, section.tags(), slices.Collect(maps.Keys(got)))
 		})
+	}
+}
+
+func TestRuntimePatch_UnmarshalTOML(t *testing.T) {
+	var p RuntimePatch
+	assert.EqualError(t, p.UnmarshalTOML("x"), "non-table type config file")
+
+	p = RuntimePatch{}
+	err := p.UnmarshalTOML(map[string]any{"dns": map[string]any{"timeout": int64(0)}})
+	assert.ErrorContains(t, err, `field "timeout"`)
+
+	p = RuntimePatch{}
+	require.NoError(t, p.UnmarshalTOML(map[string]any{
+		"app":    map[string]any{"no-tui": true},
+		"conn":   map[string]any{"tcp-timeout": int64(1)},
+		"dns":    map[string]any{"https-url": "https://1.1.1.1/dns-query"},
+		"desync": map[string]any{"udp-skip": true},
+	}))
+	assert.Equal(t, RuntimePatch{
+		Conn:   ConnPatch{TCPTimeout: lo.ToPtr(time.Millisecond)},
+		DNS:    DNSPatch{HTTPSURL: lo.ToPtr("https://1.1.1.1/dns-query")},
+		Desync: DesyncPatch{UDPSkip: lo.ToPtr(true)},
+	}, p)
+}
+
+// Each patch mirrors the options of its section: the same fields in the same
+// order, with the same names and tags, each a pointer to the option's type.
+func TestRuntimePatch_mirrorsOptions(t *testing.T) {
+	for _, section := range optionSections {
+		t.Run(section.name, func(t *testing.T) {
+			patch := reflect.TypeOf(section.patchOf(&RuntimePatch{}))
+			require.Equal(t, section.typ.NumField(), patch.NumField())
+			for i := range section.typ.NumField() {
+				want, got := section.typ.Field(i), patch.Field(i)
+				assert.Equal(t, want.Name, got.Name)
+				assert.Equal(t, want.Tag, got.Tag, want.Name)
+				assert.Equal(t, reflect.PointerTo(want.Type), got.Type, want.Name)
+			}
+		})
+	}
+}
+
+// Each key of a section, set alone to its sample, sets the field of its tag in
+// the section's patch and no other field of any patch. Applied to the
+// defaults, the patch sets the option's field, and no other, to the sample's
+// value.
+func TestRuntimePatch_eachKey(t *testing.T) {
+	// setFields returns the names of the fields of patch that are set.
+	setFields := func(patch any) []string {
+		v := reflect.ValueOf(patch)
+		var names []string
+		for i := range v.NumField() {
+			if !v.Field(i).IsNil() {
+				names = append(names, v.Type().Field(i).Name)
+			}
+		}
+		return names
+	}
+
+	for _, section := range optionSections {
+		for _, tag := range section.tags() {
+			t.Run(section.name+"."+tag, func(t *testing.T) {
+				p := section.samplePatch(t, tag)
+				name := section.fieldName(tag)
+				for _, other := range optionSections {
+					var want []string
+					if other.name == section.name {
+						want = []string{name}
+					}
+					assert.Equal(t, want, setFields(other.patchOf(&p)), other.name)
+				}
+
+				cfg := DefaultConfig()
+				p.ApplyTo(&cfg.RuntimeConfig)
+				applied := section.of(cfg)
+				assert.Equal(t, []string{name},
+					changedFields(applied, section.of(DefaultConfig())))
+				assert.Equal(t, section.sample(t, tag).want,
+					reflect.ValueOf(applied).FieldByName(name).Interface())
+			})
+		}
 	}
 }

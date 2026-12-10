@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -223,12 +226,15 @@ type optionSection struct {
 	name string
 	typ  reflect.Type
 	of   func(c *Config) any
+	// patchOf returns the section's patch in p; nil for the app section,
+	// which has none.
+	patchOf func(p *RuntimePatch) any
 }
 
 // appSection is the [app] table. It has no rules, flags named after it, or JSON
 // form, so it is not one of optionSections.
 var appSection = optionSection{
-	"app", reflect.TypeFor[AppOptions](), func(c *Config) any { return c.App },
+	"app", reflect.TypeFor[AppOptions](), func(c *Config) any { return c.App }, nil,
 }
 
 // appFlags maps each tag of the app options to its flag, which is empty for
@@ -244,11 +250,20 @@ var appFlags = map[string]string{
 }
 
 var optionSections = []optionSection{
-	{"dns", reflect.TypeFor[DNSOptions](), func(c *Config) any { return c.DNS }},
-	{"conn", reflect.TypeFor[ConnOptions](), func(c *Config) any { return c.Conn }},
+	{
+		"dns", reflect.TypeFor[DNSOptions](),
+		func(c *Config) any { return c.DNS },
+		func(p *RuntimePatch) any { return p.DNS },
+	},
+	{
+		"conn", reflect.TypeFor[ConnOptions](),
+		func(c *Config) any { return c.Conn },
+		func(p *RuntimePatch) any { return p.Conn },
+	},
 	{
 		"desync", reflect.TypeFor[DesyncOptions](),
 		func(c *Config) any { return c.Desync },
+		func(p *RuntimePatch) any { return p.Desync },
 	},
 }
 
@@ -272,53 +287,70 @@ func (s optionSection) fieldName(tag string) string {
 }
 
 // optionSample is a value of an option that differs from its default: the
-// TOML literal, and the value of its flag, which is empty for a flag that
-// takes none.
+// TOML literal, the value of its flag, which is empty for a flag that takes
+// none, and the value of the option's field that both give.
 type optionSample struct {
 	toml string
 	flag string
+	want any
 }
 
 // optionSamples holds a sample of every option, by its dotted TOML path.
 var optionSamples = map[string]optionSample{
-	"app.no-tui":                 {"true", ""},
-	"app.log-level":              {`"debug"`, "debug"},
-	"app.silent":                 {"true", ""},
-	"app.auto-configure-network": {"true", ""},
-	"app.mode":                   {`"socks5"`, "socks5"},
-	"app.listen-addr":            {`"127.0.0.1:9090"`, "127.0.0.1:9090"},
-	"app.freebsd-fib":            {"2", "2"},
+	"app.no-tui":                 {"true", "", true},
+	"app.log-level":              {`"debug"`, "debug", zerolog.DebugLevel},
+	"app.silent":                 {"true", "", true},
+	"app.auto-configure-network": {"true", "", true},
+	"app.mode":                   {`"socks5"`, "socks5", AppModeSOCKS5},
+	"app.listen-addr": {
+		`"127.0.0.1:9090"`, "127.0.0.1:9090",
+		net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 9090},
+	},
+	"app.freebsd-fib": {"2", "2", 2},
 
-	"dns.mode":      {`"https"`, "https"},
-	"dns.addr":      {`"1.1.1.1:53"`, "1.1.1.1:53"},
-	"dns.https-url": {`"https://1.1.1.1/dns-query"`, "https://1.1.1.1/dns-query"},
-	"dns.timeout":   {"1000", "1000"},
+	"dns.mode": {`"https"`, "https", DNSModeHTTPS},
+	"dns.addr": {
+		`"1.1.1.1:53"`, "1.1.1.1:53",
+		net.TCPAddr{IP: net.ParseIP("1.1.1.1"), Port: 53},
+	},
+	"dns.https-url": {
+		`"https://1.1.1.1/dns-query"`, "https://1.1.1.1/dns-query",
+		"https://1.1.1.1/dns-query",
+	},
+	"dns.timeout": {"1000", "1000", time.Second},
 
-	"conn.tcp-timeout":      {"1000", "1000"},
-	"conn.udp-idle-timeout": {"1000", "1000"},
-	"conn.ip-families":      {`["ipv4"]`, "ipv4"},
+	"conn.tcp-timeout":      {"1000", "1000", time.Second},
+	"conn.udp-idle-timeout": {"1000", "1000", time.Second},
+	"conn.ip-families":      {`["ipv4"]`, "ipv4", IPFamilyIPv4},
 
-	"desync.safe-sni":                {`"example.org"`, "example.org"},
-	"desync.fake-ttl-default":        {"5", "5"},
-	"desync.fake-ttl-offset":         {"-1", "-1"},
-	"desync.fake-ttl-min":            {"2", "2"},
-	"desync.fake-ttl-max":            {"20", "20"},
-	"desync.tls-skip":                {"true", ""},
-	"desync.tls-split":               {`"mode=chunk:size=8"`, "mode=chunk:size=8"},
-	"desync.tls-split-disorder":      {"true", ""},
-	"desync.tls-fake-preflight":      {"1", "1"},
-	"desync.tls-fake-preflight-data": {"[0x16, 0x03]", "0x16,0x03"},
-	"desync.tls-fake-stutter":        {"1", "1"},
-	"desync.tls-fake-seq-offset":     {"1", "1"},
-	"desync.tls-fake-ack-offset":     {"1", "1"},
-	"desync.tls-fake-bad-md5sig":     {"true", ""},
-	"desync.tls-syn-ack-timeout":     {"50", "50"},
-	"desync.quic-skip":               {"true", ""},
-	"desync.quic-mode":               {`"drop"`, "drop"},
-	"desync.quic-fake-preflight":     {"1", "1"},
-	"desync.udp-skip":                {"true", ""},
-	"desync.udp-fake-preflight":      {"1", "1"},
-	"desync.udp-fake-preflight-data": {"[0x01, 0x02]", "0x01,0x02"},
+	"desync.safe-sni":         {`"example.org"`, "example.org", "example.org"},
+	"desync.fake-ttl-default": {"5", "5", uint8(5)},
+	"desync.fake-ttl-offset":  {"-1", "-1", int8(-1)},
+	"desync.fake-ttl-min":     {"2", "2", uint8(2)},
+	"desync.fake-ttl-max":     {"20", "20", uint8(20)},
+	"desync.tls-skip":         {"true", "", true},
+	"desync.tls-split": {
+		`"mode=chunk:size=8"`, "mode=chunk:size=8",
+		TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{8}, Positions: nil},
+	},
+	"desync.tls-split-disorder": {"true", "", true},
+	"desync.tls-fake-preflight": {"1", "1", uint8(1)},
+	"desync.tls-fake-preflight-data": {
+		"[0x16, 0x03]", "0x16,0x03", []byte{0x16, 0x03},
+	},
+	"desync.tls-fake-stutter":    {"1", "1", uint8(1)},
+	"desync.tls-fake-seq-offset": {"1", "1", int64(1)},
+	"desync.tls-fake-ack-offset": {"1", "1", int64(1)},
+	"desync.tls-fake-bad-md5sig": {"true", "", true},
+	"desync.tls-syn-ack-timeout": {"50", "50", 50 * time.Millisecond},
+	"desync.quic-skip":           {"true", "", true},
+	"desync.quic-mode":           {`"drop"`, "drop", QUICModeDrop},
+	"desync.quic-fake-preflight": {"1", "1", uint8(1)},
+	"desync.udp-skip":            {"true", "", true},
+	"desync.udp-fake-preflight":  {"1", "1", uint8(1)},
+	"desync.udp-fake-preflight-data": {
+		"[0x01, 0x02]", "0x01,0x02", []byte{0x01, 0x02},
+	},
 }
 
 // derivedFields holds the fields besides its own that setting an option
@@ -346,6 +378,20 @@ func (s optionSection) loadSample(t *testing.T, tag string) *Config {
 	return cfg
 }
 
+// samplePatch returns the patch of the runtime sections that a TOML file
+// gives that sets the option with the tag to its sample, and no other.
+func (s optionSection) samplePatch(t *testing.T, tag string) RuntimePatch {
+	t.Helper()
+
+	var m map[string]any
+	src := fmt.Sprintf("[%s]\n%s = %s\n", s.name, tag, s.sample(t, tag).toml)
+	_, err := toml.Decode(src, &m)
+	require.NoError(t, err)
+	var p RuntimePatch
+	require.NoError(t, p.UnmarshalTOML(m))
+	return p
+}
+
 // changedFields returns the names of the fields of the struct values a and
 // b of one type that differ.
 func changedFields(a, b any) []string {
@@ -360,7 +406,9 @@ func changedFields(a, b any) []string {
 }
 
 // Every option is read from the TOML key of its tag: the key, set alone to its
-// sample, changes the field of the option and no other.
+// sample, changes the field of the option, to the sample's value, and no
+// other. Only safe-sni counts
+// as set; see Config.SafeSNISet.
 func TestConfig_UnmarshalTOML_everyTag(t *testing.T) {
 	defaults, _ := runWithTOML(t, "")
 	for _, section := range append([]optionSection{appSection}, optionSections...) {
@@ -368,10 +416,14 @@ func TestConfig_UnmarshalTOML_everyTag(t *testing.T) {
 			t.Run(section.name+"."+tag, func(t *testing.T) {
 				cfg := section.loadSample(t, tag)
 
-				assert.True(t, cfg.IsSet(section.name+"."+tag))
+				assert.Equal(t, section.name+"."+tag == "desync.safe-sni",
+					cfg.SafeSNISet())
 				assert.ElementsMatch(t,
 					append(derivedFields[section.name+"."+tag], section.fieldName(tag)),
 					changedFields(section.of(cfg), section.of(defaults)))
+				assert.Equal(t, section.sample(t, tag).want,
+					reflect.ValueOf(section.of(cfg)).
+						FieldByName(section.fieldName(tag)).Interface())
 			})
 		}
 	}
@@ -678,7 +730,6 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 	tlsFakes := DesyncOptions{TLSFakePreflight: 1}
 	quicFakes := DesyncOptions{QUICMode: QUICModeFake, QUICFakePreflight: 1}
-	setSafeSNI := map[string]bool{"desync.safe-sni": true}
 	tlsRule := func(keys ...string) Rule[DesyncOptions] {
 		return Rule[DesyncOptions]{
 			Settings: tlsFakes,
@@ -737,16 +788,16 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			config: Config{
 				App:           socks5,
 				RuntimeConfig: RuntimeConfig{Desync: tlsFakes},
-				set:           setSafeSNI,
+				safeSNISet:    true,
 			},
 			expect: false,
 		},
 		{
 			name: "rule fakes inherit a set global safe-sni",
 			config: Config{
-				App:   socks5,
-				Rules: RuleSets{QUIC: []Rule[DesyncOptions]{quicRule()}},
-				set:   setSafeSNI,
+				App:        socks5,
+				Rules:      RuleSets{QUIC: []Rule[DesyncOptions]{quicRule()}},
+				safeSNISet: true,
 			},
 			expect: false,
 		},
@@ -880,72 +931,48 @@ quic-mode = "drop"
 	}
 }
 
-func TestConfig_IsSet(t *testing.T) {
+func TestConfig_SafeSNISet(t *testing.T) {
 	t.Run("nil receiver", func(t *testing.T) {
 		var cfg *Config
-		assert.False(t, cfg.IsSet("desync"))
+		assert.False(t, cfg.SafeSNISet())
 	})
 
-	t.Run("defaults are not set", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, "")
-		assert.False(t, cfg.IsSet("desync.safe-sni"))
-		assert.False(t, cfg.IsSet("desync"))
-	})
-
-	t.Run("rule arrays are not set", func(t *testing.T) {
-		cfg, _ := runWithTOML(t, `
-[[dns.rules]]
-match = { domains = ["a.example"] }
-mode = "https"
-[[conn.rules]]
-match = { domains = ["a.example"] }
-tcp-timeout = 100
-[[desync.rules]]
-match = { domains = ["a.example"] }
-safe-sni = "rule.example"
-quic-mode = "drop"
-udp-skip = true
-`)
-		for _, key := range []string{
-			"dns", "conn", "desync", "desync.rules", "desync.safe-sni",
-			"desync.quic-mode", "desync.udp-skip",
-		} {
-			assert.False(t, cfg.IsSet(key), key)
-		}
-	})
-
-	cfg, _ := runWithTOML(t, `
-[desync]
-quic-mode = "drop"
-fake-ttl-default = 5
-
-[[desync.rules]]
-match = { domains = ["a.example"] }
-safe-sni = "rule.example"
-`, "--desync-tls-skip")
+	defaultName := DefaultConfig().Desync.SafeSNI
 	tcs := []struct {
-		key    string
+		name   string
+		toml   string
+		args   []string
 		expect bool
 	}{
-		{"desync.quic-mode", true},
-		{"desync.quic", false},
-		{"desync", false},
-		{"desync.quic-mod", false},
-		{"desync.quic-modex", false},
-		{"desync.quic-mode.x", false},
-		{"desync.quic-skip", false},
-		{"desync.fake-ttl-default", true},
-		{"desync.fake-ttl", false},
-		{"conn", false},
-		{"desync.tls-skip", true},
-		{"desync.tls", false},
-		{"desync.safe-sni", false},
-		{"desync.rules", false},
-		{"", false},
+		{name: "defaults", expect: false},
+		{
+			name:   "in TOML, to the default",
+			toml:   "[desync]\nsafe-sni = \"" + defaultName + "\"\n",
+			expect: true,
+		},
+		{
+			name:   "by flag, to the default",
+			args:   []string{"--desync-safe-sni", defaultName},
+			expect: true,
+		},
+		{
+			name: "other options",
+			toml: "[desync]\nquic-mode = \"drop\"\nfake-ttl-default = 5\n",
+			args: []string{"--desync-tls-skip"},
+		},
+		{
+			name: "by a rule only",
+			toml: `
+[[desync.rules]]
+match = { domains = ["a.example"] }
+safe-sni = "rule.example"
+`,
+		},
 	}
 	for _, tc := range tcs {
-		t.Run(fmt.Sprintf("%q", tc.key), func(t *testing.T) {
-			assert.Equal(t, tc.expect, cfg.IsSet(tc.key))
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _ := runWithTOML(t, tc.toml, tc.args...)
+			assert.Equal(t, tc.expect, cfg.SafeSNISet())
 		})
 	}
 }

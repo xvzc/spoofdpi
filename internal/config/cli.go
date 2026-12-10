@@ -78,7 +78,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 				UDPFakePreflightData: make([]byte, 64),
 			},
 		},
-		set: nil,
+		safeSNISet: false,
 	}
 }
 
@@ -88,11 +88,24 @@ func CreateCommand(
 	commit string,
 	build string,
 ) *cli.Command {
+	return createCommand(runFunc, version, commit, build, &RuntimePatch{})
+}
+
+// createCommand is CreateCommand whose flags of the runtime sections write
+// the options they set to flagPatch.
+func createCommand(
+	runFunc func(ctx context.Context, configDir string, cfg *Config) error,
+	version string,
+	commit string,
+	build string,
+	flagPatch *RuntimePatch,
+) *cli.Command {
 	cli.RootCommandHelpTemplate = createHelpTemplate()
 
-	// cliOverrides is appended to by Flag.Action below — once per flag the
-	// user actually sets. Load applies them after loadTOML so CLI wins.
-	var cliOverrides []func(*Config)
+	// The Action of each flag that the user sets writes its option to
+	// flagPatch or, for an app option, appends a closure to appOverrides.
+	// Load applies them after the config file, so the flags win.
+	var appOverrides []func(*AppOptions)
 	defaultCfg := DefaultConfig()
 
 	cmd := &cli.Command{
@@ -119,9 +132,8 @@ func CreateCommand(
 				Validator: checkAppMode,
 				Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 					mode := MustParseServerModeType(v)
-					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.App.Mode = mode
-						cfg.markSet("app.mode")
+					appOverrides = append(appOverrides, func(o *AppOptions) {
+						o.Mode = mode
 					})
 					return nil
 				},
@@ -155,10 +167,7 @@ func CreateCommand(
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
-					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.FakeTTLDefault = n
-						cfg.markSet("desync.fake-ttl-default")
-					})
+					flagPatch.Desync.FakeTTLDefault = &n
 					return nil
 				},
 			},
@@ -173,10 +182,7 @@ func CreateCommand(
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
-					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.FakeTTLMin = n
-						cfg.markSet("desync.fake-ttl-min")
-					})
+					flagPatch.Desync.FakeTTLMin = &n
 					return nil
 				},
 			},
@@ -191,10 +197,7 @@ func CreateCommand(
 				Validator: checkUint8NonZero,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := uint8(v)
-					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.FakeTTLMax = n
-						cfg.markSet("desync.fake-ttl-max")
-					})
+					flagPatch.Desync.FakeTTLMax = &n
 					return nil
 				},
 			},
@@ -212,23 +215,15 @@ func CreateCommand(
 				Validator: checkInt8,
 				Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 					n := int8(v)
-					cliOverrides = append(cliOverrides, func(cfg *Config) {
-						cfg.Desync.FakeTTLOffset = n
-						cfg.markSet("desync.fake-ttl-offset")
-					})
+					flagPatch.Desync.FakeTTLOffset = &n
 					return nil
 				},
 			},
 		},
-			dnsFlags(func(key string, apply func(*DNSOptions)) {
-				cliOverrides = append(cliOverrides, func(cfg *Config) {
-					apply(&cfg.DNS)
-					cfg.markSet("dns." + key)
-				})
-			}),
-			tlsFlags(defaultCfg, &cliOverrides),
-			udpFlags(defaultCfg, &cliOverrides),
-			quicFlags(defaultCfg, &cliOverrides),
+			DNSFlags(&flagPatch.DNS),
+			tlsFlags(defaultCfg, &flagPatch.Desync),
+			udpFlags(defaultCfg, &flagPatch.Desync),
+			quicFlags(defaultCfg, &flagPatch.Desync),
 			[]cli.Flag{
 				&cli.Int64Flag{
 					Name: "conn-udp-idle-timeout",
@@ -243,10 +238,7 @@ func CreateCommand(
 					Validator: checkConnTimeout,
 					Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 						dur := time.Duration(v * int64(time.Millisecond))
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.Conn.UDPIdleTimeout = dur
-							cfg.markSet("conn.udp-idle-timeout")
-						})
+						flagPatch.Conn.UDPIdleTimeout = &dur
 						return nil
 					},
 				},
@@ -262,9 +254,8 @@ func CreateCommand(
 							return nil
 						}
 						addr := MustParseTCPAddr(v)
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.App.ListenAddr = addr
-							cfg.markSet("app.listen-addr")
+						appOverrides = append(appOverrides, func(o *AppOptions) {
+							o.ListenAddr = addr
 						})
 						return nil
 					},
@@ -278,9 +269,8 @@ func CreateCommand(
 					Validator: checkLogLevel,
 					Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 						level := MustParseLogLevel(v)
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.App.LogLevel = level
-							cfg.markSet("app.log-level")
+						appOverrides = append(appOverrides, func(o *AppOptions) {
+							o.LogLevel = level
 						})
 						return nil
 					},
@@ -295,9 +285,8 @@ func CreateCommand(
 					OnlyOnce: true,
 					Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 						noTUI := v
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.App.NoTUI = noTUI
-							cfg.markSet("app.no-tui")
+						appOverrides = append(appOverrides, func(o *AppOptions) {
+							o.NoTUI = noTUI
 						})
 						return nil
 					},
@@ -312,9 +301,8 @@ func CreateCommand(
 					OnlyOnce: true,
 					Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 						auto := v
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.App.AutoConfigureNetwork = auto
-							cfg.markSet("app.auto-configure-network")
+						appOverrides = append(appOverrides, func(o *AppOptions) {
+							o.AutoConfigureNetwork = auto
 						})
 						return nil
 					},
@@ -337,10 +325,7 @@ func CreateCommand(
 						if err != nil {
 							return err
 						}
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.Conn.IPFamilies = families
-							cfg.markSet("conn.ip-families")
-						})
+						flagPatch.Conn.IPFamilies = &families
 						return nil
 					},
 				},
@@ -358,10 +343,7 @@ func CreateCommand(
 					Validator: checkConnTimeout,
 					Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 						dur := time.Duration(v * int64(time.Millisecond))
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.Conn.TCPTimeout = dur
-							cfg.markSet("conn.tcp-timeout")
-						})
+						flagPatch.Conn.TCPTimeout = &dur
 						return nil
 					},
 				},
@@ -376,9 +358,8 @@ func CreateCommand(
 					Validator: checkFreeBSDFibID,
 					Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 						fib := int(v)
-						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.App.FreebsdFIB = fib
-							cfg.markSet("app.freebsd-fib")
+						appOverrides = append(appOverrides, func(o *AppOptions) {
+							o.FreebsdFIB = fib
 						})
 						return nil
 					},
@@ -405,7 +386,7 @@ func CreateCommand(
 				return fmt.Errorf("unexpected argument %q", cmd.Args().First())
 			}
 
-			cfg, configDir, err := Load(cmd, cliOverrides)
+			cfg, configDir, err := Load(cmd, flagPatch, appOverrides)
 			if err != nil {
 				return err
 			}
@@ -476,15 +457,9 @@ GLOBAL OPTIONS:
 
 // DNSFlags builds the --dns-addr, --dns-mode, --dns-https-url and
 // --dns-timeout flags. Each flag the user sets validates its value and
-// passes a closure that writes the parsed value to override; the caller
-// decides when to run it, e.g. after the TOML is loaded so the flags win.
-func DNSFlags(override func(apply func(*DNSOptions))) []cli.Flag {
-	return dnsFlags(func(_ string, apply func(*DNSOptions)) { override(apply) })
-}
-
-// dnsFlags is DNSFlags that also passes override the key of the option in
-// the [dns] table, such as "mode".
-func dnsFlags(override func(key string, apply func(*DNSOptions))) []cli.Flag {
+// writes the parsed value to patch; the caller decides when to apply it,
+// e.g. after the TOML is loaded so the flags win.
+func DNSFlags(patch *DNSPatch) []cli.Flag {
 	defaultDNS := DefaultConfig().DNS
 
 	return []cli.Flag{
@@ -498,9 +473,7 @@ func dnsFlags(override func(key string, apply func(*DNSOptions))) []cli.Flag {
 			Validator: checkHostPort,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				addr := MustParseTCPAddr(v)
-				override("addr", func(o *DNSOptions) {
-					o.Addr = addr
-				})
+				patch.Addr = &addr
 				return nil
 			},
 		},
@@ -518,9 +491,7 @@ func dnsFlags(override func(key string, apply func(*DNSOptions))) []cli.Flag {
 			Validator: checkDNSMode,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				mode := MustParseDNSModeType(v)
-				override("mode", func(o *DNSOptions) {
-					o.Mode = mode
-				})
+				patch.Mode = &mode
 				return nil
 			},
 		},
@@ -537,9 +508,7 @@ func dnsFlags(override func(key string, apply func(*DNSOptions))) []cli.Flag {
 			Validator: checkHTTPSEndpoint,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				url := v
-				override("https-url", func(o *DNSOptions) {
-					o.HTTPSURL = url
-				})
+				patch.HTTPSURL = &url
 				return nil
 			},
 		},
@@ -557,9 +526,7 @@ func dnsFlags(override func(key string, apply func(*DNSOptions))) []cli.Flag {
 			Validator: checkDNSTimeout,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				dur := time.Duration(v * int64(time.Millisecond))
-				override("timeout", func(o *DNSOptions) {
-					o.Timeout = dur
-				})
+				patch.Timeout = &dur
 				return nil
 			},
 		},
@@ -575,9 +542,8 @@ const (
 )
 
 // udpFlags builds the --desync-udp-* flags for the udp-* keys of [desync].
-func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
+func udpFlags(defaultCfg *Config, patch *DesyncPatch) []cli.Flag {
 	const prefix = desyncUDPFlagPrefix
-	add := func(fn func(*Config)) { *overrides = append(*overrides, fn) }
 
 	return []cli.Flag{
 		&cli.Int64Flag{
@@ -592,10 +558,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: int64Range(0, math.MaxUint8),
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
-				add(func(cfg *Config) {
-					cfg.Desync.UDPFakePreflight = n
-					cfg.markSet("desync.udp-fake-preflight")
-				})
+				patch.UDPFakePreflight = &n
 				return nil
 			},
 		},
@@ -610,10 +573,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: checkHexBytesStr,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				pkt := MustParseBytes(v)
-				add(func(cfg *Config) {
-					cfg.Desync.UDPFakePreflightData = pkt
-					cfg.markSet("desync.udp-fake-preflight-data")
-				})
+				patch.UDPFakePreflightData = &pkt
 				return nil
 			},
 		},
@@ -628,10 +588,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				skip := v
-				add(func(cfg *Config) {
-					cfg.Desync.UDPSkip = skip
-					cfg.markSet("desync.udp-skip")
-				})
+				patch.UDPSkip = &skip
 				return nil
 			},
 		},
@@ -640,9 +597,7 @@ func udpFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 
 // quicFlags builds the --desync-quic-* flags for the quic-* keys of [desync]
 // and --desync-safe-sni.
-func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
-	add := func(fn func(*Config)) { *overrides = append(*overrides, fn) }
-
+func quicFlags(defaultCfg *Config, patch *DesyncPatch) []cli.Flag {
 	return []cli.Flag{
 		&cli.BoolFlag{
 			Name: desyncQUICFlagPrefix + "skip",
@@ -654,10 +609,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				skip := v
-				add(func(cfg *Config) {
-					cfg.Desync.QUICSkip = skip
-					cfg.markSet("desync.quic-skip")
-				})
+				patch.QUICSkip = &skip
 				return nil
 			},
 		},
@@ -676,10 +628,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: checkOneOf(availableQUICModeValues...),
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				mode := mustParseQUICMode(v)
-				add(func(cfg *Config) {
-					cfg.Desync.QUICMode = mode
-					cfg.markSet("desync.quic-mode")
-				})
+				patch.QUICMode = &mode
 				return nil
 			},
 		},
@@ -696,10 +645,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: int64Range(0, math.MaxUint8),
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
-				add(func(cfg *Config) {
-					cfg.Desync.QUICFakePreflight = n
-					cfg.markSet("desync.quic-fake-preflight")
-				})
+				patch.QUICFakePreflight = &n
 				return nil
 			},
 		},
@@ -717,10 +663,7 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: CheckHostname,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				name := v
-				add(func(cfg *Config) {
-					cfg.Desync.SafeSNI = name
-					cfg.markSet("desync.safe-sni")
-				})
+				patch.SafeSNI = &name
 				return nil
 			},
 		},
@@ -728,9 +671,8 @@ func quicFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 }
 
 // tlsFlags builds the --desync-tls-* flags for the tls-* keys of [desync].
-func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
+func tlsFlags(defaultCfg *Config, patch *DesyncPatch) []cli.Flag {
 	const prefix = desyncTLSFlagPrefix
-	add := func(fn func(*Config)) { *overrides = append(*overrides, fn) }
 
 	flags := []cli.Flag{
 		&cli.Int64Flag{
@@ -745,10 +687,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: checkUint8,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
-				add(func(cfg *Config) {
-					cfg.Desync.TLSFakePreflight = n
-					cfg.markSet("desync.tls-fake-preflight")
-				})
+				patch.TLSFakePreflight = &n
 				return nil
 			},
 		},
@@ -764,10 +703,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: checkHexBytesStr,
 			Action: func(ctx context.Context, cmd *cli.Command, v string) error {
 				pkt := MustParseBytes(v)
-				add(func(cfg *Config) {
-					cfg.Desync.TLSFakePreflightData = pkt
-					cfg.markSet("desync.tls-fake-preflight-data")
-				})
+				patch.TLSFakePreflightData = &pkt
 				return nil
 			},
 		},
@@ -784,10 +720,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				disorder := v
-				add(func(cfg *Config) {
-					cfg.Desync.TLSSplitDisorder = disorder
-					cfg.markSet("desync.tls-split-disorder")
-				})
+				patch.TLSSplitDisorder = &disorder
 				return nil
 			},
 		},
@@ -815,10 +748,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 				if err != nil {
 					return err
 				}
-				add(func(cfg *Config) {
-					cfg.Desync.TLSSplit = split
-					cfg.markSet("desync.tls-split")
-				})
+				patch.TLSSplit = &split
 				return nil
 			},
 		},
@@ -833,10 +763,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
 				skip := v
-				add(func(cfg *Config) {
-					cfg.Desync.TLSSkip = skip
-					cfg.markSet("desync.tls-skip")
-				})
+				patch.TLSSkip = &skip
 				return nil
 			},
 		},
@@ -855,10 +782,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: checkUint8,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				n := uint8(v)
-				add(func(cfg *Config) {
-					cfg.Desync.TLSFakeStutter = n
-					cfg.markSet("desync.tls-fake-stutter")
-				})
+				patch.TLSFakeStutter = &n
 				return nil
 			},
 		},
@@ -873,10 +797,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			OnlyOnce:  true,
 			Validator: checkSeqOffset,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-				add(func(cfg *Config) {
-					cfg.Desync.TLSFakeSeqOffset = v
-					cfg.markSet("desync.tls-fake-seq-offset")
-				})
+				patch.TLSFakeSeqOffset = &v
 				return nil
 			},
 		},
@@ -891,10 +812,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			OnlyOnce:  true,
 			Validator: checkSeqOffset,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
-				add(func(cfg *Config) {
-					cfg.Desync.TLSFakeAckOffset = v
-					cfg.markSet("desync.tls-fake-ack-offset")
-				})
+				patch.TLSFakeAckOffset = &v
 				return nil
 			},
 		},
@@ -909,10 +827,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			),
 			OnlyOnce: true,
 			Action: func(ctx context.Context, cmd *cli.Command, v bool) error {
-				add(func(cfg *Config) {
-					cfg.Desync.TLSFakeBadMD5Sig = v
-					cfg.markSet("desync.tls-fake-bad-md5sig")
-				})
+				patch.TLSFakeBadMD5Sig = &v
 				return nil
 			},
 		},
@@ -930,10 +845,7 @@ func tlsFlags(defaultCfg *Config, overrides *[]func(*Config)) []cli.Flag {
 			Validator: checkUint16,
 			Action: func(ctx context.Context, cmd *cli.Command, v int64) error {
 				dur := time.Duration(v) * time.Millisecond
-				add(func(cfg *Config) {
-					cfg.Desync.TLSSynAckTimeout = dur
-					cfg.markSet("desync.tls-syn-ack-timeout")
-				})
+				patch.TLSSynAckTimeout = &dur
 				return nil
 			},
 		},

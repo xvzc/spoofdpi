@@ -3,7 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
-	"slices"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/samber/lo"
@@ -34,32 +34,6 @@ func decodeTomlFile(dir string) (map[string]any, error) {
 		return nil, err
 	}
 	return m, nil
-}
-
-// tomlKeyPaths returns the dotted path of every key that the raw top-level
-// table m sets. Header tables, inline tables and dotted keys give the
-// same paths. Tables are walked down to their keys, while an array, even of
-// tables, is a single key. The rule arrays of the sections, such as
-// 'desync.rules', are left out: each rule has its own keys.
-func tomlKeyPaths(m map[string]any) map[string]bool {
-	paths := map[string]bool{}
-	var walk func(prefix string, table map[string]any)
-	walk = func(prefix string, table map[string]any) {
-		for k, v := range table {
-			path := prefix + k
-			if slices.Contains(ruleArrayPaths, path) {
-				continue
-			}
-			if sub, isTable := v.(map[string]any); isTable {
-				walk(path+".", sub)
-				continue
-			}
-			paths[path] = true
-		}
-	}
-
-	walk("", m)
-	return paths
 }
 
 func searchTomlFile(customDir string, lookupDirs []string) (string, error) {
@@ -108,6 +82,19 @@ func findFrom[T any](
 	}
 
 	return lo.ToPtr(val)
+}
+
+// mapPtr returns f of the value that p points to, or nil when p is nil.
+func mapPtr[T, U any](p *T, f func(T) U) *U {
+	if p == nil {
+		return nil
+	}
+	return lo.ToPtr(f(*p))
+}
+
+// millis returns the duration of n milliseconds.
+func millis[T uint16 | uint32](n T) time.Duration {
+	return time.Duration(n) * time.Millisecond
 }
 
 func findStructFrom[T any, PT interface {

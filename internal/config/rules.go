@@ -337,13 +337,27 @@ func resolveRuleSets(
 	var err error
 	if sets.DNS, err = resolveKindRules(ruleKind[DNSOptions]{
 		path: dnsRulesPath, keys: dnsRuleKeys, cidrs: false, takes: nil, base: base.DNS,
-		apply: func(s *DNSOptions, m map[string]any) error { return s.UnmarshalTOML(m) },
+		apply: func(s *DNSOptions, m map[string]any) error {
+			var p DNSPatch
+			if err := p.UnmarshalTOML(m); err != nil {
+				return err
+			}
+			p.ApplyTo(s)
+			return nil
+		},
 	}, raw[dnsRulesPath]); err != nil {
 		return RuleSets{}, err
 	}
 	if sets.Conn, err = resolveKindRules(ruleKind[ConnOptions]{
 		path: connRulesPath, keys: connRuleKeys, cidrs: true, takes: nil, base: base.Conn,
-		apply: func(s *ConnOptions, m map[string]any) error { return s.UnmarshalTOML(m) },
+		apply: func(s *ConnOptions, m map[string]any) error {
+			var p ConnPatch
+			if err := p.UnmarshalTOML(m); err != nil {
+				return err
+			}
+			p.ApplyTo(s)
+			return nil
+		},
 	}, raw[connRulesPath]); err != nil {
 		return RuleSets{}, err
 	}
@@ -352,7 +366,7 @@ func resolveRuleSets(
 		base.Desync,
 		func(s *DesyncOptions) *bool { return &s.TLSSkip },
 		func(s *DesyncOptions, m map[string]any) error {
-			return applyDesyncRule(s, m, s.unmarshalTLS, true)
+			return applyDesyncRule(s, m, (*DesyncPatch).unmarshalTLS, true)
 		},
 		tlsKeyPrefix, true,
 	), desync); err != nil {
@@ -362,7 +376,7 @@ func resolveRuleSets(
 		base.Desync,
 		func(s *DesyncOptions) *bool { return &s.QUICSkip },
 		func(s *DesyncOptions, m map[string]any) error {
-			return applyDesyncRule(s, m, s.unmarshalQUIC, true)
+			return applyDesyncRule(s, m, (*DesyncPatch).unmarshalQUIC, true)
 		},
 		quicKeyPrefix, true,
 	), desync); err != nil {
@@ -372,7 +386,7 @@ func resolveRuleSets(
 		base.Desync,
 		func(s *DesyncOptions) *bool { return &s.UDPSkip },
 		func(s *DesyncOptions, m map[string]any) error {
-			return applyDesyncRule(s, m, s.unmarshalUDP, false)
+			return applyDesyncRule(s, m, (*DesyncPatch).unmarshalUDP, false)
 		},
 		udpKeyPrefix, false,
 	), desync); err != nil {
@@ -590,18 +604,18 @@ func newRuleMatch(attrs MatchAttrs) (RuleMatch, error) {
 func applyDesyncRule(
 	s *DesyncOptions,
 	m map[string]any,
-	unmarshalKind func(m map[string]any) error,
+	unmarshalKind func(p *DesyncPatch, m map[string]any) error,
 	hasSafeSNI bool,
 ) error {
-	if err := unmarshalKind(m); err != nil {
+	var p DesyncPatch
+	if err := unmarshalKind(&p, m); err != nil {
 		return err
 	}
-	if err := s.unmarshalFakeTTL(m); err != nil {
+	if err := p.unmarshalFakeTTL(m); err != nil {
 		return err
 	}
-	_, setsMin := m["fake-ttl-min"]
-	_, setsMax := m["fake-ttl-max"]
-	if setsMin || setsMax {
+	p.ApplyTo(s)
+	if p.FakeTTLMin != nil || p.FakeTTLMax != nil {
 		if err := checkFakeTTLRange(s); err != nil {
 			return err
 		}
@@ -609,5 +623,10 @@ func applyDesyncRule(
 	if !hasSafeSNI {
 		return nil
 	}
-	return s.unmarshalSafeSNI(m)
+	p = DesyncPatch{}
+	if err := p.unmarshalSafeSNI(m); err != nil {
+		return err
+	}
+	p.ApplyTo(s)
+	return nil
 }
