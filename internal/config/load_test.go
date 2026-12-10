@@ -394,7 +394,7 @@ func TestKindRulesFromMap(t *testing.T) {
 			toml: `
 [[dns.rules]]
 match = { domains = ["a.example"] }
-[[connection.rules]]
+[[conn.rules]]
 match = { domains = ["a.example"] }
 [[desync.rules]]
 match = { domains = ["a.example"] }
@@ -427,8 +427,8 @@ match = { domains = ["a.example"] }
 		},
 		{
 			name:    "a string",
-			toml:    "[connection]\nrules = \"x\"\n",
-			wantErr: "'connection.rules' must be an array of tables",
+			toml:    "[conn]\nrules = \"x\"\n",
+			wantErr: "'conn.rules' must be an array of tables",
 		},
 	}
 	for _, tc := range tcs {
@@ -499,12 +499,12 @@ udp-skip = true
 		{
 			name: "a file read error names the rule",
 			toml: `
-[[connection.rules]]
+[[conn.rules]]
 match = { domains = ["a.example"] }
-[[connection.rules]]
+[[conn.rules]]
 match = { domains = ["file:` + dir + `"] }
 `,
-			wantErr: "connection.rules[1]: match.domains: failed to load",
+			wantErr: "conn.rules[1]: match.domains: failed to load",
 		},
 		{
 			name: "an empty rule array gives no rules",
@@ -523,9 +523,9 @@ match = { domains = ["file:` + dir + `"] }
 			toml: `
 [[desync.rules]]
 match = { domains = ["a.example"] }
-ip-family = ["ipv4"]
+ip-families = ["ipv4"]
 `,
-			wantErr: "desync.rules[0]: unknown key 'ip-family'",
+			wantErr: "desync.rules[0]: unknown key 'ip-families'",
 		},
 		{
 			name: "fake-ttl range is validated",

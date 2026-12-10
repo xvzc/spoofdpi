@@ -160,7 +160,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 
 	timeout := config.ConnOptions{
 		TCPTimeout: 2 * time.Second,
-		IPFamily:   config.IPFamilyIPv4,
+		IPFamilies: config.IPFamilyIPv4,
 	}
 	domainRule := kindRule("domain", domainMatch(name), timeout)
 	addrRule := kindRule("addr", cidrMatch("127.0.0.0/8"), timeout)
@@ -221,7 +221,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			baseDNS := startFakeDNSServer(t, echo.IP)
 			base := &config.RuntimeConfig{
-				Conn: config.ConnOptions{IPFamily: config.IPFamilyIPv4},
+				Conn: config.ConnOptions{IPFamilies: config.IPFamilyIPv4},
 				DNS:  dnsOptionsFor(baseDNS),
 			}
 			base.Conn.TCPTimeout = 2 * time.Second
@@ -286,7 +286,7 @@ func TestConnectHandler_Handle_TLSRuleBySNI(t *testing.T) {
 					kindRule(
 						"conn",
 						domainMatch(name),
-						config.ConnOptions{IPFamily: bothFamilies},
+						config.ConnOptions{IPFamilies: bothFamilies},
 					),
 				},
 				TLS: []config.Rule[config.DesyncOptions]{
@@ -421,7 +421,7 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	ruleDNS := startFakeDNSServer(t, echo.IP)
 
 	base := &config.RuntimeConfig{
-		Conn: config.ConnOptions{IPFamily: config.IPFamilyIPv4},
+		Conn: config.ConnOptions{IPFamilies: config.IPFamilyIPv4},
 		DNS:  dnsOptionsFor(baseDNS),
 	}
 	base.Conn.TCPTimeout = 2 * time.Second
@@ -515,7 +515,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	echo, _ := startTCPEcho(t)
 	baseDNS := startFakeDNSServer(t, echo.IP)
 	base := &config.RuntimeConfig{
-		Conn: config.ConnOptions{IPFamily: config.IPFamilyIPv4},
+		Conn: config.ConnOptions{IPFamilies: config.IPFamilyIPv4},
 		DNS:  dnsOptionsFor(baseDNS),
 	}
 	base.Conn.TCPTimeout = 2 * time.Second
@@ -528,7 +528,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 		kindRule(
 			"literal as domain",
 			domainMatch(literal),
-			config.ConnOptions{IPFamily: bothFamilies},
+			config.ConnOptions{IPFamilies: bothFamilies},
 		),
 	)
 
@@ -1029,7 +1029,7 @@ func startDualTCPEcho(t *testing.T) (port int, v4, v6 *atomic.Int32) {
 	return port, v4, v6
 }
 
-// A connection uses only the addresses of its merged ip-family, whether its
+// A connection uses only the addresses of its merged ip-families, whether its
 // rule matches by name or by address, or it inherits the global one: a
 // destination of another family gets "connection not allowed by ruleset",
 // and the addresses of a name of another family are not dialed. An
@@ -1208,7 +1208,7 @@ func TestConnectHandler_Handle_IPFamily(t *testing.T) {
 }
 
 // The proxy refuses its own address and an unspecified address before the
-// ip-family filter applies, so a destination that is the proxy
+// ip-families filter applies, so a destination that is the proxy
 // itself gets a general failure reply with the validation error, not
 // "connection not allowed by ruleset", and the answers that the filter
 // would drop still count.
@@ -1450,7 +1450,7 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 
 // An A and AAAA name on an IPv6-only network: a rule for the A record's
 // range applies to CONNECT, which dials the AAAA record, and a datagram
-// under ip-family ipv4 goes to the NAT64 form of the A record.
+// under ip-families ipv4 goes to the NAT64 form of the A record.
 func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 	answer := []netip.Addr{
 		netip.MustParseAddr("2001:db8::5"),
@@ -1484,9 +1484,9 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 			"the AAAA record is dialed")
 	})
 
-	t.Run("UDP: ip-family ipv4 alone dials the A record as it is", func(t *testing.T) {
+	t.Run("UDP: ip-families ipv4 alone dials the A record as it is", func(t *testing.T) {
 		v4Only := kindRule("v4 only", domainMatch("dual.test"),
-			config.ConnOptions{IPFamily: config.IPFamilyIPv4})
+			config.ConnOptions{IPFamilies: config.IPFamilyIPv4})
 		translator := wellKnownTranslator(t)
 		h := NewUdpAssociateHandler(
 			zerolog.Nop(),

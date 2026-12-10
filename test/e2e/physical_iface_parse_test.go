@@ -406,7 +406,7 @@ func TestIPv6OnlyRefusal_NonRoot(t *testing.T) {
 		{
 			name: "nothing to capture is no refusal",
 			log: started + "create server: failed to create sysnet: TUN mode captures " +
-				"nothing: no family of ip-family has an egress to route its traffic " +
+				"nothing: no family of ip-families has an egress to route its traffic " +
 				"out through\n",
 		},
 		{name: "empty", log: ""},

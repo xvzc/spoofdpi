@@ -407,7 +407,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 }
 
 // TestCollectNetworkInfo_IPv4Excluded runs collectNetworkInfo on the
-// host's IPv6 egress with ipv4 left out of ip-family, with lo0 standing in
+// host's IPv6 egress with ipv4 left out of ip-families, with lo0 standing in
 // for the TUN, and changes nothing. A host without an IPv6 route stands
 // in its loopback for the egress. It collects no IPv4 information, so
 // that buildJobs routes no IPv4 into the TUN, or refuses the host's IPv6
@@ -428,13 +428,16 @@ func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
 			t,
 			strings.HasPrefix(
 				err.Error(),
-				"TUN mode captures IPv6 only (ip-family has no ipv4): ",
+				"TUN mode captures IPv6 only (ip-families has no ipv4): ",
 			),
 			err,
 		)
 		assert.True(
 			t,
-			strings.HasSuffix(err.Error(), "; add ipv4 to ip-family (--ip-family ipv4,ipv6)"),
+			strings.HasSuffix(
+				err.Error(),
+				"; add ipv4 to ip-families (--conn-ip-families ipv4,ipv6)",
+			),
 			err,
 		)
 		return

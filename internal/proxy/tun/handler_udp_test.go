@@ -48,7 +48,7 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 		{
 			"destination in the rules' range",
 			"203.0.113.7",
-			[]string{"connection/conn", "udp/udp"},
+			[]string{"conn/conn", "udp/udp"},
 		},
 		{"destination outside the rules' range", "198.51.100.7", nil},
 	}

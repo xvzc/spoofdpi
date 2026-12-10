@@ -221,7 +221,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 				TLS:  []config.Rule[config.DesyncOptions]{tlsAddr},
 			},
 			clientHello,
-			[]string{"connection/addr", "tls/addr"},
+			[]string{"conn/addr", "tls/addr"},
 		},
 		{
 			"plain tcp: no tls rule is selected",
@@ -230,7 +230,7 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 				TLS:  []config.Rule[config.DesyncOptions]{tlsAddr},
 			},
 			plain,
-			[]string{"connection/addr"},
+			[]string{"conn/addr"},
 		},
 		{
 			"a domain connection rule does not apply, there is no name",

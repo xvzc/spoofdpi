@@ -89,11 +89,26 @@ func TestConfig_UnmarshalTOML_unknownKeys(t *testing.T) {
 			"[[rules]]\nmatch = { domains = [\"a.com\"] }\n",
 			"unknown key 'rules'",
 		},
+		{
+			"[connection] table",
+			"[connection]\ntcp-timeout = 1\n",
+			"unknown key 'connection'",
+		},
+		{
+			"ip-family in [conn]",
+			"[conn]\nip-family = [\"ipv4\"]\n",
+			"unknown key 'conn.ip-family'",
+		},
+		{
+			"[[connection.rules]] array",
+			"[[connection.rules]]\nmatch = { domains = [\"a.com\"] }\n",
+			"unknown key 'connection'",
+		},
 		{"[app]", "[app]\nlog-levl = \"debug\"\n", "unknown key 'app.log-levl'"},
 		{
-			"[connection]",
-			"[connection]\ntcp-timout = 1\n",
-			"unknown key 'connection.tcp-timout'",
+			"[conn]",
+			"[conn]\ntcp-timout = 1\n",
+			"unknown key 'conn.tcp-timout'",
 		},
 		{"[dns]", "[dns]\nadr = \"1.1.1.1:53\"\n", "unknown key 'dns.adr'"},
 		{"[desync]", "[desync]\nsafe-sn = \"a.com\"\n", "unknown key 'desync.safe-sn'"},
@@ -144,9 +159,9 @@ func TestConfig_UnmarshalTOML_unknownKeys(t *testing.T) {
 		{"dns.cache", "[dns]\ncache = true\n", "unknown key 'dns.cache'"},
 		{"dns.qtype", "[dns]\nqtype = \"ipv4\"\n", "unknown key 'dns.qtype'"},
 		{
-			"connection.default-fake-ttl",
-			"[connection]\ndefault-fake-ttl = 5\n",
-			"unknown key 'connection.default-fake-ttl'",
+			"conn.default-fake-ttl",
+			"[conn]\ndefault-fake-ttl = 5\n",
+			"unknown key 'conn.default-fake-ttl'",
 		},
 		{
 			"desync.tls-fake-count",
@@ -190,7 +205,7 @@ func TestConfig_UnmarshalTOML_unknownKeys(t *testing.T) {
 		_, _, err := runCmd(t, `
 [[dns.rules]]
 match = { domains = ["a.com"] }
-[[connection.rules]]
+[[conn.rules]]
 match = { domains = ["a.com"] }
 [[desync.rules]]
 match = { domains = ["a.com"] }
@@ -209,10 +224,10 @@ func TestConfig_UnmarshalTOML_acceptsEveryListedKey(t *testing.T) {
 		"app.no-tui": "true", "app.log-level": `"debug"`, "app.silent": "true",
 		"app.auto-configure-network": "true", "app.mode": `"socks5"`,
 		"app.listen-addr": `"127.0.0.1:9090"`, "app.freebsd-fib": "2",
-		"connection.tcp-timeout": "1000", "connection.udp-idle-timeout": "1000",
-		"connection.ip-family": `["ipv4"]`,
-		"connection.rules":     "[]",
-		"dns.mode":             `"https"`, "dns.addr": `"1.1.1.1:53"`,
+		"conn.tcp-timeout": "1000", "conn.udp-idle-timeout": "1000",
+		"conn.ip-families": `["ipv4"]`,
+		"conn.rules":       "[]",
+		"dns.mode":         `"https"`, "dns.addr": `"1.1.1.1:53"`,
 		"dns.https-url": `"https://1.1.1.1/dns-query"`, "dns.timeout": "1000",
 		"dns.rules":               "[]",
 		"desync.safe-sni":         `"example.org"`,
@@ -755,7 +770,7 @@ func TestConfig_IsSet(t *testing.T) {
 [[dns.rules]]
 match = { domains = ["a.example"] }
 mode = "https"
-[[connection.rules]]
+[[conn.rules]]
 match = { domains = ["a.example"] }
 tcp-timeout = 100
 [[desync.rules]]
@@ -765,7 +780,7 @@ quic-mode = "drop"
 udp-skip = true
 `)
 		for _, key := range []string{
-			"dns", "connection", "desync", "desync.rules", "desync.safe-sni",
+			"dns", "conn", "desync", "desync.rules", "desync.safe-sni",
 			"desync.quic-mode", "desync.udp-skip",
 		} {
 			assert.False(t, cfg.IsSet(key), key)
@@ -794,7 +809,7 @@ safe-sni = "rule.example"
 		{"desync.quic-skip", false},
 		{"desync.fake-ttl-default", true},
 		{"desync.fake-ttl", false},
-		{"connection", false},
+		{"conn", false},
 		{"desync.tls-skip", true},
 		{"desync.tls", false},
 		{"desync.safe-sni", false},
@@ -813,14 +828,14 @@ func TestConfig_IPFamiliesInUse(t *testing.T) {
 		var sets RuleSets
 		for _, f := range families {
 			sets.Conn = append(sets.Conn, Rule[ConnOptions]{
-				Settings: ConnOptions{IPFamily: f}, Keys: ruleKeys("ip-family"),
+				Settings: ConnOptions{IPFamilies: f}, Keys: ruleKeys("ip-families"),
 			})
 		}
 		return sets
 	}
 	withFamily := func(mode AppModeType, global IPFamily, rules RuleSets) Config {
 		cfg := Config{App: AppOptions{Mode: mode}, Rules: rules}
-		cfg.Conn.IPFamily = global
+		cfg.Conn.IPFamilies = global
 		return cfg
 	}
 
@@ -917,7 +932,7 @@ func TestConfig_RuleMethods(t *testing.T) {
 		},
 		{
 			name: "connection rule with ipv6",
-			toml: "[[connection.rules]]\n" + match + "ip-family = [\"ipv6\"]\n",
+			toml: "[[conn.rules]]\n" + match + "ip-families = [\"ipv6\"]\n",
 			ipv6: true,
 		},
 	}
@@ -925,7 +940,7 @@ func TestConfig_RuleMethods(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// ipv6 is off globally, so only a rule can turn it on.
 			cfg, _ := runWithTOML(
-				t, tc.toml, append([]string{"--ip-family", "ipv4"}, tc.args...)...,
+				t, tc.toml, append([]string{"--conn-ip-families", "ipv4"}, tc.args...)...,
 			)
 			assert.Equal(t, tc.tcp, cfg.NeedsTCPStack(), "NeedsTCPStack")
 			assert.Equal(t, tc.udp, cfg.NeedsUDPStack(), "NeedsUDPStack")
@@ -954,49 +969,49 @@ func TestIPFamilyOption(t *testing.T) {
 		},
 		{
 			name: "ipv4",
-			toml: "[connection]\nip-family = [\"ipv4\"]\n",
+			toml: "[conn]\nip-families = [\"ipv4\"]\n",
 			want: IPFamilyIPv4,
 		},
 		{
 			name: "ipv6",
-			toml: "[connection]\nip-family = [\"ipv6\"]\n",
+			toml: "[conn]\nip-families = [\"ipv6\"]\n",
 			want: IPFamilyIPv6,
 		},
 		{
 			name: "both in any order",
-			toml: "[connection]\nip-family = [\"ipv6\", \"ipv4\"]\n",
+			toml: "[conn]\nip-families = [\"ipv6\", \"ipv4\"]\n",
 			want: IPFamilyIPv4 | IPFamilyIPv6,
 		},
 		{
 			name: "flag wins over the toml",
-			toml: "[connection]\nip-family = [\"ipv4\"]\n",
-			args: []string{"--ip-family", "ipv6"},
+			toml: "[conn]\nip-families = [\"ipv4\"]\n",
+			args: []string{"--conn-ip-families", "ipv6"},
 			want: IPFamilyIPv6,
 		},
 		{
 			name:    "empty",
-			toml:    "[connection]\nip-family = []\n",
-			wantErr: `field "ip-family": must have at least one of: ipv4, ipv6`,
+			toml:    "[conn]\nip-families = []\n",
+			wantErr: `field "ip-families": must have at least one of: ipv4, ipv6`,
 		},
 		{
 			name:    "duplicate",
-			toml:    "[connection]\nip-family = [\"ipv6\", \"ipv6\"]\n",
-			wantErr: `field "ip-family": value 'ipv6' is given twice`,
+			toml:    "[conn]\nip-families = [\"ipv6\", \"ipv6\"]\n",
+			wantErr: `field "ip-families": value 'ipv6' is given twice`,
 		},
 		{
 			name:    "unknown",
-			toml:    "[connection]\nip-family = [\"inet\"]\n",
-			wantErr: `field "ip-family": value 'inet' is invalid (allowed: ipv4, ipv6)`,
+			toml:    "[conn]\nip-families = [\"inet\"]\n",
+			wantErr: `field "ip-families": value 'inet' is invalid (allowed: ipv4, ipv6)`,
 		},
 		{
 			name:    "not a list",
-			toml:    "[connection]\nip-family = \"ipv4\"\n",
-			wantErr: `field "ip-family": expected list, got string`,
+			toml:    "[conn]\nip-families = \"ipv4\"\n",
+			wantErr: `field "ip-families": expected list, got string`,
 		},
 		{
 			name:    "not a string",
-			toml:    "[connection]\nip-family = [4]\n",
-			wantErr: `field "ip-family": item 0: expected string, got int64`,
+			toml:    "[conn]\nip-families = [4]\n",
+			wantErr: `field "ip-families": item 0: expected string, got int64`,
 		},
 		{
 			name:    "the removed app ipv6",
@@ -1012,27 +1027,27 @@ func TestIPFamilyOption(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, cfg.Conn.IPFamily)
+			assert.Equal(t, tc.want, cfg.Conn.IPFamilies)
 		})
 	}
 }
 
 func TestIPFamilyOption_Rules(t *testing.T) {
 	const rules = `
-[[connection.rules]]
+[[conn.rules]]
 name = "unset"
 match = { domains = ["a.example"] }
 tcp-timeout = 1000
 
-[[connection.rules]]
+[[conn.rules]]
 name = "ipv6"
 match = { domains = ["b.example"] }
-ip-family = ["ipv6"]
+ip-families = ["ipv6"]
 
-[[connection.rules]]
+[[conn.rules]]
 name = "ipv4"
 match = { domains = ["c.example"] }
-ip-family = ["ipv4"]
+ip-families = ["ipv4"]
 `
 
 	tcs := []struct {
@@ -1042,7 +1057,7 @@ ip-family = ["ipv4"]
 	}{
 		{
 			name:   "global ipv4",
-			global: "[connection]\nip-family = [\"ipv4\"]\n",
+			global: "[conn]\nip-families = [\"ipv4\"]\n",
 			want:   []IPFamily{IPFamilyIPv4, IPFamilyIPv6, IPFamilyIPv4},
 		},
 		{
@@ -1057,8 +1072,8 @@ ip-family = ["ipv4"]
 			require.Len(t, cfg.Rules.Conn, len(tc.want))
 			for i, want := range tc.want {
 				r := cfg.Rules.Conn[i]
-				assert.Equal(t, want, r.Settings.IPFamily, r.Name)
-				assert.Equal(t, r.Name != "unset", r.IsSet("ip-family"), r.Name)
+				assert.Equal(t, want, r.Settings.IPFamilies, r.Name)
+				assert.Equal(t, r.Name != "unset", r.IsSet("ip-families"), r.Name)
 			}
 		})
 	}
@@ -1072,21 +1087,21 @@ ip-family = ["ipv4"]
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, err := runCmd(t, `
-[[connection.rules]]
+[[conn.rules]]
 match = { domains = ["a.example"] }
-ip-family = `+tc.value+"\n")
-			assert.ErrorContains(t, err, "connection.rules[0]")
+ip-families = `+tc.value+"\n")
+			assert.ErrorContains(t, err, "conn.rules[0]")
 			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 
 	t.Run("the removed ipv6", func(t *testing.T) {
 		_, _, err := runCmd(t, `
-[[connection.rules]]
+[[conn.rules]]
 match = { domains = ["a.example"] }
 ipv6 = false
 `)
-		assert.ErrorContains(t, err, "connection.rules[0]: unknown key 'ipv6'")
+		assert.ErrorContains(t, err, "conn.rules[0]: unknown key 'ipv6'")
 	})
 }
 
@@ -1256,7 +1271,7 @@ func TestHelpListsCurrentFlagsOnly(t *testing.T) {
 		"--desync-tls-fake-ack-offset", "--desync-tls-fake-bad-md5sig",
 		"--desync-tls-syn-ack-timeout",
 		"--desync-udp-fake-preflight", "--desync-udp-fake-preflight-data", "--desync-udp-skip",
-		"--udp-idle-timeout", "--tcp-timeout",
+		"--conn-udp-idle-timeout", "--conn-tcp-timeout",
 	} {
 		assert.Contains(t, out.String(), name)
 	}
@@ -1371,7 +1386,7 @@ tls-fake-preflight = 3
 udp-fake-preflight = 4
 udp-skip = true
 
-[connection]
+[conn]
 tcp-timeout = 1000
 `)
 		assert.Equal(t, uint8(12), cfg.Desync.FakeTTLDefault)
@@ -1412,7 +1427,7 @@ tcp-timeout = 1000
 	t.Run("wrong types are errors", func(t *testing.T) {
 		for toml, want := range map[string]string{
 			"desync = 1\n":                        "'desync' must be table type",
-			"connection = 1\n":                    "non-table type connection config",
+			"conn = 1\n":                          "non-table type conn config",
 			"desync.tls-skip = 1\n":               `field "tls-skip"`,
 			"desync.udp-fake-preflight = \"x\"\n": `field "udp-fake-preflight"`,
 			"desync.fake-ttl-min = true\n":        `field "fake-ttl-min"`,

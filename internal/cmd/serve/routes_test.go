@@ -120,8 +120,8 @@ const (
 )
 
 // familyConfig returns the default config in mode with the global
-// ip-family global, and a connection rule that sets its own ip-family for
-// each of rules, named connection.rules[i] after its index.
+// ip-families global, and a connection rule that sets its own ip-families for
+// each of rules, named conn.rules[i] after its index.
 func familyConfig(
 	mode startupMode,
 	global config.IPFamily,
@@ -134,12 +134,12 @@ func familyConfig(
 	case tunMode:
 		cfg.App.Mode = config.AppModeTUN
 	}
-	cfg.Conn.IPFamily = global
+	cfg.Conn.IPFamilies = global
 	for i, f := range rules {
 		cfg.Rules.Conn = append(cfg.Rules.Conn, config.Rule[config.ConnOptions]{
-			Origin:   fmt.Sprintf("connection.rules[%d]", i),
-			Settings: config.ConnOptions{IPFamily: f},
-			Keys:     map[string]bool{"ip-family": true},
+			Origin:   fmt.Sprintf("conn.rules[%d]", i),
+			Settings: config.ConnOptions{IPFamilies: f},
+			Keys:     map[string]bool{"ip-families": true},
 		})
 	}
 	return cfg
@@ -333,7 +333,7 @@ func TestDiscoverEgresses_NetworkLine(t *testing.T) {
 	}, entry)
 }
 
-// TestPrepareNetwork checks that startup never edits the ip-family sets,
+// TestPrepareNetwork checks that startup never edits the ip-families sets,
 // and fails only when the senders need root: senders open only with fake
 // packets, and a family whose sender fails otherwise is warned about and
 // keeps its egress.
@@ -357,7 +357,7 @@ func TestPrepareNetwork(t *testing.T) {
 		assert.NoError(t, got.FakesOffV6)
 	})
 
-	t.Run("failed senders leave the run and ip-family as they are", func(t *testing.T) {
+	t.Run("failed senders leave the run and ip-families as they are", func(t *testing.T) {
 		var buf bytes.Buffer
 		opener := &senderOpener{fail: map[netutil.Family]error{
 			netutil.FamilyV4: failed, netutil.FamilyV6: failed,
@@ -368,8 +368,8 @@ func TestPrepareNetwork(t *testing.T) {
 		got, err := prepareNetwork(zerolog.New(&buf), finder.finder(), opener.open, cfg)
 
 		require.NoError(t, err)
-		assert.Equal(t, both, cfg.Conn.IPFamily)
-		assert.Equal(t, config.IPFamilyIPv6, cfg.Rules.Conn[0].Settings.IPFamily)
+		assert.Equal(t, both, cfg.Conn.IPFamilies)
+		assert.Equal(t, config.IPFamilyIPv6, cfg.Rules.Conn[0].Settings.IPFamilies)
 		assert.NotNil(t, got.V4)
 		assert.NotNil(t, got.V6)
 		assert.Equal(t, inject.Senders{}, got.Senders)

@@ -14,12 +14,12 @@ import (
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
-// TestTUNIPFamily_RequireRoot runs TUN mode with --ip-family ipv6 and with
-// --ip-family ipv4. In each run, the routes of the family left out, and on
+// TestTUNIPFamilies_RequireRoot runs TUN mode with --conn-ip-families ipv6 and with
+// --conn-ip-families ipv4. In each run, the routes of the family left out, and on
 // Linux its rules, must stay as they were while spoofdpi runs, the prefixes
 // that TUN mode captures for the family in use must be routed into the
 // TUN, and SIGINT must put everything back.
-func TestTUNIPFamily_RequireRoot(t *testing.T) {
+func TestTUNIPFamilies_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	requireBin(t)
 	phys := findPhysicalIfaces(true)
@@ -34,20 +34,20 @@ func TestTUNIPFamily_RequireRoot(t *testing.T) {
 		{family: "ipv6", excluded: "ipv4", phys: physicalIfaces{v6: phys.v6}},
 		{family: "ipv4", excluded: "ipv6", phys: physicalIfaces{v4: phys.v4}},
 	} {
-		t.Run("ip-family-"+tc.family, func(t *testing.T) {
-			runTUNIPFamily(t, tc.family, tc.excluded, tc.phys)
+		t.Run("ip-families-"+tc.family, func(t *testing.T) {
+			runTUNIPFamilies(t, tc.family, tc.excluded, tc.phys)
 		})
 	}
 }
 
-// runTUNIPFamily runs TUN mode with --ip-family family on phys, the
+// runTUNIPFamilies runs TUN mode with --conn-ip-families family on phys, the
 // physical interface of family, and reports each check as a subtest.
-func runTUNIPFamily(t *testing.T, family, excluded string, phys physicalIfaces) {
+func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces) {
 	if phys == (physicalIfaces{}) {
 		t.Skipf("no %s route to the internet that TUN mode can use", family)
 	}
 	tunArgs := tunModeArgs(t, phys)
-	dir := artifactDir(t, filepath.Join("tun-ip-family", family))
+	dir := artifactDir(t, filepath.Join("tun-ip-families", family))
 
 	before := snapshot()
 	writeFile(t, filepath.Join(dir, "before.txt"), before)
@@ -55,7 +55,7 @@ func runTUNIPFamily(t *testing.T, family, excluded string, phys physicalIfaces) 
 	args := []string{
 		"serve", "--clean", "--no-tui",
 		"--app-mode", "tun", "--auto-configure-network",
-		"--ip-family", family,
+		"--conn-ip-families", family,
 		"--desync-tls-fake-preflight", "0", "--desync-udp-fake-preflight", "0",
 		"--log-level", "debug",
 	}
@@ -148,12 +148,12 @@ func runTUNIPFamily(t *testing.T, family, excluded string, phys physicalIfaces) 
 }
 
 // ipv6CaptureOnly starts the errors with which spoofdpi refuses the IPv6
-// capture of TUN mode with ip-family ipv6 on a host with IPv4, which it
+// capture of TUN mode with ip-families ipv6 on a host with IPv4, which it
 // then cannot run without. They end as those of ipv6OnlyRefusals do.
-const ipv6CaptureOnly = "TUN mode captures IPv6 only (ip-family has no ipv4): "
+const ipv6CaptureOnly = "TUN mode captures IPv6 only (ip-families has no ipv4): "
 
 // ipv6CaptureRefusal returns the line of log that refuses the IPv6 capture
-// of a run with ip-family ipv6 for a reason of the host's setup: on a host
+// of a run with ip-families ipv6 for a reason of the host's setup: on a host
 // with IPv4, with an error that starts with ipv6CaptureOnly, and on an
 // IPv6-only network, as ipv6OnlyRefusal does. It returns "" when there is
 // none.
@@ -422,11 +422,11 @@ func TestCaptureRoutes_NonRoot(t *testing.T) {
 func TestIPv6CaptureRefusal_NonRoot(t *testing.T) {
 	tcs := []struct{ name, log, want string }{
 		{
-			name: "ip-family without ipv4 on a host with ipv4",
-			log: "FTL create server: TUN mode captures IPv6 only (ip-family has no ipv4): " +
-				"the TUN cannot forward IPv6: no route; add ipv4 to ip-family\n",
-			want: "FTL create server: TUN mode captures IPv6 only (ip-family has no ipv4): " +
-				"the TUN cannot forward IPv6: no route; add ipv4 to ip-family",
+			name: "ip-families without ipv4 on a host with ipv4",
+			log: "FTL create server: TUN mode captures IPv6 only (ip-families has no ipv4): " +
+				"the TUN cannot forward IPv6: no route; add ipv4 to ip-families\n",
+			want: "FTL create server: TUN mode captures IPv6 only (ip-families has no ipv4): " +
+				"the TUN cannot forward IPv6: no route; add ipv4 to ip-families",
 		},
 		{
 			name: "ipv6-only network",
@@ -435,7 +435,7 @@ func TestIPv6CaptureRefusal_NonRoot(t *testing.T) {
 		},
 		{
 			name: "nothing to capture is no refusal",
-			log: "ERR TUN mode captures nothing: no family of ip-family has an egress " +
+			log: "ERR TUN mode captures nothing: no family of ip-families has an egress " +
 				"to route its traffic out through\n",
 		},
 		{name: "empty", log: ""},

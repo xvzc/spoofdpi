@@ -51,7 +51,7 @@ func TestNewTUN_IPv6ForwardingOfDevice(t *testing.T) {
 }
 
 // TUN mode routes IPv4 into the TUN only with an IPv4 egress. Otherwise the
-// cause heads the errors that refuse its IPv6: the user's ip-family, which
+// cause heads the errors that refuse its IPv6: the user's ip-families, which
 // leaves out the IPv4 egress of the host, with a hint to add ipv4 back, or
 // the network without IPv4.
 func TestTUNOptions_IPv6OnlyCause(t *testing.T) {
@@ -69,11 +69,11 @@ func TestTUNOptions_IPv6OnlyCause(t *testing.T) {
 			wantCause: "",
 		},
 		{
-			name:      "ipv4 not in ip-family",
+			name:      "ipv4 not in ip-families",
 			opts:      TUNOptions{Egress6: egress, IPv4Excluded: true},
-			wantCause: "TUN mode captures IPv6 only (ip-family has no ipv4)",
-			wantErr: "TUN mode captures IPv6 only (ip-family has no ipv4): refused; " +
-				"add ipv4 to ip-family (--ip-family ipv4,ipv6)",
+			wantCause: "TUN mode captures IPv6 only (ip-families has no ipv4)",
+			wantErr: "TUN mode captures IPv6 only (ip-families has no ipv4): refused; " +
+				"add ipv4 to ip-families (--conn-ip-families ipv4,ipv6)",
 		},
 		{
 			name:      "ipv6-only network",

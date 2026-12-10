@@ -95,23 +95,23 @@ func TestConnOptions_UnmarshalTOML(t *testing.T) {
 			input: map[string]any{
 				"tcp-timeout":      int64(1000),
 				"udp-idle-timeout": int64(1000),
-				"ip-family":        []any{"ipv6"},
+				"ip-families":      []any{"ipv6"},
 			},
 			wantErr: false,
 			assert: func(t *testing.T, o ConnOptions) {
 				assert.Equal(t, 1000*time.Millisecond, o.TCPTimeout)
 				assert.Equal(t, 1000*time.Millisecond, o.UDPIdleTimeout)
-				assert.Equal(t, IPFamilyIPv6, o.IPFamily)
+				assert.Equal(t, IPFamilyIPv6, o.IPFamilies)
 			},
 		},
 		{
-			name:    "empty ip-family",
-			input:   map[string]any{"ip-family": []any{}},
+			name:    "empty ip-families",
+			input:   map[string]any{"ip-families": []any{}},
 			wantErr: true,
 		},
 		{
-			name:    "ip-family not a list",
-			input:   map[string]any{"ip-family": "ipv4"},
+			name:    "ip-families not a list",
+			input:   map[string]any{"ip-families": "ipv4"},
 			wantErr: true,
 		},
 		{
@@ -562,12 +562,12 @@ func TestConnOptions_MarshalJSON_durationsAsString(t *testing.T) {
 	o := ConnOptions{
 		TCPTimeout:     10000 * time.Millisecond,
 		UDPIdleTimeout: 120000 * time.Millisecond,
-		IPFamily:       IPFamilyIPv4 | IPFamilyIPv6,
+		IPFamilies:     IPFamilyIPv4 | IPFamilyIPv6,
 	}
 	b, err := json.Marshal(o)
 	assert.NoError(t, err)
 	const want = `{"tcp-timeout":"10s","udp-idle-timeout":"2m0s",` +
-		`"ip-family":["ipv4","ipv6"]}`
+		`"ip-families":["ipv4","ipv6"]}`
 	assert.JSONEq(t, want, string(b))
 }
 

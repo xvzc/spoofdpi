@@ -105,9 +105,9 @@ func (t AppModeType) MarshalText() ([]byte, error) {
 type ConnOptions struct {
 	TCPTimeout     time.Duration `toml:"tcp-timeout"`
 	UDPIdleTimeout time.Duration `toml:"udp-idle-timeout"`
-	// IPFamily holds the families of the addresses that a connection may
+	// IPFamilies holds the families of the addresses that a connection may
 	// use.
-	IPFamily IPFamily `toml:"ip-family"`
+	IPFamilies IPFamily `toml:"ip-families"`
 }
 
 // MarshalJSON renders durations via String() (e.g. "10s") instead of
@@ -116,18 +116,18 @@ func (o ConnOptions) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		TCPTimeout     string   `json:"tcp-timeout"`
 		UDPIdleTimeout string   `json:"udp-idle-timeout"`
-		IPFamily       []string `json:"ip-family"`
+		IPFamilies     []string `json:"ip-families"`
 	}{
 		TCPTimeout:     o.TCPTimeout.String(),
 		UDPIdleTimeout: o.UDPIdleTimeout.String(),
-		IPFamily:       o.IPFamily.Strings(),
+		IPFamilies:     o.IPFamilies.Strings(),
 	})
 }
 
 func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 	v, ok := data.(map[string]any)
 	if !ok {
-		return fmt.Errorf("non-table type connection config")
+		return fmt.Errorf("non-table type conn config")
 	}
 
 	if p := findFrom(
@@ -152,8 +152,8 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 	) {
 		o.UDPIdleTimeout = time.Duration(*p) * time.Millisecond
 	}
-	if p := findFrom(v, "ip-family", parseIPFamilyList, &err); isOk(p, err) {
-		o.IPFamily = *p
+	if p := findFrom(v, "ip-families", parseIPFamilyList, &err); isOk(p, err) {
+		o.IPFamilies = *p
 	}
 
 	return err
@@ -163,7 +163,7 @@ func (o *ConnOptions) UnmarshalTOML(data any) (err error) {
 // │ IP FAMILY │
 // └───────────┘
 
-// IPFamily is a set of IP address families, the value of the ip-family
+// IPFamily is a set of IP address families, the value of the ip-families
 // option. The zero value is empty.
 type IPFamily uint8
 

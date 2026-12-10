@@ -38,7 +38,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 				assert.Equal(t, "8.8.8.8:53", cfg.DNS.Addr.String())
 				assert.Equal(t, DNSModeUDP, cfg.DNS.Mode)
 				assert.Equal(t, "https://dns.google/dns-query", cfg.DNS.HTTPSURL)
-				assert.Equal(t, IPFamilyIPv4|IPFamilyIPv6, cfg.Conn.IPFamily)
+				assert.Equal(t, IPFamilyIPv4|IPFamilyIPv6, cfg.Conn.IPFamilies)
 				assert.Equal(t, uint8(0), cfg.Desync.TLSFakePreflight)
 				assert.False(t, cfg.Desync.TLSSplitDisorder)
 				assert.Equal(t, TLSSplit{Mode: TLSSplitSNI}, cfg.Desync.TLSSplit)
@@ -57,11 +57,11 @@ func TestCreateCommand_Flags(t *testing.T) {
 				"--no-tui",
 				"--auto-configure-network",
 				"--listen-addr", "127.0.0.1:9090",
-				"--ip-family", "ipv4",
+				"--conn-ip-families", "ipv4",
 				"--desync-fake-ttl-default", "128",
 				"--dns-timeout", "6000",
-				"--tcp-timeout", "5000",
-				"--udp-idle-timeout", "5000",
+				"--conn-tcp-timeout", "5000",
+				"--conn-udp-idle-timeout", "5000",
 				"--dns-addr", "1.1.1.1:53",
 				"--dns-mode", "https",
 				"--dns-https-url", "https://cloudflare-dns.com/dns-query",
@@ -81,7 +81,7 @@ func TestCreateCommand_Flags(t *testing.T) {
 
 				// Server
 				assert.Equal(t, "127.0.0.1:9090", cfg.App.ListenAddr.String())
-				assert.Equal(t, IPFamilyIPv4, cfg.Conn.IPFamily)
+				assert.Equal(t, IPFamilyIPv4, cfg.Conn.IPFamilies)
 				assert.Equal(t, uint8(128), cfg.Desync.FakeTTLDefault)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.TCPTimeout)
 				assert.Equal(t, 5000*time.Millisecond, cfg.Conn.UDPIdleTimeout)
@@ -185,26 +185,26 @@ func TestCreateCommand_IPFamily(t *testing.T) {
 		wantErr string
 	}{
 		{name: "default", args: nil, want: IPFamilyIPv4 | IPFamilyIPv6},
-		{name: "ipv4", args: []string{"--ip-family", "ipv4"}, want: IPFamilyIPv4},
-		{name: "ipv6", args: []string{"--ip-family", "ipv6"}, want: IPFamilyIPv6},
+		{name: "ipv4", args: []string{"--conn-ip-families", "ipv4"}, want: IPFamilyIPv4},
+		{name: "ipv6", args: []string{"--conn-ip-families", "ipv6"}, want: IPFamilyIPv6},
 		{
 			name: "both, comma separated",
-			args: []string{"--ip-family", "ipv6,ipv4"},
+			args: []string{"--conn-ip-families", "ipv6,ipv4"},
 			want: IPFamilyIPv4 | IPFamilyIPv6,
 		},
 		{
 			name:    "empty",
-			args:    []string{"--ip-family", ""},
+			args:    []string{"--conn-ip-families", ""},
 			wantErr: "value '' is invalid (allowed: ipv4, ipv6)",
 		},
 		{
 			name:    "duplicate",
-			args:    []string{"--ip-family", "ipv4,ipv4"},
+			args:    []string{"--conn-ip-families", "ipv4,ipv4"},
 			wantErr: "value 'ipv4' is given twice",
 		},
 		{
 			name:    "unknown",
-			args:    []string{"--ip-family", "ipv5"},
+			args:    []string{"--conn-ip-families", "ipv5"},
 			wantErr: "value 'ipv5' is invalid (allowed: ipv4, ipv6)",
 		},
 		{
@@ -222,7 +222,7 @@ func TestCreateCommand_IPFamily(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, cfg.Conn.IPFamily)
+			assert.Equal(t, tc.want, cfg.Conn.IPFamilies)
 		})
 	}
 }
@@ -240,8 +240,8 @@ func TestCreateCommand_ConnTimeoutRange(t *testing.T) {
 		{value: "3600001", wantErr: "value 3600001 out of range[1-3600000]"},
 	}
 	flags := map[string]func(*Config) time.Duration{
-		"--tcp-timeout":      func(c *Config) time.Duration { return c.Conn.TCPTimeout },
-		"--udp-idle-timeout": func(c *Config) time.Duration { return c.Conn.UDPIdleTimeout },
+		"--conn-tcp-timeout":      func(c *Config) time.Duration { return c.Conn.TCPTimeout },
+		"--conn-udp-idle-timeout": func(c *Config) time.Duration { return c.Conn.UDPIdleTimeout },
 	}
 	for flag, get := range flags {
 		for _, tc := range tcs {
@@ -312,7 +312,7 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
     log-level = "debug"
     silent = true
 
-[connection]
+[conn]
     tcp-timeout = 1000
     udp-idle-timeout = 1000
 
@@ -358,8 +358,8 @@ func TestCreateCommand_OverrideTOML(t *testing.T) {
 		"--auto-configure-network=false",
 		"--listen-addr", "127.0.0.1:9090",
 		"--dns-timeout", "2000",
-		"--tcp-timeout", "2000",
-		"--udp-idle-timeout", "2000",
+		"--conn-tcp-timeout", "2000",
+		"--conn-udp-idle-timeout", "2000",
 		"--desync-fake-ttl-default", "200",
 		"--dns-addr", "1.1.1.1:53",
 		"--dns-mode", "udp",
@@ -592,9 +592,9 @@ func TestCreateCommand_FlagsMarkTOMLKeys(t *testing.T) {
 		{"no-tui", nil, "app.no-tui", "true"},
 		{"auto-configure-network", nil, "app.auto-configure-network", "true"},
 		{"freebsd-fib", []string{"3"}, "app.freebsd-fib", "3"},
-		{"tcp-timeout", []string{"5000"}, "connection.tcp-timeout", "5000"},
-		{"udp-idle-timeout", []string{"5000"}, "connection.udp-idle-timeout", "5000"},
-		{"ip-family", []string{"ipv6"}, "connection.ip-family", `["ipv6"]`},
+		{"conn-tcp-timeout", []string{"5000"}, "conn.tcp-timeout", "5000"},
+		{"conn-udp-idle-timeout", []string{"5000"}, "conn.udp-idle-timeout", "5000"},
+		{"conn-ip-families", []string{"ipv6"}, "conn.ip-families", `["ipv6"]`},
 		{"dns-addr", []string{"1.1.1.1:53"}, "dns.addr", `"1.1.1.1:53"`},
 		{"dns-mode", []string{"https"}, "dns.mode", `"https"`},
 		{

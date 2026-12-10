@@ -38,7 +38,7 @@ func DefaultConfig() *Config { //exhaustruct:enforce
 			Conn: ConnOptions{ //exhaustruct:enforce
 				TCPTimeout:     10000 * time.Millisecond,
 				UDPIdleTimeout: 120000 * time.Millisecond,
-				IPFamily:       IPFamilyIPv4 | IPFamilyIPv6,
+				IPFamilies:     IPFamilyIPv4 | IPFamilyIPv6,
 			},
 			DNS: DNSOptions{ //exhaustruct:enforce
 				Mode:     DNSModeUDP,
@@ -231,7 +231,7 @@ func CreateCommand(
 			quicFlags(defaultCfg, &cliOverrides),
 			[]cli.Flag{
 				&cli.Int64Flag{
-					Name: "udp-idle-timeout",
+					Name: "conn-udp-idle-timeout",
 					Usage: fmt.Sprintf(`
 				Idle timeout for udp connection in milliseconds. 
 				Must be at least 1 (default: %v, max: %v)`,
@@ -245,7 +245,7 @@ func CreateCommand(
 						dur := time.Duration(v * int64(time.Millisecond))
 						cliOverrides = append(cliOverrides, func(cfg *Config) {
 							cfg.Conn.UDPIdleTimeout = dur
-							cfg.markSet("connection.udp-idle-timeout")
+							cfg.markSet("conn.udp-idle-timeout")
 						})
 						return nil
 					},
@@ -321,14 +321,14 @@ func CreateCommand(
 				},
 
 				&cli.StringSliceFlag{
-					Name: "ip-family",
+					Name: "conn-ip-families",
 					Usage: fmt.Sprintf(`<"ipv4"|"ipv6">,...
 				IP address families that connections use, such as 'ipv4' or
 				'ipv4,ipv6'. A family the system cannot reach fails when
 				dialed. On an IPv6-only network with NAT64, a set with
 				'ipv6' reaches IPv4 destinations through NAT64.
 				(default: %q)`,
-						strings.Join(defaultCfg.Conn.IPFamily.Strings(), ","),
+						strings.Join(defaultCfg.Conn.IPFamilies.Strings(), ","),
 					),
 					OnlyOnce:  true,
 					Validator: func(v []string) error { _, err := ParseIPFamily(v); return err },
@@ -338,15 +338,15 @@ func CreateCommand(
 							return err
 						}
 						cliOverrides = append(cliOverrides, func(cfg *Config) {
-							cfg.Conn.IPFamily = families
-							cfg.markSet("connection.ip-family")
+							cfg.Conn.IPFamilies = families
+							cfg.markSet("conn.ip-families")
 						})
 						return nil
 					},
 				},
 
 				&cli.Int64Flag{
-					Name: "tcp-timeout",
+					Name: "conn-tcp-timeout",
 					Usage: fmt.Sprintf(`
 				Timeout for tcp connection in milliseconds. 
 				Must be at least 1 (default: %v, max: %v)`,
@@ -360,7 +360,7 @@ func CreateCommand(
 						dur := time.Duration(v * int64(time.Millisecond))
 						cliOverrides = append(cliOverrides, func(cfg *Config) {
 							cfg.Conn.TCPTimeout = dur
-							cfg.markSet("connection.tcp-timeout")
+							cfg.markSet("conn.tcp-timeout")
 						})
 						return nil
 					},

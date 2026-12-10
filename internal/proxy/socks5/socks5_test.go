@@ -389,7 +389,7 @@ func connRules(rules ...config.Rule[config.ConnOptions]) config.RuleSets {
 	return config.RuleSets{Conn: rules}
 }
 
-// ipFamilyRule returns a connection rule matching match whose ip-family is
+// ipFamilyRule returns a connection rule matching match whose ip-families is
 // families, nil when the rule inherits the global one.
 func ipFamilyRule(
 	match config.RuleMatch,
@@ -397,22 +397,22 @@ func ipFamilyRule(
 ) config.Rule[config.ConnOptions] {
 	s := config.ConnOptions{TCPTimeout: 2 * time.Second}
 	if families != nil {
-		s.IPFamily = *families
+		s.IPFamilies = *families
 	}
 	r := kindRule("rule", match, s)
 	if families == nil {
-		delete(r.Keys, "ip-family")
+		delete(r.Keys, "ip-families")
 	}
 	return r
 }
 
-// bothFamilies is the ip-family of both IPv4 and IPv6, the default.
+// bothFamilies is the ip-families of both IPv4 and IPv6, the default.
 const bothFamilies = config.IPFamilyIPv4 | config.IPFamilyIPv6
 
-// baseWithFamily returns a base config whose ip-family is families, and is
+// baseWithFamily returns a base config whose ip-families is families, and is
 // otherwise zero.
 func baseWithFamily(families config.IPFamily) *config.RuntimeConfig {
-	return &config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: families}}
+	return &config.RuntimeConfig{Conn: config.ConnOptions{IPFamilies: families}}
 }
 
 var (
@@ -431,5 +431,9 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 
 // cidrRule returns the connection rule name for cidrs.
 func cidrRule(name string, cidrs ...string) config.Rule[config.ConnOptions] {
-	return kindRule(name, cidrMatch(cidrs...), config.ConnOptions{IPFamily: bothFamilies})
+	return kindRule(
+		name,
+		cidrMatch(cidrs...),
+		config.ConnOptions{IPFamilies: bothFamilies},
+	)
 }

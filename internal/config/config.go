@@ -43,9 +43,9 @@ type RuntimeConfig struct {
 var configKeys = keyTree{
 	"app": leafKeys("no-tui", "log-level", "silent", "auto-configure-network",
 		"mode", "listen-addr", "freebsd-fib"),
-	"connection": leafKeys(append(slices.Clone(connRuleKeys), "rules")...),
-	"dns":        leafKeys("mode", "addr", "https-url", "timeout", "rules"),
-	"desync":     leafKeys(append(slices.Clone(desyncKeys), "rules")...),
+	"conn":   leafKeys(append(slices.Clone(connRuleKeys), "rules")...),
+	"dns":    leafKeys("mode", "addr", "https-url", "timeout", "rules"),
+	"desync": leafKeys(append(slices.Clone(desyncKeys), "rules")...),
 }
 
 // keyTree maps the keys of a table to the keys of the tables below them.
@@ -94,7 +94,7 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 	if v, ok := m["app"]; ok && err == nil {
 		err = c.App.UnmarshalTOML(v)
 	}
-	if v, ok := m["connection"]; ok && err == nil {
+	if v, ok := m["conn"]; ok && err == nil {
 		err = c.Conn.UnmarshalTOML(v)
 	}
 	if v, ok := m["dns"]; ok && err == nil {
@@ -256,16 +256,16 @@ func (c *Config) NeedsNetworkStack() bool {
 }
 
 // IPFamiliesInUse returns the families that some connection may use: those
-// of the global ip-family and, outside TUN mode, those of every connection
-// rule. TUN mode ignores the rules' ip-family, as the OS and the
+// of the global ip-families and, outside TUN mode, those of every connection
+// rule. TUN mode ignores the rules' ip-families, as the OS and the
 // applications choose the address family there.
 func (c *Config) IPFamiliesInUse() IPFamily {
-	families := c.Conn.IPFamily
+	families := c.Conn.IPFamilies
 	if c.App.Mode == AppModeTUN {
 		return families
 	}
 	for _, r := range c.Rules.Conn {
-		families |= r.Settings.IPFamily
+		families |= r.Settings.IPFamilies
 	}
 	return families
 }

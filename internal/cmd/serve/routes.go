@@ -67,7 +67,7 @@ type startupNet struct {
 
 // prepareNetwork discovers the egresses of the host and, when cfg sends
 // fake packets, opens their senders (see discoverEgresses and
-// openFakeSenders). The ip-family sets of cfg are left as they are: a
+// openFakeSenders). The ip-families sets of cfg are left as they are: a
 // family that the host cannot reach fails the connections dialed to it,
 // and a family without a sender gets no fake packets. It fails only when
 // the senders need root, with no sender left open.

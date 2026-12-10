@@ -70,7 +70,7 @@ type RuleSets struct {
 // The TOML paths of the rule arrays.
 const (
 	dnsRulesPath    = "dns.rules"
-	connRulesPath   = "connection.rules"
+	connRulesPath   = "conn.rules"
 	desyncRulesPath = "desync.rules"
 )
 
@@ -211,8 +211,8 @@ var (
 			shownRuleOption("udp-idle-timeout", func(s *ConnOptions) *time.Duration {
 				return &s.UDPIdleTimeout
 			}, showDuration),
-			shownRuleOption("ip-family", func(s *ConnOptions) *IPFamily {
-				return &s.IPFamily
+			shownRuleOption("ip-families", func(s *ConnOptions) *IPFamily {
+				return &s.IPFamilies
 			}, func(v IPFamily) any { return v.Strings() }),
 		},
 	}
