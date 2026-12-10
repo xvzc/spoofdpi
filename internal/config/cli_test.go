@@ -475,18 +475,11 @@ func TestEnumUsage(t *testing.T) {
 
 func TestDNSFlags(t *testing.T) {
 	run := func(args ...string) (DNSOptions, error) {
-		opts := DefaultConfig().DNS
-		var overrides []func(*DNSOptions)
-		cmd := &cli.Command{
-			Name: "test",
-			Flags: DNSFlags(func(apply func(*DNSOptions)) {
-				overrides = append(overrides, apply)
-			}),
-		}
+		var patch DNSPatch
+		cmd := &cli.Command{Name: "test", Flags: DNSFlags(&patch)}
 		err := cmd.Run(context.Background(), append([]string{"test"}, args...))
-		for _, apply := range overrides {
-			apply(&opts)
-		}
+		opts := DefaultConfig().DNS
+		patch.ApplyTo(&opts)
 		return opts, err
 	}
 
@@ -572,8 +565,10 @@ quic-fake-preflight = 1
 }
 
 // Each option has the flag --<section>-<tag>, which sets what the TOML key of
-// the tag sets, marks included, to a value that differs from the default. Each
-// other flag is an app option's, or one of flagsWithoutOption.
+// the tag sets, to a value that differs from the default: the flag of a
+// runtime section's option sets the same field of the flag patch as the key
+// does of the file's. Each other flag is an app option's, or one of
+// flagsWithoutOption.
 func TestCreateCommand_optionFlags(t *testing.T) {
 	// flagsWithoutOption are the flags that set no option of the config: they
 	// choose the config file, load no config file, or print the version.
@@ -611,6 +606,20 @@ func TestCreateCommand_optionFlags(t *testing.T) {
 		}
 	}
 
+	// flagPatch returns the flag patch of a run with args and no config file.
+	// It runs before runWithTOML, which clears the warnings that it adds.
+	flagPatch := func(t *testing.T, args ...string) RuntimePatch {
+		t.Helper()
+		var patch RuntimePatch
+		cmd := createCommand(
+			func(context.Context, string, *Config) error { return nil },
+			"", "", "", &patch,
+		)
+		argv := append([]string{"spoofdpi", "--clean"}, args...)
+		require.NoError(t, cmd.Run(context.Background(), argv))
+		return patch
+	}
+
 	defaults, _ := runWithTOML(t, "")
 	known := slices.Clone(flagsWithoutOption)
 	for _, o := range optionFlags {
@@ -622,19 +631,24 @@ func TestCreateCommand_optionFlags(t *testing.T) {
 			if value := o.section.sample(t, o.tag).flag; value != "" {
 				arg += "=" + value
 			}
+			wantPatch := RuntimePatch{}
+			if o.section.name != appSection.name {
+				wantPatch = o.section.samplePatch(t, o.tag)
+			}
+			assert.Equal(t, wantPatch, flagPatch(t, arg),
+				"the flag sets the patch field that the TOML key sets")
 			fromFlag, _ := runWithTOML(t, "", arg)
 			fromTOML := o.section.loadSample(t, o.tag)
 			assert.Equal(t, fromTOML, fromFlag, "the flag sets what the TOML key sets")
-			assert.Equal(t, map[string]bool{o.section.name + "." + o.tag: true},
-				fromFlag.set, "the flag marks the key of the option")
 			assert.NotEqual(t, o.section.of(defaults), o.section.of(fromFlag),
 				"the sample is not the default")
 		})
 	}
 
-	t.Run("config marks nothing", func(t *testing.T) {
+	t.Run("no flag and an empty config file set nothing", func(t *testing.T) {
+		assert.Equal(t, RuntimePatch{}, flagPatch(t))
 		cfg, _ := runWithTOML(t, "# empty\n")
-		assert.Empty(t, cfg.set)
+		assert.Equal(t, defaults, cfg)
 	})
 
 	t.Run("every flag is an option's", func(t *testing.T) {

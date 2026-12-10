@@ -23,9 +23,9 @@ type Config struct {
 	App   AppOptions
 	Rules RuleSets
 	RuntimeConfig
-	// set holds the dotted TOML path, such as "desync.safe-sni", of every
-	// option that the TOML or a flag set; see IsSet.
-	set map[string]bool
+	// safeSNISet reports whether the config file or a flag sets the
+	// safe-sni of the base config; see SafeSNISet.
+	safeSNISet bool
 }
 
 // RuntimeConfig holds the sections accessed on the request hot path.
@@ -82,7 +82,10 @@ func checkKeys(path string, v any, tree keyTree) error {
 	return nil
 }
 
-func (c *Config) UnmarshalTOML(data any) (err error) {
+// UnmarshalTOML reads the top-level table data of the config file: [app]
+// into c.App, and the options of the runtime sections over
+// c.RuntimeConfig. The rule arrays are left to Load.
+func (c *Config) UnmarshalTOML(data any) error {
 	m, ok := data.(map[string]any)
 	if !ok {
 		return fmt.Errorf("non-table type config file")
@@ -91,39 +94,32 @@ func (c *Config) UnmarshalTOML(data any) (err error) {
 		return err
 	}
 
-	if v, ok := m["app"]; ok && err == nil {
-		err = c.App.UnmarshalTOML(v)
+	if v, ok := m["app"]; ok {
+		if err := c.App.UnmarshalTOML(v); err != nil {
+			return err
+		}
 	}
-	if v, ok := m["conn"]; ok && err == nil {
-		err = c.Conn.UnmarshalTOML(v)
+	var file RuntimePatch
+	if err := file.UnmarshalTOML(m); err != nil {
+		return err
 	}
-	if v, ok := m["dns"]; ok && err == nil {
-		err = c.DNS.UnmarshalTOML(v)
-	}
-	if v, ok := m["desync"]; ok && err == nil {
-		err = c.Desync.UnmarshalTOML(v)
-	}
-	for key := range tomlKeyPaths(m) {
-		c.markSet(key)
-	}
+	c.applyPatch(&file)
 
-	return
+	return nil
 }
 
-// markSet records that the option at the dotted TOML path key was set.
-func (c *Config) markSet(key string) {
-	if c.set == nil {
-		c.set = map[string]bool{}
-	}
-	c.set[key] = true
+// applyPatch applies p, the patch of the config file or of the flags, over
+// the runtime sections, and records whether it sets safe-sni.
+func (c *Config) applyPatch(p *RuntimePatch) {
+	p.ApplyTo(&c.RuntimeConfig)
+	c.safeSNISet = c.safeSNISet || p.Desync.SafeSNI != nil
 }
 
-// IsSet reports whether the TOML or a flag set the option at the dotted
-// TOML path key, such as "desync.safe-sni". A table, such as "desync", is
-// not an option and is never set. An option left at its default is not
-// set, whatever its value. The rules' own options are not counted.
-func (c *Config) IsSet(key string) bool {
-	return c != nil && c.set[key]
+// SafeSNISet reports whether the config file or a flag sets the safe-sni of
+// the base config, even to its default. The rules' own safe-sni do not
+// count.
+func (c *Config) SafeSNISet() bool {
+	return c != nil && c.safeSNISet
 }
 
 // NeedsTCPStack reports whether a TLS flow can get fake packets, by the base
@@ -270,12 +266,9 @@ func (c *Config) IPFamiliesInUse() IPFamily {
 	return families
 }
 
-// safeSNIKey is the TOML path of the safe-sni option, and safeSNIRuleKey
-// its key in a [[desync.rules]] entry.
-const (
-	safeSNIKey     = "desync.safe-sni"
-	safeSNIRuleKey = "safe-sni"
-)
+// safeSNIRuleKey is the key of the safe-sni option in a [[desync.rules]]
+// entry.
+const safeSNIRuleKey = "safe-sni"
 
 // NeedsPickedSafeSNI reports whether a safe-sni must be picked at startup:
 // the base config leaves safe-sni unset and a flow that no rule with its own
@@ -285,7 +278,7 @@ const (
 // set for the base config is set for every flow without a rule of its own,
 // as the rules inherit it.
 func (c *Config) NeedsPickedSafeSNI() bool {
-	if c.IsSet(safeSNIKey) {
+	if c.safeSNISet {
 		return false
 	}
 	// A flow that a rule with its own safe-sni matches carries a set one.
@@ -305,7 +298,7 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 // set it. A flow that no rule with its own safe-sni matches takes the
 // base's; a safe-sni the user set, for the base config or a rule, is kept.
 func (c *Config) SetSafeSNI(name string) {
-	if c.IsSet(safeSNIKey) {
+	if c.safeSNISet {
 		return
 	}
 	c.Desync.SafeSNI = name

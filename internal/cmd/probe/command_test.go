@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
@@ -351,11 +352,11 @@ func TestDNSOptions_DefaultsWithFlagOverrides(t *testing.T) {
 		Addr:     config.DefaultConfig().DNS.Addr,
 		HTTPSURL: config.DefaultConfig().DNS.HTTPSURL,
 		Timeout:  config.DefaultConfig().DNS.Timeout,
-	}, dnsOptions(nil))
+	}, dnsOptions(&config.DNSPatch{}))
 
-	got := dnsOptions([]func(*config.DNSOptions){
-		func(o *config.DNSOptions) { o.Mode = config.DNSModeHTTPS },
-		func(o *config.DNSOptions) { o.Timeout = 3 * time.Second },
+	got := dnsOptions(&config.DNSPatch{
+		Mode:    lo.ToPtr(config.DNSModeHTTPS),
+		Timeout: lo.ToPtr(3 * time.Second),
 	})
 	assert.Equal(t, config.DNSModeHTTPS, got.Mode, "the flag wins")
 	assert.Equal(t, 3*time.Second, got.Timeout, "the flag wins")

@@ -25,7 +25,7 @@ func pickSafeSNI(
 	cfg *config.Config,
 	find func(ctx context.Context) (string, error),
 ) error {
-	if cfg.IsSet("desync.safe-sni") {
+	if cfg.SafeSNISet() {
 		logger.Info().
 			Str("name", cfg.Desync.SafeSNI).
 			Str("source", "set").

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
 	"github.com/rs/zerolog"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -161,6 +161,13 @@ func TestFindFrom(t *testing.T) {
 }
 
 // Dummy struct for testing findStructFrom
+func TestMapPtr(t *testing.T) {
+	double := func(n int) string { return fmt.Sprint(2 * n) }
+
+	assert.Nil(t, mapPtr((*int)(nil), double))
+	assert.Equal(t, "6", *mapPtr(lo.ToPtr(3), double))
+}
+
 type testStruct struct {
 	Val int `toml:"val"`
 }
@@ -439,72 +446,4 @@ func TestFromTomlFile(t *testing.T) {
 		)
 		assert.True(t, rule.Settings.TLSSkip)
 	})
-}
-
-func TestTomlKeyPaths(t *testing.T) {
-	tcs := []struct {
-		name   string
-		toml   string
-		expect map[string]bool
-	}{
-		{
-			name:   "header tables",
-			toml:   "[desync]\nquic-mode = \"drop\"\n[app]\nno-tui = true\n",
-			expect: map[string]bool{"desync.quic-mode": true, "app.no-tui": true},
-		},
-		{
-			name:   "inline tables",
-			toml:   "desync = { quic-mode = \"drop\" }\napp = { no-tui = true }\n",
-			expect: map[string]bool{"desync.quic-mode": true, "app.no-tui": true},
-		},
-		{
-			name:   "dotted keys",
-			toml:   "desync.quic-mode = \"drop\"\napp.no-tui = true\n",
-			expect: map[string]bool{"desync.quic-mode": true, "app.no-tui": true},
-		},
-		{
-			name:   "nested tables are walked down to their keys",
-			toml:   "[a.b]\nc = 1\n",
-			expect: map[string]bool{"a.b.c": true},
-		},
-		{
-			name:   "an empty table sets nothing",
-			toml:   "[desync]\n",
-			expect: map[string]bool{},
-		},
-		{
-			name: "arrays are keys",
-			toml: `
-[desync]
-tls-fake-preflight-data = [0x16]
-tables = [{ a = 1 }]
-`,
-			expect: map[string]bool{
-				"desync.tls-fake-preflight-data": true,
-				"desync.tables":                  true,
-			},
-		},
-		{
-			name: "rule arrays of the sections are left out",
-			toml: `
-desync.rules = [{ safe-sni = "a.example" }]
-[dns]
-mode = "https"
-[[dns.rules]]
-mode = "udp"
-[[conn.rules]]
-tcp-timeout = 100
-`,
-			expect: map[string]bool{"dns.mode": true},
-		},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			var m map[string]any
-			_, err := toml.Decode(tc.toml, &m)
-			require.NoError(t, err)
-
-			assert.Equal(t, tc.expect, tomlKeyPaths(m))
-		})
-	}
 }

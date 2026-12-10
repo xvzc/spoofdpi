@@ -286,7 +286,7 @@ func TestLoad_QUICDefaults(t *testing.T) {
 	assert.Equal(t, QUICModeFake, cfg.Desync.QUICMode)
 	assert.Equal(t, uint8(0), cfg.Desync.QUICFakePreflight)
 	assert.Equal(t, "www.google.com", cfg.Desync.SafeSNI)
-	assert.False(t, cfg.IsSet("desync.safe-sni"), "picked at startup")
+	assert.False(t, cfg.SafeSNISet(), "picked at startup")
 	assert.Empty(t, warns)
 }
 

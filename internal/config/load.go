@@ -22,10 +22,15 @@ const configNotFoundMsg = "config file not found"
 // rules. Returns the resolved Config and the path of the TOML file that
 // was used (or "" if none).
 //
-// cliOverrides is the slice of closures appended by Flag.Action
-// callbacks during cmd.Run — one per flag the user actually set.
-// Applying them after loadTOML is what makes CLI win over TOML.
-func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, error) {
+// flagPatch holds the options of the runtime sections that the flags set,
+// and appOverrides the closures that the app flags append during cmd.Run,
+// one per flag the user actually set. Applying them after loadTOML is what
+// makes CLI win over TOML.
+func Load(
+	cmd *cli.Command,
+	flagPatch *RuntimePatch,
+	appOverrides []func(*AppOptions),
+) (*Config, string, error) {
 	cfg := DefaultConfig()
 
 	configPath, m, err := loadTOML(cmd, cfg)
@@ -37,8 +42,9 @@ func Load(cmd *cli.Command, cliOverrides []func(*Config)) (*Config, string, erro
 		return nil, "", fmt.Errorf("error parsing '%s': %w", configPath, err)
 	}
 
-	for _, apply := range cliOverrides {
-		apply(cfg)
+	cfg.applyPatch(flagPatch)
+	for _, apply := range appOverrides {
+		apply(&cfg.App)
 	}
 
 	if err := cfg.Finalize(); err != nil {
