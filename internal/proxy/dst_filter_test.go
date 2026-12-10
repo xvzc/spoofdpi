@@ -275,7 +275,7 @@ func TestHostResolver_FilterByIPFamily_ConnRule(t *testing.T) {
 	tcs := []struct {
 		name    string
 		base    config.IPFamily
-		match   config.Rule[config.ConnOptions]
+		match   config.Rule[config.ConnPatch]
 		host    string
 		want    []netip.Addr
 		wantErr error
@@ -341,7 +341,7 @@ func TestHostResolver_FilterByIPFamily_ConnRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			policy, err := NewPolicy(
 				&config.RuntimeConfig{Conn: config.ConnOptions{IPFamilies: tc.base}},
-				config.RuleSets{Conn: []config.Rule[config.ConnOptions]{tc.match}},
+				config.RuleSets{Conn: []config.Rule[config.ConnPatch]{tc.match}},
 				nil,
 			)
 			require.NoError(t, err)

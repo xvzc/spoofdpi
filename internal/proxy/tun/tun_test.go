@@ -23,6 +23,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/proxy"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
@@ -926,8 +927,8 @@ func (r *traceRecorder) trace(msg string) (string, bool) {
 // The logs of the dial and of the handler of a connection carry the same
 // trace ID.
 func TestProxy_TCPDialSharesTraceID(t *testing.T) {
-	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
-		kindRule("addr", cidrMatch(testDstCIDR), config.ConnOptions{}),
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnPatch]{
+		kindRule[config.ConnPatch]("addr", cidrMatch(testDstCIDR), config.ConnOptions{}),
 	}}
 	recorder := &traceRecorder{traces: map[string]string{}}
 	h := NewTCPHandler(
@@ -1034,46 +1035,10 @@ func newPolicy(
 	return p
 }
 
-// kindRule returns a rule of settings s that matches match and sets every
-// option of its kind, so that it applies s whole.
-func kindRule[S any](
-	name string,
-	match config.RuleMatch,
-	s S,
-) config.Rule[S] {
-	return config.Rule[S]{Name: name, Match: match, Settings: s, Keys: allRuleKeys[S]()}
-}
-
-// allRuleKeys returns the key of every option of the rules of settings S.
-func allRuleKeys[S any]() map[string]bool {
-	var options [][]string
-	switch any(*new(S)).(type) {
-	case config.DNSOptions:
-		options = append(options, optionKeys(config.DNSRuleOptions.Options))
-	case config.ConnOptions:
-		options = append(options, optionKeys(config.ConnRuleOptions.Options))
-	case config.DesyncOptions:
-		options = append(options,
-			optionKeys(config.TLSRuleOptions.Options),
-			optionKeys(config.QUICRuleOptions.Options),
-			optionKeys(config.UDPRuleOptions.Options),
-		)
-	}
-	set := map[string]bool{}
-	for _, keys := range options {
-		for _, key := range keys {
-			set[key] = true
-		}
-	}
-	return set
-}
-
-func optionKeys[S any](options []config.RuleOption[S]) []string {
-	keys := make([]string, len(options))
-	for i, opt := range options {
-		keys[i] = opt.Key
-	}
-	return keys
+// kindRule returns a rule of the patch P that matches match and sets every
+// option of the settings s, so that it applies s whole.
+func kindRule[P any](name string, match config.RuleMatch, s any) config.Rule[P] {
+	return config.Rule[P]{Name: name, Match: match, Patch: testutil.PatchOf[P](s)}
 }
 
 // domainMatch returns a match of domains.

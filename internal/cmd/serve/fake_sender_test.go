@@ -322,9 +322,8 @@ func TestOpenFakeSenders(t *testing.T) {
 		cfg.App.Mode = mode
 		cfg.Conn.IPFamilies = families
 		for _, f := range rules {
-			cfg.Rules.Conn = append(cfg.Rules.Conn, config.Rule[config.ConnOptions]{
-				Settings: config.ConnOptions{IPFamilies: f},
-				Keys:     map[string]bool{"ip-families": true},
+			cfg.Rules.Conn = append(cfg.Rules.Conn, config.Rule[config.ConnPatch]{
+				Patch: config.ConnPatch{IPFamilies: &f},
 			})
 		}
 		// FreeBSD pins TUN mode's senders to this FIB, and to none when it

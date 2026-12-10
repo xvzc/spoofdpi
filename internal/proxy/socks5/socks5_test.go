@@ -18,6 +18,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 func TestProxy_HandleConnection_UDPAssociateWithName(t *testing.T) {
@@ -328,46 +329,10 @@ func newHosts(
 	return &proxy.HostResolver{Policy: policy, Names: names, Translator: translator}
 }
 
-// kindRule returns a rule of settings s that matches match and sets every
-// option of its kind, so that it applies s whole.
-func kindRule[S any](
-	name string,
-	match config.RuleMatch,
-	s S,
-) config.Rule[S] {
-	return config.Rule[S]{Name: name, Match: match, Settings: s, Keys: allRuleKeys[S]()}
-}
-
-// allRuleKeys returns the key of every option of the rules of settings S.
-func allRuleKeys[S any]() map[string]bool {
-	var options [][]string
-	switch any(*new(S)).(type) {
-	case config.DNSOptions:
-		options = append(options, optionKeys(config.DNSRuleOptions.Options))
-	case config.ConnOptions:
-		options = append(options, optionKeys(config.ConnRuleOptions.Options))
-	case config.DesyncOptions:
-		options = append(options,
-			optionKeys(config.TLSRuleOptions.Options),
-			optionKeys(config.QUICRuleOptions.Options),
-			optionKeys(config.UDPRuleOptions.Options),
-		)
-	}
-	set := map[string]bool{}
-	for _, keys := range options {
-		for _, key := range keys {
-			set[key] = true
-		}
-	}
-	return set
-}
-
-func optionKeys[S any](options []config.RuleOption[S]) []string {
-	keys := make([]string, len(options))
-	for i, opt := range options {
-		keys[i] = opt.Key
-	}
-	return keys
+// kindRule returns a rule of the patch P that matches match and sets every
+// option of the settings s, so that it applies s whole.
+func kindRule[P any](name string, match config.RuleMatch, s any) config.Rule[P] {
+	return config.Rule[P]{Name: name, Match: match, Patch: testutil.PatchOf[P](s)}
 }
 
 // domainMatch returns a match of domains.
@@ -385,7 +350,7 @@ func cidrMatch(cidrs ...string) config.RuleMatch {
 }
 
 // connRules returns the rule sets of rules, connection rules alone.
-func connRules(rules ...config.Rule[config.ConnOptions]) config.RuleSets {
+func connRules(rules ...config.Rule[config.ConnPatch]) config.RuleSets {
 	return config.RuleSets{Conn: rules}
 }
 
@@ -394,14 +359,14 @@ func connRules(rules ...config.Rule[config.ConnOptions]) config.RuleSets {
 func ipFamilyRule(
 	match config.RuleMatch,
 	families *config.IPFamily,
-) config.Rule[config.ConnOptions] {
+) config.Rule[config.ConnPatch] {
 	s := config.ConnOptions{TCPTimeout: 2 * time.Second}
 	if families != nil {
 		s.IPFamilies = *families
 	}
-	r := kindRule("rule", match, s)
+	r := kindRule[config.ConnPatch]("rule", match, s)
 	if families == nil {
-		delete(r.Keys, "ip-families")
+		r.Patch.IPFamilies = nil
 	}
 	return r
 }
@@ -430,8 +395,8 @@ func wellKnownTranslator(t *testing.T) *nat64.Translator {
 }
 
 // cidrRule returns the connection rule name for cidrs.
-func cidrRule(name string, cidrs ...string) config.Rule[config.ConnOptions] {
-	return kindRule(
+func cidrRule(name string, cidrs ...string) config.Rule[config.ConnPatch] {
+	return kindRule[config.ConnPatch](
 		name,
 		cidrMatch(cidrs...),
 		config.ConnOptions{IPFamilies: bothFamilies},

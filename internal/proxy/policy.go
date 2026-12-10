@@ -13,7 +13,7 @@ import (
 // Policy answers which settings apply to a destination, for each kind of
 // rule: the base settings with every rule that matches applied over them,
 // from the least specific to the most specific (see rule.Set.Match and
-// config.RuleOptions.Merge). A kind without a matching rule gets the base
+// config.RuleKind.Merge). A kind without a matching rule gets the base
 // settings. Build it with NewPolicy.
 //
 // The settings that a method returns are shared and must not be modified.
@@ -28,20 +28,21 @@ type Policy struct {
 	// synthesizes tells that the NAT64 translator synthesizes the IPv6
 	// addresses of IPv4 destinations, on an IPv6-only network.
 	synthesizes bool
-	dns         policyKind[config.DNSOptions]
-	conn        policyKind[config.ConnOptions]
-	tls         policyKind[config.DesyncOptions]
-	quic        policyKind[config.DesyncOptions]
-	udp         policyKind[config.DesyncOptions]
+	dns         policyKind[config.DNSOptions, config.DNSPatch]
+	conn        policyKind[config.ConnOptions, config.ConnPatch]
+	tls         policyKind[config.DesyncOptions, config.DesyncPatch]
+	quic        policyKind[config.DesyncOptions, config.DesyncPatch]
+	udp         policyKind[config.DesyncOptions, config.DesyncPatch]
 }
 
-// policyKind is one kind of rule of a Policy.
-type policyKind[S any] struct {
+// policyKind is one kind of rule of a Policy, whose rules patch the
+// settings S with a P.
+type policyKind[S, P any] struct {
 	// name names the kind in the trace log, such as "tls".
-	name    string
-	set     *rule.Set[S]
-	base    *S
-	options *config.RuleOptions[S]
+	name string
+	set  *rule.Set[P]
+	base *S
+	kind *config.RuleKind[S, P]
 }
 
 // NewPolicy returns the Policy of base and rules, which must hold their final
@@ -63,51 +64,47 @@ func NewPolicy(
 
 	var err error
 	if p.dns, err = newPolicyKind(
-		"dns", "dns.rules", rules.DNS, translator, &p.base.dns, &config.DNSRuleOptions,
+		"dns.rules", rules.DNS, translator, &p.base.dns, &config.DNSRuleKind,
 	); err != nil {
 		return nil, err
 	}
 	if p.conn, err = newPolicyKind(
-		"conn", "conn.rules", rules.Conn, translator,
-		&p.base.conn, &config.ConnRuleOptions,
+		"conn.rules", rules.Conn, translator, &p.base.conn, &config.ConnRuleKind,
 	); err != nil {
 		return nil, err
 	}
 	if p.tls, err = newPolicyKind(
-		"tls", "desync.rules", rules.TLS, translator,
-		&p.base.desync, &config.TLSRuleOptions,
+		"desync.rules", rules.TLS, translator, &p.base.desync, &config.TLSRuleKind,
 	); err != nil {
 		return nil, err
 	}
 	if p.quic, err = newPolicyKind(
-		"quic", "desync.rules", rules.QUIC, translator,
-		&p.base.desync, &config.QUICRuleOptions,
+		"desync.rules", rules.QUIC, translator, &p.base.desync, &config.QUICRuleKind,
 	); err != nil {
 		return nil, err
 	}
 	if p.udp, err = newPolicyKind(
-		"udp", "desync.rules", rules.UDP, translator,
-		&p.base.desync, &config.UDPRuleOptions,
+		"desync.rules", rules.UDP, translator, &p.base.desync, &config.UDPRuleKind,
 	); err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-// newPolicyKind returns the policyKind named name of rules, the rule array
-// at path, over base.
-func newPolicyKind[S any](
-	name, path string,
-	rules []config.Rule[S],
+// newPolicyKind returns the policyKind of kind for rules, the rule array at
+// path, over base.
+func newPolicyKind[S, P any](
+	path string,
+	rules []config.Rule[P],
 	translator *nat64.Translator,
 	base *S,
-	options *config.RuleOptions[S],
-) (policyKind[S], error) {
+	kind *config.RuleKind[S, P],
+) (policyKind[S, P], error) {
 	set, err := rule.NewSet(path, rules, translator)
 	if err != nil {
-		return policyKind[S]{}, err
+		return policyKind[S, P]{}, err
 	}
-	return policyKind[S]{name: name, set: set, base: base, options: options}, nil
+	return policyKind[S, P]{name: kind.Name, set: set, base: base, kind: kind}, nil
 }
 
 // DNSFor returns the DNS options to look name, a domain name, up with, those
@@ -219,7 +216,7 @@ func newTarget(sni, name string, addrs []netip.Addr) target {
 
 // settingsFor returns the settings of k for a destination, which it logs at
 // trace level, and whether a rule matches it; the base when none does.
-func (k *policyKind[S]) settingsFor(
+func (k *policyKind[S, P]) settingsFor(
 	logger zerolog.Logger,
 	sni, name string,
 	addrs []netip.Addr,
@@ -229,16 +226,17 @@ func (k *policyKind[S]) settingsFor(
 	if len(matches) == 0 {
 		return k.base, false
 	}
-	merged, from := k.options.Merge(k.base, matchedRules(matches))
+	rules := matchedRules(matches)
+	merged := k.kind.Merge(k.base, rules)
 	if logger.GetLevel() == zerolog.TraceLevel {
-		k.logMatch(logger, t, matches, &merged, from)
+		k.logMatch(logger, t, matches, &merged, k.kind.Sources(rules))
 	}
 	return &merged, true
 }
 
 // matchedRules returns the rules of matches.
-func matchedRules[S any](matches []rule.Match[S]) []*config.Rule[S] {
-	rules := make([]*config.Rule[S], len(matches))
+func matchedRules[P any](matches []rule.Match[P]) []*config.Rule[P] {
+	rules := make([]*config.Rule[P], len(matches))
 	for i, m := range matches {
 		rules[i] = m.Rule
 	}
@@ -272,22 +270,22 @@ type matchedRule struct {
 	Pattern string `json:"pattern"`
 }
 
-// settingSource is an option of a matchSummary: its value, and the origin of
-// the rule it comes from, or "base".
+// settingSource is an option of a matchSummary: its value, in the form of
+// the settings' JSON, and the origin of the rule it comes from, or "base".
 type settingSource struct {
-	Value any    `json:"value"`
-	From  string `json:"from"`
+	Value json.RawMessage `json:"value"`
+	From  string          `json:"from"`
 }
 
 // logMatch logs the rules of k that match the destination t, and the
-// settings that they merge into, whose options come from the rules that
-// from gives (see config.RuleOptions.Merge).
-func (k *policyKind[S]) logMatch(
+// options of the kind in the settings that they merge into, whose values
+// come from the rules that from gives (see config.RuleKind.Sources).
+func (k *policyKind[S, P]) logMatch(
 	logger zerolog.Logger,
 	t target,
-	matches []rule.Match[S],
+	matches []rule.Match[P],
 	merged *S,
-	from []int,
+	from map[string]int,
 ) {
 	summary := matchSummary{Kind: k.name}
 	summary.Target.Name, summary.Target.SNI = t.name, t.sni
@@ -305,16 +303,26 @@ func (k *policyKind[S]) logMatch(
 			Rule: m.Rule.Origin, Name: m.Rule.Name, By: by, Pattern: m.Pattern,
 		}
 	}
-	summary.Settings = make(map[string]settingSource, len(k.options.Options))
-	for i, opt := range k.options.Options {
-		source := settingSource{Value: opt.Value(merged), From: "base"}
-		if from[i] >= 0 {
-			source.From = matches[from[i]].Rule.Origin
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		logger.Trace().Err(err).Msg("match")
+		return
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil {
+		logger.Trace().Err(err).Msg("match")
+		return
+	}
+	summary.Settings = make(map[string]settingSource, len(k.kind.Keys))
+	for _, key := range k.kind.Keys {
+		source := settingSource{Value: values[key], From: "base"}
+		if i, ok := from[key]; ok {
+			source.From = matches[i].Rule.Origin
 		}
-		summary.Settings[opt.Key] = source
+		summary.Settings[key] = source
 	}
 
-	raw, err := json.Marshal(summary)
+	raw, err = json.Marshal(summary)
 	if err != nil {
 		logger.Trace().Err(err).Msg("match")
 		return

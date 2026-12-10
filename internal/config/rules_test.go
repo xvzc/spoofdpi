@@ -3,11 +3,14 @@ package config
 import (
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -63,10 +66,11 @@ func TestResolveRuleSets(t *testing.T) {
 				assert.Equal(t, "d", r.Name)
 				assert.Equal(t, "dns.rules[0]", r.Origin)
 				assert.Equal(t, []string{"a.example"}, r.Match.Domains)
-				assert.Equal(t, DNSModeUDP, r.Settings.Mode)
-				assert.Equal(t, base.DNS.Addr, r.Settings.Addr)
-				assert.Equal(t, base.DNS.Timeout, r.Settings.Timeout)
-				assert.Equal(t, map[string]bool{"mode": true}, r.Keys)
+				assert.Equal(t, DNSPatch{Mode: lo.ToPtr(DNSModeUDP)}, r.Patch)
+				s := ruleSettings(&DNSRuleKind, &base.DNS, r)
+				assert.Equal(t, DNSModeUDP, s.Mode)
+				assert.Equal(t, base.DNS.Addr, s.Addr)
+				assert.Equal(t, base.DNS.Timeout, s.Timeout)
 			},
 		},
 		{
@@ -76,7 +80,7 @@ func TestResolveRuleSets(t *testing.T) {
 			}}},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.Conn, 1)
-				s := sets.Conn[0].Settings
+				s := ruleSettings(&ConnRuleKind, &base.Conn, sets.Conn[0])
 				assert.Equal(t, 100*time.Millisecond, s.TCPTimeout)
 				assert.Equal(t, 30*time.Second, s.UDPIdleTimeout)
 				assert.Equal(t, IPFamilyIPv6, s.IPFamilies)
@@ -91,8 +95,9 @@ func TestResolveRuleSets(t *testing.T) {
 				require.Len(t, sets.Conn, 1)
 				want := base.Conn
 				want.IPFamilies = IPFamilyIPv4
-				assert.Equal(t, want, sets.Conn[0].Settings)
-				assert.Equal(t, map[string]bool{"ip-families": true}, sets.Conn[0].Keys)
+				assert.Equal(t, want, ruleSettings(&ConnRuleKind, &base.Conn, sets.Conn[0]))
+				assert.Equal(t,
+					ConnPatch{IPFamilies: lo.ToPtr(IPFamilyIPv4)}, sets.Conn[0].Patch)
 			},
 		},
 		{
@@ -105,32 +110,34 @@ func TestResolveRuleSets(t *testing.T) {
 			}}},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.TLS, 1)
-				r := sets.TLS[0]
-				assert.Equal(t, uint8(2), r.Settings.TLSFakePreflight)
+				assert.Equal(t, DesyncPatch{
+					TLSFakePreflight: lo.ToPtr(uint8(2)),
+					FakeTTLMin:       lo.ToPtr(uint8(3)),
+					SafeSNI:          lo.ToPtr("rule.example"),
+				}, sets.TLS[0].Patch)
+				r := ruleSettings(&TLSRuleKind, &base.Desync, sets.TLS[0])
+				assert.Equal(t, uint8(2), r.TLSFakePreflight)
 				assert.Equal(
 					t,
 					TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{20}},
-					r.Settings.TLSSplit,
+					r.TLSSplit,
 				)
-				assert.False(t, r.Settings.TLSSkip)
-				assert.Equal(t, uint8(3), r.Settings.FakeTTLMin)
-				assert.Equal(t, uint8(9), r.Settings.FakeTTLDefault)
-				assert.Equal(t, "rule.example", r.Settings.SafeSNI)
-				assert.Equal(t, map[string]bool{
-					"tls-fake-preflight": true, "fake-ttl-min": true, "safe-sni": true,
-				}, r.Keys)
+				assert.False(t, r.TLSSkip)
+				assert.Equal(t, uint8(3), r.FakeTTLMin)
+				assert.Equal(t, uint8(9), r.FakeTTLDefault)
+				assert.Equal(t, "rule.example", r.SafeSNI)
 
 				// The common keys make it a rule of the other kinds too,
 				// which keep their own options, skip included.
 				require.Len(t, sets.QUIC, 1)
-				q := sets.QUIC[0].Settings
+				q := ruleSettings(&QUICRuleKind, &base.Desync, sets.QUIC[0])
 				assert.Equal(t, base.Desync.QUICSkip, q.QUICSkip)
 				assert.Equal(t, base.Desync.QUICMode, q.QUICMode)
 				assert.Equal(t, base.Desync.QUICFakePreflight, q.QUICFakePreflight)
 				assert.Equal(t, uint8(3), q.FakeTTLMin)
 				assert.Equal(t, "rule.example", q.SafeSNI)
 				require.Len(t, sets.UDP, 1)
-				u := sets.UDP[0].Settings
+				u := ruleSettings(&UDPRuleKind, &base.Desync, sets.UDP[0])
 				assert.Equal(t, base.Desync.UDPSkip, u.UDPSkip)
 				assert.Equal(t, base.Desync.UDPFakePreflight, u.UDPFakePreflight)
 				assert.Equal(t, base.Desync.UDPFakePreflightData, u.UDPFakePreflightData)
@@ -144,7 +151,7 @@ func TestResolveRuleSets(t *testing.T) {
 			}}},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.QUIC, 1)
-				s := sets.QUIC[0].Settings
+				s := ruleSettings(&QUICRuleKind, &base.Desync, sets.QUIC[0])
 				assert.Equal(t, QUICModeDrop, s.QUICMode)
 				assert.Equal(t, uint8(4), s.QUICFakePreflight)
 				assert.Equal(t, base.Desync.FakeTTLDefault, s.FakeTTLDefault)
@@ -165,7 +172,7 @@ func TestResolveRuleSets(t *testing.T) {
 			}}},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.UDP, 1)
-				s := sets.UDP[0].Settings
+				s := ruleSettings(&UDPRuleKind, &base.Desync, sets.UDP[0])
 				assert.Equal(t, uint8(6), s.UDPFakePreflight)
 				assert.Equal(t, int8(-1), s.FakeTTLOffset)
 				assert.Equal(t, uint8(9), s.FakeTTLDefault)
@@ -182,9 +189,9 @@ func TestResolveRuleSets(t *testing.T) {
 				require.Len(t, sets.UDP, 1)
 				want := base.Desync
 				want.FakeTTLOffset = -1
-				assert.Equal(t, want, sets.TLS[0].Settings)
-				assert.Equal(t, want, sets.QUIC[0].Settings)
-				assert.Equal(t, want, sets.UDP[0].Settings)
+				assert.Equal(t, want, ruleSettings(&TLSRuleKind, &base.Desync, sets.TLS[0]))
+				assert.Equal(t, want, ruleSettings(&QUICRuleKind, &base.Desync, sets.QUIC[0]))
+				assert.Equal(t, want, ruleSettings(&UDPRuleKind, &base.Desync, sets.UDP[0]))
 			},
 		},
 		{
@@ -196,7 +203,11 @@ func TestResolveRuleSets(t *testing.T) {
 				require.Len(t, sets.TLS, 1)
 				require.Len(t, sets.QUIC, 1)
 				assert.Empty(t, sets.UDP)
-				assert.True(t, sets.TLS[0].Settings.TLSSkip, "skip is kept")
+				assert.True(
+					t,
+					ruleSettings(&TLSRuleKind, &base.Desync, sets.TLS[0]).TLSSkip,
+					"skip is kept",
+				)
 			},
 		},
 		{
@@ -211,9 +222,19 @@ func TestResolveRuleSets(t *testing.T) {
 				require.Len(t, sets.TLS, 1)
 				require.Len(t, sets.QUIC, 1)
 				require.Len(t, sets.UDP, 1)
-				assert.False(t, sets.TLS[0].Settings.TLSSkip)
-				assert.False(t, sets.QUIC[0].Settings.QUICSkip)
-				assert.False(t, sets.UDP[0].Settings.UDPSkip)
+				// Each kind's patch holds its own key alone.
+				assert.Equal(t,
+					DesyncPatch{TLSSplitDisorder: lo.ToPtr(true)}, sets.TLS[0].Patch)
+				assert.Equal(t,
+					DesyncPatch{QUICMode: lo.ToPtr(QUICModeFake)}, sets.QUIC[0].Patch)
+				assert.Equal(t,
+					DesyncPatch{UDPFakePreflight: lo.ToPtr(uint8(1))}, sets.UDP[0].Patch)
+				assert.False(t, ruleSettings(&TLSRuleKind, &base.Desync, sets.TLS[0]).TLSSkip)
+				assert.False(
+					t,
+					ruleSettings(&QUICRuleKind, &base.Desync, sets.QUIC[0]).QUICSkip,
+				)
+				assert.False(t, ruleSettings(&UDPRuleKind, &base.Desync, sets.UDP[0]).UDPSkip)
 			},
 		},
 		{
@@ -223,7 +244,7 @@ func TestResolveRuleSets(t *testing.T) {
 			},
 			assert: func(t *testing.T, sets RuleSets) {
 				require.Len(t, sets.QUIC, 1)
-				assert.True(t, sets.QUIC[0].Settings.QUICSkip)
+				assert.True(t, ruleSettings(&QUICRuleKind, &base.Desync, sets.QUIC[0]).QUICSkip)
 			},
 		},
 		{
@@ -288,109 +309,76 @@ func ruleNames[S any](rules []Rule[S]) []string {
 	return names
 }
 
-// TestResolveRuleSets_desyncKeys checks that every key of a [[desync.rules]]
-// entry sets its option in the rules of the kinds it applies to.
-func TestResolveRuleSets_desyncKeys(t *testing.T) {
-	domains := map[string]any{"domains": []any{"a.example"}}
-
-	tcs := []struct {
-		key    string
-		value  any
-		assert func(t *testing.T, sets RuleSets)
+// Each key of a rule, set alone to its sample, sets the field of its tag, and
+// no other, in the patch of each kind whose Keys hold it. A [[desync.rules]]
+// entry with that key alone is no rule of the other kinds of flow.
+func TestResolveRuleSets_eachKey(t *testing.T) {
+	// kinds are the kinds of rule, each with the section of its options and
+	// the patches of its rules in the sets.
+	kinds := []struct {
+		section string
+		keys    []string
+		patches func(sets RuleSets) []any
 	}{
-		{"safe-sni", "rule.example", func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, "rule.example", sets.TLS[0].Settings.SafeSNI)
-			assert.Equal(t, "rule.example", sets.QUIC[0].Settings.SafeSNI)
+		{"dns", DNSRuleKind.Keys, func(sets RuleSets) []any { return patches(sets.DNS) }},
+		{"conn", ConnRuleKind.Keys, func(sets RuleSets) []any {
+			return patches(sets.Conn)
 		}},
-		{"fake-ttl-default", int64(30), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(30), sets.TLS[0].Settings.FakeTTLDefault)
-			assert.Equal(t, uint8(30), sets.QUIC[0].Settings.FakeTTLDefault)
-			assert.Equal(t, uint8(30), sets.UDP[0].Settings.FakeTTLDefault)
+		{
+			"desync",
+			TLSRuleKind.Keys,
+			func(sets RuleSets) []any { return patches(sets.TLS) },
+		},
+		{"desync", QUICRuleKind.Keys, func(sets RuleSets) []any {
+			return patches(sets.QUIC)
 		}},
-		{"fake-ttl-offset", int64(-2), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, int8(-2), sets.TLS[0].Settings.FakeTTLOffset)
-			assert.Equal(t, int8(-2), sets.QUIC[0].Settings.FakeTTLOffset)
-			assert.Equal(t, int8(-2), sets.UDP[0].Settings.FakeTTLOffset)
-		}},
-		{"fake-ttl-min", int64(4), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(4), sets.TLS[0].Settings.FakeTTLMin)
-			assert.Equal(t, uint8(4), sets.QUIC[0].Settings.FakeTTLMin)
-			assert.Equal(t, uint8(4), sets.UDP[0].Settings.FakeTTLMin)
-		}},
-		{"fake-ttl-max", int64(40), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(40), sets.TLS[0].Settings.FakeTTLMax)
-			assert.Equal(t, uint8(40), sets.QUIC[0].Settings.FakeTTLMax)
-			assert.Equal(t, uint8(40), sets.UDP[0].Settings.FakeTTLMax)
-		}},
-		{"tls-skip", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.TLS[0].Settings.TLSSkip)
-		}},
-		{"tls-split", "mode=random", func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, TLSSplit{Mode: TLSSplitRandom}, sets.TLS[0].Settings.TLSSplit)
-		}},
-		{"tls-split-disorder", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.TLS[0].Settings.TLSSplitDisorder)
-		}},
-		{"tls-fake-preflight", int64(7), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(7), sets.TLS[0].Settings.TLSFakePreflight)
-		}},
-		{"tls-fake-preflight-data", []any{int64(0x16)}, func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, []byte{0x16}, sets.TLS[0].Settings.TLSFakePreflightData)
-		}},
-		{"tls-fake-stutter", int64(2), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(2), sets.TLS[0].Settings.TLSFakeStutter)
-		}},
-		{"tls-fake-seq-offset", int64(-5), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, int64(-5), sets.TLS[0].Settings.TLSFakeSeqOffset)
-		}},
-		{"tls-fake-ack-offset", int64(6), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, int64(6), sets.TLS[0].Settings.TLSFakeAckOffset)
-		}},
-		{"tls-fake-bad-md5sig", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.TLS[0].Settings.TLSFakeBadMD5Sig)
-		}},
-		{"tls-syn-ack-timeout", int64(30), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, 30*time.Millisecond, sets.TLS[0].Settings.TLSSynAckTimeout)
-		}},
-		{"quic-skip", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.QUIC[0].Settings.QUICSkip)
-		}},
-		{"quic-mode", "drop", func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, QUICModeDrop, sets.QUIC[0].Settings.QUICMode)
-		}},
-		{"quic-fake-preflight", int64(8), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(8), sets.QUIC[0].Settings.QUICFakePreflight)
-		}},
-		{"udp-skip", true, func(t *testing.T, sets RuleSets) {
-			assert.True(t, sets.UDP[0].Settings.UDPSkip)
-		}},
-		{"udp-fake-preflight", int64(9), func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, uint8(9), sets.UDP[0].Settings.UDPFakePreflight)
-		}},
-		{"udp-fake-preflight-data", []any{int64(0x01)}, func(t *testing.T, sets RuleSets) {
-			assert.Equal(t, []byte{0x01}, sets.UDP[0].Settings.UDPFakePreflightData)
-		}},
+		{
+			"desync",
+			UDPRuleKind.Keys,
+			func(sets RuleSets) []any { return patches(sets.UDP) },
+		},
 	}
 
-	t.Run("every desync key is covered", func(t *testing.T) {
-		var keys []string
-		for _, tc := range tcs {
-			keys = append(keys, tc.key)
+	for _, section := range optionSections {
+		for _, tag := range section.tags() {
+			t.Run(section.name+"."+tag, func(t *testing.T) {
+				var item map[string]any
+				_, err := toml.Decode(tag+" = "+section.sample(t, tag).toml, &item)
+				require.NoError(t, err)
+				item["match"] = map[string]any{"domains": []any{"a.example"}}
+				base := ruleTestBase()
+				sets, err := resolveRuleSets(
+					map[string][]map[string]any{section.name + ".rules": {item}}, &base,
+				)
+				require.NoError(t, err)
+
+				name := section.fieldName(tag)
+				taken := 0
+				for _, kind := range kinds {
+					got := kind.patches(sets)
+					if kind.section != section.name || !slices.Contains(kind.keys, tag) {
+						assert.Empty(t, got)
+						continue
+					}
+					taken++
+					require.Len(t, got, 1)
+					assert.Equal(t, []string{name}, setFields(got[0]))
+					assert.Equal(t, section.sample(t, tag).want,
+						reflect.ValueOf(got[0]).FieldByName(name).Elem().Interface())
+				}
+				assert.Positive(t, taken)
+			})
 		}
-		assert.ElementsMatch(t, desyncKeys, keys)
-	})
-
-	for _, tc := range tcs {
-		t.Run(tc.key, func(t *testing.T) {
-			base := ruleTestBase()
-			sets, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: {{
-				"match": domains, tc.key: tc.value,
-			}}}, &base)
-			require.NoError(t, err)
-			assert.True(t, len(sets.TLS)+len(sets.QUIC)+len(sets.UDP) > 0)
-			tc.assert(t, sets)
-		})
 	}
+}
+
+// patches returns the patch of each of rules.
+func patches[P any](rules []Rule[P]) []any {
+	out := make([]any, len(rules))
+	for i, r := range rules {
+		out[i] = r.Patch
+	}
+	return out
 }
 
 func TestResolveRuleSets_errors(t *testing.T) {
@@ -619,8 +607,11 @@ func TestResolveRuleSets_split(t *testing.T) {
 		assert.Equal(t, TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
 			{Anchor: SegmentAnchorStart, Min: 1, Max: 1},
 			{Anchor: SegmentAnchorSNI},
-		}}, sets.TLS[0].Settings.TLSSplit)
-		assert.True(t, sets.TLS[0].Settings.TLSSplitDisorder)
+		}}, ruleSettings(&TLSRuleKind, &base.Desync, sets.TLS[0]).TLSSplit)
+		assert.True(
+			t,
+			ruleSettings(&TLSRuleKind, &base.Desync, sets.TLS[0]).TLSSplitDisorder,
+		)
 	})
 
 	t.Run("invalid split", func(t *testing.T) {
@@ -662,41 +653,6 @@ func TestResolveRuleSets_removedNames(t *testing.T) {
 	}
 }
 
-func TestRule_IsSet(t *testing.T) {
-	t.Run("nil receiver", func(t *testing.T) {
-		var r *Rule[DesyncOptions]
-		assert.False(t, r.IsSet("safe-sni"))
-	})
-
-	base := ruleTestBase()
-	sets, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: {{
-		"match":        map[string]any{"domains": []any{"a.example"}},
-		"safe-sni":     "a.example",
-		"fake-ttl-min": int64(2),
-	}}}, &base)
-	require.NoError(t, err)
-	rule := sets.TLS[0]
-
-	tcs := []struct {
-		name   string
-		key    string
-		expect bool
-	}{
-		{"own key", "safe-sni", true},
-		{"own fake-ttl key", "fake-ttl-min", true},
-		{"prefix of an own key", "fake-ttl", false},
-		{"key that only shares a prefix", "fake", false},
-		{"deeper than an own key", "safe-sni.x", false},
-		{"match is not an option", "match", false},
-		{"inherited from the base", "tls-split-disorder", false},
-	}
-	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, rule.IsSet(tc.key))
-		})
-	}
-}
-
 // resolvedDesyncRules resolves the [[desync.rules]] entries raw over base.
 func resolvedDesyncRules(
 	t *testing.T,
@@ -721,25 +677,12 @@ func pointers[S any](rules []Rule[S]) []*Rule[S] {
 	return out
 }
 
-// mergedFrom returns the key of each option of options whose value from
-// gives a rule, mapped to the index of that rule.
-func mergedFrom[S any](options *RuleOptions[S], from []int) map[string]int {
-	got := map[string]int{}
-	for i, opt := range options.Options {
-		if from[i] >= 0 {
-			got[opt.Key] = from[i]
-		}
-	}
-	return got
-}
-
-func TestRuleOptions_Merge(t *testing.T) {
+func TestRuleKind_Merge(t *testing.T) {
 	base := ruleTestBase()
 
 	t.Run("no rules give the base", func(t *testing.T) {
-		merged, from := TLSRuleOptions.Merge(&base.Desync, nil)
-		assert.Equal(t, base.Desync, merged)
-		assert.Empty(t, mergedFrom(&TLSRuleOptions, from))
+		assert.Equal(t, base.Desync, TLSRuleKind.Merge(&base.Desync, nil))
+		assert.Empty(t, TLSRuleKind.Sources(nil))
 	})
 
 	t.Run("each option comes from the last rule that sets it", func(t *testing.T) {
@@ -747,25 +690,25 @@ func TestRuleOptions_Merge(t *testing.T) {
 			map[string]any{"tls-split": "mode=chunk:size=35", "tls-fake-preflight": int64(7)},
 			map[string]any{"tls-split-disorder": true, "tls-fake-preflight": int64(1)},
 		)
-		merged, from := TLSRuleOptions.Merge(&base.Desync, pointers(sets.TLS))
+		rules := pointers(sets.TLS)
 
 		want := base.Desync
 		want.TLSSplit = TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{35}}
 		want.TLSSplitDisorder = true
 		want.TLSFakePreflight = 1
 		want.TLSSkip = false
-		assert.Equal(t, want, merged)
+		assert.Equal(t, want, TLSRuleKind.Merge(&base.Desync, rules))
 		assert.Equal(t, map[string]int{
 			"tls-split": 0, "tls-split-disorder": 1, "tls-fake-preflight": 1, "tls-skip": 1,
-		}, mergedFrom(&TLSRuleOptions, from))
+		}, TLSRuleKind.Sources(rules))
 	})
 
 	tcs := []struct {
-		name    string
-		options *RuleOptions[DesyncOptions]
-		rules   []map[string]any
+		name  string
+		kind  *RuleKind[DesyncOptions, DesyncPatch]
+		rules []map[string]any
 		// pick picks the rules to merge from the resolved ones.
-		pick     func(sets RuleSets) []Rule[DesyncOptions]
+		pick     func(sets RuleSets) []Rule[DesyncPatch]
 		skip     func(o *DesyncOptions) bool
 		wantSkip bool
 		// wantFrom is the index of the rule that the skip comes from, -1
@@ -773,55 +716,55 @@ func TestRuleOptions_Merge(t *testing.T) {
 		wantFrom int
 	}{
 		{
-			name:    "a rule with a key of the kind clears the skip",
-			options: &TLSRuleOptions,
+			name: "a rule with a key of the kind clears the skip",
+			kind: &TLSRuleKind,
 			rules: []map[string]any{
 				{"tls-split-disorder": true},
 				{"fake-ttl-min": int64(3)},
 			},
-			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.TLS },
+			pick:     func(sets RuleSets) []Rule[DesyncPatch] { return sets.TLS },
 			skip:     func(o *DesyncOptions) bool { return o.TLSSkip },
 			wantSkip: false,
 			wantFrom: 0,
 		},
 		{
 			name:     "a rule with common keys only keeps the skip",
-			options:  &TLSRuleOptions,
+			kind:     &TLSRuleKind,
 			rules:    []map[string]any{{"fake-ttl-min": int64(3), "safe-sni": "a.example"}},
-			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.TLS },
+			pick:     func(sets RuleSets) []Rule[DesyncPatch] { return sets.TLS },
 			skip:     func(o *DesyncOptions) bool { return o.TLSSkip },
 			wantSkip: true,
 			wantFrom: -1,
 		},
 		{
 			name:     "a rule with keys of another kind keeps the skip",
-			options:  &TLSRuleOptions,
+			kind:     &TLSRuleKind,
 			rules:    []map[string]any{{"quic-fake-preflight": int64(3)}},
-			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.QUIC },
+			pick:     func(sets RuleSets) []Rule[DesyncPatch] { return sets.QUIC },
 			skip:     func(o *DesyncOptions) bool { return o.TLSSkip },
 			wantSkip: true,
 			wantFrom: -1,
 		},
 		{
-			name:    "a rule's own skip wins over a later rule of the kind",
-			options: &QUICRuleOptions,
+			name: "a rule's own skip wins over a later rule of the kind",
+			kind: &QUICRuleKind,
 			rules: []map[string]any{
 				{"quic-skip": true},
 				{"quic-fake-preflight": int64(3)},
 			},
-			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.QUIC },
+			pick:     func(sets RuleSets) []Rule[DesyncPatch] { return sets.QUIC },
 			skip:     func(o *DesyncOptions) bool { return o.QUICSkip },
 			wantSkip: true,
 			wantFrom: 0,
 		},
 		{
-			name:    "the most specific skip wins",
-			options: &UDPRuleOptions,
+			name: "the most specific skip wins",
+			kind: &UDPRuleKind,
 			rules: []map[string]any{
 				{"udp-skip": false},
 				{"udp-skip": true},
 			},
-			pick:     func(sets RuleSets) []Rule[DesyncOptions] { return sets.UDP },
+			pick:     func(sets RuleSets) []Rule[DesyncPatch] { return sets.UDP },
 			skip:     func(o *DesyncOptions) bool { return o.UDPSkip },
 			wantSkip: true,
 			wantFrom: 1,
@@ -831,9 +774,9 @@ func TestRuleOptions_Merge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rules := tc.pick(resolvedDesyncRules(t, &base, tc.rules...))
 			require.Len(t, rules, len(tc.rules))
-			merged, from := tc.options.Merge(&base.Desync, pointers(rules))
+			merged := tc.kind.Merge(&base.Desync, pointers(rules))
 			assert.Equal(t, tc.wantSkip, tc.skip(&merged))
-			skipFrom, ok := mergedFrom(tc.options, from)[tc.options.skipKey]
+			skipFrom, ok := tc.kind.Sources(pointers(rules))[tc.kind.skipKey]
 			if !ok {
 				skipFrom = -1
 			}
@@ -849,29 +792,32 @@ func TestRuleOptions_Merge(t *testing.T) {
 			{"match": match, "ip-families": []any{"ipv4"}},
 		}}, &base)
 		require.NoError(t, err)
-		merged, from := ConnRuleOptions.Merge(&base.Conn, pointers(sets.Conn))
+		rules := pointers(sets.Conn)
 		assert.Equal(t, ConnOptions{
 			TCPTimeout:     7 * time.Millisecond,
 			UDPIdleTimeout: base.Conn.UDPIdleTimeout,
 			IPFamilies:     IPFamilyIPv4,
-		}, merged)
+		}, ConnRuleKind.Merge(&base.Conn, rules))
 		assert.Equal(t, map[string]int{"ip-families": 2, "tcp-timeout": 1},
-			mergedFrom(&ConnRuleOptions, from))
+			ConnRuleKind.Sources(rules))
 
-		merged, from = ConnRuleOptions.Merge(&base.Conn, pointers(sets.Conn[:2]))
+		merged := ConnRuleKind.Merge(&base.Conn, rules[:2])
 		assert.Equal(t, IPFamilyIPv4|IPFamilyIPv6, merged.IPFamilies)
 		assert.Equal(t, map[string]int{"ip-families": 0, "tcp-timeout": 1},
-			mergedFrom(&ConnRuleOptions, from))
+			ConnRuleKind.Sources(rules[:2]))
 	})
 }
 
-// The options of each kind of rule are the options of the tags: those of the
-// DNS and conn tables, and of the desync table by the kinds of flow.
-func TestRuleOptions_keys(t *testing.T) {
+// The keys of each kind of rule are the options of the tags: those of the DNS
+// and conn tables, and of the desync table by the kinds of flow.
+func TestRuleKind_keys(t *testing.T) {
 	dns, conn, desync := optionSections[0], optionSections[1], optionSections[2]
-	assert.ElementsMatch(t, dns.tags(), ruleOptionKeys(DNSRuleOptions.Options))
-	assert.ElementsMatch(t, conn.tags(), ruleOptionKeys(ConnRuleOptions.Options))
+	assert.ElementsMatch(t, dns.tags(), DNSRuleKind.Keys)
+	assert.ElementsMatch(t, conn.tags(), ConnRuleKind.Keys)
 	assert.ElementsMatch(t, desync.tags(), desyncKeys)
+	assert.ElementsMatch(t, desync.tags(), lo.Uniq(slices.Concat(
+		TLSRuleKind.Keys, QUICRuleKind.Keys, UDPRuleKind.Keys,
+	)))
 
 	// The options of a kind of flow are its own, which start with its prefix,
 	// and the common ones.
@@ -880,90 +826,106 @@ func TestRuleOptions_keys(t *testing.T) {
 		"fake-ttl-min", "fake-ttl-max",
 	}
 	tcs := []struct {
-		name    string
-		options RuleOptions[DesyncOptions]
-		prefix  string
-		common  []string
+		kind   *RuleKind[DesyncOptions, DesyncPatch]
+		common []string
 	}{
-		{"tls", TLSRuleOptions, "tls-", common},
-		{"quic", QUICRuleOptions, "quic-", common},
+		{&TLSRuleKind, common},
+		{&QUICRuleKind, common},
 		// No UDP fake carries a server name, so safe-sni does not apply.
-		{"udp", UDPRuleOptions, "udp-", common[1:]},
+		{&UDPRuleKind, common[1:]},
 	}
 	for _, tc := range tcs {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.kind.Name, func(t *testing.T) {
 			want := slices.Clone(tc.common)
 			for _, key := range desync.tags() {
-				if strings.HasPrefix(key, tc.prefix) {
+				if strings.HasPrefix(key, tc.kind.Name+"-") {
 					want = append(want, key)
 				}
 			}
-			assert.ElementsMatch(t, want, ruleOptionKeys(tc.options.Options))
+			assert.ElementsMatch(t, want, tc.kind.Keys)
 		})
 	}
 }
 
-// The Copy of each option sets the field of the option, and no other.
-func TestRuleOptions_Copy(t *testing.T) {
+// The apply of each kind sets the field of each of its options, and no other,
+// from a patch that sets that option alone.
+func TestRuleKind_apply(t *testing.T) {
 	dns, conn, desync := optionSections[0], optionSections[1], optionSections[2]
 	defaults, _ := runWithTOML(t, "")
-	testRuleOptionsCopy(t, dns, DNSRuleOptions, defaults.DNS,
-		func(c *Config) DNSOptions { return c.DNS })
-	testRuleOptionsCopy(t, conn, ConnRuleOptions, defaults.Conn,
-		func(c *Config) ConnOptions { return c.Conn })
-	for name, options := range map[string]RuleOptions[DesyncOptions]{
-		"tls": TLSRuleOptions, "quic": QUICRuleOptions, "udp": UDPRuleOptions,
+	testRuleKindApply(t, dns, &DNSRuleKind, defaults.DNS,
+		func(p *RuntimePatch) *DNSPatch { return &p.DNS })
+	testRuleKindApply(t, conn, &ConnRuleKind, defaults.Conn,
+		func(p *RuntimePatch) *ConnPatch { return &p.Conn })
+	for _, kind := range []*RuleKind[DesyncOptions, DesyncPatch]{
+		&TLSRuleKind, &QUICRuleKind, &UDPRuleKind,
 	} {
-		t.Run(name, func(t *testing.T) {
-			testRuleOptionsCopy(t, desync, options, defaults.Desync,
-				func(c *Config) DesyncOptions { return c.Desync })
+		t.Run(kind.Name, func(t *testing.T) {
+			testRuleKindApply(t, desync, kind, defaults.Desync,
+				func(p *RuntimePatch) *DesyncPatch { return &p.Desync })
 		})
 	}
 }
 
-// testRuleOptionsCopy checks that copying each of the options from the
-// settings of its sample, over defaults, changes the field of its tag.
-func testRuleOptionsCopy[S any](
+// testRuleKindApply checks that applying the patch of the sample of each
+// option of kind over defaults changes the field of its tag alone.
+func testRuleKindApply[S, P any](
 	t *testing.T,
 	section optionSection,
-	options RuleOptions[S],
+	kind *RuleKind[S, P],
 	defaults S,
-	settingsOf func(c *Config) S,
+	patchOf func(p *RuntimePatch) *P,
 ) {
 	t.Helper()
 
-	for _, opt := range options.Options {
-		t.Run(section.name+"."+opt.Key, func(t *testing.T) {
-			src := settingsOf(section.loadSample(t, opt.Key))
+	for _, key := range kind.Keys {
+		t.Run(section.name+"."+key, func(t *testing.T) {
+			p := section.samplePatch(t, key)
 			dst := defaults
-			opt.Copy(&dst, &src)
+			kind.apply(patchOf(&p), &dst)
 
-			assert.Equal(t, []string{section.fieldName(opt.Key)},
-				changedFields(dst, defaults))
+			assert.Equal(t, []string{section.fieldName(key)}, changedFields(dst, defaults))
 		})
 	}
 }
 
-func BenchmarkRuleOptions_Merge(b *testing.B) {
+// The skip of each kind of flow is set by a patch that sets its skip option,
+// and by no other option.
+func TestRuleKind_setsSkip(t *testing.T) {
+	for _, kind := range []*RuleKind[DesyncOptions, DesyncPatch]{
+		&TLSRuleKind, &QUICRuleKind, &UDPRuleKind,
+	} {
+		for tag, p := range patchesOfOneField[DesyncPatch]() {
+			t.Run(kind.Name+" "+tag, func(t *testing.T) {
+				assert.Equal(t, tag == kind.skipKey, kind.setsSkip(&p))
+				assert.Equal(t, strings.HasPrefix(tag, kind.Name+"-"), kind.setsKind(&p))
+			})
+		}
+	}
+}
+
+func BenchmarkRuleKind_Merge(b *testing.B) {
 	base := ruleTestBase()
-	options := TLSRuleOptions.Options
+	keys := TLSRuleKind.Keys
 
 	for _, n := range []int{1, 3, 8} {
 		// Each rule sets 3 keys of the kind, starting where the previous
 		// rule's stopped.
-		rules := make([]*Rule[DesyncOptions], n)
+		rules := make([]*Rule[DesyncPatch], n)
 		for i := range rules {
-			keys := map[string]bool{}
+			var ruleKeys []string
 			for k := range 3 {
-				keys[options[(3*i+k)%len(options)].Key] = true
+				ruleKeys = append(ruleKeys, keys[(3*i+k)%len(keys)])
 			}
-			rules[i] = &Rule[DesyncOptions]{Name: "rule", Keys: keys}
+			rules[i] = &Rule[DesyncPatch]{
+				Name:  "rule",
+				Patch: patchWithKeys[DesyncPatch](base.Desync, ruleKeys...),
+			}
 		}
 
 		b.Run(fmt.Sprintf("%d rules", n), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				TLSRuleOptions.Merge(&base.Desync, rules)
+				TLSRuleKind.Merge(&base.Desync, rules)
 			}
 		})
 	}

@@ -22,8 +22,13 @@ import (
 func tlsRule(
 	name string,
 	domains, cidrs []string,
-) config.Rule[config.DesyncOptions] {
-	return kindRule(name, domains, cidrs, config.DesyncOptions{SafeSNI: name})
+) config.Rule[config.DesyncPatch] {
+	return kindRule[config.DesyncPatch](
+		name,
+		domains,
+		cidrs,
+		config.DesyncOptions{SafeSNI: name},
+	)
 }
 
 func newTestPolicy(t *testing.T, rules config.RuleSets) *Policy {
@@ -44,7 +49,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 
 	tcs := []struct {
 		name     string
-		rules    []config.Rule[config.DesyncOptions]
+		rules    []config.Rule[config.DesyncPatch]
 		sni      string
 		hostName string
 		addrs    []netip.Addr
@@ -52,7 +57,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 	}{
 		{
 			name: "name only",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("domain", []string{host}, nil),
 			},
 			hostName: host,
@@ -60,7 +65,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "address only",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("addr", nil, []string{cidr}),
 			},
 			addrs: inCIDR,
@@ -68,7 +73,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "both: the domain is more specific",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("domain", []string{host}, nil),
 				tlsRule("addr", nil, []string{cidr}),
 			},
@@ -78,7 +83,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "both: the domain is more specific whatever the order",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("addr", nil, []string{cidr}),
 				tlsRule("domain", []string{host}, nil),
 			},
@@ -88,7 +93,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "no rule matches",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("domain", []string{host}, nil),
 			},
 			hostName: "other.test",
@@ -97,7 +102,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "the sni is matched before the name",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("by-sni", []string{host}, nil),
 				tlsRule("by-name", []string{"requested.test"}, nil),
 			},
@@ -107,7 +112,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an empty sni falls back to the name",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("by-name", []string{host}, nil),
 			},
 			hostName: host,
@@ -115,7 +120,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal sni falls back to the name",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("by-name", []string{host}, nil),
 			},
 			sni:      "192.0.2.7",
@@ -124,7 +129,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal name is the address",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("addr", nil, []string{cidr}),
 			},
 			hostName: "192.0.2.7",
@@ -132,7 +137,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IPv4-mapped IPv6 name is the IPv4 address",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("addr", nil, []string{cidr}),
 			},
 			hostName: "::ffff:192.0.2.7",
@@ -140,7 +145,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal name is not a domain",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("domain", []string{"**"}, nil),
 			},
 			hostName: "192.0.2.7",
@@ -148,7 +153,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "a zoned IP-literal name is matched as a domain name",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("zoned", []string{"fe80::1%en0"}, nil),
 			},
 			hostName: "fe80::1%en0",
@@ -156,7 +161,7 @@ func TestPolicy_TLSFor(t *testing.T) {
 		},
 		{
 			name: "given addresses win over an IP-literal name",
-			rules: []config.Rule[config.DesyncOptions]{
+			rules: []config.Rule[config.DesyncPatch]{
 				tlsRule("addr", nil, []string{cidr}),
 			},
 			hostName: "192.0.2.7",
@@ -192,9 +197,14 @@ func TestPolicy_ConnFor(t *testing.T) {
 	l := zerolog.Nop()
 	cidr, host := []string{"192.0.2.0/24"}, []string{"example.com"}
 	p := newTestPolicy(t, config.RuleSets{
-		Conn: []config.Rule[config.ConnOptions]{
-			kindRule("conn-domain", host, nil, config.ConnOptions{IPFamilies: bothFamilies}),
-			kindRule(
+		Conn: []config.Rule[config.ConnPatch]{
+			kindRule[config.ConnPatch](
+				"conn-domain",
+				host,
+				nil,
+				config.ConnOptions{IPFamilies: bothFamilies},
+			),
+			kindRule[config.ConnPatch](
 				"conn-addr",
 				nil,
 				cidr,
@@ -218,10 +228,10 @@ func TestPolicy_ConnFor(t *testing.T) {
 func TestPolicy_QUICFor(t *testing.T) {
 	l := zerolog.Nop()
 	p := newTestPolicy(t, config.RuleSets{
-		QUIC: []config.Rule[config.DesyncOptions]{
-			kindRule("quic-domain", []string{"example.com"}, nil,
+		QUIC: []config.Rule[config.DesyncPatch]{
+			kindRule[config.DesyncPatch]("quic-domain", []string{"example.com"}, nil,
 				config.DesyncOptions{SafeSNI: "quic-domain"}),
-			kindRule("quic-sni", []string{"sni.test"}, nil,
+			kindRule[config.DesyncPatch]("quic-sni", []string{"sni.test"}, nil,
 				config.DesyncOptions{SafeSNI: "quic-sni"}),
 		},
 	})
@@ -234,8 +244,8 @@ func TestPolicy_QUICFor(t *testing.T) {
 func TestPolicy_UDPFor(t *testing.T) {
 	l := zerolog.Nop()
 	p := newTestPolicy(t, config.RuleSets{
-		UDP: []config.Rule[config.DesyncOptions]{
-			kindRule("udp-addr", nil, []string{"192.0.2.0/24"},
+		UDP: []config.Rule[config.DesyncPatch]{
+			kindRule[config.DesyncPatch]("udp-addr", nil, []string{"192.0.2.0/24"},
 				config.DesyncOptions{UDPFakePreflight: 7}),
 		},
 	})
@@ -249,13 +259,18 @@ func TestPolicy_DNSFor(t *testing.T) {
 	connRule := func(
 		domain string,
 		families config.IPFamily,
-	) []config.Rule[config.ConnOptions] {
-		return []config.Rule[config.ConnOptions]{
-			kindRule("c", []string{domain}, nil, config.ConnOptions{IPFamilies: families}),
+	) []config.Rule[config.ConnPatch] {
+		return []config.Rule[config.ConnPatch]{
+			kindRule[config.ConnPatch](
+				"c",
+				[]string{domain},
+				nil,
+				config.ConnOptions{IPFamilies: families},
+			),
 		}
 	}
-	dnsRule := func(domain string) config.Rule[config.DNSOptions] {
-		return kindRule(
+	dnsRule := func(domain string) config.Rule[config.DNSPatch] {
+		return kindRule[config.DNSPatch](
 			"dns",
 			[]string{domain},
 			nil,
@@ -265,8 +280,8 @@ func TestPolicy_DNSFor(t *testing.T) {
 
 	tcs := []struct {
 		name         string
-		dns          []config.Rule[config.DNSOptions]
-		conn         []config.Rule[config.ConnOptions]
+		dns          []config.Rule[config.DNSPatch]
+		conn         []config.Rule[config.ConnPatch]
 		query        string
 		wantURL      string
 		wantFamilies config.IPFamily
@@ -281,7 +296,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "a dns rule alone gives its own options and the base families",
-			dns: []config.Rule[config.DNSOptions]{
+			dns: []config.Rule[config.DNSPatch]{
 				dnsRule(host),
 			},
 			query:        host,
@@ -290,7 +305,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "an IP-literal name is not matched as a domain",
-			dns: []config.Rule[config.DNSOptions]{
+			dns: []config.Rule[config.DNSPatch]{
 				dnsRule("**"),
 			},
 			query:        "192.0.2.7",
@@ -322,7 +337,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "the families come from the conn rule, not the dns rule",
-			dns: []config.Rule[config.DNSOptions]{
+			dns: []config.Rule[config.DNSPatch]{
 				dnsRule(host),
 			},
 			conn:         connRule(host, bothFamilies),
@@ -332,7 +347,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "ipv4 alone from the conn rule with a dns rule",
-			dns: []config.Rule[config.DNSOptions]{
+			dns: []config.Rule[config.DNSPatch]{
 				dnsRule(host),
 			},
 			conn:         connRule(host, config.IPFamilyIPv4),
@@ -342,8 +357,8 @@ func TestPolicy_DNSFor(t *testing.T) {
 		},
 		{
 			name: "an address rule is not matched by name",
-			conn: []config.Rule[config.ConnOptions]{
-				kindRule("c",
+			conn: []config.Rule[config.ConnPatch]{
+				kindRule[config.ConnPatch]("c",
 					nil,
 					[]string{"192.0.2.0/24"},
 					config.ConnOptions{IPFamilies: bothFamilies},
@@ -409,8 +424,13 @@ func TestPolicy_DNSFor_NAT64(t *testing.T) {
 			base.Conn.IPFamilies = tc.base
 			var rules config.RuleSets
 			if tc.rule != 0 {
-				rules.Conn = []config.Rule[config.ConnOptions]{
-					kindRule("c", []string{host}, nil, config.ConnOptions{IPFamilies: tc.rule}),
+				rules.Conn = []config.Rule[config.ConnPatch]{
+					kindRule[config.ConnPatch](
+						"c",
+						[]string{host},
+						nil,
+						config.ConnOptions{IPFamilies: tc.rule},
+					),
 				}
 			}
 			p, err := NewPolicy(base, rules, wellKnownTranslator(t))
@@ -426,7 +446,7 @@ func TestPolicy_DNSFor_NAT64(t *testing.T) {
 // Of two rules with the same pattern, the later one wins.
 func TestNewPolicy_samePattern(t *testing.T) {
 	p := newTestPolicy(t, config.RuleSets{
-		TLS: []config.Rule[config.DesyncOptions]{
+		TLS: []config.Rule[config.DesyncPatch]{
 			tlsRule("a", []string{"example.com"}, nil),
 			tlsRule("b", []string{"example.com"}, nil),
 		},
@@ -523,7 +543,7 @@ fake-ttl-offset = -1
 
 func TestNewPolicy_Translator(t *testing.T) {
 	rules := config.RuleSets{
-		TLS: []config.Rule[config.DesyncOptions]{
+		TLS: []config.Rule[config.DesyncPatch]{
 			tlsRule("addr", nil, []string{"192.0.2.0/24"}),
 		},
 	}
@@ -739,7 +759,7 @@ quic-fake-preflight = 1
 			{"desync.rules[0]", "", "sni", "example.ru"},
 		}, rules)
 
-		assert.Len(t, sum.Settings, len(config.TLSRuleOptions.Options))
+		assert.Len(t, sum.Settings, len(config.TLSRuleKind.Keys))
 		assert.Equal(t, "mode=chunk:size=35", sum.Settings["tls-split"].Value)
 		assert.Equal(t, "desync.rules[1]", sum.Settings["tls-split"].From)
 		assert.Equal(t, true, sum.Settings["tls-split-disorder"].Value)
@@ -894,4 +914,118 @@ func BenchmarkPolicy_TLSFor(b *testing.B) {
 	for b.Loop() {
 		p.TLSFor(logger, "d5.example", "d5.example", addrs)
 	}
+}
+
+// The trace lines of each kind, written in full, pin the keys and the form of
+// every value.
+func TestPolicyKind_logMatch(t *testing.T) {
+	cfg := loadConfig(t, `
+[desync]
+tls-skip = true
+fake-ttl-min = 2
+
+[[desync.rules]]
+name = "wide"
+match.domains = ["*.example.com"]
+tls-split = "mode=chunk:size=35"
+tls-fake-preflight-data = [0x16, 0x03, 0x01]
+
+[[desync.rules]]
+match.domains = ["a.example.com"]
+tls-syn-ack-timeout = 50
+safe-sni = "safe.example"
+
+[[conn.rules]]
+match.domains = ["a.example.com"]
+ip-families = ["ipv4"]
+
+[[dns.rules]]
+match.domains = ["a.example.com"]
+addr = "1.1.1.1:53"
+`)
+	p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	l := zerolog.New(&buf).Level(zerolog.TraceLevel)
+	p.TLSFor(l, "a.example.com", "a.example.com", nil)
+	p.ConnFor(l, "a.example.com", nil)
+	p.DNSFor(l, "a.example.com")
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	require.Len(t, lines, 3)
+	assert.JSONEq(t, `{
+	"level": "trace",
+	"summary": {
+		"kind": "tls",
+		"target": {"name": "a.example.com", "sni": "a.example.com", "addrs": []},
+		"rules": [
+			{
+				"rule": "desync.rules[0]", "name": "wide",
+				"by": "sni", "pattern": "*.example.com"
+			},
+			{
+				"rule": "desync.rules[1]", "name": "",
+				"by": "sni", "pattern": "a.example.com"
+			}
+		],
+		"settings": {
+			"fake-ttl-default": {"value": 8, "from": "base"},
+			"fake-ttl-max": {"value": 255, "from": "base"},
+			"fake-ttl-min": {"value": 2, "from": "base"},
+			"fake-ttl-offset": {"value": 0, "from": "base"},
+			"safe-sni": {"value": "safe.example", "from": "desync.rules[1]"},
+			"tls-fake-ack-offset": {"value": 0, "from": "base"},
+			"tls-fake-bad-md5sig": {"value": false, "from": "base"},
+			"tls-fake-preflight": {"value": 0, "from": "base"},
+			"tls-fake-preflight-data": {"value": 3, "from": "desync.rules[0]"},
+			"tls-fake-seq-offset": {"value": 0, "from": "base"},
+			"tls-fake-stutter": {"value": 0, "from": "base"},
+			"tls-skip": {"value": false, "from": "desync.rules[1]"},
+			"tls-split": {"value": "mode=chunk:size=35", "from": "desync.rules[0]"},
+			"tls-split-disorder": {"value": false, "from": "base"},
+			"tls-syn-ack-timeout": {"value": "50ms", "from": "desync.rules[1]"}
+		}
+	},
+	"message": "match"
+}`, lines[0])
+	assert.JSONEq(t, `{
+	"level": "trace",
+	"summary": {
+		"kind": "conn",
+		"target": {"name": "a.example.com", "sni": "", "addrs": []},
+		"rules": [
+			{
+				"rule": "conn.rules[0]", "name": "",
+				"by": "domain", "pattern": "a.example.com"
+			}
+		],
+		"settings": {
+			"ip-families": {"value": ["ipv4"], "from": "conn.rules[0]"},
+			"tcp-timeout": {"value": "10s", "from": "base"},
+			"udp-idle-timeout": {"value": "2m0s", "from": "base"}
+		}
+	},
+	"message": "match"
+}`, lines[1])
+	assert.JSONEq(t, `{
+	"level": "trace",
+	"summary": {
+		"kind": "dns",
+		"target": {"name": "a.example.com", "sni": "", "addrs": []},
+		"rules": [
+			{
+				"rule": "dns.rules[0]", "name": "",
+				"by": "domain", "pattern": "a.example.com"
+			}
+		],
+		"settings": {
+			"addr": {"value": "1.1.1.1:53", "from": "dns.rules[0]"},
+			"https-url": {"value": "https://dns.google/dns-query", "from": "base"},
+			"mode": {"value": "udp", "from": "base"},
+			"timeout": {"value": "5s", "from": "base"}
+		}
+	},
+	"message": "match"
+}`, lines[2])
 }

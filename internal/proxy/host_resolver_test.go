@@ -60,8 +60,8 @@ func resolveHost(
 }
 
 // ipFamilyOnly returns r that sets the ip-families option alone.
-func ipFamilyOnly(r config.Rule[config.ConnOptions]) config.Rule[config.ConnOptions] {
-	r.Keys = map[string]bool{"ip-families": true}
+func ipFamilyOnly(r config.Rule[config.ConnPatch]) config.Rule[config.ConnPatch] {
+	r.Patch = config.ConnPatch{IPFamilies: r.Patch.IPFamilies}
 	return r
 }
 
@@ -161,7 +161,7 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 
 	tcs := []struct {
 		name        string
-		rule        config.Rule[config.ConnOptions]
+		rule        config.Rule[config.ConnPatch]
 		translator  bool
 		wantAddrs   []string
 		wantTimeout time.Duration
@@ -316,12 +316,12 @@ func TestHostResolver_Resolve_LiteralWithTranslator(t *testing.T) {
 func TestHostResolver_Resolve_NameRules(t *testing.T) {
 	const host = "a.test"
 	answer := ips("192.0.2.1")
-	dnsRule := kindRule("dns", []string{host}, nil,
+	dnsRule := kindRule[config.DNSPatch]("dns", []string{host}, nil,
 		config.DNSOptions{HTTPSURL: "rule-url"})
 
 	tcs := []struct {
 		name         string
-		conn         []config.Rule[config.ConnOptions]
+		conn         []config.Rule[config.ConnPatch]
 		wantFamilies config.IPFamily
 		wantTimeout  time.Duration
 	}{
@@ -332,7 +332,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		},
 		{
 			name: "the name's connection rule gives the families",
-			conn: []config.Rule[config.ConnOptions]{
+			conn: []config.Rule[config.ConnPatch]{
 				connRule(time.Second, []string{host}, nil, config.IPFamilyIPv4),
 			},
 			wantFamilies: config.IPFamilyIPv4,
@@ -340,7 +340,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		},
 		{
 			name: "the name's rule is more specific than an address rule",
-			conn: []config.Rule[config.ConnOptions]{
+			conn: []config.Rule[config.ConnPatch]{
 				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, bothFamilies),
 				connRule(time.Second, []string{host}, nil, config.IPFamilyIPv4),
 			},
@@ -350,7 +350,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		{
 			name: "an address rule matched after the lookup applies too, " +
 				"but not to the lookup families",
-			conn: []config.Rule[config.ConnOptions]{
+			conn: []config.Rule[config.ConnPatch]{
 				ipFamilyOnly(connRule(time.Second, []string{host}, nil, bothFamilies)),
 				connRule(2*time.Second, nil, []string{"192.0.2.0/24"}, config.IPFamilyIPv4),
 			},
@@ -362,7 +362,7 @@ func TestHostResolver_Resolve_NameRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			resolver := &fakeResolver{addrs: answer}
 			rules := config.RuleSets{
-				DNS:  []config.Rule[config.DNSOptions]{dnsRule},
+				DNS:  []config.Rule[config.DNSPatch]{dnsRule},
 				Conn: tc.conn,
 			}
 
@@ -426,10 +426,15 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 		t.Run(tc.host, func(t *testing.T) {
 			translator := wellKnownTranslator(t)
 			rules := config.RuleSets{
-				DNS: []config.Rule[config.DNSOptions]{
-					kindRule("dns", []string{"v4.test"}, nil, config.DNSOptions{}),
+				DNS: []config.Rule[config.DNSPatch]{
+					kindRule[config.DNSPatch](
+						"dns",
+						[]string{"v4.test"},
+						nil,
+						config.DNSOptions{},
+					),
 				},
-				Conn: []config.Rule[config.ConnOptions]{
+				Conn: []config.Rule[config.ConnPatch]{
 					connRule(time.Second, []string{"v4.test"}, nil, bothFamilies),
 					connRule(2*time.Second, nil, []string{"1.2.3.0/24"}, bothFamilies),
 				},

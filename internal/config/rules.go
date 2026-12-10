@@ -3,47 +3,23 @@ package config
 import (
 	"fmt"
 	"maps"
-	"net"
 	"net/netip"
 	"slices"
 	"strings"
-	"time"
 )
 
 // Rule is one entry of a rule array, such as [[desync.rules]]: the options
 // that it sets, in place of the section's own, for the traffic it matches.
 // Every rule that matches a flow applies, from the least specific to the
-// most specific (see RuleOptions.Merge).
-type Rule[S any] struct {
+// most specific (see RuleKind.Merge).
+type Rule[P any] struct {
 	Name string `json:"name"`
 	// Origin names the rule in errors and in the trace log, such as
 	// "desync.rules[0]".
 	Origin string    `json:"origin"`
 	Match  RuleMatch `json:"match"`
-	// Settings holds the values of the options that the rule sets. Only the
-	// options in Keys are read; the other fields hold the base's values as
-	// they were when the rule was resolved.
-	Settings S `json:"settings"`
-	// Keys holds the key, such as "safe-sni" or "tls-split", of every option
-	// that the rule's own TOML sets. Only those apply when the rule matches.
-	Keys map[string]bool `json:"-"`
-}
-
-// IsSet reports whether the rule's own TOML sets the option key, such as
-// "safe-sni".
-func (r *Rule[S]) IsSet(key string) bool {
-	return r != nil && r.Keys[key]
-}
-
-// setsKeyWithPrefix reports whether the rule's own TOML sets an option whose
-// key starts with prefix.
-func (r *Rule[S]) setsKeyWithPrefix(prefix string) bool {
-	for key := range r.Keys {
-		if strings.HasPrefix(key, prefix) {
-			return true
-		}
-	}
-	return false
+	// Patch holds the options that the rule's own entry sets.
+	Patch P `json:"patch"`
 }
 
 // RuleMatch is what a Rule matches: domain patterns, and address prefixes
@@ -53,18 +29,14 @@ type RuleMatch struct {
 	CIDRs   []netip.Prefix `json:"cidrs,omitempty"`
 }
 
-// RuleSets holds the rules of each kind, in the order of the TOML. A
-// [[dns.rules]] entry takes the DNSOptions as they are. TLS, QUIC and UDP
-// hold the [[desync.rules]] entries that apply to the flows of their kind
-// (see desyncRuleKind), so one entry can be in several of them. Each of
-// those rules overlays only the keys of its kind, and the common keys, on
-// the base DesyncOptions.
+// RuleSets holds the rules of each kind, in the order of the TOML.
 type RuleSets struct {
-	DNS  []Rule[DNSOptions]
-	Conn []Rule[ConnOptions]
-	TLS  []Rule[DesyncOptions]
-	QUIC []Rule[DesyncOptions]
-	UDP  []Rule[DesyncOptions]
+	DNS  []Rule[DNSPatch]
+	Conn []Rule[ConnPatch]
+	// TLS, QUIC and UDP each hold the [[desync.rules]] entries of that kind,
+	// with only the kind's keys and the common keys set, so one entry can be
+	// in several of them.
+	TLS, QUIC, UDP []Rule[DesyncPatch]
 }
 
 // The TOML paths of the rule arrays.
@@ -77,15 +49,30 @@ const (
 // ruleArrayPaths lists the TOML paths of the rule arrays.
 var ruleArrayPaths = []string{dnsRulesPath, connRulesPath, desyncRulesPath}
 
-// The keys each kind of rule takes besides name and match.
+// The keys that each kind of rule takes besides name and match.
 var (
-	dnsRuleKeys  = ruleOptionKeys(DNSRuleOptions.Options)
-	connRuleKeys = ruleOptionKeys(ConnRuleOptions.Options)
+	dnsRuleKeys  = []string{"mode", "addr", "https-url", "timeout"}
+	connRuleKeys = []string{"tcp-timeout", "udp-idle-timeout", "ip-families"}
 	// desyncKeys are the options of the [desync] table, which a
 	// [[desync.rules]] entry takes too.
-	desyncKeys = ruleOptionKeys(
-		TLSRuleOptions.Options, QUICRuleOptions.Options, UDPRuleOptions.Options,
+	desyncKeys = slices.Concat(
+		[]string{"safe-sni"}, fakeTTLKeys, tlsRuleKeys, quicRuleKeys, udpRuleKeys,
 	)
+)
+
+// The keys of the options of each kind of flow, and of the fake-ttl options,
+// which are common to every kind, as is safe-sni.
+var (
+	tlsRuleKeys = []string{
+		"tls-skip", "tls-split", "tls-split-disorder", "tls-fake-preflight",
+		"tls-fake-preflight-data", "tls-fake-stutter", "tls-fake-seq-offset",
+		"tls-fake-ack-offset", "tls-fake-bad-md5sig", "tls-syn-ack-timeout",
+	}
+	quicRuleKeys = []string{"quic-skip", "quic-mode", "quic-fake-preflight"}
+	udpRuleKeys  = []string{"udp-skip", "udp-fake-preflight", "udp-fake-preflight-data"}
+	fakeTTLKeys  = []string{
+		"fake-ttl-default", "fake-ttl-offset", "fake-ttl-min", "fake-ttl-max",
+	}
 )
 
 // The prefixes of the desync keys of each kind of flow, and of the fake-ttl
@@ -97,235 +84,157 @@ const (
 	fakeTTLKeyPrefix = "fake-ttl-"
 )
 
-// RuleOption is an option that a rule of settings S can set.
-type RuleOption[S any] struct {
-	Key string
-	// Copy sets the option of dst to its value in src.
-	Copy func(dst, src *S)
-	// Value returns the option's value in s, in the form the trace log
-	// shows.
-	Value func(s *S) any
+// RuleKind is one kind of rule, whose rules patch the options S with a P:
+// the rules of the DNS lookups, of the connections, or of one kind of flow.
+type RuleKind[S, P any] struct {
+	// Name names the kind in the trace log, such as "tls".
+	Name string
+	// Keys are the keys of the options that the kind's rules may set.
+	Keys []string
+
+	apply   func(p *P, o *S)
+	setKeys func(p *P) []string
+
+	// skip points to the skip option of the kind, such as tls-skip, whose
+	// key is skipKey. setsKind reports whether a patch sets an option of the
+	// kind, such as a tls-* one, and setsSkip whether it sets the skip. They
+	// are unset for a kind without a skip option.
+	skip     func(o *S) *bool
+	skipKey  string
+	setsKind func(p *P) bool
+	setsSkip func(p *P) bool
+
+	// path is the TOML path of the kind's rule array, whose entries may set
+	// entryKeys besides name and match, and cidrs tells whether a rule may
+	// match cidrs. takes reports whether the entry m of the array is a rule
+	// of this kind; nil takes every entry. parse parses the keys of m that
+	// apply to the kind into p, and checks them against base, the options
+	// that p applies over.
+	path      string
+	entryKeys []string
+	cidrs     bool
+	takes     func(m map[string]any) bool
+	parse     func(p *P, m map[string]any, base *S) error
 }
 
-// ruleOption returns the option key of the field that field points to.
-func ruleOption[S, T any](key string, field func(s *S) *T) RuleOption[S] {
-	return shownRuleOption(key, field, func(v T) any { return v })
-}
-
-// shownRuleOption returns the option key of the field that field points to,
-// whose value show turns into the form the trace log shows.
-func shownRuleOption[S, T any](
-	key string,
-	field func(s *S) *T,
-	show func(v T) any,
-) RuleOption[S] {
-	return RuleOption[S]{
-		Key:   key,
-		Copy:  func(dst, src *S) { *field(dst) = *field(src) },
-		Value: func(s *S) any { return show(*field(s)) },
-	}
-}
-
-// RuleOptions are the options that the rules of one kind of flow, or of the
-// DNS lookups, apply: the kind's own and the common options that apply to
-// it.
-type RuleOptions[S any] struct {
-	Options []RuleOption[S]
-	// prefix starts the keys of the kind's own options, such as "tls-", and
-	// skipKey is its skip option, which skip points to. They are empty for
-	// a kind without a skip option.
-	prefix  string
-	skipKey string
-	skip    func(s *S) *bool
-}
-
-// Merge returns base with the options that each of rules sets applied over
-// it in order, so that of several rules that set an option, the last one
-// wins. It also returns, for each of o.Options, the index in rules of the
-// rule that its value comes from, or -1 for base.
+// Merge returns base with the patches of rules applied over it in order, so
+// that of several rules that set an option, the last one wins.
 //
 // The skip option of the kind, such as tls-skip, is the exception: when a
 // rule sets an option of the kind and none sets the skip, the skip is off
 // rather than base's, so that a global skip = true leaves the unmatched
-// traffic alone without turning those rules into no-ops. Its value then
-// comes from the last rule that sets an option of the kind.
-func (o *RuleOptions[S]) Merge(base *S, rules []*Rule[S]) (S, []int) {
+// traffic alone without turning those rules into no-ops.
+func (k *RuleKind[S, P]) Merge(base *S, rules []*Rule[P]) S {
 	merged := *base
-	from := make([]int, len(o.Options))
-	for i := range from {
-		from[i] = -1
-	}
-	setsSkip, setsKind := false, -1
-	for i, r := range rules {
-		for j, opt := range o.Options {
-			if r.IsSet(opt.Key) {
-				opt.Copy(&merged, &r.Settings)
-				from[j] = i
-			}
+	setsKind, setsSkip := false, false
+	for _, r := range rules {
+		k.apply(&r.Patch, &merged)
+		if k.skip != nil {
+			setsKind = setsKind || k.setsKind(&r.Patch)
+			setsSkip = setsSkip || k.setsSkip(&r.Patch)
 		}
-		if o.prefix != "" && r.setsKeyWithPrefix(o.prefix) {
+	}
+	if setsKind && !setsSkip {
+		*k.skip(&merged) = false
+	}
+	return merged
+}
+
+// Sources returns, for each option whose value Merge takes from rules, the
+// index in rules of the rule that it comes from: the last one that sets it.
+// A skip that Merge turns off comes from the last rule that sets an option
+// of the kind.
+func (k *RuleKind[S, P]) Sources(rules []*Rule[P]) map[string]int {
+	from := map[string]int{}
+	setsKind, setsSkip := -1, false
+	for i, r := range rules {
+		for _, key := range k.setKeys(&r.Patch) {
+			from[key] = i
+		}
+		if k.skip != nil && k.setsKind(&r.Patch) {
 			setsKind = i
-			setsSkip = setsSkip || r.IsSet(o.skipKey)
+			setsSkip = setsSkip || k.setsSkip(&r.Patch)
 		}
 	}
 	if setsKind >= 0 && !setsSkip {
-		*o.skip(&merged) = false
-		from[slices.IndexFunc(o.Options, func(opt RuleOption[S]) bool {
-			return opt.Key == o.skipKey
-		})] = setsKind
+		from[k.skipKey] = setsKind
 	}
-	return merged, from
+	return from
 }
 
-// ruleOptionKeys returns the keys of the options of lists, each once.
-func ruleOptionKeys[S any](lists ...[]RuleOption[S]) []string {
-	var keys []string
-	for _, list := range lists {
-		for _, opt := range list {
-			if !slices.Contains(keys, opt.Key) {
-				keys = append(keys, opt.Key)
-			}
-		}
-	}
-	return keys
-}
-
-// The options of each kind of rule.
+// The kinds of rule.
 var (
-	DNSRuleOptions = RuleOptions[DNSOptions]{
-		Options: []RuleOption[DNSOptions]{
-			ruleOption("mode", func(s *DNSOptions) *DNSModeType { return &s.Mode }),
-			shownRuleOption("addr", func(s *DNSOptions) *net.TCPAddr { return &s.Addr },
-				func(v net.TCPAddr) any { return v.String() }),
-			ruleOption("https-url", func(s *DNSOptions) *string { return &s.HTTPSURL }),
-			shownRuleOption("timeout", func(s *DNSOptions) *time.Duration {
-				return &s.Timeout
-			}, showDuration),
+	DNSRuleKind = RuleKind[DNSOptions, DNSPatch]{
+		Name:      "dns",
+		Keys:      dnsRuleKeys,
+		apply:     (*DNSPatch).ApplyTo,
+		setKeys:   (*DNSPatch).setKeys,
+		path:      dnsRulesPath,
+		entryKeys: dnsRuleKeys,
+		cidrs:     false,
+		parse: func(p *DNSPatch, m map[string]any, _ *DNSOptions) error {
+			return p.UnmarshalTOML(m)
 		},
 	}
-	ConnRuleOptions = RuleOptions[ConnOptions]{
-		Options: []RuleOption[ConnOptions]{
-			shownRuleOption("tcp-timeout", func(s *ConnOptions) *time.Duration {
-				return &s.TCPTimeout
-			}, showDuration),
-			shownRuleOption("udp-idle-timeout", func(s *ConnOptions) *time.Duration {
-				return &s.UDPIdleTimeout
-			}, showDuration),
-			shownRuleOption("ip-families", func(s *ConnOptions) *IPFamily {
-				return &s.IPFamilies
-			}, func(v IPFamily) any { return v.Strings() }),
+	ConnRuleKind = RuleKind[ConnOptions, ConnPatch]{
+		Name:      "conn",
+		Keys:      connRuleKeys,
+		apply:     (*ConnPatch).ApplyTo,
+		setKeys:   (*ConnPatch).setKeys,
+		path:      connRulesPath,
+		entryKeys: connRuleKeys,
+		cidrs:     true,
+		parse: func(p *ConnPatch, m map[string]any, _ *ConnOptions) error {
+			return p.UnmarshalTOML(m)
 		},
 	}
-	TLSRuleOptions = RuleOptions[DesyncOptions]{
-		Options: slices.Concat(
-			safeSNIRuleOptions,
-			fakeTTLRuleOptions,
-			[]RuleOption[DesyncOptions]{
-				ruleOption("tls-skip", func(s *DesyncOptions) *bool { return &s.TLSSkip }),
-				shownRuleOption("tls-split", func(s *DesyncOptions) *TLSSplit {
-					return &s.TLSSplit
-				}, func(v TLSSplit) any { return v.String() }),
-				ruleOption("tls-split-disorder", func(s *DesyncOptions) *bool {
-					return &s.TLSSplitDisorder
-				}),
-				ruleOption("tls-fake-preflight", func(s *DesyncOptions) *uint8 {
-					return &s.TLSFakePreflight
-				}),
-				shownRuleOption("tls-fake-preflight-data", func(s *DesyncOptions) *[]byte {
-					return &s.TLSFakePreflightData
-				}, showDataLen),
-				ruleOption("tls-fake-stutter", func(s *DesyncOptions) *uint8 {
-					return &s.TLSFakeStutter
-				}),
-				ruleOption("tls-fake-seq-offset", func(s *DesyncOptions) *int64 {
-					return &s.TLSFakeSeqOffset
-				}),
-				ruleOption("tls-fake-ack-offset", func(s *DesyncOptions) *int64 {
-					return &s.TLSFakeAckOffset
-				}),
-				ruleOption("tls-fake-bad-md5sig", func(s *DesyncOptions) *bool {
-					return &s.TLSFakeBadMD5Sig
-				}),
-				shownRuleOption("tls-syn-ack-timeout", func(s *DesyncOptions) *time.Duration {
-					return &s.TLSSynAckTimeout
-				}, showDuration),
-			},
-		),
-		prefix:  tlsKeyPrefix,
-		skipKey: "tls-skip",
-		skip:    func(s *DesyncOptions) *bool { return &s.TLSSkip },
+	TLSRuleKind = RuleKind[DesyncOptions, DesyncPatch]{
+		Name:      "tls",
+		Keys:      slices.Concat([]string{"safe-sni"}, fakeTTLKeys, tlsRuleKeys),
+		apply:     (*DesyncPatch).ApplyTo,
+		setKeys:   (*DesyncPatch).setKeys,
+		skip:      func(o *DesyncOptions) *bool { return &o.TLSSkip },
+		skipKey:   "tls-skip",
+		setsKind:  (*DesyncPatch).setsTLS,
+		setsSkip:  func(p *DesyncPatch) bool { return p.TLSSkip != nil },
+		path:      desyncRulesPath,
+		entryKeys: desyncKeys,
+		cidrs:     true,
+		takes:     takesDesyncRule(tlsKeyPrefix, true),
+		parse:     parseDesyncRule((*DesyncPatch).unmarshalTLS, true),
 	}
-	QUICRuleOptions = RuleOptions[DesyncOptions]{
-		Options: slices.Concat(
-			safeSNIRuleOptions,
-			fakeTTLRuleOptions,
-			[]RuleOption[DesyncOptions]{
-				ruleOption("quic-skip", func(s *DesyncOptions) *bool { return &s.QUICSkip }),
-				ruleOption(
-					"quic-mode",
-					func(s *DesyncOptions) *QUICMode { return &s.QUICMode },
-				),
-				ruleOption("quic-fake-preflight", func(s *DesyncOptions) *uint8 {
-					return &s.QUICFakePreflight
-				}),
-			},
-		),
-		prefix:  quicKeyPrefix,
-		skipKey: "quic-skip",
-		skip:    func(s *DesyncOptions) *bool { return &s.QUICSkip },
+	QUICRuleKind = RuleKind[DesyncOptions, DesyncPatch]{
+		Name:      "quic",
+		Keys:      slices.Concat([]string{"safe-sni"}, fakeTTLKeys, quicRuleKeys),
+		apply:     (*DesyncPatch).ApplyTo,
+		setKeys:   (*DesyncPatch).setKeys,
+		skip:      func(o *DesyncOptions) *bool { return &o.QUICSkip },
+		skipKey:   "quic-skip",
+		setsKind:  (*DesyncPatch).setsQUIC,
+		setsSkip:  func(p *DesyncPatch) bool { return p.QUICSkip != nil },
+		path:      desyncRulesPath,
+		entryKeys: desyncKeys,
+		cidrs:     true,
+		takes:     takesDesyncRule(quicKeyPrefix, true),
+		parse:     parseDesyncRule((*DesyncPatch).unmarshalQUIC, true),
 	}
-	// UDPRuleOptions leave safe-sni out: no UDP fake carries a server name.
-	UDPRuleOptions = RuleOptions[DesyncOptions]{
-		Options: slices.Concat(fakeTTLRuleOptions, []RuleOption[DesyncOptions]{
-			ruleOption("udp-skip", func(s *DesyncOptions) *bool { return &s.UDPSkip }),
-			ruleOption("udp-fake-preflight", func(s *DesyncOptions) *uint8 {
-				return &s.UDPFakePreflight
-			}),
-			shownRuleOption("udp-fake-preflight-data", func(s *DesyncOptions) *[]byte {
-				return &s.UDPFakePreflightData
-			}, showDataLen),
-		}),
-		prefix:  udpKeyPrefix,
-		skipKey: "udp-skip",
-		skip:    func(s *DesyncOptions) *bool { return &s.UDPSkip },
-	}
-
-	safeSNIRuleOptions = []RuleOption[DesyncOptions]{
-		ruleOption("safe-sni", func(s *DesyncOptions) *string { return &s.SafeSNI }),
-	}
-	fakeTTLRuleOptions = []RuleOption[DesyncOptions]{
-		ruleOption("fake-ttl-default", func(s *DesyncOptions) *uint8 {
-			return &s.FakeTTLDefault
-		}),
-		ruleOption(
-			"fake-ttl-offset",
-			func(s *DesyncOptions) *int8 { return &s.FakeTTLOffset },
-		),
-		ruleOption("fake-ttl-min", func(s *DesyncOptions) *uint8 { return &s.FakeTTLMin }),
-		ruleOption("fake-ttl-max", func(s *DesyncOptions) *uint8 { return &s.FakeTTLMax }),
+	// UDPRuleKind leaves safe-sni out: no UDP fake carries a server name.
+	UDPRuleKind = RuleKind[DesyncOptions, DesyncPatch]{
+		Name:      "udp",
+		Keys:      slices.Concat(fakeTTLKeys, udpRuleKeys),
+		apply:     (*DesyncPatch).ApplyTo,
+		setKeys:   (*DesyncPatch).setKeys,
+		skip:      func(o *DesyncOptions) *bool { return &o.UDPSkip },
+		skipKey:   "udp-skip",
+		setsKind:  (*DesyncPatch).setsUDP,
+		setsSkip:  func(p *DesyncPatch) bool { return p.UDPSkip != nil },
+		path:      desyncRulesPath,
+		entryKeys: desyncKeys,
+		cidrs:     true,
+		takes:     takesDesyncRule(udpKeyPrefix, false),
+		parse:     parseDesyncRule((*DesyncPatch).unmarshalUDP, false),
 	}
 )
-
-// showDuration shows a duration as String does, such as "10s".
-func showDuration(v time.Duration) any { return v.String() }
-
-// showDataLen shows fake preflight data as their length in bytes, as the raw
-// bytes are noise in trace logs.
-func showDataLen(v []byte) any { return len(v) }
-
-// ruleKind describes one kind of rule: where its array is, which keys it
-// takes, which of its entries apply, and how their keys overlay the
-// settings inherited from the base.
-type ruleKind[S any] struct {
-	path  string   // the TOML path of the array, such as "desync.rules"
-	keys  []string // the keys allowed besides name and match
-	cidrs bool     // whether match may have cidrs
-	// takes reports whether the entry m is a rule of this kind; nil takes
-	// every entry.
-	takes func(m map[string]any) bool
-	base  S
-	apply func(s *S, m map[string]any) error
-}
 
 // resolveRuleSets resolves the raw rule arrays, keyed by their TOML path,
 // on top of the finalized base config.
@@ -335,61 +244,20 @@ func resolveRuleSets(
 ) (RuleSets, error) {
 	var sets RuleSets
 	var err error
-	if sets.DNS, err = resolveKindRules(ruleKind[DNSOptions]{
-		path: dnsRulesPath, keys: dnsRuleKeys, cidrs: false, takes: nil, base: base.DNS,
-		apply: func(s *DNSOptions, m map[string]any) error {
-			var p DNSPatch
-			if err := p.UnmarshalTOML(m); err != nil {
-				return err
-			}
-			p.ApplyTo(s)
-			return nil
-		},
-	}, raw[dnsRulesPath]); err != nil {
+	if sets.DNS, err = DNSRuleKind.resolve(raw[dnsRulesPath], &base.DNS); err != nil {
 		return RuleSets{}, err
 	}
-	if sets.Conn, err = resolveKindRules(ruleKind[ConnOptions]{
-		path: connRulesPath, keys: connRuleKeys, cidrs: true, takes: nil, base: base.Conn,
-		apply: func(s *ConnOptions, m map[string]any) error {
-			var p ConnPatch
-			if err := p.UnmarshalTOML(m); err != nil {
-				return err
-			}
-			p.ApplyTo(s)
-			return nil
-		},
-	}, raw[connRulesPath]); err != nil {
+	if sets.Conn, err = ConnRuleKind.resolve(raw[connRulesPath], &base.Conn); err != nil {
 		return RuleSets{}, err
 	}
 	desync := raw[desyncRulesPath]
-	if sets.TLS, err = resolveKindRules(desyncRuleKind(
-		base.Desync,
-		func(s *DesyncOptions) *bool { return &s.TLSSkip },
-		func(s *DesyncOptions, m map[string]any) error {
-			return applyDesyncRule(s, m, (*DesyncPatch).unmarshalTLS, true)
-		},
-		tlsKeyPrefix, true,
-	), desync); err != nil {
+	if sets.TLS, err = TLSRuleKind.resolve(desync, &base.Desync); err != nil {
 		return RuleSets{}, err
 	}
-	if sets.QUIC, err = resolveKindRules(desyncRuleKind(
-		base.Desync,
-		func(s *DesyncOptions) *bool { return &s.QUICSkip },
-		func(s *DesyncOptions, m map[string]any) error {
-			return applyDesyncRule(s, m, (*DesyncPatch).unmarshalQUIC, true)
-		},
-		quicKeyPrefix, true,
-	), desync); err != nil {
+	if sets.QUIC, err = QUICRuleKind.resolve(desync, &base.Desync); err != nil {
 		return RuleSets{}, err
 	}
-	if sets.UDP, err = resolveKindRules(desyncRuleKind(
-		base.Desync,
-		func(s *DesyncOptions) *bool { return &s.UDPSkip },
-		func(s *DesyncOptions, m map[string]any) error {
-			return applyDesyncRule(s, m, (*DesyncPatch).unmarshalUDP, false)
-		},
-		udpKeyPrefix, false,
-	), desync); err != nil {
+	if sets.UDP, err = UDPRuleKind.resolve(desync, &base.Desync); err != nil {
 		return RuleSets{}, err
 	}
 	for i, item := range desync {
@@ -405,39 +273,45 @@ func resolveRuleSets(
 	return sets, nil
 }
 
-// desyncRuleKind returns the kind of the [[desync.rules]] entries that apply
-// to one kind of flow, whose keys start with prefix. An entry applies when it
-// sets one of those keys or a common key: a fake-ttl key, or safe-sni when
-// hasSafeSNI. apply overlays the entry's keys on the settings, taking only
-// those of this kind and the common keys.
-//
-// The skip of base, which skip points to, is not inherited by an entry that
-// sets a key of this kind: a global skip = true leaves unmatched traffic
-// alone without turning those rules into no-ops.
-func desyncRuleKind[S any](
-	base S,
-	skip func(s *S) *bool,
-	apply func(s *S, m map[string]any) error,
-	prefix string,
+// takesDesyncRule returns the takes of the kind of [[desync.rules]] entries
+// whose keys start with prefix: an entry is one of the kind when it sets one
+// of those keys or a common key, a fake-ttl key or, when hasSafeSNI, safe-sni.
+func takesDesyncRule(prefix string, hasSafeSNI bool) func(m map[string]any) bool {
+	return func(m map[string]any) bool {
+		_, setsSafeSNI := m["safe-sni"]
+		return setsKeyWithPrefix(m, prefix) ||
+			setsKeyWithPrefix(m, fakeTTLKeyPrefix) ||
+			(hasSafeSNI && setsSafeSNI)
+	}
+}
+
+// parseDesyncRule returns the parse of a kind of [[desync.rules]] entries:
+// it takes the keys of the kind with unmarshalKind, then the fake-ttl keys,
+// and safe-sni when hasSafeSNI. The keys of the other kinds are left to
+// their own rules. A rule that sets fake-ttl-min or fake-ttl-max must leave
+// min <= max over base; the base's own range is checked by Validate.
+func parseDesyncRule(
+	unmarshalKind func(p *DesyncPatch, m map[string]any) error,
 	hasSafeSNI bool,
-) ruleKind[S] {
-	return ruleKind[S]{
-		path:  desyncRulesPath,
-		keys:  desyncKeys,
-		cidrs: true,
-		takes: func(m map[string]any) bool {
-			_, setsSafeSNI := m["safe-sni"]
-			return setsKeyWithPrefix(m, prefix) ||
-				setsKeyWithPrefix(m, fakeTTLKeyPrefix) ||
-				(hasSafeSNI && setsSafeSNI)
-		},
-		base: base,
-		apply: func(s *S, m map[string]any) error {
-			if setsKeyWithPrefix(m, prefix) {
-				*skip(s) = false
+) func(p *DesyncPatch, m map[string]any, base *DesyncOptions) error {
+	return func(p *DesyncPatch, m map[string]any, base *DesyncOptions) error {
+		if err := unmarshalKind(p, m); err != nil {
+			return err
+		}
+		if err := p.unmarshalFakeTTL(m); err != nil {
+			return err
+		}
+		if p.FakeTTLMin != nil || p.FakeTTLMax != nil {
+			merged := *base
+			p.ApplyTo(&merged)
+			if err := checkFakeTTLRange(&merged); err != nil {
+				return err
 			}
-			return apply(s, m)
-		},
+		}
+		if !hasSafeSNI {
+			return nil
+		}
+		return p.unmarshalSafeSNI(m)
 	}
 }
 
@@ -458,22 +332,18 @@ func kindRuleLabel(path string, i int) string {
 	return fmt.Sprintf("%s[%d]", path, i)
 }
 
-// resolveKindRules resolves the raw entries of one kind's rule array, and
-// returns those that k takes. Each rule's settings start from k.base and are
-// overlaid with the rule's own keys. Every entry is checked, whether k takes
-// it or not.
-func resolveKindRules[S any](
-	k ruleKind[S],
-	raw []map[string]any,
-) ([]Rule[S], error) {
-	rules := make([]Rule[S], 0, len(raw))
+// resolve resolves the raw entries of the kind's rule array over base, and
+// returns those that the kind takes. Every entry is checked, whether the
+// kind takes it or not.
+func (k *RuleKind[S, P]) resolve(raw []map[string]any, base *S) ([]Rule[P], error) {
+	rules := make([]Rule[P], 0, len(raw))
 	for i, item := range raw {
 		label := kindRuleLabel(k.path, i)
-		r, err := k.resolve(item)
-		r.Origin = label
+		r, err := k.resolveRule(item, base)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", label, err)
 		}
+		r.Origin = label
 		if k.takes == nil || k.takes(item) {
 			rules = append(rules, r)
 		}
@@ -481,14 +351,9 @@ func resolveKindRules[S any](
 	return rules, nil
 }
 
-func (k ruleKind[S]) resolve(item map[string]any) (Rule[S], error) {
-	r := Rule[S]{
-		Name:     "",
-		Origin:   "",
-		Match:    RuleMatch{},
-		Settings: k.base,
-		Keys:     nil,
-	}
+// resolveRule resolves the entry item of the kind's rule array over base.
+func (k *RuleKind[S, P]) resolveRule(item map[string]any, base *S) (Rule[P], error) {
+	var r Rule[P]
 	if err := k.checkKeys(item); err != nil {
 		return r, err
 	}
@@ -509,16 +374,15 @@ func (k ruleKind[S]) resolve(item map[string]any) (Rule[S], error) {
 		return r, fmt.Errorf("match: %w", err)
 	}
 
-	if err := k.apply(&r.Settings, item); err != nil {
+	if err := k.parse(&r.Patch, item, base); err != nil {
 		return r, err
 	}
-	r.Keys = k.keyPaths(item)
 	return r, nil
 }
 
 // checkKeys returns an error for a key that this kind of rule does not
 // take, in item or in its match table.
-func (k ruleKind[S]) checkKeys(item map[string]any) error {
+func (k *RuleKind[S, P]) checkKeys(item map[string]any) error {
 	for _, key := range slices.Sorted(maps.Keys(item)) {
 		switch {
 		case key == "name":
@@ -537,7 +401,7 @@ func (k ruleKind[S]) checkKeys(item map[string]any) error {
 			if err := checkTableKeys(key, item[key], allowed); err != nil {
 				return err
 			}
-		case !slices.Contains(k.keys, key):
+		case !slices.Contains(k.entryKeys, key):
 			return fmt.Errorf("unknown key '%s'", key)
 		}
 	}
@@ -557,19 +421,6 @@ func checkTableKeys(name string, v any, allowed []string) error {
 		}
 	}
 	return nil
-}
-
-// keyPaths returns the key of every option that item sets.
-func (k ruleKind[S]) keyPaths(item map[string]any) map[string]bool {
-	paths := map[string]bool{}
-	for key := range item {
-		switch key {
-		case "name", "match":
-			continue
-		}
-		paths[key] = true
-	}
-	return paths
 }
 
 // parseRuleMatch parses a rule's match table, with its CIDRs in canonical
@@ -594,39 +445,4 @@ func newRuleMatch(attrs MatchAttrs) (RuleMatch, error) {
 		match.CIDRs = append(match.CIDRs, prefix)
 	}
 	return match, nil
-}
-
-// applyDesyncRule overlays a [[desync.rules]] entry m on s: the keys of its
-// kind with unmarshalKind, then its fake-ttl keys, and its safe-sni when
-// hasSafeSNI. The keys of the other kinds are left to their own rules. A rule
-// that sets fake-ttl-min or fake-ttl-max must leave min <= max; the base's
-// own range is checked by Validate.
-func applyDesyncRule(
-	s *DesyncOptions,
-	m map[string]any,
-	unmarshalKind func(p *DesyncPatch, m map[string]any) error,
-	hasSafeSNI bool,
-) error {
-	var p DesyncPatch
-	if err := unmarshalKind(&p, m); err != nil {
-		return err
-	}
-	if err := p.unmarshalFakeTTL(m); err != nil {
-		return err
-	}
-	p.ApplyTo(s)
-	if p.FakeTTLMin != nil || p.FakeTTLMax != nil {
-		if err := checkFakeTTLRange(s); err != nil {
-			return err
-		}
-	}
-	if !hasSafeSNI {
-		return nil
-	}
-	p = DesyncPatch{}
-	if err := p.unmarshalSafeSNI(m); err != nil {
-		return err
-	}
-	p.ApplyTo(s)
-	return nil
 }

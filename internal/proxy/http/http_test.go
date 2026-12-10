@@ -25,6 +25,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/proto"
 	"github.com/xvzc/spoofdpi/internal/proxy"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 // clientHelloRecord returns a Client Hello record for www.google.com.
@@ -212,12 +213,12 @@ func getRequest(host string, port int, path string) string {
 
 func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 	rules := config.RuleSets{
-		DNS: []config.Rule[config.DNSOptions]{
-			kindRule("domain rule", []string{"rule.test"}, nil,
+		DNS: []config.Rule[config.DNSPatch]{
+			kindRule[config.DNSPatch]("domain rule", []string{"rule.test"}, nil,
 				config.DNSOptions{HTTPSURL: "rule"}),
 		},
-		Conn: []config.Rule[config.ConnOptions]{
-			kindRule(
+		Conn: []config.Rule[config.ConnPatch]{
+			kindRule[config.ConnPatch](
 				"addr rule",
 				nil,
 				[]string{"127.0.0.0/8"},
@@ -634,8 +635,8 @@ func TestProxy_HandleNewConnection_BracketedHostWithoutPort(t *testing.T) {
 func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
-	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
-		kindRule(
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnPatch]{
+		kindRule[config.ConnPatch](
 			"second",
 			[]string{"second.test"},
 			nil,
@@ -707,8 +708,8 @@ func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 	origin, accepted, reqs := startHTTPOrigin(t)
 	resolver := &fakeResolver{addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}}
-	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
-		kindRule(
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnPatch]{
+		kindRule[config.ConnPatch](
 			"second",
 			[]string{"second.test"},
 			nil,
@@ -826,8 +827,8 @@ func startUnreachableTCP(t *testing.T) *net.TCPAddr {
 func TestProxy_HandleNewConnection_PlainDialTimeoutFromRule(t *testing.T) {
 	unreachable := startUnreachableTCP(t)
 	const ruleTimeout = 100 * time.Millisecond
-	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
-		kindRule("slow", []string{"slow.test"}, nil,
+	rules := config.RuleSets{Conn: []config.Rule[config.ConnPatch]{
+		kindRule[config.ConnPatch]("slow", []string{"slow.test"}, nil,
 			config.ConnOptions{TCPTimeout: ruleTimeout, IPFamilies: bothFamilies}),
 	}}
 	p := newTestProxy(
@@ -1013,17 +1014,27 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 	echo, _ := startTCPEcho(t)
 	const host = "origin.test" // the SNI of clientHelloRecord is www.google.com
 	rules := config.RuleSets{
-		Conn: []config.Rule[config.ConnOptions]{
-			kindRule(
+		Conn: []config.Rule[config.ConnPatch]{
+			kindRule[config.ConnPatch](
 				"conn",
 				[]string{host},
 				nil,
 				config.ConnOptions{IPFamilies: bothFamilies},
 			),
 		},
-		TLS: []config.Rule[config.DesyncOptions]{
-			kindRule("host rule", []string{host}, nil, config.DesyncOptions{}),
-			kindRule("sni rule", []string{"www.google.com"}, nil, config.DesyncOptions{}),
+		TLS: []config.Rule[config.DesyncPatch]{
+			kindRule[config.DesyncPatch](
+				"host rule",
+				[]string{host},
+				nil,
+				config.DesyncOptions{},
+			),
+			kindRule[config.DesyncPatch](
+				"sni rule",
+				[]string{"www.google.com"},
+				nil,
+				config.DesyncOptions{},
+			),
 		},
 	}
 	var logs bytes.Buffer
@@ -1182,50 +1193,14 @@ func startDualEcho(t *testing.T) (port int, v4, v6 *atomic.Int32) {
 	return port, v4, v6
 }
 
-// kindRule returns a rule of settings s that matches domains and CIDRs and
-// sets every option of its kind, so that it applies s whole.
-func kindRule[S any](
-	name string,
-	domains, cidrs []string,
-	s S,
-) config.Rule[S] {
+// kindRule returns a rule of the patch P that matches domains and CIDRs and
+// sets every option of the settings s, so that it applies s whole.
+func kindRule[P any](name string, domains, cidrs []string, s any) config.Rule[P] {
 	match := config.RuleMatch{Domains: domains}
 	for _, c := range cidrs {
 		match.CIDRs = append(match.CIDRs, netip.MustParsePrefix(c))
 	}
-	return config.Rule[S]{Name: name, Match: match, Settings: s, Keys: allRuleKeys[S]()}
-}
-
-// allRuleKeys returns the key of every option of the rules of settings S.
-func allRuleKeys[S any]() map[string]bool {
-	var options [][]string
-	switch any(*new(S)).(type) {
-	case config.DNSOptions:
-		options = append(options, optionKeys(config.DNSRuleOptions.Options))
-	case config.ConnOptions:
-		options = append(options, optionKeys(config.ConnRuleOptions.Options))
-	case config.DesyncOptions:
-		options = append(options,
-			optionKeys(config.TLSRuleOptions.Options),
-			optionKeys(config.QUICRuleOptions.Options),
-			optionKeys(config.UDPRuleOptions.Options),
-		)
-	}
-	set := map[string]bool{}
-	for _, keys := range options {
-		for _, key := range keys {
-			set[key] = true
-		}
-	}
-	return set
-}
-
-func optionKeys[S any](options []config.RuleOption[S]) []string {
-	keys := make([]string, len(options))
-	for i, opt := range options {
-		keys[i] = opt.Key
-	}
-	return keys
+	return config.Rule[P]{Name: name, Match: match, Patch: testutil.PatchOf[P](s)}
 }
 
 // ipFamilyRule returns the rule sets of one connection rule matching
@@ -1236,11 +1211,11 @@ func ipFamilyRule(domains, cidrs []string, families *config.IPFamily) config.Rul
 	if families != nil {
 		s.IPFamilies = *families
 	}
-	r := kindRule("rule", domains, cidrs, s)
+	r := kindRule[config.ConnPatch]("rule", domains, cidrs, s)
 	if families == nil {
-		delete(r.Keys, "ip-families")
+		r.Patch.IPFamilies = nil
 	}
-	return config.RuleSets{Conn: []config.Rule[config.ConnOptions]{r}}
+	return config.RuleSets{Conn: []config.Rule[config.ConnPatch]{r}}
 }
 
 // bothFamilies is the ip-families of both IPv4 and IPv6, the default.

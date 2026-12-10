@@ -424,10 +424,10 @@ func TestFromTomlFile(t *testing.T) {
 		require.Len(t, sets.DNS, 1)
 		require.Len(t, sets.TLS, 1)
 
-		dnsRule := sets.DNS[0]
-		assert.Equal(t, DNSModeUDP, dnsRule.Settings.Mode)
-		assert.Equal(t, "8.8.4.4:53", dnsRule.Settings.Addr.String())
-		assert.Equal(t, "https://8.8.8.8/dns-query", dnsRule.Settings.HTTPSURL)
+		dnsRule := ruleSettings(&DNSRuleKind, &cfg.DNS, sets.DNS[0])
+		assert.Equal(t, DNSModeUDP, dnsRule.Mode)
+		assert.Equal(t, "8.8.4.4:53", dnsRule.Addr.String())
+		assert.Equal(t, "https://8.8.8.8/dns-query", dnsRule.HTTPSURL)
 
 		rule := sets.TLS[0]
 		assert.Equal(t, "test-rule", rule.Name)
@@ -436,14 +436,15 @@ func TestFromTomlFile(t *testing.T) {
 		assert.Equal(t, "example.com", rule.Match.Domains[0])
 		assert.Equal(t, "192.168.1.0/24", rule.Match.CIDRs[0].String())
 
-		assert.False(t, rule.Settings.TLSSplitDisorder)
-		assert.Equal(t, uint8(2), rule.Settings.TLSFakePreflight)
-		assert.Equal(t, []byte{0xAA, 0xBB}, rule.Settings.TLSFakePreflightData)
+		settings := ruleSettings(&TLSRuleKind, &cfg.Desync, rule)
+		assert.False(t, settings.TLSSplitDisorder)
+		assert.Equal(t, uint8(2), settings.TLSFakePreflight)
+		assert.Equal(t, []byte{0xAA, 0xBB}, settings.TLSFakePreflightData)
 		assert.Equal(
 			t,
 			TLSSplit{Mode: TLSSplitChunk, ChunkSizes: []int{10}},
-			rule.Settings.TLSSplit,
+			settings.TLSSplit,
 		)
-		assert.True(t, rule.Settings.TLSSkip)
+		assert.True(t, settings.TLSSkip)
 	})
 }

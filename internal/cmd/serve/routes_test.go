@@ -136,10 +136,9 @@ func familyConfig(
 	}
 	cfg.Conn.IPFamilies = global
 	for i, f := range rules {
-		cfg.Rules.Conn = append(cfg.Rules.Conn, config.Rule[config.ConnOptions]{
-			Origin:   fmt.Sprintf("conn.rules[%d]", i),
-			Settings: config.ConnOptions{IPFamilies: f},
-			Keys:     map[string]bool{"ip-families": true},
+		cfg.Rules.Conn = append(cfg.Rules.Conn, config.Rule[config.ConnPatch]{
+			Origin: fmt.Sprintf("conn.rules[%d]", i),
+			Patch:  config.ConnPatch{IPFamilies: &f},
 		})
 	}
 	return cfg
@@ -369,7 +368,7 @@ func TestPrepareNetwork(t *testing.T) {
 
 		require.NoError(t, err)
 		assert.Equal(t, both, cfg.Conn.IPFamilies)
-		assert.Equal(t, config.IPFamilyIPv6, cfg.Rules.Conn[0].Settings.IPFamilies)
+		assert.Equal(t, config.IPFamilyIPv6, *cfg.Rules.Conn[0].Patch.IPFamilies)
 		assert.NotNil(t, got.V4)
 		assert.NotNil(t, got.V6)
 		assert.Equal(t, inject.Senders{}, got.Senders)

@@ -196,13 +196,29 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 	ipLiteralHello := bytes.Replace(clientHello, []byte(sni), []byte(ipLiteral), 1)
 	require.NotEqual(t, clientHello, ipLiteralHello)
 
-	connAddr := kindRule("addr", cidrMatch(testDstCIDR), config.ConnOptions{})
-	connDomain := kindRule("domain", domainMatch(sni), config.ConnOptions{})
-	tlsAddr := kindRule("addr", cidrMatch(testDstCIDR), config.DesyncOptions{})
-	tlsDomain := func(domain string) config.Rule[config.DesyncOptions] {
-		return kindRule("domain", domainMatch(domain), config.DesyncOptions{})
+	connAddr := kindRule[config.ConnPatch](
+		"addr",
+		cidrMatch(testDstCIDR),
+		config.ConnOptions{},
+	)
+	connDomain := kindRule[config.ConnPatch](
+		"domain",
+		domainMatch(sni),
+		config.ConnOptions{},
+	)
+	tlsAddr := kindRule[config.DesyncPatch](
+		"addr",
+		cidrMatch(testDstCIDR),
+		config.DesyncOptions{},
+	)
+	tlsDomain := func(domain string) config.Rule[config.DesyncPatch] {
+		return kindRule[config.DesyncPatch](
+			"domain",
+			domainMatch(domain),
+			config.DesyncOptions{},
+		)
 	}
-	tlsRules := func(rules ...config.Rule[config.DesyncOptions]) config.RuleSets {
+	tlsRules := func(rules ...config.Rule[config.DesyncPatch]) config.RuleSets {
 		return config.RuleSets{TLS: rules}
 	}
 
@@ -217,8 +233,8 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 		{
 			"tls: the connection rule of the address, then the tls rule",
 			config.RuleSets{
-				Conn: []config.Rule[config.ConnOptions]{connAddr},
-				TLS:  []config.Rule[config.DesyncOptions]{tlsAddr},
+				Conn: []config.Rule[config.ConnPatch]{connAddr},
+				TLS:  []config.Rule[config.DesyncPatch]{tlsAddr},
 			},
 			clientHello,
 			[]string{"conn/addr", "tls/addr"},
@@ -226,15 +242,15 @@ func TestTCPHandler_RuleSelection(t *testing.T) {
 		{
 			"plain tcp: no tls rule is selected",
 			config.RuleSets{
-				Conn: []config.Rule[config.ConnOptions]{connAddr},
-				TLS:  []config.Rule[config.DesyncOptions]{tlsAddr},
+				Conn: []config.Rule[config.ConnPatch]{connAddr},
+				TLS:  []config.Rule[config.DesyncPatch]{tlsAddr},
 			},
 			plain,
 			[]string{"conn/addr"},
 		},
 		{
 			"a domain connection rule does not apply, there is no name",
-			config.RuleSets{Conn: []config.Rule[config.ConnOptions]{connDomain}},
+			config.RuleSets{Conn: []config.Rule[config.ConnPatch]{connDomain}},
 			clientHello,
 			nil,
 		},
@@ -355,15 +371,19 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 		name string,
 		match config.RuleMatch,
 		timeout time.Duration,
-	) config.Rule[config.ConnOptions] {
-		return kindRule(name, match, config.ConnOptions{TCPTimeout: timeout})
+	) config.Rule[config.ConnPatch] {
+		return kindRule[config.ConnPatch](
+			name,
+			match,
+			config.ConnOptions{TCPTimeout: timeout},
+		)
 	}
 	addrRule := connRule("addr", cidrMatch(testDstCIDR), addrRuleTCPTimeout)
 	domainRule := connRule("domain", domainMatch(sni), domainRuleTCPTimeout)
 
 	tcs := []struct {
 		name      string
-		rules     []config.Rule[config.ConnOptions]
+		rules     []config.Rule[config.ConnPatch]
 		firstData []byte
 		// wantTimeout is the TCP timeout the dial must carry.
 		wantTimeout time.Duration
@@ -371,22 +391,22 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 		{"tls: no rule, the base", nil, clientHello, baseTCPTimeout},
 		{
 			"tls: the address rule",
-			[]config.Rule[config.ConnOptions]{addrRule},
+			[]config.Rule[config.ConnPatch]{addrRule},
 			clientHello, addrRuleTCPTimeout,
 		},
 		{
 			"plain tcp: the address rule",
-			[]config.Rule[config.ConnOptions]{addrRule},
+			[]config.Rule[config.ConnPatch]{addrRule},
 			plain, addrRuleTCPTimeout,
 		},
 		{
 			"tls: the address rule, though a more specific domain rule matches the sni",
-			[]config.Rule[config.ConnOptions]{addrRule, domainRule},
+			[]config.Rule[config.ConnPatch]{addrRule, domainRule},
 			clientHello, addrRuleTCPTimeout,
 		},
 		{
 			"tls: a domain rule matching the sni does not apply",
-			[]config.Rule[config.ConnOptions]{domainRule},
+			[]config.Rule[config.ConnPatch]{domainRule},
 			clientHello, baseTCPTimeout,
 		},
 	}
@@ -426,10 +446,14 @@ func TestTCPHandler_DialTimeout(t *testing.T) {
 // after it, sends fakes. The SNI does not register it again.
 func TestTCPHandler_DialPreparesPassiveLearning(t *testing.T) {
 	sni := clientHelloSNI(t)
-	domainRule := kindRule("domain", domainMatch(sni), config.DesyncOptions{
-		TLSFakePreflight: 1,
-	})
-	rules := config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{domainRule}}
+	domainRule := kindRule[config.DesyncPatch](
+		"domain",
+		domainMatch(sni),
+		config.DesyncOptions{
+			TLSFakePreflight: 1,
+		},
+	)
+	rules := config.RuleSets{TLS: []config.Rule[config.DesyncPatch]{domainRule}}
 
 	hops := &hopRegistrar{}
 	// The global config sends no fakes.
@@ -735,9 +759,9 @@ func TestTCPHandler_Handle_RelaysWithoutSNI(t *testing.T) {
 	sniSplit := config.DesyncOptions{
 		TLSSplit: config.TLSSplit{Mode: config.TLSSplitSNI},
 	}
-	rules := config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{
-		kindRule("addr", cidrMatch(testDstCIDR), sniSplit),
-		kindRule("domain", domainMatch(sni), sniSplit),
+	rules := config.RuleSets{TLS: []config.Rule[config.DesyncPatch]{
+		kindRule[config.DesyncPatch]("addr", cidrMatch(testDstCIDR), sniSplit),
+		kindRule[config.DesyncPatch]("domain", domainMatch(sni), sniSplit),
 	}}
 
 	for _, tc := range tcs {
@@ -856,8 +880,8 @@ func TestTCPHandler_Handle_AppliesTLSRule(t *testing.T) {
 		TLSSplit: config.TLSSplit{Mode: config.TLSSplitChunk, ChunkSizes: []int{chunkSize}},
 	}
 	tlsRules := func(match config.RuleMatch) config.RuleSets {
-		return config.RuleSets{TLS: []config.Rule[config.DesyncOptions]{
-			kindRule("chunk", match, chunk),
+		return config.RuleSets{TLS: []config.Rule[config.DesyncPatch]{
+			kindRule[config.DesyncPatch]("chunk", match, chunk),
 		}}
 	}
 
