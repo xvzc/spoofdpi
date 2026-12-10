@@ -69,7 +69,7 @@ func ValidateRecursiveDestinations(
 
 // FilterByIPFamily returns the addresses of resolved that a connection
 // under its connection settings may use: those of the families in its
-// ip-family, in the same order (see allowedFamilyAddrs). It returns
+// ip-families, in the same order (see allowedFamilyAddrs). It returns
 // ErrNoAvailableAddrs when no address is left.
 //
 // HTTP and SOCKS5 CONNECT call ValidateRecursiveDestinations first, then
@@ -77,7 +77,7 @@ func ValidateRecursiveDestinations(
 func (r *HostResolver) FilterByIPFamily(
 	resolved ResolvedHost,
 ) ([]netip.Addr, error) {
-	allowed := allowedFamilyAddrs(resolved.Addrs, resolved.Conn.IPFamily)
+	allowed := allowedFamilyAddrs(resolved.Addrs, resolved.Conn.IPFamilies)
 	if len(allowed) == 0 {
 		return nil, ErrNoAvailableAddrs
 	}

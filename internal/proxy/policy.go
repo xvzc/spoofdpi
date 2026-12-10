@@ -68,7 +68,7 @@ func NewPolicy(
 		return nil, err
 	}
 	if p.conn, err = newPolicyKind(
-		"connection", "connection.rules", rules.Conn, translator,
+		"conn", "conn.rules", rules.Conn, translator,
 		&p.base.conn, &config.ConnRuleOptions,
 	); err != nil {
 		return nil, err
@@ -112,9 +112,9 @@ func newPolicyKind[S any](
 
 // DNSFor returns the DNS options to look name, a domain name, up with, those
 // of the dns rules it matches over the base's, and the IP families to look
-// it up for. The families are the ip-family of the connection rules that
+// it up for. The families are the ip-families of the connection rules that
 // name alone matches, else the base's. When the translator synthesizes, an
-// ip-family with ipv6 asks for ipv4 too: the translator synthesizes NAT64
+// ip-families with ipv6 asks for ipv4 too: the translator synthesizes NAT64
 // addresses from A records for a name without AAAA records, as a client
 // does on an IPv6-only network (RFC 8305, section 7; RFC 6147, section 5.1).
 func (p *Policy) DNSFor(
@@ -128,7 +128,7 @@ func (p *Policy) DNSFor(
 	dns, _ := p.dns.settingsFor(logger, "", name, nil)
 
 	conn, _ := p.conn.settingsFor(zerolog.Nop(), "", name, nil)
-	families := conn.IPFamily
+	families := conn.IPFamilies
 	if p.synthesizes && families.Has(config.IPFamilyIPv6) {
 		families |= config.IPFamilyIPv4
 	}

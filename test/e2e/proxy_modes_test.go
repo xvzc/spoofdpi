@@ -50,12 +50,12 @@ const (
 
 	// Each connection rule sets the default tcp-timeout, so that every
 	// request selects it once without changing what the request does.
-	ruleConfig = `[[connection.rules]]
+	ruleConfig = `[[conn.rules]]
 name = "` + cidrsRuleName + `"
 match = { cidrs = ["104.16.0.0/12", "1.0.0.0/24"] }
 tcp-timeout = 10000
 
-[[connection.rules]]
+[[conn.rules]]
 name = "` + domainRuleName + `"
 match = { domains = ["` + ruleDomain + `"] }
 tcp-timeout = 10000
@@ -111,11 +111,11 @@ func requireTimeLeft(t *testing.T, need time.Duration) {
 type proxyRun struct {
 	mode    string // http or socks5
 	dnsMode string // udp, https or system
-	ipv6Off bool   // --ip-family ipv4
+	ipv6Off bool   // --conn-ip-families ipv4
 }
 
 // unreachable reports whether every request of r fails on the network
-// info tells: ip-family ipv4 alone on an IPv6-only network, where spoofdpi
+// info tells: ip-families ipv4 alone on an IPv6-only network, where spoofdpi
 // does not synthesize NAT64 addresses, so the IPv4 addresses are dialed as
 // they are and fail at connect time.
 func (r proxyRun) unreachable(info startupInfo) bool {
@@ -124,9 +124,9 @@ func (r proxyRun) unreachable(info startupInfo) bool {
 
 func (r proxyRun) ipv6Label() string {
 	if r.ipv6Off {
-		return "ip-family-ipv4"
+		return "ip-families-ipv4"
 	}
-	return "ip-family-default"
+	return "ip-families-default"
 }
 
 // budget is the longest a run can take when every request times out.
@@ -146,7 +146,7 @@ func (r proxyRun) args(configPath string) []string {
 		"--desync-tls-fake-preflight", "0", "--desync-udp-fake-preflight", "0",
 	}
 	if r.ipv6Off {
-		args = append(args, "--ip-family", "ipv4")
+		args = append(args, "--conn-ip-families", "ipv4")
 	}
 	return args
 }
@@ -353,7 +353,7 @@ func checkUnreachable(t *testing.T, r proxyRun, c proxyCase) caseResult {
 	rawURL := "https://" + c.host + "/"
 	status, err := proxyFetch(r.mode, rawURL)
 	if err == nil {
-		t.Fatalf("%s: status=%d, want a failure: ip-family ipv4 has no route "+
+		t.Fatalf("%s: status=%d, want a failure: ip-families ipv4 has no route "+
 			"on an IPv6-only network", rawURL, status)
 	}
 	t.Logf("%s failed as expected: %v", rawURL, err)

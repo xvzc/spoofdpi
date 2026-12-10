@@ -327,7 +327,7 @@ func TestFromTomlFile(t *testing.T) {
 				auto-configure-network = true
 				mode = "socks5"
 				listen-addr = "127.0.0.1:8080"
-			[connection]
+			[conn]
 				tcp-timeout = 1000
 				udp-idle-timeout = 1000
 
@@ -492,7 +492,7 @@ desync.rules = [{ safe-sni = "a.example" }]
 mode = "https"
 [[dns.rules]]
 mode = "udp"
-[[connection.rules]]
+[[conn.rules]]
 tcp-timeout = 100
 `,
 			expect: map[string]bool{"dns.mode": true},

@@ -153,14 +153,14 @@ var (
 // matchLine is the trace `match` line of trace to 1.0.0.1, for the rule
 // named rule alone.
 func matchLine(trace, rule string) string {
-	origin := "connection.rules[0]"
+	origin := "conn.rules[0]"
 	if rule == domainRuleName {
-		origin = "connection.rules[1]"
+		origin = "conn.rules[1]"
 	}
-	return logLine("TRC", trace, `connect; match; summary={"kind":"connection",`+
+	return logLine("TRC", trace, `connect; match; summary={"kind":"conn",`+
 		`"rules":[{"by":"addr","name":"`+rule+`","pattern":"1.0.0.0/24",`+
 		`"rule":"`+origin+`"}],`+
-		`"settings":{"ip-family":{"from":"base","value":["ipv4","ipv6"]},`+
+		`"settings":{"ip-families":{"from":"base","value":["ipv4","ipv6"]},`+
 		`"tcp-timeout":{"from":"`+origin+`","value":"10s"},`+
 		`"udp-idle-timeout":{"from":"base","value":"2m0s"}},`+
 		`"target":{"addrs":["1.0.0.1"],"name":"","sni":""}}`)

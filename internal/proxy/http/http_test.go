@@ -221,7 +221,7 @@ func TestProxy_HandleNewConnection_RuleSelection(t *testing.T) {
 				"addr rule",
 				nil,
 				[]string{"127.0.0.0/8"},
-				config.ConnOptions{IPFamily: bothFamilies},
+				config.ConnOptions{IPFamilies: bothFamilies},
 			),
 		},
 	}
@@ -639,7 +639,7 @@ func TestProxy_HandleNewConnection_PlainRequestClosesConn(t *testing.T) {
 			"second",
 			[]string{"second.test"},
 			nil,
-			config.ConnOptions{IPFamily: bothFamilies},
+			config.ConnOptions{IPFamilies: bothFamilies},
 		),
 	}}
 	var logs bytes.Buffer
@@ -712,7 +712,7 @@ func TestProxy_HandleNewConnection_PipelinedRequestIsDropped(t *testing.T) {
 			"second",
 			[]string{"second.test"},
 			nil,
-			config.ConnOptions{IPFamily: bothFamilies},
+			config.ConnOptions{IPFamilies: bothFamilies},
 		),
 	}}
 	var logs bytes.Buffer
@@ -828,7 +828,7 @@ func TestProxy_HandleNewConnection_PlainDialTimeoutFromRule(t *testing.T) {
 	const ruleTimeout = 100 * time.Millisecond
 	rules := config.RuleSets{Conn: []config.Rule[config.ConnOptions]{
 		kindRule("slow", []string{"slow.test"}, nil,
-			config.ConnOptions{TCPTimeout: ruleTimeout, IPFamily: bothFamilies}),
+			config.ConnOptions{TCPTimeout: ruleTimeout, IPFamilies: bothFamilies}),
 	}}
 	p := newTestProxy(
 		t,
@@ -1014,7 +1014,12 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 	const host = "origin.test" // the SNI of clientHelloRecord is www.google.com
 	rules := config.RuleSets{
 		Conn: []config.Rule[config.ConnOptions]{
-			kindRule("conn", []string{host}, nil, config.ConnOptions{IPFamily: bothFamilies}),
+			kindRule(
+				"conn",
+				[]string{host},
+				nil,
+				config.ConnOptions{IPFamilies: bothFamilies},
+			),
 		},
 		TLS: []config.Rule[config.DesyncOptions]{
 			kindRule("host rule", []string{host}, nil, config.DesyncOptions{}),
@@ -1047,7 +1052,7 @@ func TestProxy_HandleNewConnection_ConnectTLSRuleBySNI(t *testing.T) {
 	out := logs.String()
 	assert.Contains(t, out, `"rules":[{"rule":"","name":"sni rule","by":"sni"`)
 	assert.NotContains(t, out, `"name":"host rule"`)
-	assert.Equal(t, 1, strings.Count(out, `"kind":"connection"`),
+	assert.Equal(t, 1, strings.Count(out, `"kind":"conn"`),
 		"the connection rule is selected once")
 }
 
@@ -1224,30 +1229,30 @@ func optionKeys[S any](options []config.RuleOption[S]) []string {
 }
 
 // ipFamilyRule returns the rule sets of one connection rule matching
-// domains and cidrs whose ip-family is families, nil when the rule inherits
+// domains and cidrs whose ip-families is families, nil when the rule inherits
 // the global one.
 func ipFamilyRule(domains, cidrs []string, families *config.IPFamily) config.RuleSets {
 	var s config.ConnOptions
 	if families != nil {
-		s.IPFamily = *families
+		s.IPFamilies = *families
 	}
 	r := kindRule("rule", domains, cidrs, s)
 	if families == nil {
-		delete(r.Keys, "ip-family")
+		delete(r.Keys, "ip-families")
 	}
 	return config.RuleSets{Conn: []config.Rule[config.ConnOptions]{r}}
 }
 
-// bothFamilies is the ip-family of both IPv4 and IPv6, the default.
+// bothFamilies is the ip-families of both IPv4 and IPv6, the default.
 const bothFamilies = config.IPFamilyIPv4 | config.IPFamilyIPv6
 
-// baseWithFamily returns a base config whose ip-family is families, and is
+// baseWithFamily returns a base config whose ip-families is families, and is
 // otherwise zero.
 func baseWithFamily(families config.IPFamily) *config.RuntimeConfig {
-	return &config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: families}}
+	return &config.RuntimeConfig{Conn: config.ConnOptions{IPFamilies: families}}
 }
 
-// A connection uses only the addresses of its merged ip-family, whether its
+// A connection uses only the addresses of its merged ip-families, whether its
 // rule matches by name or by address, or it inherits the global one: an
 // address literal of another family gets a 502, and the addresses of a name
 // of another family are not dialed. An IPv4-mapped literal is IPv4.
@@ -1420,7 +1425,7 @@ func TestProxy_HandleNewConnection_IPFamily(t *testing.T) {
 }
 
 // The proxy refuses its own address and an unspecified address before the
-// ip-family filter applies, so a destination that is the proxy itself gets
+// ip-families filter applies, so a destination that is the proxy itself gets
 // a 403 whether or not the filter would also refuse it, and the answers
 // that the filter would drop still count.
 func TestProxy_HandleNewConnection_SelfBeforeIPFamily(t *testing.T) {

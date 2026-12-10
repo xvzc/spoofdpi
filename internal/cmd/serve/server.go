@@ -283,9 +283,9 @@ func networkConfigFatal(mode config.AppModeType) bool {
 }
 
 // tunOptions returns what TUN mode routes into the TUN with cfg on the
-// network that startup found. It follows the global ip-family alone, as
-// TUN mode ignores the rules' ip-family: a family is routed into the TUN
-// when it is in the global ip-family and startup found an egress for it.
+// network that startup found. It follows the global ip-families alone, as
+// TUN mode ignores the rules' ip-families: a family is routed into the TUN
+// when it is in the global ip-families and startup found an egress for it.
 // IPv6 also takes the NAT64 prefixes that discovery finds, wherever they
 // lie, as the traffic to them is IPv6 traffic. The prefixes are looked up
 // only with auto-configure-network, which sets up their routes.
@@ -295,7 +295,7 @@ func tunOptions(
 	discovery *nat64Discovery,
 	cfg *config.Config,
 ) netconfig.TUNOptions {
-	global := cfg.Conn.IPFamily
+	global := cfg.Conn.IPFamilies
 	opts := netconfig.TUNOptions{FreeBSDFIB: cfg.App.FreebsdFIB}
 	if global.Has(config.IPFamilyIPv4) {
 		opts.Egress4 = startup.V4
@@ -350,7 +350,7 @@ func createProxy(
 
 	// --- DNS resolver ---
 	resolver := dns.NewClient(logger, translator)
-	logDNSInfo(logger, cfg.Conn.IPFamily, &cfg.DNS)
+	logDNSInfo(logger, cfg.Conn.IPFamilies, &cfg.DNS)
 
 	tcpStack, udpStack, fakesV4, fakesV6 := setupNetworkStack(
 		appctx,

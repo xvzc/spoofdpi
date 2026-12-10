@@ -134,12 +134,12 @@ func TestValidateRecursiveDestinations_Errors(t *testing.T) {
 }
 
 // A connection is validated on all the addresses of its host, before the
-// ip-family filter drops any: an address of the proxy itself or an
+// ip-families filter drops any: an address of the proxy itself or an
 // unspecified one is refused as such, not as an address of another family.
 // HTTP and SOCKS5 CONNECT call the two in this order; their
 // SelfBeforeIPv6Off tests pin it.
 func TestValidateRecursiveDestinations_BeforeFilterByIPFamily(t *testing.T) {
-	ipv4Only := &config.ConnOptions{IPFamily: config.IPFamilyIPv4}
+	ipv4Only := &config.ConnOptions{IPFamilies: config.IPFamilyIPv4}
 	const listenPort = 8080
 	listen := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listenPort}
 	hosts := &HostResolver{}
@@ -181,7 +181,7 @@ func TestValidateRecursiveDestinations_BeforeFilterByIPFamily(t *testing.T) {
 }
 
 // A connection uses the addresses of its host whose family is in its
-// ip-family: the family of the packets on the wire. An IPv4-mapped address
+// ip-families: the family of the packets on the wire. An IPv4-mapped address
 // is IPv4, and a NAT64 address is IPv6, as any other IPv6 address.
 func TestHostResolver_FilterByIPFamily(t *testing.T) {
 	addrs := ips(
@@ -252,7 +252,7 @@ func TestHostResolver_FilterByIPFamily(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hosts := &HostResolver{Translator: wellKnownTranslator(t)}
 			resolved := ResolvedHost{
-				Conn:  &config.ConnOptions{IPFamily: tc.families},
+				Conn:  &config.ConnOptions{IPFamilies: tc.families},
 				Addrs: tc.addrs,
 			}
 
@@ -267,9 +267,9 @@ func TestHostResolver_FilterByIPFamily(t *testing.T) {
 	}
 }
 
-// The ip-family of a connection rule filters the addresses of the hosts it
+// The ip-families of a connection rule filters the addresses of the hosts it
 // matches, by name or by address, as Resolve selects it; the global
-// ip-family filters the others.
+// ip-families filters the others.
 func TestHostResolver_FilterByIPFamily_ConnRule(t *testing.T) {
 	answer := ips("2001:db8::1", "192.0.2.1")
 	tcs := []struct {
@@ -340,7 +340,7 @@ func TestHostResolver_FilterByIPFamily_ConnRule(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			policy, err := NewPolicy(
-				&config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: tc.base}},
+				&config.RuntimeConfig{Conn: config.ConnOptions{IPFamilies: tc.base}},
 				config.RuleSets{Conn: []config.Rule[config.ConnOptions]{tc.match}},
 				nil,
 			)

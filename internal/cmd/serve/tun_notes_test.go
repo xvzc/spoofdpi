@@ -16,10 +16,10 @@ func TestLogTUNNotes(t *testing.T) {
 		noIPv4     = "warn: the host has no IPv4 egress; TUN mode does not capture IPv4"
 		noIPv6     = "warn: the host has no IPv6 egress; TUN mode does not capture IPv6"
 		ipv4Bypass = "warn: IPv4 traffic bypasses spoofdpi in TUN mode; " +
-			"add ipv4 to ip-family (--ip-family ipv4,ipv6)"
+			"add ipv4 to ip-families (--conn-ip-families ipv4,ipv6)"
 		ipv6Bypass = "warn: IPv6 traffic bypasses spoofdpi in TUN mode; " +
-			"add ipv6 to ip-family (--ip-family ipv4,ipv6), or disable IPv6 on the system"
-		ignoredInfo = "info: the rules' ip-family and the dns settings are ignored in TUN mode"
+			"add ipv6 to ip-families (--conn-ip-families ipv4,ipv6), or disable IPv6 on the system"
+		ignoredInfo = "info: the rules' ip-families and the dns settings are ignored in TUN mode"
 	)
 	tunConfig := func(families config.IPFamily) *config.Config {
 		return familyConfig(tunMode, families)
@@ -102,9 +102,9 @@ func TestLogTUNNotes(t *testing.T) {
 			want:    []string{ipv4Bypass, noIPv6},
 		},
 		{
-			name: "a connection rule setting ip-family",
-			cfg: loadConfig(t, "[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\n"+
-				"ip-family = [\"ipv4\", \"ipv6\"]\n", "--app-mode", "tun", "--freebsd-fib", "2"),
+			name: "a connection rule setting ip-families",
+			cfg: loadConfig(t, "[[conn.rules]]\nmatch = { domains = [\"a.test\"] }\n"+
+				"ip-families = [\"ipv4\", \"ipv6\"]\n", "--app-mode", "tun", "--freebsd-fib", "2"),
 			startup:       dual,
 			hasIPv6Egress: true,
 			want:          []string{ignoredInfo},
@@ -145,13 +145,13 @@ func TestTUNIgnoresSettings(t *testing.T) {
 			true,
 		},
 		{
-			"connection rule with ip-family",
-			"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\nip-family = [\"ipv4\"]\n",
+			"connection rule with ip-families",
+			"[[conn.rules]]\nmatch = { domains = [\"a.test\"] }\nip-families = [\"ipv4\"]\n",
 			true,
 		},
 		{
-			"connection rule without ip-family",
-			"[[connection.rules]]\nmatch = { domains = [\"a.test\"] }\ntcp-timeout = 5000\n",
+			"connection rule without ip-families",
+			"[[conn.rules]]\nmatch = { domains = [\"a.test\"] }\ntcp-timeout = 5000\n",
 			false,
 		},
 		{
@@ -172,9 +172,9 @@ func TestTUNIgnoresSettings(t *testing.T) {
 		cfg.DNS.Timeout = time.Second
 		assert.True(t, tunIgnoresSettings(cfg))
 	})
-	t.Run("global ip-family alone", func(t *testing.T) {
+	t.Run("global ip-families alone", func(t *testing.T) {
 		cfg := config.DefaultConfig()
-		cfg.Conn.IPFamily = config.IPFamilyIPv4
+		cfg.Conn.IPFamilies = config.IPFamilyIPv4
 		assert.False(t, tunIgnoresSettings(cfg))
 	})
 	t.Run("addr", func(t *testing.T) {

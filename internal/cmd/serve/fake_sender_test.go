@@ -320,11 +320,11 @@ func TestOpenFakeSenders(t *testing.T) {
 	) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = mode
-		cfg.Conn.IPFamily = families
+		cfg.Conn.IPFamilies = families
 		for _, f := range rules {
 			cfg.Rules.Conn = append(cfg.Rules.Conn, config.Rule[config.ConnOptions]{
-				Settings: config.ConnOptions{IPFamily: f},
-				Keys:     map[string]bool{"ip-family": true},
+				Settings: config.ConnOptions{IPFamilies: f},
+				Keys:     map[string]bool{"ip-families": true},
 			})
 		}
 		// FreeBSD pins TUN mode's senders to this FIB, and to none when it
@@ -336,8 +336,8 @@ func TestOpenFakeSenders(t *testing.T) {
 	failed := errors.New("protocol not available")
 	const (
 		senderErr   = "fake packet sender: protocol not available"
-		notInUse4   = "ipv4 is not in ip-family"
-		notInUse6   = "ipv6 is not in ip-family"
+		notInUse4   = "ipv4 is not in ip-families"
+		notInUse6   = "ipv6 is not in ip-families"
 		ipv6OnlyNet = "no IPv4 route (IPv6-only network)"
 		noRoute6    = "no usable IPv6 route was found"
 	)
@@ -524,7 +524,7 @@ func TestOpenFakeSenders_NeedsRoot(t *testing.T) {
 	}
 	needsRoot := fmt.Errorf("open raw socket: %w", inject.ErrNeedsRoot)
 	cfg := config.DefaultConfig()
-	cfg.Conn.IPFamily = config.IPFamilyIPv4 | config.IPFamilyIPv6
+	cfg.Conn.IPFamilies = config.IPFamilyIPv4 | config.IPFamilyIPv6
 
 	tcs := []struct {
 		name     string
@@ -635,9 +635,9 @@ func TestLogFakePackets(t *testing.T) {
 			cfg:     tunCfg,
 			rt:      en0,
 			rt6:     gif0,
-			fakesV4: errors.New("ipv4 is not in ip-family"),
+			fakesV4: errors.New("ipv4 is not in ip-families"),
 			want: map[string]string{
-				"v4":     "off: ipv4 is not in ip-family",
+				"v4":     "off: ipv4 is not in ip-families",
 				"v6":     "on",
 				"pinned": "gif0",
 			},

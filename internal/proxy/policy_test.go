@@ -193,25 +193,25 @@ func TestPolicy_ConnFor(t *testing.T) {
 	cidr, host := []string{"192.0.2.0/24"}, []string{"example.com"}
 	p := newTestPolicy(t, config.RuleSets{
 		Conn: []config.Rule[config.ConnOptions]{
-			kindRule("conn-domain", host, nil, config.ConnOptions{IPFamily: bothFamilies}),
+			kindRule("conn-domain", host, nil, config.ConnOptions{IPFamilies: bothFamilies}),
 			kindRule(
 				"conn-addr",
 				nil,
 				cidr,
-				config.ConnOptions{IPFamily: config.IPFamilyIPv4},
+				config.ConnOptions{IPFamilies: config.IPFamilyIPv4},
 			),
 		},
 	})
 
 	// The domain rule is the more specific.
-	assert.Equal(t, config.ConnOptions{IPFamily: bothFamilies},
+	assert.Equal(t, config.ConnOptions{IPFamilies: bothFamilies},
 		*p.ConnFor(l, "example.com", ips("192.0.2.7")))
 	assert.Equal(
 		t,
 		config.IPFamilyIPv4,
-		p.ConnFor(l, "other.test", ips("192.0.2.7")).IPFamily,
+		p.ConnFor(l, "other.test", ips("192.0.2.7")).IPFamilies,
 	)
-	assert.Equal(t, bothFamilies, p.ConnFor(l, "example.com", nil).IPFamily)
+	assert.Equal(t, bothFamilies, p.ConnFor(l, "example.com", nil).IPFamilies)
 	assert.Same(t, &p.base.conn, p.ConnFor(l, "other.test", nil))
 }
 
@@ -251,7 +251,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		families config.IPFamily,
 	) []config.Rule[config.ConnOptions] {
 		return []config.Rule[config.ConnOptions]{
-			kindRule("c", []string{domain}, nil, config.ConnOptions{IPFamily: families}),
+			kindRule("c", []string{domain}, nil, config.ConnOptions{IPFamilies: families}),
 		}
 	}
 	dnsRule := func(domain string) config.Rule[config.DNSOptions] {
@@ -346,7 +346,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 				kindRule("c",
 					nil,
 					[]string{"192.0.2.0/24"},
-					config.ConnOptions{IPFamily: bothFamilies},
+					config.ConnOptions{IPFamilies: bothFamilies},
 				),
 			},
 			query:        "192.0.2.7",
@@ -360,7 +360,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			base := &config.RuntimeConfig{}
 			base.DNS = config.DNSOptions{HTTPSURL: "base-url"}
-			base.Conn.IPFamily = config.IPFamilyIPv4
+			base.Conn.IPFamilies = config.IPFamilyIPv4
 			rules := config.RuleSets{DNS: tc.dns, Conn: tc.conn}
 			p, err := NewPolicy(base, rules, nil)
 			require.NoError(t, err)
@@ -376,7 +376,7 @@ func TestPolicy_DNSFor(t *testing.T) {
 	}
 }
 
-// With a translator, on an IPv6-only network, an ip-family with ipv6 asks
+// With a translator, on an IPv6-only network, an ip-families with ipv6 asks
 // for ipv4 too, for the translator to synthesize from; ipv4 alone stays as
 // it is.
 func TestPolicy_DNSFor_NAT64(t *testing.T) {
@@ -406,11 +406,11 @@ func TestPolicy_DNSFor_NAT64(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			base := &config.RuntimeConfig{}
-			base.Conn.IPFamily = tc.base
+			base.Conn.IPFamilies = tc.base
 			var rules config.RuleSets
 			if tc.rule != 0 {
 				rules.Conn = []config.Rule[config.ConnOptions]{
-					kindRule("c", []string{host}, nil, config.ConnOptions{IPFamily: tc.rule}),
+					kindRule("c", []string{host}, nil, config.ConnOptions{IPFamilies: tc.rule}),
 				}
 			}
 			p, err := NewPolicy(base, rules, wellKnownTranslator(t))
@@ -418,7 +418,7 @@ func TestPolicy_DNSFor_NAT64(t *testing.T) {
 
 			_, families := p.DNSFor(zerolog.Nop(), host)
 			assert.Equal(t, tc.wantFamilies, families)
-			assert.Equal(t, tc.base, base.Conn.IPFamily, "the base ip-family is kept")
+			assert.Equal(t, tc.base, base.Conn.IPFamilies, "the base ip-families is kept")
 		})
 	}
 }
@@ -597,16 +597,16 @@ match.domains = ["*.example.com"]
 mode = "https"
 timeout = 200
 
-[[connection.rules]]
+[[conn.rules]]
 match.domains = ["a.example.com"]
 tcp-timeout = 300
 
-[[connection.rules]]
+[[conn.rules]]
 match.cidrs = ["192.0.2.0/24"]
 tcp-timeout = 100
 udp-idle-timeout = 100
 
-[[connection.rules]]
+[[conn.rules]]
 match.domains = ["**.example.com"]
 tcp-timeout = 200
 `)
@@ -822,9 +822,9 @@ quic-fake-preflight = 1
 // The connection and dns rules log their own options.
 func TestPolicy_ConnFor_LogsMatch(t *testing.T) {
 	cfg := loadConfig(t, `
-[[connection.rules]]
+[[conn.rules]]
 match.domains = ["example.com"]
-ip-family = ["ipv4"]
+ip-families = ["ipv4"]
 
 [[dns.rules]]
 match.domains = ["example.com"]
@@ -838,11 +838,11 @@ timeout = 300
 	p.ConnFor(l, "example.com", nil)
 	var line traceLine
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &line))
-	assert.Equal(t, "connection", line.Summary.Kind)
+	assert.Equal(t, "conn", line.Summary.Kind)
 	assert.Equal(t, []string{}, line.Summary.Target.Addrs)
 	assert.Len(t, line.Summary.Settings, 3)
-	assert.Equal(t, []any{"ipv4"}, line.Summary.Settings["ip-family"].Value)
-	assert.Equal(t, "connection.rules[0]", line.Summary.Settings["ip-family"].From)
+	assert.Equal(t, []any{"ipv4"}, line.Summary.Settings["ip-families"].Value)
+	assert.Equal(t, "conn.rules[0]", line.Summary.Settings["ip-families"].From)
 	assert.Equal(t, "10s", line.Summary.Settings["tcp-timeout"].Value)
 	assert.Equal(t, "2m0s", line.Summary.Settings["udp-idle-timeout"].Value)
 	assert.Equal(t, "base", line.Summary.Settings["tcp-timeout"].From)

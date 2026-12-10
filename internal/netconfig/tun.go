@@ -12,19 +12,19 @@ import (
 
 // TUNOptions tell what the TUN network config routes into the TUN, and
 // through which egresses spoofdpi's own traffic leaves. A family is routed
-// into the TUN when it is in the global ip-family and the host has an
+// into the TUN when it is in the global ip-families and the host has an
 // egress for it, which TUN mode routes its own traffic out through.
 type TUNOptions struct {
 	// Egress4 is the IPv4 egress, or nil when no IPv4 is routed into the
-	// TUN: when the global ip-family has no ipv4 (IPv4Excluded), or the
+	// TUN: when the global ip-families has no ipv4 (IPv4Excluded), or the
 	// host has no IPv4 egress, as on an IPv6-only network.
 	Egress4 *route.Egress
 	// Egress6 is the IPv6 egress, or nil when no IPv6 is routed into the
-	// TUN: when the global ip-family has no ipv6, or the host has no IPv6
+	// TUN: when the global ip-families has no ipv6, or the host has no IPv6
 	// egress.
 	Egress6 *route.Egress
 	// IPv4Excluded tells that the host has an IPv4 egress that is not
-	// routed into the TUN, as the global ip-family has no ipv4.
+	// routed into the TUN, as the global ip-families has no ipv4.
 	IPv4Excluded bool
 	// NAT64Prefixes are the NAT64 prefixes of the network that are routed
 	// into the TUN with IPv6, besides 2000::/3, wherever they lie: a NAT64
@@ -37,7 +37,7 @@ type TUNOptions struct {
 }
 
 // ipv6OnlyCause returns why no IPv4 is routed into the TUN, or "" when
-// IPv4 is: the global ip-family has no ipv4, or the host has no IPv4
+// IPv4 is: the global ip-families has no ipv4, or the host has no IPv4
 // egress. TUN mode then carries IPv6 alone, so its IPv6 jobs are required,
 // and ipv6OnlyError heads the errors that refuse its IPv6 with the cause.
 func (o TUNOptions) ipv6OnlyCause() string {
@@ -45,7 +45,7 @@ func (o TUNOptions) ipv6OnlyCause() string {
 	case o.Egress4 != nil:
 		return ""
 	case o.IPv4Excluded:
-		return "TUN mode captures IPv6 only (ip-family has no ipv4)"
+		return "TUN mode captures IPv6 only (ip-families has no ipv4)"
 	default:
 		return "IPv6-only network"
 	}
@@ -57,7 +57,7 @@ func (o TUNOptions) ipv6OnlyCause() string {
 func (o TUNOptions) ipv6OnlyError(err error) error {
 	if o.IPv4Excluded {
 		return fmt.Errorf(
-			"%s: %w; add ipv4 to ip-family (--ip-family ipv4,ipv6)",
+			"%s: %w; add ipv4 to ip-families (--conn-ip-families ipv4,ipv6)",
 			o.ipv6OnlyCause(), err,
 		)
 	}
@@ -67,7 +67,7 @@ func (o TUNOptions) ipv6OnlyError(err error) error {
 // errNoCapture is the error of TUN mode when it would route nothing into
 // the TUN.
 var errNoCapture = errors.New(
-	"TUN mode captures nothing: no family of ip-family has an egress " +
+	"TUN mode captures nothing: no family of ip-families has an egress " +
 		"to route its traffic out through",
 )
 

@@ -235,7 +235,7 @@ func openFakeSenders(
 		var off error
 		switch {
 		case !inUse.Has(family):
-			return nil, fmt.Errorf("%s is not in ip-family", fam)
+			return nil, fmt.Errorf("%s is not in ip-families", fam)
 		case egress != nil:
 			sender, err := open(fam, options(logger, cfg, egress))
 			if err == nil {

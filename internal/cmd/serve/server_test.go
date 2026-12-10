@@ -22,7 +22,7 @@ func TestNetworkConfigFatal(t *testing.T) {
 		"the SOCKS5 proxy works without the system proxy")
 }
 
-// TUN mode captures a family of the global ip-family that the host has an
+// TUN mode captures a family of the global ip-families that the host has an
 // egress for, and with IPv6 the NAT64 prefixes, as the traffic to them is
 // IPv6 traffic.
 func TestTUNOptions(t *testing.T) {

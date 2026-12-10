@@ -59,9 +59,9 @@ func resolveHost(
 	return hosts.Resolve(context.Background(), logger, host)
 }
 
-// ipFamilyOnly returns r that sets the ip-family option alone.
+// ipFamilyOnly returns r that sets the ip-families option alone.
 func ipFamilyOnly(r config.Rule[config.ConnOptions]) config.Rule[config.ConnOptions] {
-	r.Keys = map[string]bool{"ip-family": true}
+	r.Keys = map[string]bool{"ip-families": true}
 	return r
 }
 
@@ -117,8 +117,8 @@ func TestHostResolver_Resolve_NAT64Literal(t *testing.T) {
 	}
 
 	// The connection settings are those of the literal and its NAT64
-	// address alike, and only an ip-family with ipv6 translates it.
-	t.Run("ip-family ipv4 alone: not translated", func(t *testing.T) {
+	// address alike, and only an ip-families with ipv6 translates it.
+	t.Run("ip-families ipv4 alone: not translated", func(t *testing.T) {
 		v4Only := connRule(2*time.Second, nil, []string{"1.2.3.0/24"}, config.IPFamilyIPv4)
 
 		res, err := resolveHost(
@@ -152,8 +152,8 @@ func TestHostResolver_Resolve_NAT64Name(t *testing.T) {
 
 // On an IPv6-only network, the connection rule is selected with the whole
 // answer of a name, its A records too, while the AAAA records alone are
-// dialed with ipv6 in the ip-family; with ipv4 alone, and on a network with
-// IPv4, the answer is left as it is for the ip-family filter.
+// dialed with ipv6 in the ip-families; with ipv4 alone, and on a network with
+// IPv4, the answer is left as it is for the ip-families filter.
 func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 	answer := ips("2001:db8::5", "1.2.3.5")
 	v4 := connRule(time.Second, nil, []string{"1.2.3.0/24"}, bothFamilies)
@@ -174,7 +174,7 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 			time.Second,
 		},
 		{
-			"ip-family ipv4 alone is not synthesized",
+			"ip-families ipv4 alone is not synthesized",
 			v4Only,
 			true,
 			[]string{"2001:db8::5", "1.2.3.5"},
@@ -212,9 +212,9 @@ func TestHostResolver_Resolve_NAT64DualAnswer(t *testing.T) {
 	}
 }
 
-// On an IPv6-only network with NAT64, a connection whose ip-family is
+// On an IPv6-only network with NAT64, a connection whose ip-families is
 // ipv6 reaches a host with A records alone through NAT64, the same whether
-// the global ip-family or a connection rule sets it: the lookup asks for A
+// the global ip-families or a connection rule sets it: the lookup asks for A
 // records, and the NAT64 addresses synthesized from them are IPv6 ones.
 func TestHostResolver_IPv6OnlyNAT64_IPv6ReachesIPv4OnlyHost(t *testing.T) {
 	ipv6Rule := ipFamilyOnly(
@@ -230,7 +230,7 @@ func TestHostResolver_IPv6OnlyNAT64_IPv6ReachesIPv4OnlyHost(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			base := &config.RuntimeConfig{Conn: config.ConnOptions{IPFamily: tc.base}}
+			base := &config.RuntimeConfig{Conn: config.ConnOptions{IPFamilies: tc.base}}
 			translator := wellKnownTranslator(t)
 			policy, err := NewPolicy(base, tc.rules, translator)
 			require.NoError(t, err)
@@ -419,8 +419,8 @@ func TestHostResolver_Resolve_LogOrder(t *testing.T) {
 		host string
 		want []string
 	}{
-		{"v4.test", []string{"match:dns", "match:connection", "dial via nat64"}},
-		{"1.2.3.4", []string{"match:connection", "dial via nat64"}},
+		{"v4.test", []string{"match:dns", "match:conn", "dial via nat64"}},
+		{"1.2.3.4", []string{"match:conn", "dial via nat64"}},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.host, func(t *testing.T) {

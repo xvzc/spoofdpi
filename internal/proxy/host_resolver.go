@@ -60,7 +60,7 @@ type ResolvedHost struct {
 //
 // An IP literal is not looked up; it is normalized with
 // netutil.NormalizeAddr, so it keeps its zone only when it is link-local,
-// and, when the ip-family of its connection settings has ipv6, dialed at
+// and, when the ip-families of its connection settings has ipv6, dialed at
 // the address the translator gives it (nat64LiteralAddr). A domain name is
 // looked up with the policy's DNS options and IP families for it; the
 // connection settings are selected with the name and the whole answer, which
@@ -80,7 +80,7 @@ func (r *HostResolver) Resolve(
 		// literal selects the same settings before and after translation.
 		conn := r.Policy.ConnFor(logger, "", []netip.Addr{ip})
 		addrs := []netip.Addr{ip}
-		if conn.IPFamily.Has(config.IPFamilyIPv6) {
+		if conn.IPFamilies.Has(config.IPFamilyIPv6) {
 			addrs[0] = nat64LiteralAddr(logger, r.Translator, ip)
 		}
 		return ResolvedHost{RuleAddrs: addrs, Conn: conn, Addrs: addrs}, nil
@@ -97,7 +97,7 @@ func (r *HostResolver) Resolve(
 	}
 	conn := r.Policy.ConnFor(logger, host, answer)
 
-	dialed, err := nat64AnswerAddrs(logger, host, answer, r.Translator, conn.IPFamily)
+	dialed, err := nat64AnswerAddrs(logger, host, answer, r.Translator, conn.IPFamilies)
 	if err != nil {
 		return ResolvedHost{}, err
 	}
@@ -139,13 +139,13 @@ var ErrNoNAT64Address = errors.New(
 )
 
 // nat64AnswerAddrs returns the addresses to dial for addrs, the unmapped DNS
-// answer of a name, under families, the ip-family of its connection
+// answer of a name, under families, the ip-families of its connection
 // settings. On an IPv6-only network, when families has ipv6, it is the
 // answer as translator synthesizes it (nat64.Translator.SynthesizeAnswers):
 // its IPv6 addresses, else the NAT64 address of each IPv4 one, as DNS64
 // would answer (RFC 6147, section 5.1) and as a client synthesizes them
 // itself there (RFC 8305, section 7). The synthesized addresses are IPv6
-// ones, which the ip-family filter keeps (allowedFamilyAddrs). It fails
+// ones, which the ip-families filter keeps (allowedFamilyAddrs). It fails
 // with ErrNoNAT64Address when nothing is left to dial. Otherwise, as on a
 // network with IPv4 or for ipv4 alone, it returns addrs itself, for
 // HostResolver.FilterByIPFamily to filter: ipv4 alone dials the IPv4
