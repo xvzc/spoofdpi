@@ -244,37 +244,37 @@ type DesyncOptions struct {
 	// the real destination, such as the fake QUIC Initials. When the user
 	// does not set it, serve picks one at startup and keeps the default if
 	// none verifies; see Config.SetSafeSNI.
-	SafeSNI string
+	SafeSNI string `toml:"safe-sni"`
 
 	// The fake-ttl options set the TTL of fake packets: FakeTTLDefault
 	// until the hop count to the server is learned, and the learned hop
 	// count minus 1 plus FakeTTLOffset after. Either way, it is then
 	// clamped to [FakeTTLMin, FakeTTLMax].
-	FakeTTLDefault uint8 // TTL while the hop count is unknown
-	FakeTTLOffset  int8  // added to a learned hop count minus 1
-	FakeTTLMin     uint8 // lower bound of the TTL
-	FakeTTLMax     uint8 // upper bound of the TTL
+	FakeTTLDefault uint8 `toml:"fake-ttl-default"` // TTL until the hop count is known
+	FakeTTLOffset  int8  `toml:"fake-ttl-offset"`  // added to a learned hop count - 1
+	FakeTTLMin     uint8 `toml:"fake-ttl-min"`     // lower bound of the TTL
+	FakeTTLMax     uint8 `toml:"fake-ttl-max"`     // upper bound of the TTL
 
-	TLSSkip              bool
-	TLSSplit             TLSSplit
-	TLSSplitDisorder     bool
-	TLSFakePreflight     uint8
-	TLSFakePreflightData []byte
-	TLSFakeStutter       uint8
-	TLSFakeSeqOffset     int64
-	TLSFakeAckOffset     int64
-	TLSFakeBadMD5Sig     bool
-	TLSSynAckTimeout     time.Duration
+	TLSSkip              bool          `toml:"tls-skip"`
+	TLSSplit             TLSSplit      `toml:"tls-split"`
+	TLSSplitDisorder     bool          `toml:"tls-split-disorder"`
+	TLSFakePreflight     uint8         `toml:"tls-fake-preflight"`
+	TLSFakePreflightData []byte        `toml:"tls-fake-preflight-data"`
+	TLSFakeStutter       uint8         `toml:"tls-fake-stutter"`
+	TLSFakeSeqOffset     int64         `toml:"tls-fake-seq-offset"`
+	TLSFakeAckOffset     int64         `toml:"tls-fake-ack-offset"`
+	TLSFakeBadMD5Sig     bool          `toml:"tls-fake-bad-md5sig"`
+	TLSSynAckTimeout     time.Duration `toml:"tls-syn-ack-timeout"`
 
 	// The quic-* options apply to the UDP flows whose first datagram is a
 	// QUIC client Initial, in place of the udp-* options.
-	QUICSkip          bool
-	QUICMode          QUICMode
-	QUICFakePreflight uint8
+	QUICSkip          bool     `toml:"quic-skip"`
+	QUICMode          QUICMode `toml:"quic-mode"`
+	QUICFakePreflight uint8    `toml:"quic-fake-preflight"`
 
-	UDPSkip              bool
-	UDPFakePreflight     uint8
-	UDPFakePreflightData []byte
+	UDPSkip              bool   `toml:"udp-skip"`
+	UDPFakePreflight     uint8  `toml:"udp-fake-preflight"`
+	UDPFakePreflightData []byte `toml:"udp-fake-preflight-data"`
 }
 
 // TLSUsesFakes reports whether TLS flows get fake packets: before the
