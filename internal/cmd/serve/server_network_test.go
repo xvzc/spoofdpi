@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -87,18 +88,18 @@ func TestCreateProxy_WithRules(t *testing.T) {
 
 	// One rule of each kind
 	cfg.Rules = config.RuleSets{
-		DNS: []config.Rule[config.DNSOptions]{
+		DNS: []config.Rule[config.DNSPatch]{
 			{
-				Name:     "test-dns-rule",
-				Match:    config.RuleMatch{Domains: []string{"example.com"}},
-				Settings: config.DNSOptions{Mode: config.DNSModeSystem},
+				Name:  "test-dns-rule",
+				Match: config.RuleMatch{Domains: []string{"example.com"}},
+				Patch: config.DNSPatch{Mode: lo.ToPtr(config.DNSModeSystem)},
 			},
 		},
-		TLS: []config.Rule[config.DesyncOptions]{
+		TLS: []config.Rule[config.DesyncPatch]{
 			{
-				Name:     "test-tls-rule",
-				Match:    config.RuleMatch{Domains: []string{"example.com"}},
-				Settings: config.DesyncOptions{TLSSkip: true},
+				Name:  "test-tls-rule",
+				Match: config.RuleMatch{Domains: []string{"example.com"}},
+				Patch: config.DesyncPatch{TLSSkip: lo.ToPtr(true)},
 			},
 		},
 	}

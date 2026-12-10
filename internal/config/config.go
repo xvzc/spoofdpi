@@ -13,10 +13,9 @@ import (
 //     setup) and is not needed at request time.
 //   - Rules holds the rules of each kind, such as [[desync.rules]].
 //     Load resolves them with resolveRuleSets after defaults+TOML+CLI are
-//     merged, so each rule's Settings are pre-filled from the base
-//     RuntimeConfig and overlaid with the rule's own options, of which
-//     only those in Rule.Keys are read. The rules that match a flow are
-//     merged over the base with RuleOptions.Merge.
+//     merged, so that each rule's Patch holds the options that the rule
+//     sets. The rules that match a flow are merged over the base with
+//     RuleKind.Merge.
 //   - The embedded RuntimeConfig is the base per-request configuration. Its
 //     sections are promoted, so they are accessed as cfg.Conn, cfg.Desync, etc.
 type Config struct {
@@ -142,73 +141,42 @@ func (c *Config) NeedsUDPStack() bool {
 // such as sending fake packets: the options have it when their skip is off
 // and every one of conds holds.
 type flowFeature struct {
-	options *RuleOptions[DesyncOptions]
-	conds   []optionCond
-}
-
-// optionCond is a condition on the option key of a flowFeature.
-type optionCond struct {
-	key   string
-	holds func(o *DesyncOptions) bool
+	kind *RuleKind[DesyncOptions, DesyncPatch]
+	// conds each read one option of the kind, or a common one.
+	conds []func(o *DesyncOptions) bool
 }
 
 // The features that need the raw packet IO or a safe-sni, as
 // DesyncOptions.TLSUsesFakes, QUICUsesFakes and UDPUsesFakes give them.
 var (
-	tlsPreflightFakes = flowFeature{
-		&TLSRuleOptions,
-		[]optionCond{
-			{
-				"tls-fake-preflight",
-				func(o *DesyncOptions) bool { return o.TLSFakePreflight > 0 },
-			},
-		},
-	}
-	tlsStutterFakes = flowFeature{&TLSRuleOptions, []optionCond{
-		{"tls-fake-stutter", func(o *DesyncOptions) bool { return o.TLSFakeStutter > 0 }},
+	tlsPreflightFakes = flowFeature{&TLSRuleKind, []func(o *DesyncOptions) bool{
+		func(o *DesyncOptions) bool { return o.TLSFakePreflight > 0 },
+	}}
+	tlsStutterFakes = flowFeature{&TLSRuleKind, []func(o *DesyncOptions) bool{
+		func(o *DesyncOptions) bool { return o.TLSFakeStutter > 0 },
 	}}
 	// tlsClientHelloFakes are preflight fakes without their own data, which
 	// are a Client Hello for the safe-sni.
-	tlsClientHelloFakes = flowFeature{
-		&TLSRuleOptions,
-		[]optionCond{
-			{
-				"tls-fake-preflight",
-				func(o *DesyncOptions) bool { return o.TLSFakePreflight > 0 },
-			},
-			{"tls-fake-preflight-data", func(o *DesyncOptions) bool {
-				return len(o.TLSFakePreflightData) == 0
-			}},
-		},
-	}
-	quicFakes = flowFeature{
-		&QUICRuleOptions,
-		[]optionCond{
-			{"quic-mode", func(o *DesyncOptions) bool { return o.QUICMode == QUICModeFake }},
-			{
-				"quic-fake-preflight",
-				func(o *DesyncOptions) bool { return o.QUICFakePreflight > 0 },
-			},
-		},
-	}
-	udpFakes = flowFeature{
-		&UDPRuleOptions,
-		[]optionCond{
-			{
-				"udp-fake-preflight",
-				func(o *DesyncOptions) bool { return o.UDPFakePreflight > 0 },
-			},
-		},
-	}
+	tlsClientHelloFakes = flowFeature{&TLSRuleKind, []func(o *DesyncOptions) bool{
+		func(o *DesyncOptions) bool { return o.TLSFakePreflight > 0 },
+		func(o *DesyncOptions) bool { return len(o.TLSFakePreflightData) == 0 },
+	}}
+	quicFakes = flowFeature{&QUICRuleKind, []func(o *DesyncOptions) bool{
+		func(o *DesyncOptions) bool { return o.QUICMode == QUICModeFake },
+		func(o *DesyncOptions) bool { return o.QUICFakePreflight > 0 },
+	}}
+	udpFakes = flowFeature{&UDPRuleKind, []func(o *DesyncOptions) bool{
+		func(o *DesyncOptions) bool { return o.UDPFakePreflight > 0 },
+	}}
 )
 
 // has reports whether o has the feature.
 func (f flowFeature) has(o *DesyncOptions) bool {
-	if *f.options.skip(o) {
+	if *f.kind.skip(o) {
 		return false
 	}
-	for _, c := range f.conds {
-		if !c.holds(o) {
+	for _, holds := range f.conds {
+		if !holds(o) {
 			return false
 		}
 	}
@@ -216,32 +184,29 @@ func (f flowFeature) has(o *DesyncOptions) bool {
 }
 
 // possible reports whether a flow can get the feature from base and any of
-// rules, the rules of its kind, merged by f.options. Which rules match a flow
-// together depends on the flow, so it checks each condition, and the skip,
-// on its own: it may report a feature that no flow gets, never miss one that
-// a flow gets. A condition can hold when it holds in base or in a rule that
-// sets its option. The skip can be off when it is off in base, when a rule
-// sets it off, or when a rule sets an option of the kind without setting the
-// skip.
-func (f flowFeature) possible(base *DesyncOptions, rules []Rule[DesyncOptions]) bool {
+// rules, the rules of its kind. Which rules match a flow together depends on
+// the flow, so it checks each condition, and the skip, on its own: it may
+// report a feature that no flow gets, never miss one that a flow gets. A
+// condition, or the skip being off, is possible when it holds in base or in
+// base with one of rules merged over it.
+func (f flowFeature) possible(base *DesyncOptions, rules []Rule[DesyncPatch]) bool {
 	if f.has(base) {
 		return true
 	}
-	for _, c := range f.conds {
-		holds := c.holds(base) ||
-			slices.ContainsFunc(rules, func(r Rule[DesyncOptions]) bool {
-				return r.IsSet(c.key) && c.holds(&r.Settings)
-			})
-		if !holds {
+	merged := make([]DesyncOptions, len(rules))
+	for i := range rules {
+		merged[i] = f.kind.Merge(base, []*Rule[DesyncPatch]{&rules[i]})
+	}
+	for _, holds := range f.conds {
+		if !holds(base) && !slices.ContainsFunc(merged, func(o DesyncOptions) bool {
+			return holds(&o)
+		}) {
 			return false
 		}
 	}
-	return !*f.options.skip(base) ||
-		slices.ContainsFunc(rules, func(r Rule[DesyncOptions]) bool {
-			if r.IsSet(f.options.skipKey) {
-				return !*f.options.skip(&r.Settings)
-			}
-			return r.setsKeyWithPrefix(f.options.prefix)
+	return !*f.kind.skip(base) ||
+		slices.ContainsFunc(merged, func(o DesyncOptions) bool {
+			return !*f.kind.skip(&o)
 		})
 }
 
@@ -261,14 +226,12 @@ func (c *Config) IPFamiliesInUse() IPFamily {
 		return families
 	}
 	for _, r := range c.Rules.Conn {
-		families |= r.Settings.IPFamilies
+		if r.Patch.IPFamilies != nil {
+			families |= *r.Patch.IPFamilies
+		}
 	}
 	return families
 }
-
-// safeSNIRuleKey is the key of the safe-sni option in a [[desync.rules]]
-// entry.
-const safeSNIRuleKey = "safe-sni"
 
 // NeedsPickedSafeSNI reports whether a safe-sni must be picked at startup:
 // the base config leaves safe-sni unset and a flow that no rule with its own
@@ -282,9 +245,9 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 		return false
 	}
 	// A flow that a rule with its own safe-sni matches carries a set one.
-	withoutSafeSNI := func(rules []Rule[DesyncOptions]) []Rule[DesyncOptions] {
-		return slices.DeleteFunc(slices.Clone(rules), func(r Rule[DesyncOptions]) bool {
-			return r.IsSet(safeSNIRuleKey)
+	withoutSafeSNI := func(rules []Rule[DesyncPatch]) []Rule[DesyncPatch] {
+		return slices.DeleteFunc(slices.Clone(rules), func(r Rule[DesyncPatch]) bool {
+			return r.Patch.SafeSNI != nil
 		})
 	}
 	if tlsClientHelloFakes.possible(&c.Desync, withoutSafeSNI(c.Rules.TLS)) {

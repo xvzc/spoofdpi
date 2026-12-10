@@ -36,8 +36,8 @@ safe-sni = "rule.test"
 // ruleSafeSNI returns the safe-sni of the flows that the tls rule i of cfg
 // alone matches.
 func ruleSafeSNI(cfg *config.Config, i int) string {
-	merged, _ := config.TLSRuleOptions.Merge(
-		&cfg.Desync, []*config.Rule[config.DesyncOptions]{&cfg.Rules.TLS[i]},
+	merged := config.TLSRuleKind.Merge(
+		&cfg.Desync, []*config.Rule[config.DesyncPatch]{&cfg.Rules.TLS[i]},
 	)
 	return merged.SafeSNI
 }

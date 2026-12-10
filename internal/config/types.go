@@ -146,6 +146,20 @@ func (p *ConnPatch) ApplyTo(o *ConnOptions) {
 	}
 }
 
+// setKeys returns the key of each option that p sets.
+func (p *ConnPatch) setKeys() []string {
+	var keys []string
+	set := func(isSet bool, key string) {
+		if isSet {
+			keys = append(keys, key)
+		}
+	}
+	set(p.TCPTimeout != nil, "tcp-timeout")
+	set(p.UDPIdleTimeout != nil, "udp-idle-timeout")
+	set(p.IPFamilies != nil, "ip-families")
+	return keys
+}
+
 // UnmarshalTOML sets the options of the keys that the [conn] table data has.
 func (p *ConnPatch) UnmarshalTOML(data any) (err error) {
 	v, ok := data.(map[string]any)
@@ -459,6 +473,58 @@ func (p *DesyncPatch) ApplyTo(o *DesyncOptions) {
 	}
 }
 
+// setKeys returns the key of each option that p sets.
+func (p *DesyncPatch) setKeys() []string {
+	var keys []string
+	set := func(isSet bool, key string) {
+		if isSet {
+			keys = append(keys, key)
+		}
+	}
+	set(p.SafeSNI != nil, "safe-sni")
+	set(p.FakeTTLDefault != nil, "fake-ttl-default")
+	set(p.FakeTTLOffset != nil, "fake-ttl-offset")
+	set(p.FakeTTLMin != nil, "fake-ttl-min")
+	set(p.FakeTTLMax != nil, "fake-ttl-max")
+	set(p.TLSSkip != nil, "tls-skip")
+	set(p.TLSSplit != nil, "tls-split")
+	set(p.TLSSplitDisorder != nil, "tls-split-disorder")
+	set(p.TLSFakePreflight != nil, "tls-fake-preflight")
+	set(p.TLSFakePreflightData != nil, "tls-fake-preflight-data")
+	set(p.TLSFakeStutter != nil, "tls-fake-stutter")
+	set(p.TLSFakeSeqOffset != nil, "tls-fake-seq-offset")
+	set(p.TLSFakeAckOffset != nil, "tls-fake-ack-offset")
+	set(p.TLSFakeBadMD5Sig != nil, "tls-fake-bad-md5sig")
+	set(p.TLSSynAckTimeout != nil, "tls-syn-ack-timeout")
+	set(p.QUICSkip != nil, "quic-skip")
+	set(p.QUICMode != nil, "quic-mode")
+	set(p.QUICFakePreflight != nil, "quic-fake-preflight")
+	set(p.UDPSkip != nil, "udp-skip")
+	set(p.UDPFakePreflight != nil, "udp-fake-preflight")
+	set(p.UDPFakePreflightData != nil, "udp-fake-preflight-data")
+	return keys
+}
+
+// setsTLS reports whether p sets a tls-* option.
+func (p *DesyncPatch) setsTLS() bool {
+	return p.TLSSkip != nil || p.TLSSplit != nil || p.TLSSplitDisorder != nil ||
+		p.TLSFakePreflight != nil || p.TLSFakePreflightData != nil ||
+		p.TLSFakeStutter != nil || p.TLSFakeSeqOffset != nil ||
+		p.TLSFakeAckOffset != nil || p.TLSFakeBadMD5Sig != nil ||
+		p.TLSSynAckTimeout != nil
+}
+
+// setsQUIC reports whether p sets a quic-* option.
+func (p *DesyncPatch) setsQUIC() bool {
+	return p.QUICSkip != nil || p.QUICMode != nil || p.QUICFakePreflight != nil
+}
+
+// setsUDP reports whether p sets a udp-* option.
+func (p *DesyncPatch) setsUDP() bool {
+	return p.UDPSkip != nil || p.UDPFakePreflight != nil ||
+		p.UDPFakePreflightData != nil
+}
+
 // UnmarshalTOML sets the options of the keys that the [desync] table data
 // has, which holds the keys of every kind of flow side by side: safe-sni,
 // fake-ttl-*, tls-*, udp-* and quic-*.
@@ -655,6 +721,21 @@ func (p *DNSPatch) ApplyTo(o *DNSOptions) {
 	if p.Timeout != nil {
 		o.Timeout = *p.Timeout
 	}
+}
+
+// setKeys returns the key of each option that p sets.
+func (p *DNSPatch) setKeys() []string {
+	var keys []string
+	set := func(isSet bool, key string) {
+		if isSet {
+			keys = append(keys, key)
+		}
+	}
+	set(p.Mode != nil, "mode")
+	set(p.Addr != nil, "addr")
+	set(p.HTTPSURL != nil, "https-url")
+	set(p.Timeout != nil, "timeout")
+	return keys
 }
 
 // UnmarshalTOML sets the options of the keys that the [dns] table data has.

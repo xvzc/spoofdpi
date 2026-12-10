@@ -29,9 +29,15 @@ func TestResolveRuleSets_dnsTimeout(t *testing.T) {
 	sets, err := resolveRuleSets(raw, &base)
 	require.NoError(t, err)
 	require.Len(t, sets.DNS, 2)
-	assert.Equal(t, 1500*time.Millisecond, sets.DNS[0].Settings.Timeout)
 	assert.Equal(
-		t, 2000*time.Millisecond, sets.DNS[1].Settings.Timeout,
+		t,
+		1500*time.Millisecond,
+		ruleSettings(&DNSRuleKind, &base.DNS, sets.DNS[0]).Timeout,
+	)
+	assert.Equal(
+		t,
+		2000*time.Millisecond,
+		ruleSettings(&DNSRuleKind, &base.DNS, sets.DNS[1]).Timeout,
 		"rule inherits the timeout from base",
 	)
 }
@@ -68,7 +74,11 @@ func TestResolveRuleSets_connTimeoutRange(t *testing.T) {
 				}
 				require.NoError(t, err)
 				require.Len(t, sets.Conn, 1)
-				assert.Equal(t, tc.want, get(sets.Conn[0].Settings))
+				assert.Equal(
+					t,
+					tc.want,
+					get(ruleSettings(&ConnRuleKind, &base.Conn, sets.Conn[0])),
+				)
 			})
 		}
 	}
@@ -129,14 +139,15 @@ func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 	require.Len(t, sets.TLS, 1)
 	rule := sets.TLS[0]
 	assert.Equal(t, "rule1", rule.Name)
+	settings := ruleSettings(&TLSRuleKind, &base.Desync, rule)
 	assert.Equal(
 		t,
 		uint8(2),
-		rule.Settings.TLSFakePreflight,
+		settings.TLSFakePreflight,
 		"rule overrides fake-preflight",
 	)
 	assert.Equal(
-		t, base.Desync.TLSSplit, rule.Settings.TLSSplit,
+		t, base.Desync.TLSSplit, settings.TLSSplit,
 		"rule inherits split from base",
 	)
 }
@@ -209,7 +220,8 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 			)
 			require.NoError(t, err)
 			require.Len(t, sets.TLS, 1)
-			assert.Equal(t, tc.wantSkip, sets.TLS[0].Settings.TLSSkip)
+			assert.Equal(t, tc.wantSkip,
+				ruleSettings(&TLSRuleKind, &base.Desync, sets.TLS[0]).TLSSkip)
 		})
 	}
 }
@@ -256,27 +268,29 @@ func TestLoad_RuleInheritsFromCLIAndTOML(t *testing.T) {
 	require.NotNil(t, capturedCfg)
 	require.Len(t, capturedCfg.Rules.TLS, 1)
 
-	rule := capturedCfg.Rules.TLS[0]
+	rule := ruleSettings(
+		&TLSRuleKind, &capturedCfg.Desync, capturedCfg.Rules.TLS[0],
+	)
 
 	// Override-set wins
 	assert.Equal(
 		t,
 		[]int{50},
-		rule.Settings.TLSSplit.ChunkSizes,
+		rule.TLSSplit.ChunkSizes,
 		"rule overrides the chunk size",
 	)
-	assert.True(t, rule.Settings.TLSSkip, "rule sets skip explicitly")
+	assert.True(t, rule.TLSSkip, "rule sets skip explicitly")
 
 	// TOML inherited (rule didn't set, CLI didn't touch)
-	assert.Equal(t, 50*time.Millisecond, rule.Settings.TLSSynAckTimeout,
+	assert.Equal(t, 50*time.Millisecond, rule.TLSSynAckTimeout,
 		"rule inherits syn-ack-timeout from static TOML")
 
 	// CLI inherited (rule didn't set, TOML didn't set) — the key claim
-	assert.Equal(t, uint8(10), rule.Settings.TLSFakePreflight,
+	assert.Equal(t, uint8(10), rule.TLSFakePreflight,
 		"rule inherits fake-preflight from CLI override")
 
 	// Package default inherited (no one set it)
-	assert.False(t, rule.Settings.TLSSplitDisorder,
+	assert.False(t, rule.TLSSplitDisorder,
 		"rule inherits split-disorder=false from package default")
 }
 
@@ -344,16 +358,19 @@ safe-sni = "rule.example"
 match = { domains = ["b.com"] }
 quic-skip = false
 `)
-		rules := cfg.Rules.QUIC
-		require.Len(t, rules, 2)
-		assert.False(t, rules[0].Settings.QUICSkip)
-		assert.Equal(t, QUICModeDrop, rules[0].Settings.QUICMode, "mode is inherited")
-		assert.Equal(t, uint8(5), rules[0].Settings.QUICFakePreflight)
-		assert.Equal(t, "rule.example", rules[0].Settings.SafeSNI)
-		assert.Equal(t, cfg.Desync.QUICSkip, rules[1].Settings.QUICSkip)
-		assert.Equal(t, cfg.Desync.QUICMode, rules[1].Settings.QUICMode)
-		assert.Equal(t, cfg.Desync.QUICFakePreflight, rules[1].Settings.QUICFakePreflight)
-		assert.Equal(t, "base.example", rules[1].Settings.SafeSNI)
+		require.Len(t, cfg.Rules.QUIC, 2)
+		rules := []DesyncOptions{
+			ruleSettings(&QUICRuleKind, &cfg.Desync, cfg.Rules.QUIC[0]),
+			ruleSettings(&QUICRuleKind, &cfg.Desync, cfg.Rules.QUIC[1]),
+		}
+		assert.False(t, rules[0].QUICSkip)
+		assert.Equal(t, QUICModeDrop, rules[0].QUICMode, "mode is inherited")
+		assert.Equal(t, uint8(5), rules[0].QUICFakePreflight)
+		assert.Equal(t, "rule.example", rules[0].SafeSNI)
+		assert.Equal(t, cfg.Desync.QUICSkip, rules[1].QUICSkip)
+		assert.Equal(t, cfg.Desync.QUICMode, rules[1].QUICMode)
+		assert.Equal(t, cfg.Desync.QUICFakePreflight, rules[1].QUICFakePreflight)
+		assert.Equal(t, "base.example", rules[1].SafeSNI)
 	})
 }
 
@@ -370,9 +387,11 @@ func TestResolveRuleSets_QUICSkipNotInheritedFromBase(t *testing.T) {
 	}}, &base)
 	require.NoError(t, err)
 	require.Len(t, sets.QUIC, 2)
-	assert.False(t, sets.QUIC[0].Settings.QUICSkip)
-	assert.Equal(t, QUICModeDrop, sets.QUIC[0].Settings.QUICMode)
-	assert.True(t, sets.QUIC[1].Settings.QUICSkip, "the rule's own skip applies")
+	first := ruleSettings(&QUICRuleKind, &base.Desync, sets.QUIC[0])
+	assert.False(t, first.QUICSkip)
+	assert.Equal(t, QUICModeDrop, first.QUICMode)
+	assert.True(t, ruleSettings(&QUICRuleKind, &base.Desync, sets.QUIC[1]).QUICSkip,
+		"the rule's own skip applies")
 }
 
 func TestKindRulesFromMap(t *testing.T) {
@@ -475,7 +494,7 @@ tls-split-disorder = true
 			args: []string{"--desync-tls-fake-preflight", "4"},
 			assert: func(t *testing.T, cfg *Config) {
 				require.Len(t, cfg.Rules.TLS, 1)
-				s := cfg.Rules.TLS[0].Settings
+				s := ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0])
 				assert.True(t, s.TLSSplitDisorder)
 				assert.Equal(t, []int{20}, s.TLSSplit.ChunkSizes)
 				assert.Equal(t, uint8(4), s.TLSFakePreflight)

@@ -55,14 +55,14 @@ func TestUDPHandler_Handle_RuleSelection(t *testing.T) {
 
 	match := cidrMatch(testDstCIDR)
 	rules := config.RuleSets{
-		Conn: []config.Rule[config.ConnOptions]{
-			kindRule("conn", match, config.ConnOptions{}),
+		Conn: []config.Rule[config.ConnPatch]{
+			kindRule[config.ConnPatch]("conn", match, config.ConnOptions{}),
 		},
-		QUIC: []config.Rule[config.DesyncOptions]{
-			kindRule("quic", match, config.DesyncOptions{}),
+		QUIC: []config.Rule[config.DesyncPatch]{
+			kindRule[config.DesyncPatch]("quic", match, config.DesyncOptions{}),
 		},
-		UDP: []config.Rule[config.DesyncOptions]{
-			kindRule("udp", match, config.DesyncOptions{}),
+		UDP: []config.Rule[config.DesyncPatch]{
+			kindRule[config.DesyncPatch]("udp", match, config.DesyncOptions{}),
 		},
 	}
 
@@ -241,9 +241,9 @@ func newQUICTestHandler(
 	domainQUIC.QUICSkip = false
 	domainQUIC.QUICMode = config.QUICModeFake
 	domainQUIC.QUICFakePreflight = 2
-	rules := config.RuleSets{QUIC: []config.Rule[config.DesyncOptions]{
-		kindRule("addr", cidrMatch(testDstCIDR), base.Desync),
-		kindRule("domain", domainMatch(quicTestSNI), domainQUIC),
+	rules := config.RuleSets{QUIC: []config.Rule[config.DesyncPatch]{
+		kindRule[config.DesyncPatch]("addr", cidrMatch(testDstCIDR), base.Desync),
+		kindRule[config.DesyncPatch]("domain", domainMatch(quicTestSNI), domainQUIC),
 	}}
 
 	sender := &injecttest.Sender{}
@@ -643,15 +643,15 @@ func TestUDPHandler_Handle_ConnRuleIdleTimeout(t *testing.T) {
 			quic := tc.quic
 			quic.SafeSNI = testSafeSNI
 			rules := config.RuleSets{
-				Conn: []config.Rule[config.ConnOptions]{
-					kindRule(
+				Conn: []config.Rule[config.ConnPatch]{
+					kindRule[config.ConnPatch](
 						"conn",
 						cidrMatch("127.0.0.0/8"),
 						config.ConnOptions{UDPIdleTimeout: 100 * time.Millisecond},
 					),
 				},
-				QUIC: []config.Rule[config.DesyncOptions]{
-					kindRule("domain", domainMatch(quicTestSNI), quic),
+				QUIC: []config.Rule[config.DesyncPatch]{
+					kindRule[config.DesyncPatch]("domain", domainMatch(quicTestSNI), quic),
 				},
 			}
 			var dials atomic.Int32

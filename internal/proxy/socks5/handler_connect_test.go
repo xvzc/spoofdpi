@@ -162,8 +162,8 @@ func TestConnectHandler_Handle(t *testing.T) {
 		TCPTimeout: 2 * time.Second,
 		IPFamilies: config.IPFamilyIPv4,
 	}
-	domainRule := kindRule("domain", domainMatch(name), timeout)
-	addrRule := kindRule("addr", cidrMatch("127.0.0.0/8"), timeout)
+	domainRule := kindRule[config.ConnPatch]("domain", domainMatch(name), timeout)
+	addrRule := kindRule[config.ConnPatch]("addr", cidrMatch("127.0.0.0/8"), timeout)
 
 	byName := &proto.SOCKS5Request{
 		Cmd:  proto.SOCKS5CmdConnect,
@@ -181,7 +181,7 @@ func TestConnectHandler_Handle(t *testing.T) {
 	tcs := []struct {
 		name        string
 		req         *proto.SOCKS5Request
-		rules       []config.Rule[config.ConnOptions]
+		rules       []config.Rule[config.ConnPatch]
 		wantRule    string // the names of the matched rules, "" for none
 		wantLookups int32  // through the base DNS options
 	}{
@@ -190,28 +190,28 @@ func TestConnectHandler_Handle(t *testing.T) {
 		{
 			"address rule",
 			byAddr,
-			[]config.Rule[config.ConnOptions]{addrRule},
+			[]config.Rule[config.ConnPatch]{addrRule},
 			"addr",
 			0,
 		},
 		{
 			"domain rule",
 			byName,
-			[]config.Rule[config.ConnOptions]{domainRule},
+			[]config.Rule[config.ConnPatch]{domainRule},
 			"domain",
 			1,
 		},
 		{
 			"a domain rule applies over an address rule",
 			byName,
-			[]config.Rule[config.ConnOptions]{addrRule, domainRule},
+			[]config.Rule[config.ConnPatch]{addrRule, domainRule},
 			"addr,domain",
 			1,
 		},
 		{
 			"a domain rule applies over an address rule listed after it",
 			byName,
-			[]config.Rule[config.ConnOptions]{domainRule, addrRule},
+			[]config.Rule[config.ConnPatch]{domainRule, addrRule},
 			"addr,domain",
 			1,
 		},
@@ -282,16 +282,20 @@ func TestConnectHandler_Handle_TLSRuleBySNI(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			echo, _ := startTCPEcho(t)
 			rules := config.RuleSets{
-				Conn: []config.Rule[config.ConnOptions]{
-					kindRule(
+				Conn: []config.Rule[config.ConnPatch]{
+					kindRule[config.ConnPatch](
 						"conn",
 						domainMatch(name),
 						config.ConnOptions{IPFamilies: bothFamilies},
 					),
 				},
-				TLS: []config.Rule[config.DesyncOptions]{
-					kindRule("name rule", domainMatch(name), config.DesyncOptions{}),
-					kindRule("sni rule", domainMatch("www.google.com"),
+				TLS: []config.Rule[config.DesyncPatch]{
+					kindRule[config.DesyncPatch](
+						"name rule",
+						domainMatch(name),
+						config.DesyncOptions{},
+					),
+					kindRule[config.DesyncPatch]("sni rule", domainMatch("www.google.com"),
 						config.DesyncOptions{}),
 				},
 			}
@@ -426,8 +430,12 @@ func TestConnectHandler_Handle_DomainDNSOverride(t *testing.T) {
 	}
 	base.Conn.TCPTimeout = 2 * time.Second
 
-	rules := config.RuleSets{DNS: []config.Rule[config.DNSOptions]{
-		kindRule("override dns", domainMatch(name), dnsOptionsFor(ruleDNS)),
+	rules := config.RuleSets{DNS: []config.Rule[config.DNSPatch]{
+		kindRule[config.DNSPatch](
+			"override dns",
+			domainMatch(name),
+			dnsOptionsFor(ruleDNS),
+		),
 	}}
 
 	h := NewConnectHandler(
@@ -525,7 +533,7 @@ func TestConnectHandler_Handle_IPLiteralName(t *testing.T) {
 	// A domain rule for the literal doesn't apply: an address sent as a
 	// name is matched only as an address.
 	rules := connRules(
-		kindRule(
+		kindRule[config.ConnPatch](
 			"literal as domain",
 			domainMatch(literal),
 			config.ConnOptions{IPFamilies: bothFamilies},
@@ -1060,7 +1068,7 @@ func TestConnectHandler_Handle_IPFamily(t *testing.T) {
 	tcs := []struct {
 		name     string
 		base     config.IPFamily
-		rule     config.Rule[config.ConnOptions]
+		rule     config.Rule[config.ConnPatch]
 		req      *proto.SOCKS5Request
 		answer   []netip.Addr
 		wantFail bool
@@ -1237,7 +1245,7 @@ func TestConnectHandler_Handle_SelfBeforeIPFamily(t *testing.T) {
 
 	tcs := []struct {
 		name       string
-		rule       config.Rule[config.ConnOptions]
+		rule       config.Rule[config.ConnPatch]
 		req        *proto.SOCKS5Request
 		answer     []netip.Addr
 		listenPort int
@@ -1366,13 +1374,13 @@ func TestConnectConn_Resolve_RefusedByPolicyLogsDst(t *testing.T) {
 	}
 }
 
-// v4Rule returns the connection rule "v4" for cidr, whose settings differ
-// from the zero settings in their tcp-timeout, so a test can tell it
-// applies.
-func v4Rule(cidr string) config.Rule[config.ConnOptions] {
-	r := cidrRule("v4", cidr)
-	r.Settings.TCPTimeout = time.Minute
-	return r
+// v4Settings are the settings of v4Rule, which differ from the zero settings
+// in their tcp-timeout, so a test can tell they apply.
+var v4Settings = config.ConnOptions{TCPTimeout: time.Minute, IPFamilies: bothFamilies}
+
+// v4Rule returns the connection rule "v4" for cidr, of v4Settings.
+func v4Rule(cidr string) config.Rule[config.ConnPatch] {
+	return kindRule[config.ConnPatch]("v4", cidrMatch(cidr), v4Settings)
 }
 
 func TestConnectConn_Resolve_NAT64(t *testing.T) {
@@ -1440,7 +1448,7 @@ func TestConnectConn_Resolve_NAT64(t *testing.T) {
 			require.Len(t, c.addrs, 1)
 			assert.Equal(t, tc.wantAddr, c.addrs[0].String())
 			if tc.wantMatched {
-				assert.Equal(t, v4.Settings, *c.dst.Conn, "the v4 rule's settings apply")
+				assert.Equal(t, v4Settings, *c.dst.Conn, "the v4 rule's settings apply")
 			} else {
 				assert.Equal(t, base.Conn, *c.dst.Conn, "the base settings apply")
 			}
@@ -1479,13 +1487,13 @@ func TestSOCKS5_NAT64DualAnswer(t *testing.T) {
 
 		require.NoError(t, c.resolve(context.Background()))
 
-		assert.Equal(t, v4.Settings, *c.dst.Conn, "the v4 rule's settings apply")
+		assert.Equal(t, v4Settings, *c.dst.Conn, "the v4 rule's settings apply")
 		assert.Equal(t, answer[:1], c.addrs,
 			"the AAAA record is dialed")
 	})
 
 	t.Run("UDP: ip-families ipv4 alone dials the A record as it is", func(t *testing.T) {
-		v4Only := kindRule("v4 only", domainMatch("dual.test"),
+		v4Only := kindRule[config.ConnPatch]("v4 only", domainMatch("dual.test"),
 			config.ConnOptions{IPFamilies: config.IPFamilyIPv4})
 		translator := wellKnownTranslator(t)
 		h := NewUdpAssociateHandler(

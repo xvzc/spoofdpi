@@ -62,7 +62,7 @@ func tunIgnoresSettings(cfg *config.Config) bool {
 		return true
 	}
 	for i := range cfg.Rules.Conn {
-		if cfg.Rules.Conn[i].IsSet("ip-families") {
+		if cfg.Rules.Conn[i].Patch.IPFamilies != nil {
 			return true
 		}
 	}

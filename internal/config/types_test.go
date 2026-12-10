@@ -7,6 +7,7 @@ import (
 	"net"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1148,18 +1149,6 @@ func TestRuntimePatch_mirrorsOptions(t *testing.T) {
 // defaults, the patch sets the option's field, and no other, to the sample's
 // value.
 func TestRuntimePatch_eachKey(t *testing.T) {
-	// setFields returns the names of the fields of patch that are set.
-	setFields := func(patch any) []string {
-		v := reflect.ValueOf(patch)
-		var names []string
-		for i := range v.NumField() {
-			if !v.Field(i).IsNil() {
-				names = append(names, v.Type().Field(i).Name)
-			}
-		}
-		return names
-	}
-
 	for _, section := range optionSections {
 		for _, tag := range section.tags() {
 			t.Run(section.name+"."+tag, func(t *testing.T) {
@@ -1182,5 +1171,47 @@ func TestRuntimePatch_eachKey(t *testing.T) {
 					reflect.ValueOf(applied).FieldByName(name).Interface())
 			})
 		}
+	}
+}
+
+// Each field of a patch, set alone, is the option of its tag alone to
+// setKeys.
+func TestDNSPatch_setKeys(t *testing.T) {
+	testSetKeys(t, (*DNSPatch).setKeys)
+}
+
+func TestConnPatch_setKeys(t *testing.T) {
+	testSetKeys(t, (*ConnPatch).setKeys)
+}
+
+func TestDesyncPatch_setKeys(t *testing.T) {
+	testSetKeys(t, (*DesyncPatch).setKeys)
+}
+
+// testSetKeys checks that setKeys gives the tag of each field of a patch P
+// that sets that field alone, and no key for an empty patch.
+func testSetKeys[P any](t *testing.T, setKeys func(p *P) []string) {
+	t.Helper()
+
+	var empty P
+	assert.Empty(t, setKeys(&empty))
+	for tag, p := range patchesOfOneField[P]() {
+		t.Run(tag, func(t *testing.T) {
+			assert.Equal(t, []string{tag}, setKeys(&p))
+		})
+	}
+}
+
+// Each field of a DesyncPatch, set alone, is an option of the kind of flow of
+// its prefix, if any, and of no other kind.
+func TestDesyncPatch_setsKind(t *testing.T) {
+	var empty DesyncPatch
+	assert.False(t, empty.setsTLS() || empty.setsQUIC() || empty.setsUDP())
+	for tag, p := range patchesOfOneField[DesyncPatch]() {
+		t.Run(tag, func(t *testing.T) {
+			assert.Equal(t, strings.HasPrefix(tag, "tls-"), p.setsTLS(), "setsTLS")
+			assert.Equal(t, strings.HasPrefix(tag, "quic-"), p.setsQUIC(), "setsQUIC")
+			assert.Equal(t, strings.HasPrefix(tag, "udp-"), p.setsUDP(), "setsUDP")
+		})
 	}
 }

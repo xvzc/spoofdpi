@@ -16,8 +16,10 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/rs/zerolog"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 func TestConfig_UnmarshalTOML(t *testing.T) {
@@ -405,6 +407,33 @@ func changedFields(a, b any) []string {
 	return names
 }
 
+// setFields returns the names of the fields of patch, a struct of pointers,
+// that are set.
+func setFields(patch any) []string {
+	v := reflect.ValueOf(patch)
+	var names []string
+	for i := range v.NumField() {
+		if !v.Field(i).IsNil() {
+			names = append(names, v.Type().Field(i).Name)
+		}
+	}
+	return names
+}
+
+// patchesOfOneField returns, by the tag of each field of the patch P, a P that
+// sets that field alone, to the zero value of its type.
+func patchesOfOneField[P any]() map[string]P {
+	patches := map[string]P{}
+	typ := reflect.TypeFor[P]()
+	for i := range typ.NumField() {
+		var p P
+		field := reflect.ValueOf(&p).Elem().Field(i)
+		field.Set(reflect.New(field.Type().Elem()))
+		patches[typ.Field(i).Tag.Get("toml")] = p
+	}
+	return patches
+}
+
 // Every option is read from the TOML key of its tag: the key, set alone to its
 // sample, changes the field of the option, to the sample's value, and no
 // other. Only safe-sni counts
@@ -478,10 +507,12 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 		{
 			name: "rule https fake count > 0",
 			config: Config{
-				Rules: RuleSets{TLS: []Rule[DesyncOptions]{
+				Rules: RuleSets{TLS: []Rule[DesyncPatch]{
 					{
-						Settings: DesyncOptions{TLSFakePreflight: uint8(1)},
-						Keys:     ruleKeys("tls-fake-preflight"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{TLSFakePreflight: uint8(1)},
+							"tls-fake-preflight",
+						),
 					},
 				}},
 			},
@@ -504,10 +535,12 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 				RuntimeConfig: RuntimeConfig{
 					Desync: DesyncOptions{TLSSkip: true},
 				},
-				Rules: RuleSets{TLS: []Rule[DesyncOptions]{
+				Rules: RuleSets{TLS: []Rule[DesyncPatch]{
 					{
-						Settings: DesyncOptions{TLSFakeStutter: 1},
-						Keys:     ruleKeys("tls-fake-stutter"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{TLSFakeStutter: 1},
+							"tls-fake-stutter",
+						),
 					},
 				}},
 			},
@@ -519,10 +552,14 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 				RuntimeConfig: RuntimeConfig{
 					Desync: DesyncOptions{TLSSkip: true, TLSFakePreflight: 3},
 				},
-				Rules: RuleSets{TLS: []Rule[DesyncOptions]{{
-					Settings: DesyncOptions{TLSSkip: true, TLSFakePreflight: 3, FakeTTLMin: 2},
-					Keys:     ruleKeys("fake-ttl-min"),
-				}}},
+				Rules: RuleSets{TLS: []Rule[DesyncPatch]{
+					{
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{FakeTTLMin: 2},
+							"fake-ttl-min",
+						),
+					},
+				}},
 			},
 			expect: false,
 		},
@@ -532,10 +569,14 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 				RuntimeConfig: RuntimeConfig{
 					Desync: DesyncOptions{TLSSkip: true, TLSFakePreflight: 3},
 				},
-				Rules: RuleSets{TLS: []Rule[DesyncOptions]{{
-					Settings: DesyncOptions{TLSFakePreflight: 3, TLSSplitDisorder: true},
-					Keys:     ruleKeys("tls-split-disorder"),
-				}}},
+				Rules: RuleSets{TLS: []Rule[DesyncPatch]{
+					{
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{TLSSplitDisorder: true},
+							"tls-split-disorder",
+						),
+					},
+				}},
 			},
 			expect: true,
 		},
@@ -543,12 +584,20 @@ func TestConfig_NeedsTCPStack(t *testing.T) {
 			name: "a rule's fakes, skipped by itself, unskipped by another rule",
 			config: Config{
 				RuntimeConfig: RuntimeConfig{Desync: DesyncOptions{TLSSkip: true}},
-				Rules: RuleSets{TLS: []Rule[DesyncOptions]{
+				Rules: RuleSets{TLS: []Rule[DesyncPatch]{
 					{
-						Settings: DesyncOptions{TLSSkip: true, TLSFakePreflight: 3},
-						Keys:     ruleKeys("tls-skip", "tls-fake-preflight"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{TLSSkip: true, TLSFakePreflight: 3},
+							"tls-skip",
+							"tls-fake-preflight",
+						),
 					},
-					{Settings: DesyncOptions{TLSSkip: false}, Keys: ruleKeys("tls-skip")},
+					{
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{TLSSkip: false},
+							"tls-skip",
+						),
+					},
 				}},
 			},
 			expect: true,
@@ -593,10 +642,12 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 		{
 			name: "rule udp fake count > 0",
 			config: Config{
-				Rules: RuleSets{UDP: []Rule[DesyncOptions]{
+				Rules: RuleSets{UDP: []Rule[DesyncPatch]{
 					{
-						Settings: DesyncOptions{UDPFakePreflight: uint8(1)},
-						Keys:     ruleKeys("udp-fake-preflight"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{UDPFakePreflight: uint8(1)},
+							"udp-fake-preflight",
+						),
 					},
 				}},
 			},
@@ -608,10 +659,13 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 				RuntimeConfig: RuntimeConfig{
 					Desync: DesyncOptions{UDPSkip: true, UDPFakePreflight: 1},
 				},
-				Rules: RuleSets{UDP: []Rule[DesyncOptions]{
+				Rules: RuleSets{UDP: []Rule[DesyncPatch]{
 					{
-						Settings: DesyncOptions{UDPSkip: true, UDPFakePreflight: 1},
-						Keys:     ruleKeys("udp-skip", "udp-fake-preflight"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{UDPSkip: true, UDPFakePreflight: 1},
+							"udp-skip",
+							"udp-fake-preflight",
+						),
 					},
 				}},
 			},
@@ -623,10 +677,12 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 				RuntimeConfig: RuntimeConfig{
 					Desync: DesyncOptions{UDPSkip: true},
 				},
-				Rules: RuleSets{UDP: []Rule[DesyncOptions]{
+				Rules: RuleSets{UDP: []Rule[DesyncPatch]{
 					{
-						Settings: DesyncOptions{UDPFakePreflight: 1},
-						Keys:     ruleKeys("udp-fake-preflight"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{UDPFakePreflight: 1},
+							"udp-fake-preflight",
+						),
 					},
 				}},
 			},
@@ -644,10 +700,12 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 		{
 			name: "rule quic fakes",
 			config: Config{
-				Rules: RuleSets{QUIC: []Rule[DesyncOptions]{
+				Rules: RuleSets{QUIC: []Rule[DesyncPatch]{
 					{
-						Settings: DesyncOptions{QUICFakePreflight: 1},
-						Keys:     ruleKeys("quic-fake-preflight"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{QUICFakePreflight: 1},
+							"quic-fake-preflight",
+						),
 					},
 				}},
 			},
@@ -659,14 +717,18 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 				RuntimeConfig: RuntimeConfig{
 					Desync: DesyncOptions{QUICMode: QUICModeDrop},
 				},
-				Rules: RuleSets{QUIC: []Rule[DesyncOptions]{
+				Rules: RuleSets{QUIC: []Rule[DesyncPatch]{
 					{
-						Settings: DesyncOptions{QUICMode: QUICModeFake},
-						Keys:     ruleKeys("quic-mode"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{QUICMode: QUICModeFake},
+							"quic-mode",
+						),
 					},
 					{
-						Settings: DesyncOptions{QUICMode: QUICModeDrop, QUICFakePreflight: 3},
-						Keys:     ruleKeys("quic-fake-preflight"),
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{QUICFakePreflight: 3},
+							"quic-fake-preflight",
+						),
 					},
 				}},
 			},
@@ -678,10 +740,15 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 				RuntimeConfig: RuntimeConfig{
 					Desync: DesyncOptions{QUICMode: QUICModeDrop},
 				},
-				Rules: RuleSets{QUIC: []Rule[DesyncOptions]{{
-					Settings: DesyncOptions{QUICMode: QUICModeDrop, QUICFakePreflight: 1},
-					Keys:     ruleKeys("quic-mode", "quic-fake-preflight"),
-				}}},
+				Rules: RuleSets{QUIC: []Rule[DesyncPatch]{
+					{
+						Patch: patchWithKeys[DesyncPatch](
+							DesyncOptions{QUICMode: QUICModeDrop, QUICFakePreflight: 1},
+							"quic-mode",
+							"quic-fake-preflight",
+						),
+					},
+				}},
 			},
 			expect: false,
 		},
@@ -730,16 +797,18 @@ func TestConfig_NeedsUDPStack(t *testing.T) {
 func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 	tlsFakes := DesyncOptions{TLSFakePreflight: 1}
 	quicFakes := DesyncOptions{QUICMode: QUICModeFake, QUICFakePreflight: 1}
-	tlsRule := func(keys ...string) Rule[DesyncOptions] {
-		return Rule[DesyncOptions]{
-			Settings: tlsFakes,
-			Keys:     ruleKeys(append(keys, "tls-fake-preflight")...),
+	tlsRule := func(keys ...string) Rule[DesyncPatch] {
+		return Rule[DesyncPatch]{
+			Patch: patchWithKeys[DesyncPatch](
+				tlsFakes,
+				append(keys, "tls-fake-preflight")...),
 		}
 	}
-	quicRule := func(keys ...string) Rule[DesyncOptions] {
-		return Rule[DesyncOptions]{
-			Settings: quicFakes,
-			Keys:     ruleKeys(append(keys, "quic-mode", "quic-fake-preflight")...),
+	quicRule := func(keys ...string) Rule[DesyncPatch] {
+		return Rule[DesyncPatch]{
+			Patch: patchWithKeys[DesyncPatch](
+				quicFakes,
+				append(keys, "quic-mode", "quic-fake-preflight")...),
 		}
 	}
 	socks5 := AppOptions{Mode: AppModeSOCKS5}
@@ -755,7 +824,7 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 		},
 		{
 			name:   "rule tls fakes without data",
-			config: Config{Rules: RuleSets{TLS: []Rule[DesyncOptions]{tlsRule()}}},
+			config: Config{Rules: RuleSets{TLS: []Rule[DesyncPatch]{tlsRule()}}},
 			expect: true,
 		},
 		{
@@ -770,7 +839,7 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			name: "rule quic fakes outside http mode",
 			config: Config{
 				App:   socks5,
-				Rules: RuleSets{QUIC: []Rule[DesyncOptions]{quicRule()}},
+				Rules: RuleSets{QUIC: []Rule[DesyncPatch]{quicRule()}},
 			},
 			expect: true,
 		},
@@ -779,7 +848,7 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			config: Config{
 				App:           AppOptions{Mode: AppModeHTTP},
 				RuntimeConfig: RuntimeConfig{Desync: quicFakes},
-				Rules:         RuleSets{QUIC: []Rule[DesyncOptions]{quicRule()}},
+				Rules:         RuleSets{QUIC: []Rule[DesyncPatch]{quicRule()}},
 			},
 			expect: false,
 		},
@@ -796,7 +865,7 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			name: "rule fakes inherit a set global safe-sni",
 			config: Config{
 				App:        socks5,
-				Rules:      RuleSets{QUIC: []Rule[DesyncOptions]{quicRule()}},
+				Rules:      RuleSets{QUIC: []Rule[DesyncPatch]{quicRule()}},
 				safeSNISet: true,
 			},
 			expect: false,
@@ -806,15 +875,15 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			config: Config{
 				App: socks5,
 				Rules: RuleSets{
-					TLS:  []Rule[DesyncOptions]{tlsRule("safe-sni"), {}},
-					QUIC: []Rule[DesyncOptions]{quicRule("safe-sni")},
+					TLS:  []Rule[DesyncPatch]{tlsRule("safe-sni"), {}},
+					QUIC: []Rule[DesyncPatch]{quicRule("safe-sni")},
 				},
 			},
 			expect: false,
 		},
 		{
 			name: "a rule sets another option",
-			config: Config{Rules: RuleSets{TLS: []Rule[DesyncOptions]{
+			config: Config{Rules: RuleSets{TLS: []Rule[DesyncPatch]{
 				tlsRule("tls-split"),
 			}}},
 			expect: true,
@@ -885,14 +954,15 @@ match = { domains = ["d.example"] }
 quic-mode = "drop"
 `
 	defaultName := DefaultConfig().Desync.SafeSNI
-	// safeSNIs returns the safe-sni of each tls and quic rule, by name.
+	// safeSNIs returns the safe-sni that each tls and quic rule sets, by
+	// name, or "" for none.
 	safeSNIs := func(cfg *Config) map[string]string {
 		got := map[string]string{}
 		for _, r := range cfg.Rules.TLS {
-			got["tls "+r.Name] = r.Settings.SafeSNI
+			got["tls "+r.Name] = lo.FromPtr(r.Patch.SafeSNI)
 		}
 		for _, r := range cfg.Rules.QUIC {
-			got["quic "+r.Name] = r.Settings.SafeSNI
+			got["quic "+r.Name] = lo.FromPtr(r.Patch.SafeSNI)
 		}
 		return got
 	}
@@ -909,6 +979,13 @@ quic-mode = "drop"
 		// apply one, which is kept.
 		assert.Equal(t, before, safeSNIs(cfg))
 		assert.Equal(t, "rule.example", safeSNIs(cfg)["tls own"])
+		// A flow of a rule without its own safe-sni takes the picked one.
+		require.Equal(t, "own", cfg.Rules.TLS[0].Name)
+		require.Equal(t, "tls", cfg.Rules.TLS[1].Name)
+		assert.Equal(t, "rule.example",
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).SafeSNI)
+		assert.Equal(t, "picked.example",
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[1]).SafeSNI)
 	})
 
 	// The user's value counts as set even when it is the default.
@@ -926,7 +1003,9 @@ quic-mode = "drop"
 			cfg.SetSafeSNI("picked.example")
 
 			assert.Equal(t, defaultName, cfg.Desync.SafeSNI)
-			assert.Equal(t, defaultName, safeSNIs(cfg)["tls tls"])
+			require.Equal(t, "tls", cfg.Rules.TLS[1].Name)
+			assert.Equal(t, defaultName,
+				ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[1]).SafeSNI)
 		})
 	}
 }
@@ -981,8 +1060,8 @@ func TestConfig_IPFamiliesInUse(t *testing.T) {
 	rulesWith := func(families ...IPFamily) RuleSets {
 		var sets RuleSets
 		for _, f := range families {
-			sets.Conn = append(sets.Conn, Rule[ConnOptions]{
-				Settings: ConnOptions{IPFamilies: f}, Keys: ruleKeys("ip-families"),
+			sets.Conn = append(sets.Conn, Rule[ConnPatch]{
+				Patch: patchWithKeys[ConnPatch](ConnOptions{IPFamilies: f}, "ip-families"),
 			})
 		}
 		return sets
@@ -1226,8 +1305,9 @@ ip-families = ["ipv4"]
 			require.Len(t, cfg.Rules.Conn, len(tc.want))
 			for i, want := range tc.want {
 				r := cfg.Rules.Conn[i]
-				assert.Equal(t, want, r.Settings.IPFamilies, r.Name)
-				assert.Equal(t, r.Name != "unset", r.IsSet("ip-families"), r.Name)
+				assert.Equal(t, want,
+					ruleSettings(&ConnRuleKind, &cfg.Conn, r).IPFamilies, r.Name)
+				assert.Equal(t, r.Name != "unset", r.Patch.IPFamilies != nil, r.Name)
 			}
 		})
 	}
@@ -1310,7 +1390,11 @@ match = { domains = ["example.com"] }
 tls-fake-preflight = 3
 `)
 		require.Len(t, cfg.Rules.TLS, 1)
-		assert.Equal(t, uint8(3), cfg.Rules.TLS[0].Settings.TLSFakePreflight)
+		assert.Equal(
+			t,
+			uint8(3),
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).TLSFakePreflight,
+		)
 	})
 }
 
@@ -1366,7 +1450,7 @@ tls-split = "mode=chunk"
 		assert.Equal(
 			t,
 			chunk(DefaultChunkSize),
-			cfg.Rules.TLS[0].Settings.TLSSplit,
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).TLSSplit,
 			"not the base size",
 		)
 	})
@@ -1608,7 +1692,7 @@ tls-split-disorder = true
 tls-split-disorder = false
 `)
 		require.Len(t, cfg.Rules.TLS, 1)
-		got := cfg.Rules.TLS[0].Settings
+		got := ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0])
 		assert.Equal(t, int8(-5), got.FakeTTLOffset)
 		assert.Equal(t, uint8(3), got.TLSFakePreflight)
 		assert.False(t, got.TLSSplitDisorder)
@@ -1631,8 +1715,8 @@ udp-fake-preflight = 1
 			assert.True(t, cfg.Desync.UDPSkip)
 			require.Len(t, cfg.Rules.TLS, 1)
 			require.Len(t, cfg.Rules.UDP, 1)
-			assert.False(t, cfg.Rules.TLS[0].Settings.TLSSkip)
-			assert.False(t, cfg.Rules.UDP[0].Settings.UDPSkip)
+			assert.False(t, ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).TLSSkip)
+			assert.False(t, ruleSettings(&UDPRuleKind, &cfg.Desync, cfg.Rules.UDP[0]).UDPSkip)
 		},
 	)
 
@@ -1697,7 +1781,10 @@ tls-fake-bad-md5sig = false
 `)
 		assert.True(t, cfg.Desync.TLSFakeBadMD5Sig)
 		require.Len(t, cfg.Rules.TLS, 1)
-		assert.False(t, cfg.Rules.TLS[0].Settings.TLSFakeBadMD5Sig)
+		assert.False(
+			t,
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).TLSFakeBadMD5Sig,
+		)
 	})
 
 	t.Run("cli overrides toml", func(t *testing.T) {
@@ -1745,7 +1832,11 @@ tls-fake-stutter = 3
 `)
 		assert.Equal(t, uint8(2), cfg.Desync.TLSFakeStutter)
 		require.Len(t, cfg.Rules.TLS, 1)
-		assert.Equal(t, uint8(3), cfg.Rules.TLS[0].Settings.TLSFakeStutter)
+		assert.Equal(
+			t,
+			uint8(3),
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).TLSFakeStutter,
+		)
 	})
 
 	t.Run("rule-only stutter needs packet capture", func(t *testing.T) {
@@ -1807,7 +1898,7 @@ tls-fake-seq-offset = -10000
 		assert.Equal(t, 50*time.Millisecond, cfg.Desync.TLSSynAckTimeout)
 
 		require.Len(t, cfg.Rules.TLS, 1)
-		r := cfg.Rules.TLS[0].Settings
+		r := ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0])
 		assert.Equal(t, int64(-10000), r.TLSFakeSeqOffset)
 		assert.Equal(t, int64(66000), r.TLSFakeAckOffset, "rule inherits fake-ack-offset")
 		assert.Equal(
@@ -1867,7 +1958,11 @@ fake-ttl-offset = 0
 `)
 		assert.Equal(t, int8(1), cfg.Desync.FakeTTLOffset)
 		require.Len(t, cfg.Rules.TLS, 1)
-		assert.Equal(t, int8(0), cfg.Rules.TLS[0].Settings.FakeTTLOffset)
+		assert.Equal(
+			t,
+			int8(0),
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).FakeTTLOffset,
+		)
 
 		cfg, _ = runWithTOML(t, "", "--desync-fake-ttl-offset", "1")
 		assert.Equal(t, int8(1), cfg.Desync.FakeTTLOffset)
@@ -1906,11 +2001,15 @@ fake-ttl-max = 12
 		assert.Equal(t, uint8(20), cfg.Desync.FakeTTLMax)
 		assert.Equal(t, int8(-5), cfg.Desync.FakeTTLOffset)
 		require.Len(t, cfg.Rules.TLS, 1)
-		assert.Equal(t, uint8(12), cfg.Rules.TLS[0].Settings.FakeTTLMax)
+		assert.Equal(
+			t,
+			uint8(12),
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).FakeTTLMax,
+		)
 		assert.Equal(
 			t,
 			int8(-5),
-			cfg.Rules.TLS[0].Settings.FakeTTLOffset,
+			ruleSettings(&TLSRuleKind, &cfg.Desync, cfg.Rules.TLS[0]).FakeTTLOffset,
 			"rule inherits",
 		)
 	})
@@ -2093,11 +2192,27 @@ func TestDesyncFlagsRemoved(t *testing.T) {
 	}
 }
 
-// ruleKeys returns the Keys of a rule that sets the options keys.
-func ruleKeys(keys ...string) map[string]bool {
-	set := map[string]bool{}
-	for _, key := range keys {
-		set[key] = true
+// patchWithKeys returns the patch that sets the options keys of the settings
+// s, each to its value in s, and no other.
+func patchWithKeys[P any](s any, keys ...string) P {
+	p := testutil.PatchOf[P](s)
+	v := reflect.ValueOf(&p).Elem()
+	found := 0
+	for i := range v.NumField() {
+		if slices.Contains(keys, v.Type().Field(i).Tag.Get("toml")) {
+			found++
+		} else {
+			v.Field(i).SetZero()
+		}
 	}
-	return set
+	if found != len(keys) {
+		panic(fmt.Sprintf("%T lacks one of the options %v", p, keys))
+	}
+	return p
+}
+
+// ruleSettings returns the settings of a flow that r, a rule of kind, alone
+// matches: base with r merged over it.
+func ruleSettings[S, P any](kind *RuleKind[S, P], base *S, r Rule[P]) S {
+	return kind.Merge(base, []*Rule[P]{&r})
 }
