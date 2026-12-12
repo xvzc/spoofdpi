@@ -84,6 +84,10 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 	after := snapshot()
 	writeFile(t, filepath.Join(dir, "after.txt"), after)
 
+	// ipv4-untouched and ipv6-untouched pass when the routes of the family
+	// left out, and on Linux its rules, are as before while spoofdpi runs.
+	// The IPv6 link-local and multicast routes that the kernel adds to the
+	// TUN when it comes up do not count.
 	t.Run(excluded+"-untouched", func(t *testing.T) {
 		changes := lineChanges(
 			withoutTUNLinkLocal(familyState(before, excluded), tunName),
@@ -97,6 +101,10 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 		}
 	})
 
+	// ipv6-captured and ipv4-captured pass when each prefix that TUN mode
+	// captures for the family in use leads into the TUN while spoofdpi runs
+	// (see captureRoutes). Other routes into the TUN, such as that of its
+	// own subnet, do not count.
 	t.Run(family+"-captured", func(t *testing.T) {
 		var nat64 []netip.Prefix
 		if family == "ipv6" {
@@ -119,6 +127,7 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 		}
 	})
 
+	// graceful-exit passes when spoofdpi exits 0 within 15 s of SIGINT.
 	t.Run("graceful-exit", func(t *testing.T) {
 		if !graceful {
 			t.Fatal("no exit within 15s after SIGINT; killed")
@@ -128,6 +137,8 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 		}
 	})
 
+	// reset-diff passes when the snapshot after exit matches the one before
+	// the start; a failed check keeps the differences in reset.diff.
 	t.Run("reset-diff", func(t *testing.T) {
 		changes := lineChanges(before, after)
 		if len(changes) == 0 {
@@ -140,6 +151,7 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 			strings.Join(changes[:min(len(changes), 20)], "\n"))
 	})
 
+	// tun-removed passes when the TUN interface is gone.
 	t.Run("tun-removed", func(t *testing.T) {
 		if ifaceExists(tunName) {
 			t.Fatalf("%s still exists", tunName)
@@ -196,9 +208,10 @@ func loggedNAT64Prefixes(log string) ([]netip.Prefix, error) {
 // captureRoutes returns the lines of state, the routes of family, that
 // route a prefix that TUN mode captures into tunName, and the prefixes
 // that no line routes there. For IPv4, the prefixes are 0.0.0.0/1 and
-// 128.0.0.0/1, or the default route, which the capture table of Linux
-// holds in their place. For IPv6, they are 2000::/3 and nat64, the NAT64
-// prefixes that spoofdpi uses.
+// 128.0.0.0/1 (0/1 and 128.0/1 as macOS prints them), or a default route
+// into tunName, which the capture table of Linux holds in their place. For
+// IPv6, they are 2000::/3 and nat64, the NAT64 prefixes that TUN mode routes
+// into the TUN (see loggedNAT64Prefixes).
 func captureRoutes(
 	state, tunName, family string,
 	nat64 []netip.Prefix,

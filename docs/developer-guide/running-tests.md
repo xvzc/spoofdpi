@@ -119,22 +119,9 @@ Options, passed after `-args`:
 | `-out` | `out/e2e/fake-egress-<time>` | Where the artifacts of all tests go. |
 | `-app-args` | none | spoofdpi options added to every spoofdpi run of the end-to-end tests, after the test's own, split on white space. `TestFakeEgress_NonRoot`, which checks how spoofdpi refuses to start without root, does not get them. `make` passes `APP_ARGS` here. An option that a test sets itself, such as `--app-mode`, breaks that test. |
 
-Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, and logs its evidence (counts, interfaces, TTLs or hop limits). spoofdpi runs with `--log-level trace`. Each mode keeps `spoofdpi.log`, `before.txt`, `after.txt`, and on a failed reset `reset.diff` in its artifacts directory.
+Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, and logs its evidence (counts, interfaces, TTLs or hop limits). spoofdpi runs with `--log-level trace`. Each mode keeps `spoofdpi.log` and `before.txt` in its artifacts directory, and TUN mode also `after.txt` and, on a failed reset, `reset.diff`.
 
-| Check | Passes when |
-| --- | --- |
-| `no-state-file`, `no-state-file-after-exit` | spoofdpi wrote no `/tmp/spoofdpi*.state` file since the snapshot, while running and after exit. |
-| `fetch/<host>` | The site answers through spoofdpi with an HTTP response, whatever its status. |
-| `fakes-on-physical` | Low-TTL or low-hop-limit fakes, over IPv4 or IPv6, leave through the physical interfaces: at least one in all, and none of a family on the other family's interface. It logs the IPv4 and IPv6 counts of each interface. |
-| `fakes-ttl-above-1` | No captured fake has a TTL or hop limit of 1 or less, which expires at the first hop. |
-| `fake-log` | The log shows `sent fake packets`. |
-| `bad-checksums` | No captured fake, IPv4 or IPv6, has a wrong TCP checksum. |
-| `fakes-on-tun` | TUN mode only: no fake loops into the TUN. |
-| `graceful-exit` | TUN mode only: spoofdpi exits 0 within 15 s of SIGINT. |
-| `reset-diff` | TUN mode only: routes, rules, and interfaces match the snapshot. It holds the IPv4 and IPv6 routes, on FreeBSD those of every FIB, and on Linux the IPv4 and IPv6 rules too. |
-| `tun-removed` | TUN mode only: the TUN interface is gone. |
-
-`TestFakeEgress_NonRoot` passes when startup without root exits non-zero and names the root requirement and the remedy.
+Each check's pass condition is in the comment above its `t.Run` in `test/e2e/fake_egress_test.go`, and that of `TestFakeEgress_NonRoot` in its doc comment.
 
 The [TUN IP families test](#tun-ip-families-test) runs in the same step as root.
 
@@ -155,52 +142,9 @@ $ go test -tags e2e -count=1 -timeout 30m -v -run '^TestProxyModes_NonRoot$' ./t
 
 `make test-e2e` runs it too, in its `-run NonRoot` step. Both targets pass `-timeout 30m`: when every request times out, the test takes about 22 minutes, more than the default `-timeout` of 10 minutes. Before each run, the test fails if less time is left than the run may take, so that `go test` does not end the test binary without its cleanups. On Linux and FreeBSD, spoofdpi also gets SIGINT when the test binary dies; on macOS, check with `pgrep -lx spoofdpi` after a killed run. To run a part of the matrix, narrow `-run`, such as `-run 'TestProxyModes_NonRoot/socks5/udp/'` or `-run 'TestProxyModes_NonRoot/.*/.*/ip-families-ipv4'`.
 
-The test runs spoofdpi once for each combination of the mode (`http`, `socks5`), the DNS mode (`udp`, `https`, `system`), and `ip-families` (`ip-families-default`, `ip-families-ipv4` for `--conn-ip-families ipv4`), with `--log-level trace` and the config file `proxy-modes/spoofdpi.toml` in the artifacts directory, passed with `--config`. It holds two rules: `e2e-cidrs` for the `cidrs` `104.16.0.0/12` and `1.0.0.0/24`, and `e2e-domain` for the `domains` `example.org`. At the trace level, spoofdpi logs a `match` line for each request that selects a rule, with the rule's `name` in its `summary`. An explicit `--config` loads that file alone, so the user's own config files are not read. Each run makes these requests, each a subtest such as `TestProxyModes_NonRoot/http/udp/ip-families-default/fetch-ipv4-only-site`:
+The test runs spoofdpi once for each combination of the mode (`http`, `socks5`), the DNS mode (`udp`, `https`, `system`), and `ip-families` (`ip-families-default`, `ip-families-ipv4` for `--conn-ip-families ipv4`), with `--log-level trace` and the config file `proxy-modes/spoofdpi.toml` in the artifacts directory, passed with `--config`. It holds two rules: `e2e-cidrs` for the `cidrs` `104.16.0.0/12` and `1.0.0.0/24`, and `e2e-domain` for the `domains` `example.org`. At the trace level, spoofdpi logs a `match` line for each request that selects a rule, with the rule's `name` in its `summary`. An explicit `--config` loads that file alone, so the user's own config files are not read. Each request is a subtest, such as `TestProxyModes_NonRoot/http/udp/ip-families-default/fetch-ipv4-only-site`.
 
-| Case | Request | Passes when |
-| --- | --- | --- |
-| `fetch-ipv4-only-site` | `https://github.com/`, a site without IPv6 | It answers with an HTTP response. |
-| `fetch-dual-stack-site` | `https://www.google.com/` | It answers with an HTTP response. |
-| `fetch-ipv4-literal` | `https://1.1.1.1/`: `CONNECT 1.1.1.1:443`, or SOCKS5 ATYP 1 | It answers with an HTTP response. |
-| `rule-domain` | `https://example.org/`, which selects `e2e-domain` whatever it resolves to | It answers with an HTTP response. |
-| `rule-cidr-name` | `https://www.cloudflare.com/`, which selects `e2e-cidrs` through its A records, although its AAAA records are outside it | It answers with an HTTP response. |
-| `rule-ipv4-literal` | `https://1.0.0.1/`, which selects `e2e-cidrs` | It answers with an HTTP response. |
-| `udp-dns-ipv4-literal` | SOCKS5 only: a DNS query for `example.com` A to `8.8.8.8:53` through `UDP ASSOCIATE` | A reply with answers arrives, headed with ATYP 1 and `8.8.8.8:53`. |
-| `udp-dns-name` | SOCKS5 only: the same query to `dns.google:53`, sent as a name | A reply with answers arrives from port 53 of an address the network kind allows (see below). |
-
-In SOCKS5 mode, names are sent as names (ATYP 3) and IP literals as addresses. For `rule-domain` and `rule-cidr-name`, the test logs the addresses the name resolves to on the host, since spoofdpi logs only how many it got.
-
-After the requests, spoofdpi is stopped with SIGINT, and these checks read its log. The `log/<case>/...` checks read the lines of that case's requests, found by their trace ID:
-
-| Check | Passes when |
-| --- | --- |
-| `graceful-exit` | spoofdpi exits 0 within 15 s of SIGINT. |
-| `log/no-errors` | The log has no `ERR`, `FTL`, or `PNC` line. |
-| `log/<case>/remote` | Every case has a `new remote conn` line, and its addresses fit the network kind (see below). A UDP reply to a name comes from the address dialed. |
-| `log/<case>/rule` | A `rule-*` case has a `match` line, and every `match` line of a case names the rule the case selects; the other cases have none. |
-| `log/no-nat64` | On a network with IPv4, and on an IPv6-only network with `--conn-ip-families ipv4`, where spoofdpi has no NAT64 translator: no `nat64`, `via nat64`, or `no NAT64 prefix found (ipv4only.arpa)` line. |
-| `log/nat64-prefix` | IPv6-only, without `--conn-ip-families ipv4`: a `nat64` line for each prefix, none twice, each with `source=ipv4only.arpa`; or, without a prefix, one `no NAT64 prefix found (ipv4only.arpa)` warning and no `nat64` line. |
-| `log/no-ipv6-warning` | With `--conn-ip-families ipv4`: no warning `no usable IPv6 route was found`, as spoofdpi warns about a missing route only for a family that some connection uses. |
-| `log/<case>/dial-via-nat64` | IPv6-only with a NAT64 prefix, without `--conn-ip-families ipv4`: a `dial via nat64` line with a `via` in the prefix for each case dialed through NAT64: with `dst=` for an IPv4 literal, and with `name=` for the IPv4-only site. A name that a DNS64 resolver, such as the system one, already answered with NAT64 addresses has no line; then every address it was dialed at must be in the prefix. Other names have no such line. |
-| `log/dns-server-via-nat64` | IPv6-only with a NAT64 prefix and the `udp` DNS mode: a `dns server via nat64` line for `8.8.8.8:53` with a `via` in the prefix. |
-
-The network kind comes from the startup log:
-
-| Kind | Startup log | Expectations |
-| --- | --- | --- |
-| IPv6-only | `network; kind=ipv6-only`, with IPv6 on or off | Every remote address is IPv6. For the IPv4-only site and the IPv4 literals, it is in the NAT64 prefix; otherwise it is not. `udp-dns-name` replies from a native IPv6 address. With `--conn-ip-families ipv4`, every case fails (see below). |
-| Dual-stack | `egress` lines for `family=ipv4` and `family=ipv6` | No NAT64 line. An IP literal is dialed as itself. Names, and `udp-dns-name`, may use either family: a DNS64 resolver, such as a phone's hotspot, gives NAT64 addresses for IPv4-only names, which the network reaches by itself. |
-| IPv4-only | `egress; family=ipv4` and the warning `no usable IPv6 route was found` | No NAT64 line. Every remote address is IPv4, and so is the reply of `udp-dns-name`. |
-| IPv4, IPv6 off | `egress; family=ipv4` in a `--conn-ip-families ipv4` run, which the test does not tell apart as dual-stack or IPv4-only | As IPv4-only. |
-
-When the startup log tells no kind, the run fails.
-
-On an IPv6-only network, a `--conn-ip-families ipv4` run checks that no case reaches its destination: spoofdpi synthesizes NAT64 addresses only for an `ip-families` with `ipv6`, so it dials the IPv4 addresses as they are, and they fail at connect time. Its startup log has a `network; kind=ipv6-only` line and no NAT64 line, as spoofdpi then looks for no NAT64 prefix. Each case passes when its fetch gets no HTTP response, or its UDP query no reply. Of the log checks, it runs `log/no-ipv6-warning`, `log/no-nat64`, and, for each case, `log/<case>/no-remote`, which passes when the case has no `new remote conn` line; the others do not apply, as the failed requests log errors.
-
-Some cases skip with a reason:
-
-- On an IPv6-only network without a NAT64 prefix, without `--conn-ip-families ipv4`, the cases that need IPv4: the IPv4 destinations, and every name with the `udp` DNS mode (its server, `8.8.8.8`, is IPv4).
-- On an IPv6-only macOS host with the `system` DNS mode, `rule-cidr-name`: the system resolver may give no A records there, which its rule needs. `rule-domain` still checks rule matching.
+Each case's request and pass condition are in `proxyCases` in `test/e2e/proxy_modes_test.go`. After the requests, spoofdpi is stopped with SIGINT, and the `graceful-exit` and `log/...` checks run; each is described where `runProxyMode` and `proxyLogChecks` add it. The expectations follow the network kind that the test reads from the startup log, described at `proxyNetKind` in `test/e2e/proxy_modes_log_test.go`; a run whose startup log tells no kind fails. A skipped case gives its reason. On an IPv6-only host, the `ip-families-ipv4` runs expect every request to fail.
 
 Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-timeout`, and `-out` above. The sites must differ from each other and from the other hosts of the cases, as the log checks find a case by its host; the test fails otherwise. They must also select no rule of the config, or their `log/<case>/rule` check fails.
 
@@ -227,13 +171,7 @@ $ go test -exec sudo -tags e2e -count=1 -v -run '^TestTUNIPFamilies_RequireRoot$
 
 Each run takes snapshots of the routes, and on Linux the rules, before the start, while spoofdpi runs, and after it exits, kept as `before.txt`, `during.txt`, and `after.txt` in `tun-ip-families/<family>` of the artifacts directory, with `spoofdpi.log`.
 
-| Check | Passes when |
-| --- | --- |
-| `ipv4-untouched`, `ipv6-untouched` | The routes of the family left out, and on Linux its rules, are as before while spoofdpi runs. The IPv6 link-local and multicast routes that the kernel adds to the TUN when it comes up do not count. |
-| `ipv6-captured`, `ipv4-captured` | The prefixes that TUN mode captures for the family in use lead into the TUN while spoofdpi runs: for IPv4, `0.0.0.0/1` and `128.0.0.0/1` (`0/1` and `128.0/1` in the output of macOS), or the default route of the capture table on Linux; for IPv6, `2000::/3` and each prefix of a `nat64` line in the log, which spoofdpi logs for each usable NAT64 prefix, except those that overlap the TUN's unique local range `fd53:7064::/48`, which TUN mode does not route into the TUN. Other routes into the TUN, such as that of its own subnet, do not count. |
-| `graceful-exit` | spoofdpi exits 0 within 15 s of SIGINT. |
-| `reset-diff` | The snapshot after exit matches the one before the start; the differences are kept in `reset.diff`. |
-| `tun-removed` | The TUN interface is gone. |
+Each check is a subtest, such as `TestTUNIPFamilies_RequireRoot/ip-families-ipv6/ipv4-untouched`. Its pass condition is in the comment above its `t.Run` in `test/e2e/tun_ip_families_test.go`.
 
 `ipv4-untouched`, `ipv6-untouched`, and `reset-diff` can fail when a VPN, DHCP, or another tool changes routes during the run. Read the snapshots, and rerun once if the change is unrelated.
 

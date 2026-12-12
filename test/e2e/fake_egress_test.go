@@ -20,11 +20,11 @@ import (
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
-// Both root tests check that spoofdpi's low-TTL (IPv4) or low-hop-limit (IPv6)
-// fake packets leave through the physical interfaces, those of the IPv4 and
-// the IPv6 route to the internet (and never through the TUN), and the TUN test
-// also checks that a run puts the routes, rules and interfaces back on SIGINT.
-
+// TestFakeEgress_Proxy_RequireRoot and TestFakeEgress_TUN_RequireRoot check
+// that spoofdpi's low-TTL (IPv4) or low-hop-limit (IPv6) fake packets leave
+// through the physical interfaces, those of the IPv4 and the IPv6 route to the
+// internet (and never through the TUN), and the TUN test also checks that a
+// run puts the routes, rules and interfaces back on SIGINT.
 func TestFakeEgress_Proxy_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	runFakeEgress(t, false)
@@ -35,8 +35,9 @@ func TestFakeEgress_TUN_RequireRoot(t *testing.T) {
 	runFakeEgress(t, true)
 }
 
-// TestFakeEgress_NonRoot checks that fake packets without root fail at startup
-// with an error that names the option.
+// TestFakeEgress_NonRoot checks that fake packets without root fail at startup:
+// it passes when spoofdpi exits non-zero within -start-timeout, and its output
+// names the root requirement and the option, desync.tls-fake-preflight.
 func TestFakeEgress_NonRoot(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("must run as a normal user")
@@ -188,6 +189,9 @@ func runFakeEgress(t *testing.T, tun bool) {
 	if tun {
 		t.Logf("tun interface: %s", tunName)
 	}
+	// no-state-file and no-state-file-after-exit pass when spoofdpi has
+	// written no /tmp/spoofdpi*.state file since the snapshot, while it runs
+	// and after it exits.
 	t.Run("no-state-file", func(t *testing.T) { checkNoStateFile(t, snapshotTime) })
 
 	var physCaptures []*capture
@@ -226,14 +230,16 @@ func runFakeEgress(t *testing.T, tun bool) {
 		c.stop()
 	}
 	graceful := spoofdpi.stop(15 * time.Second)
+	// no-state-file-after-exit: see no-state-file.
 	t.Run("no-state-file-after-exit", func(t *testing.T) {
 		checkNoStateFile(t, snapshotTime)
 	})
 
 	for _, f := range fetches {
+		// fetch/<host> passes when the site answers through spoofdpi with an
+		// HTTP response, whatever its status: only reaching the site matters,
+		// and a site may redirect or refuse the client with a 4xx or 5xx.
 		t.Run("fetch/"+f.host, func(t *testing.T) {
-			// Any HTTP response passes: only reaching the site matters, and
-			// a site may redirect or refuse the client with a 4xx or 5xx.
 			if f.err != nil {
 				t.Fatalf("status=%d err=%v", f.status, f.err)
 			}
@@ -241,9 +247,11 @@ func runFakeEgress(t *testing.T, tun bool) {
 		})
 	}
 
-	// On a dual-stack host, the fakes of a site may all go over one family, so
-	// any fake passes the count, but each family's fakes must leave through
-	// that family's interface.
+	// fakes-on-physical passes when at least one fake, IPv4 or IPv6, leaves
+	// through the physical interfaces, and no fake of a family that has a
+	// physical interface leaves through another one. On a dual-stack host,
+	// the fakes of a site may all go over one family, so any fake passes the
+	// count.
 	t.Run("fakes-on-physical", func(t *testing.T) {
 		total := 0
 		for _, c := range physCaptures {
@@ -259,9 +267,11 @@ func runFakeEgress(t *testing.T, tun bool) {
 		}
 	})
 
-	// A fake with TTL (IPv6: hop limit) 1 expires at the first hop, which is
-	// what a wrongly learned hop count of 1 sends. The log lines `ttl(tcp) update` in the
-	// artifacts show how that count was learned.
+	// fakes-ttl-above-1 passes when no captured fake, on the physical
+	// interfaces or the TUN, has a TTL (IPv6: hop limit) of 1 or less. Such a
+	// fake expires at the first hop, which is what a wrongly learned hop
+	// count of 1 sends. The log lines `ttl(tcp) update` in the artifacts show
+	// how that count was learned.
 	t.Run("fakes-ttl-above-1", func(t *testing.T) {
 		for _, c := range captures {
 			ttls := c.ttls()
@@ -272,6 +282,7 @@ func runFakeEgress(t *testing.T, tun bool) {
 		}
 	})
 
+	// fake-log passes when the log shows `sent fake packets`.
 	t.Run("fake-log", func(t *testing.T) {
 		n := strings.Count(readFile(t, logPath), "sent fake packets")
 		t.Logf("count=%d", n)
@@ -280,6 +291,8 @@ func runFakeEgress(t *testing.T, tun bool) {
 		}
 	})
 
+	// bad-checksums passes when no captured fake, IPv4 or IPv6, has a wrong
+	// TCP checksum.
 	t.Run("bad-checksums", func(t *testing.T) {
 		bad := 0
 		for _, c := range captures {
@@ -292,10 +305,12 @@ func runFakeEgress(t *testing.T, tun bool) {
 		}
 	})
 
+	// The checks below are of TUN mode only.
 	if !tun {
 		return
 	}
 
+	// fakes-on-tun passes when no fake loops into the TUN.
 	t.Run("fakes-on-tun", func(t *testing.T) {
 		fakes, _ := tunCapture.counts()
 		t.Logf("%s count=%d ttls=%v", tunName, fakes, tunCapture.ttls())
@@ -304,6 +319,7 @@ func runFakeEgress(t *testing.T, tun bool) {
 		}
 	})
 
+	// graceful-exit passes when spoofdpi exits 0 within 15 s of SIGINT.
 	t.Run("graceful-exit", func(t *testing.T) {
 		if !graceful {
 			t.Fatal("no exit within 15s after SIGINT; killed")
@@ -322,6 +338,10 @@ func runFakeEgress(t *testing.T, tun bool) {
 	writeFile(t, afterPath, after)
 	t.Logf("snapshot: %s", afterPath)
 
+	// reset-diff passes when the routes, rules, and interfaces match the
+	// snapshot taken before the start: the IPv4 and IPv6 routes, on FreeBSD
+	// those of every FIB, and on Linux the IPv4 and IPv6 rules too. A failed
+	// check keeps the differences in reset.diff.
 	t.Run("reset-diff", func(t *testing.T) {
 		out, err := exec.Command("diff", beforePath, afterPath).CombinedOutput()
 		var exitErr *exec.ExitError
@@ -339,6 +359,7 @@ func runFakeEgress(t *testing.T, tun bool) {
 			strings.Join(lines[:min(len(lines), 20)], "\n"))
 	})
 
+	// tun-removed passes when the TUN interface is gone.
 	t.Run("tun-removed", func(t *testing.T) {
 		if ifaceExists(tunName) {
 			t.Fatalf("%s still exists", tunName)

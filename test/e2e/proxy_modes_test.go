@@ -117,7 +117,9 @@ type proxyRun struct {
 // unreachable reports whether every request of r fails on the network
 // info tells: ip-families ipv4 alone on an IPv6-only network, where spoofdpi
 // does not synthesize NAT64 addresses, so the IPv4 addresses are dialed as
-// they are and fail at connect time.
+// they are and fail at connect time. Such a run checks that no case reaches
+// its destination (see checkUnreachable), skips no case, and runs only the
+// log checks that proxyLogChecks gives an unreachable run.
 func (r proxyRun) unreachable(info startupInfo) bool {
 	return r.ipv6Off && info.kind == kindIPv6Only
 }
@@ -170,24 +172,45 @@ func (c proxyCase) isLiteral() bool {
 	return err == nil
 }
 
+// proxyCases returns the requests of a run in mode. Each is a subtest, such as
+// http/udp/ip-families-default/fetch-ipv4-only-site. In a run that is not
+// unreachable (see proxyRun.unreachable), a case passes as follows:
+//
+//   - A fetch case passes when https://<host>/ answers through spoofdpi with
+//     an HTTP response, whatever its status (see checkFetch). In socks5 mode,
+//     names are sent as names (ATYP 3) and IP literals as addresses (see
+//     proxyFetch); in http mode, a literal is a CONNECT to it, such as
+//     CONNECT 1.1.1.1:443.
+//   - A udp case, of socks5 mode only, sends a DNS query for example.com A
+//     through UDP ASSOCIATE, and passes when a reply with answers arrives
+//     from port 53 (see checkUDPDNS).
 func proxyCases(mode string) []proxyCase {
 	tcs := []proxyCase{
+		// A site without IPv6 addresses, -ipv4-site.
 		{name: "fetch-ipv4-only-site", host: *ipv4SiteFlag, ipv4Only: true},
+		// A site with IPv4 and IPv6 addresses, -dual-stack-site.
 		{name: "fetch-dual-stack-site", host: *dualStackSiteFlag},
 		{name: "fetch-ipv4-literal", host: ipv4Literal, ipv4Only: true},
+		// Selects e2e-domain whatever the name resolves to.
 		{name: "rule-domain", host: ruleDomain, rule: domainRuleName},
+		// Selects e2e-cidrs through its A records, although its AAAA records
+		// are outside the rule's cidrs.
 		{name: "rule-cidr-name", host: ruleCIDRName, rule: cidrsRuleName},
 		{name: "rule-ipv4-literal", host: ruleLiteral, rule: cidrsRuleName, ipv4Only: true},
 	}
 	if mode == "socks5" {
 		tcs = append(
 			tcs,
+			// The query goes to 8.8.8.8:53, and its reply must be headed
+			// with ATYP 1 and 8.8.8.8:53.
 			proxyCase{
 				name:     "udp-dns-ipv4-literal",
 				host:     udpDNSLiteral,
 				udp:      true,
 				ipv4Only: true,
 			},
+			// The query goes to dns.google:53, sent as a name, and its reply
+			// must come from an address the network kind allows.
 			proxyCase{name: "udp-dns-name", host: udpDNSName, udp: true},
 		)
 	}
@@ -216,7 +239,9 @@ func needsNAT64(r proxyRun, c proxyCase) bool {
 }
 
 // skipReason returns why c cannot be checked in run r on the network info
-// tells, or "" when it can.
+// tells, or "" when it can. Cases skip on an IPv6-only network only: without
+// a NAT64 prefix, those that need IPv4 (see needsNAT64), and on macOS with the
+// system DNS mode, rule-cidr-name.
 func skipReason(r proxyRun, info startupInfo, c proxyCase, goos string) string {
 	if info.kind != kindIPv6Only {
 		return ""
@@ -239,6 +264,8 @@ func runProxyMode(t *testing.T, r proxyRun, configPath string) {
 	logPath := filepath.Join(dir, "spoofdpi.log")
 	spoofdpi := startSpoofdpi(t, logPath, r.args(configPath)...)
 
+	// The run fails when the startup log tells no network kind, or has NAT64
+	// lines that do not fit it.
 	info, err := parseStartup(waitStarted(t, spoofdpi, logPath), r.ipv6Off)
 	if err != nil {
 		t.Fatalf("%v; see %s", err, logPath)
@@ -271,6 +298,8 @@ func runProxyMode(t *testing.T, r proxyRun, configPath string) {
 		})
 	}
 
+	// graceful-exit passes when spoofdpi exits 0 within stopTimeout of
+	// SIGINT.
 	graceful := spoofdpi.stop(stopTimeout)
 	t.Run("graceful-exit", func(t *testing.T) {
 		if !graceful {

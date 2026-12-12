@@ -27,16 +27,26 @@ const (
 )
 
 // proxyNetKind is the kind of network a run of spoofdpi found, as its startup
-// log tells.
+// log tells (see parseStartup). The expectations of the checks follow it.
 type proxyNetKind string
 
 const (
-	kindIPv6Only  proxyNetKind = "ipv6-only"
+	// kindIPv6Only: every remote address is IPv6. For the IPv4-only site and
+	// the IPv4 literals, it is in the NAT64 prefixes; otherwise it is not.
+	// udp-dns-name replies from a native IPv6 address. A run with
+	// --conn-ip-families ipv4 is unreachable (see proxyRun.unreachable).
+	kindIPv6Only proxyNetKind = "ipv6-only"
+	// kindDualStack: no NAT64 line, and an IP literal is dialed as itself.
+	// Names, and udp-dns-name, may use either family: a DNS64 resolver, such
+	// as a phone's hotspot, gives NAT64 addresses for IPv4-only names, which
+	// the network reaches by itself.
 	kindDualStack proxyNetKind = "dual-stack"
-	kindIPv4Only  proxyNetKind = "ipv4-only"
+	// kindIPv4Only: no NAT64 line, and every remote address is IPv4, as is
+	// the reply of udp-dns-name.
+	kindIPv4Only proxyNetKind = "ipv4-only"
 	// kindIPv4 is a network with IPv4 in a run with IPv6 off, which the
 	// test does not tell apart as dual-stack or IPv4-only: spoofdpi uses
-	// IPv4 alone in both.
+	// IPv4 alone in both. Its expectations are those of kindIPv4Only.
 	kindIPv4 proxyNetKind = "ipv4 (ipv6 off)"
 )
 
@@ -67,6 +77,11 @@ func (s startupInfo) inNAT64(a netip.Addr) bool {
 //   - Else an `egress; family=ipv4` line: the network has IPv4. With IPv6 off
 //     it is kindIPv4; else the warning `no usable IPv6 route was found` makes
 //     it IPv4-only, and an `egress; family=ipv6` line dual-stack.
+//
+// It fails on a nat64 line whose prefix does not parse, when it finds no
+// kind, on NAT64 lines on a network with IPv4 or in an IPv6-only run with
+// IPv6 off, and when an IPv6-only run with IPv6 on has neither a nat64 line
+// nor the no-NAT64 warning.
 func parseStartup(text string, ipv6Off bool) (startupInfo, error) {
 	lines := logLines(text)
 	var info startupInfo
@@ -244,7 +259,9 @@ func proxyLogChecks(
 		checks = append(checks, c)
 	}
 
-	// spoofdpi warns about a missing egress only for a family in use.
+	// log/no-ipv6-warning, in a run with --conn-ip-families ipv4, passes when
+	// the log has no warning `no usable IPv6 route was found`: spoofdpi warns
+	// about a missing egress only for a family in use.
 	if r.ipv6Off {
 		add("log/no-ipv6-warning", func(lc *logCheck) {
 			for _, line := range linesWith(lines, noIPv6Route) {
@@ -256,7 +273,10 @@ func proxyLogChecks(
 	}
 
 	// Without ipv6, spoofdpi has no NAT64 translator, so on an IPv6-only
-	// network every request fails at connect time and logs its error.
+	// network every request fails at connect time and logs its error. Such a
+	// run checks log/no-nat64 and log/<case>/no-remote, which passes when the
+	// case has no `new remote conn` line, besides log/no-ipv6-warning; the
+	// other log checks do not apply.
 	if r.unreachable(info) {
 		addNoNAT64(add, info, lines)
 		for _, c := range proxyCases(r.mode) {
@@ -274,6 +294,7 @@ func proxyLogChecks(
 		return checks
 	}
 
+	// log/no-errors passes when the log has no ERR, FTL, or PNC line.
 	add("log/no-errors", func(lc *logCheck) {
 		for _, line := range lines {
 			if lvl, _, _ := strings.Cut(line, " "); slices.Contains(
@@ -283,6 +304,11 @@ func proxyLogChecks(
 		}
 	})
 
+	// The log/<case>/... checks read the lines of the requests of each case
+	// that ran, failed or not, found by their trace ID: log/<case>/remote
+	// (see checkRemotes), log/<case>/rule (see checkRule), and, on an
+	// IPv6-only network with a NAT64 prefix, log/<case>/dial-via-nat64 (see
+	// checkDialViaNAT64).
 	for _, c := range proxyCases(r.mode) {
 		res, ok := ran[c.name]
 		if !ok {
@@ -306,6 +332,9 @@ func proxyLogChecks(
 	}
 
 	add("log/nat64-prefix", func(lc *logCheck) { checkNAT64Prefix(lc, info, lines) })
+	// log/dns-server-via-nat64, on an IPv6-only network with a NAT64 prefix
+	// and the udp DNS mode, passes when a `dns server via nat64` line for
+	// 8.8.8.8:53 has a via in the prefixes.
 	if r.dnsMode == "udp" && !info.noNAT64 {
 		add("log/dns-server-via-nat64", func(lc *logCheck) {
 			for _, line := range linesWith(lines, "dns server via nat64;") {
@@ -323,8 +352,10 @@ func proxyLogChecks(
 	return checks
 }
 
-// addNoNAT64 adds, with add, the check that lines, the log of a run
-// without a NAT64 translator, have no NAT64 line.
+// addNoNAT64 adds, with add, the check log/no-nat64 of a run without a NAT64
+// translator: on a network with IPv4, or IPv6-only with --conn-ip-families
+// ipv4. It passes when lines, the run's log, have no nat64, `via nat64`, or
+// no-NAT64 warning line.
 func addNoNAT64(add func(string, func(*logCheck)), info startupInfo, lines []string) {
 	add("log/no-nat64", func(lc *logCheck) {
 		for _, line := range linesWith(lines, "nat64; prefix=", "via nat64;", noNAT64Warning) {
@@ -334,8 +365,9 @@ func addNoNAT64(add func(string, func(*logCheck)), info startupInfo, lines []str
 }
 
 // checkRule checks the trace `match` lines of c, which name the rules each
-// request matched: the most specific of them, which applies last, is the
-// rule of c, and c that matches no rule has none.
+// request matched, for log/<case>/rule. It passes when a case with a rule has
+// a `match` line, and the most specific rule of each line, which applies
+// last, is the rule of c; a case without a rule must have no `match` line.
 func checkRule(lc *logCheck, c proxyCase, cl []string) {
 	matches := linesWith(cl, " match; summary=")
 	if c.rule != "" && len(matches) == 0 {
@@ -366,8 +398,10 @@ func checkRule(lc *logCheck, c proxyCase, cl []string) {
 	}
 }
 
-// checkRemotes checks the addresses that c was dialed at, from its
-// `new remote conn` lines, against the network kind. On a dual-stack
+// checkRemotes checks, for log/<case>/remote, that c has a `new remote conn`
+// line, and the addresses it was dialed at fit the network kind (see
+// proxyNetKind): an IP literal is dialed as itself on a network with IPv4,
+// and a UDP reply to a name comes from the address dialed. On a dual-stack
 // network a name may be dialed at either family, even an IPv4-only one: a
 // DNS64 resolver, such as that of a phone's hotspot, answers it with NAT64
 // addresses, which the network reaches without spoofdpi translating.
@@ -408,12 +442,13 @@ func checkRemotes(
 	}
 }
 
-// checkDialViaNAT64 checks, on an IPv6-only network with a NAT64 prefix,
-// that c logs a `dial via nat64` line exactly when spoofdpi dials it through
-// NAT64: an IPv4 literal, with its dst, and a name with IPv4 addresses
-// only, with its name. A DNS64 resolver, such as the system one, answers such a name with NAT64
-// addresses itself, which spoofdpi dials without a line; then every
-// address the case was dialed at must be in the prefix.
+// checkDialViaNAT64 checks, for log/<case>/dial-via-nat64 on an IPv6-only
+// network with a NAT64 prefix, that c logs a `dial via nat64` line, with a via
+// in the prefixes, exactly when spoofdpi dials it through NAT64: an IPv4
+// literal, with its dst, and a name with IPv4 addresses only, with its name.
+// A DNS64 resolver, such as the system one, answers such a name with NAT64
+// addresses itself, which spoofdpi dials without a line; then every address
+// the case was dialed at must be in the prefix.
 func checkDialViaNAT64(
 	lc *logCheck,
 	info startupInfo,
@@ -462,8 +497,10 @@ func checkDialViaNAT64(
 	)
 }
 
-// checkNAT64Prefix checks the NAT64 lines of the whole log: one line for each
-// prefix, from ipv4only.arpa, or one no-NAT64 warning instead.
+// checkNAT64Prefix checks the NAT64 lines of the whole log for
+// log/nat64-prefix, on an IPv6-only network with IPv6 in use: one nat64 line
+// for each prefix, none twice, each with source=ipv4only.arpa; or, without a
+// prefix, one no-NAT64 warning and no nat64 line.
 func checkNAT64Prefix(lc *logCheck, info startupInfo, lines []string) {
 	prefixLines := linesWith(lines, " nat64; prefix=")
 	warnings := linesWith(lines, noNAT64Warning)
