@@ -33,8 +33,8 @@ type commandRegistry struct {
 }
 
 // newCommandRegistry returns the registry whose server command newServer
-// builds. serverFlags returns the server's flags, which the livetest command,
-// and the probe command when it runs livetest, read.
+// builds. serverFlags returns the server's flags, which the livetest command
+// reads.
 func newCommandRegistry(
 	newServer func() *cli.Command,
 	serverFlags func() []cli.Flag,
@@ -60,7 +60,7 @@ func newCommandRegistry(
 				name:  "probe",
 				usage: "Measure hop counts and DPI behavior of sites",
 				build: func() *cli.Command {
-					return probe.NewCommand(livetestcmd.NewRunFunc(executable, serverFlags))
+					return probe.NewCommand(livetestcmd.NewRunFunc(executable))
 				},
 			},
 		},

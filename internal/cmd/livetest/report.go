@@ -8,13 +8,13 @@ import (
 	"text/tabwriter"
 )
 
-// writeCase prints the block of one finished case: its header, then for
-// each host a row for HTTPS, and one for QUIC if the site was checked over
-// QUIC, with the tries that succeeded out of all and the codes of the
-// others. The header ends with the warnings and errors spoofdpi logged
-// during the case, when there are any. A case that failed
-// to run, with caseErr, has the error under its header. commonArgs are
-// the options every case runs with, which the baseline's header shows.
+// writeCase prints the block of one finished case: its header, with the
+// case's rule, then for each of its targets a row for HTTPS and one for
+// QUIC, for the protocols the case tried, with the tries that succeeded out
+// of all and the codes of the others. The header ends with the warnings and
+// errors spoofdpi logged during the case, when there are any. A case that
+// failed to run, with caseErr, has the error under its header. commonArgs
+// are the options every case runs with, which the baseline's header shows.
 func writeCase(
 	w io.Writer,
 	l layout,
@@ -23,10 +23,10 @@ func writeCase(
 	caseErr error,
 	commonArgs []string,
 ) error {
-	header := "case " + c.id
+	header := "case " + caseLabel(c.id, c.name)
 	switch {
 	case c.id != baselineID:
-		header += ": " + describeArgs(c.args)
+		header += ": " + c.rule
 	case len(commonArgs) > 0:
 		header += ": " + strings.Join(commonArgs, " ")
 	}
@@ -108,8 +108,9 @@ func writeTable(w io.Writer, rows [][]string) error {
 }
 
 // writeBest prints, for each site, the case with the most successful tries
-// over HTTPS and, for a site with QUIC checks, over QUIC, and the logs
-// directory when outDir is set. results are those of all cases.
+// over HTTPS and over QUIC, among the cases that tried the protocol for the
+// site, and the logs directory when outDir is set. results are those of all
+// cases.
 func writeBest(w io.Writer, l layout, results []result, outDir string) error {
 	l = l.fit(results)
 	bySite := resultsBySite(results)
@@ -132,7 +133,7 @@ func writeBest(w io.Writer, l layout, results []result, outDir string) error {
 				row := []string{"  " + siteCell, p.name, "none"}
 				if t := p.tally(best); t.ok > 0 {
 					row = []string{
-						"  " + siteCell, p.name, "case " + best.caseID,
+						"  " + siteCell, p.name, "case " + caseLabel(best.caseID, best.caseName),
 						l.ratio(t),
 					}
 				}
@@ -160,15 +161,16 @@ func writeBest(w io.Writer, l layout, results []result, outDir string) error {
 }
 
 // resultsBySite groups results by site, in the order the sites first
-// appear, keeping the order of the results for each site.
+// appear, keeping the order of the results for each site. Results whose
+// sites have the same key, such as A.test and a.test, are of one site.
 func resultsBySite(results []result) [][]result {
 	var bySite [][]result
-	index := map[site]int{}
+	index := map[string]int{}
 	for _, r := range results {
-		i, ok := index[r.site]
+		i, ok := index[r.site.key()]
 		if !ok {
 			i = len(bySite)
-			index[r.site] = i
+			index[r.site.key()] = i
 			bySite = append(bySite, nil)
 		}
 		bySite[i] = append(bySite[i], r)
@@ -239,10 +241,11 @@ func (l layout) ratio(t tally) string {
 	return fmt.Sprintf("%*d/%-*d", l.count, t.ok, l.count, t.tries)
 }
 
-// describeArgs formats the arguments of a case for the report.
-func describeArgs(args []string) string {
-	if len(args) == 0 {
-		return "spoofdpi defaults"
+// caseLabel names a case in the report: by its id, followed by its name
+// in parentheses when it has one, as in "2 (ru)".
+func caseLabel(id, name string) string {
+	if name == "" {
+		return id
 	}
-	return strings.Join(args, " ")
+	return id + " (" + name + ")"
 }

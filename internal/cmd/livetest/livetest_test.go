@@ -37,27 +37,20 @@ import (
 func TestOptionsParse(t *testing.T) {
 	valid := func() Options {
 		return Options{
-			Hosts: []string{
-				"a.test",
-				"b.test:8443",
-			},
-			Adds:      []string{"--desync-tls-split-disorder"},
+			Hosts:     []string{"a.test", "quic://b.test:8443"},
 			Repeat:    1,
 			Timeout:   time.Second,
 			UserAgent: "ua",
-			CaseFlags: testCaseFlags,
 		}
 	}
 
-	sites, quicSites, cases, err := valid().parse()
+	targets, bare, err := valid().parse()
 	require.NoError(t, err)
-	assert.Equal(t, []site{at("a.test"), {host: "b.test", port: 8443}}, sites)
-	assert.Nil(t, quicSites, "without --quic-host, Run checks which servers speak QUIC")
-	require.Len(t, cases, 2)
-	assert.Equal(t, "default", cases[0].id, "baseline runs first")
-	assert.Empty(t, cases[0].args)
-	assert.Equal(t, "1", cases[1].id)
-	assert.Equal(t, []string{"--desync-tls-split-disorder"}, cases[1].args)
+	assert.Equal(t, []target{
+		{site: at("a.test"), https: true},
+		{site: site{host: "b.test", port: 8443}, quic: true},
+	}, targets)
+	assert.Equal(t, []site{at("a.test")}, bare)
 
 	for name, tc := range map[string]struct {
 		change  func(*Options)
@@ -66,7 +59,6 @@ func TestOptionsParse(t *testing.T) {
 		"no host": {
 			func(o *Options) { o.Hosts = nil }, "at least one --host is required",
 		},
-		"no add": {func(o *Options) { o.Adds = nil }, "at least one --add is required"},
 		"zero repeat": {
 			func(o *Options) { o.Repeat = 0 }, "--repeat must be at least 1",
 		},
@@ -76,56 +68,22 @@ func TestOptionsParse(t *testing.T) {
 		"empty user agent": {
 			func(o *Options) { o.UserAgent = "" }, "--user-agent must not be empty",
 		},
-		"no case flags": {
-			func(o *Options) { o.CaseFlags = CaseFlags{} }, "no server flags",
-		},
-		"url host": {
-			func(o *Options) { o.Hosts = []string{"https://a.test/"} },
-			`--host: "https://a.test/": give host[:port], without a scheme`,
+		"http host": {
+			func(o *Options) { o.Hosts = []string{"http://a.test"} },
+			`--host: "http://a.test": the scheme must be https:// or quic://`,
 		},
 		"same host twice": {
 			func(o *Options) { o.Hosts = []string{"a.test", "a.test:443"} },
 			`--host: "a.test:443" is given twice`,
 		},
-		"quic host not a host": {
-			func(o *Options) { o.QUICHosts = []string{"b.test"} },
-			`--quic-host: "b.test" is not a --host`,
-		},
-		"quic host twice": {
-			func(o *Options) { o.QUICHosts = []string{"a.test", "A.test:443"} },
-			`--quic-host: "A.test:443" is given twice`,
-		},
-		"quic host with a comma": {
-			func(o *Options) { o.QUICHosts = []string{"a.test,b.test:8443"} },
-			`--quic-host: "a.test,b.test:8443": give one host per flag`,
-		},
-		"empty add": {
-			func(o *Options) { o.Adds = []string{"--desync-tls-split-disorder", " "} },
-			`--add " ": give the options of the case`,
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := valid()
 			tc.change(&opts)
-			_, _, _, err := opts.parse()
+			_, _, err := opts.parse()
 			assert.ErrorContains(t, err, tc.wantErr)
 		})
 	}
-
-	t.Run("quic hosts", func(t *testing.T) {
-		opts := valid()
-		opts.QUICHosts = []string{"B.test:8443", "a.test:443"}
-		sites, quicSites, _, err := opts.parse()
-		require.NoError(t, err)
-		assert.Equal(t, []site{sites[1], sites[0]}, quicSites,
-			"each names the --host site, with the default port applied")
-
-		opts.QUICHosts = []string{}
-		_, quicSites, _, err = opts.parse()
-		require.NoError(t, err)
-		assert.NotNil(t, quicSites, "an empty list checks no host over QUIC")
-		assert.Empty(t, quicSites)
-	})
 }
 
 // fakeSpoofdpi writes a script that stands in for spoofdpi: it logs its
@@ -234,20 +192,22 @@ func tallyOf(codes ...string) tally {
 	return t
 }
 
-// testOptions runs the baseline and one case, 1, against ok.test through
-// the SOCKS5 proxy at listen, with no server that speaks QUIC, trusting
-// the certificate of the test servers.
+// testRule is the --desync-rule of the case of testOptions.
+const testRule = `match.domains=["ok.test"], tls-split-disorder=true`
+
+// testOptions runs the baseline and one case, 1, with testRule, against
+// ok.test through the SOCKS5 proxy at listen, with no server that speaks
+// QUIC, trusting the certificate of the test servers.
 func testOptions(bin, listen string) Options {
 	_, rootCAs := testTLS()
 	return Options{
 		Bin:          bin,
 		Hosts:        []string{"ok.test"},
-		Adds:         []string{"--desync-tls-split-disorder"},
+		Rules:        []string{testRule},
 		Repeat:       2,
 		Timeout:      5 * time.Second,
 		startTimeout: 10 * time.Second,
 		listen:       listen,
-		CaseFlags:    testCaseFlags,
 		UserAgent:    DefaultUserAgent,
 		supportsQUIC: noQUIC,
 		rootCAs:      rootCAs,
@@ -261,11 +221,11 @@ func TestRun(t *testing.T) {
 	bin := fakeSpoofdpi(t)
 	outDir := filepath.Join(t.TempDir(), "logs")
 	opts := testOptions(bin, fakeProxy(t, DefaultUserAgent))
-	opts.Hosts = []string{"ok.test", "fail.test", "other.test:8443"}
-	opts.Adds = []string{
-		"--desync-tls-fake-stutter 1",
-		"--desync-tls-fake-preflight-data 0x16,0x03",
-	}
+	opts.Hosts = []string{"ok.test", "fail.test", "https://other.test:8443"}
+	opts.CommonArgs = []string{`--dns-rule=match.domains=["ok.test"], mode="system"`}
+	rule1 := `match.domains=["ok.test"], tls-fake-stutter=1`
+	rule2 := `name="ru", match.domains=["fail.test"], tls-split="mode=chunk:size=8"`
+	opts.Rules = []string{rule1, rule2}
 	opts.OutDir = outDir
 
 	var stdout, stderr bytes.Buffer
@@ -284,11 +244,11 @@ func TestRun(t *testing.T) {
 		"  fail.test        https  0/2  EOF(2)\n" +
 		"  other.test:8443  https  2/2\n"
 	assert.Equal(t, ""+
-		"case default  warn 1\n"+hosts+
+		"case default: "+opts.CommonArgs[0]+"  warn 1\n"+hosts+
 		"\n"+
-		"case 1: --desync-tls-fake-stutter 1  warn 1\n"+hosts+
+		"case 1: "+rule1+"  warn 1\n"+hosts+
 		"\n"+
-		"case 2: --desync-tls-fake-preflight-data 0x16,0x03  warn 1\n"+hosts+
+		"case 2 (ru): "+rule2+"  warn 1\n"+hosts+
 		"\n"+
 		"best\n"+
 		"  ok.test          https  case default  2/2\n"+
@@ -304,24 +264,63 @@ func TestRun(t *testing.T) {
 	assert.NotContains(t, progress, "livetest: case 1:", "cases have no start line")
 	assert.Contains(t, progress, "livetest: servers that speak QUIC: none\n")
 	assert.NotContains(t, progress, "note:")
+	assert.NotContains(t, progress, "ignored")
 
 	log := readLog(t, outDir, "default")
 	assert.True(t, strings.HasPrefix(log, bin+" serve --no-tui "),
 		"the first line of the log is the full command line")
 	assert.Contains(t, log, "args: serve --no-tui ")
-	assert.Contains(t, log, "--auto-configure-network=false --clean\n",
-		"the baseline runs with spoofdpi's defaults")
-
-	log = readLog(t, outDir, "1")
-	assert.Contains(t, log, "args: serve --no-tui ")
 	assert.Contains(
 		t,
 		log,
-		"--auto-configure-network=false --clean --desync-tls-fake-stutter 1",
+		"--auto-configure-network=false --clean "+opts.CommonArgs[0]+"\n",
+		"the baseline runs with the common options and no rule",
 	)
 
+	log = readLog(t, outDir, "1")
+	assert.Contains(t, log, "args: serve --no-tui ")
+	assert.Contains(t, log,
+		"--clean "+opts.CommonArgs[0]+" --desync-rule="+rule1+"\n")
+
 	log = readLog(t, outDir, "2")
-	assert.Contains(t, log, "--clean --desync-tls-fake-preflight-data 0x16,0x03")
+	assert.Contains(t, log, "--clean "+opts.CommonArgs[0]+" --desync-rule="+rule2+"\n",
+		"each case runs with its own rule only")
+}
+
+// TestRun_NoRules runs only the baseline when no rule is given.
+func TestRun_NoRules(t *testing.T) {
+	opts := testOptions(fakeSpoofdpi(t), fakeProxy(t, DefaultUserAgent))
+	opts.Hosts = []string{"ok.test", "fail.test"}
+	opts.Rules = nil
+
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr), stderr.String())
+	assert.Equal(t, ""+
+		"case default  warn 1\n"+
+		"  ok.test    https  2/2\n"+
+		"  fail.test  https  0/2  EOF(2)\n"+
+		"\n"+
+		"best\n"+
+		"  ok.test    https  case default  2/2\n"+
+		"  fail.test  https  none\n",
+		stdout.String())
+}
+
+// TestRun_BadRule fails before any case runs on a rule the server does not
+// take, naming it as the server does.
+func TestRun_BadRule(t *testing.T) {
+	opts := testOptions("/nonexistent", "127.0.0.1:1")
+	opts.Rules = []string{testRule, "tls-split-disorder=true"}
+	opts.supportsQUIC = func(context.Context, site) bool {
+		t.Error("QUIC support checked")
+		return false
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := Run(context.Background(), opts, &stdout, &stderr)
+	assert.EqualError(t, err, "--desync-rule[1]: rule must have match attribute")
+	assert.Empty(t, stdout.String())
+	assert.Empty(t, stderr.String())
 }
 
 func readLog(t *testing.T, dir, id string) string {
@@ -384,22 +383,23 @@ func TestRun_SitesInParallel(t *testing.T) {
 	opts := testOptions(fakeSpoofdpi(t), listen)
 	opts.Repeat = 3
 	opts.Hosts = []string{"a.test", "b.test"}
-	opts.Adds = []string{"--desync-tls-split-disorder", "--desync-tls-split-disorder"}
+	opts.Rules = []string{testRule, testRule}
 
 	var stdout, stderr bytes.Buffer
 	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr), stderr.String())
 	assert.Contains(t, stdout.String(), ""+
-		"case 1: --desync-tls-split-disorder  warn 1\n"+
+		"case 1: "+testRule+"  warn 1\n"+
 		"  a.test  https  3/3\n"+
 		"  b.test  https  3/3\n"+
 		"\n"+
-		"case 2: --desync-tls-split-disorder  warn 1\n"+
+		"case 2: "+testRule+"  warn 1\n"+
 		"  a.test  https  3/3\n"+
 		"  b.test  https  3/3\n")
 }
 
-// TestRun_QUIC runs cases against a fake SOCKS5 server, with a site whose
-// server speaks QUIC and one whose server does not.
+// TestRun_QUIC runs cases against a fake SOCKS5 server, with a bare host
+// whose server speaks QUIC, a bare one whose server does not, and a
+// quic:// one, checked over QUIC without a support check.
 func TestRun_QUIC(t *testing.T) {
 	// The baseline's QUIC tries, the first four, get Version Negotiation.
 	server := &fakeSOCKS5{answer: func(n int, p []byte) [][]byte {
@@ -419,44 +419,43 @@ func TestRun_QUIC(t *testing.T) {
 		askedMu.Unlock()
 		return quicAt("ok.test")(ctx, s)
 	}
-	opts.Hosts = []string{"ok.test", "ok.test:8080", "other.test"}
-	opts.Adds = []string{"--desync-tls-split-disorder", "--desync-tls-fake-stutter 1"}
+	opts.Hosts = []string{"ok.test", "quic://ok.test:8080", "other.test"}
+	rule1 := `name="ru", match.domains=["ok.test"], quic-fake-preflight=2`
+	rule2 := `match.domains=["ok.test"], tls-fake-stutter=1`
+	opts.Rules = []string{rule1, rule2}
 
 	var stdout, stderr bytes.Buffer
 	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr), stderr.String())
 	passed := "" +
 		"  ok.test       https  2/2\n" +
 		"                quic   2/2\n" +
-		"  ok.test:8080  https  2/2\n" +
-		"                quic   2/2\n" +
+		"  ok.test:8080  quic   2/2\n" +
 		"  other.test    https  2/2\n"
 	assert.Equal(t, ""+
 		"case default  warn 1\n"+
 		"  ok.test       https  2/2\n"+
 		"                quic   0/2  UNK(2)\n"+
-		"  ok.test:8080  https  2/2\n"+
-		"                quic   0/2  UNK(2)\n"+
+		"  ok.test:8080  quic   0/2  UNK(2)\n"+
 		"  other.test    https  2/2\n"+
 		"\n"+
-		"case 1: --desync-tls-split-disorder  warn 1\n"+passed+
+		"case 1 (ru): "+rule1+"  warn 1\n"+passed+
 		"\n"+
-		"case 2: --desync-tls-fake-stutter 1  warn 1\n"+passed+
+		"case 2: "+rule2+"  warn 1\n"+passed+
 		"\n"+
 		"best\n"+
 		"  ok.test       https  case default  2/2\n"+
-		"                quic   case 1        2/2\n"+
-		"  ok.test:8080  https  case default  2/2\n"+
-		"                quic   case 1        2/2\n"+
+		"                quic   case 1 (ru)   2/2\n"+
+		"  ok.test:8080  quic   case 1 (ru)   2/2\n"+
 		"  other.test    https  case default  2/2\n"+
 		"\n"+
 		"logs: "+outDir+"/<case>.log\n",
 		stdout.String(),
-		"every case, the baseline included, checks QUIC for the hosts whose server "+
-			"speaks it; HTTPS and QUIC have a best each")
+		"every case, the baseline included, checks QUIC for the bare hosts whose "+
+			"server speaks it and for the quic:// one, which has no https row; HTTPS "+
+			"and QUIC have a best each")
 	assert.Equal(t, int64(12), server.assocs.Load())
-	assert.ElementsMatch(t,
-		[]site{at("ok.test"), {host: "ok.test", port: 8080}, at("other.test")}, asked,
-		"the QUIC support of every host is checked on its port")
+	assert.ElementsMatch(t, []site{at("ok.test"), at("other.test")}, asked,
+		"the QUIC support of the bare hosts only is checked")
 	server.mu.Lock()
 	assert.ElementsMatch(t, []string{"ok.test:443", "ok.test:8080"}, slices.Compact(
 		slices.Sorted(slices.Values(server.dests))),
@@ -466,7 +465,7 @@ func TestRun_QUIC(t *testing.T) {
 	assert.NotContains(t, stderr.String(), "note:")
 	assert.Contains(t, stderr.String(), ""+
 		"livetest: checking which servers speak QUIC (up to 10s)\n"+
-		"livetest: servers that speak QUIC: ok.test, ok.test:8080\n")
+		"livetest: servers that speak QUIC: ok.test\n")
 	for _, id := range []string{"default", "1", "2"} {
 		assert.Contains(t, readLog(t, outDir, id), "--app-mode socks5 ",
 			"every case runs in socks5 mode: %s", id)
@@ -493,7 +492,7 @@ func TestRun_QUICSupportOnHostPort(t *testing.T) {
 	assert.Contains(t, stderr.String(), "livetest: servers that speak QUIC: "+host+"\n")
 	assert.NotEmpty(t, snis(), "the support check went to the host's port")
 	assert.Contains(t, stdout.String(), ""+
-		"case 1: --desync-tls-split-disorder  warn 1\n"+
+		"case 1: "+testRule+"  warn 1\n"+
 		"  "+host+"  https  1/1\n"+
 		"  "+strings.Repeat(" ", len(host))+"  quic   1/1\n")
 	server.mu.Lock()
@@ -525,50 +524,45 @@ func TestRun_NoQUIC(t *testing.T) {
 	assert.Contains(
 		t,
 		stdout.String(),
-		"case 1: --desync-tls-split-disorder  warn 1\n  ok.test  https  2/2",
+		"case 1: "+testRule+"  warn 1\n  ok.test  https  2/2",
 	)
 	assert.NotContains(t, stdout.String(), "quic", "a host without QUIC has no quic row")
 }
 
-// TestRun_QUICHosts checks over QUIC only the hosts of QUICHosts, without
-// checking which servers speak QUIC.
-func TestRun_QUICHosts(t *testing.T) {
-	for name, tc := range map[string]struct {
-		quicHosts []string
-		wantQUIC  []string
-	}{
-		"listed":           {quicHosts: []string{"ok.test:8080"}, wantQUIC: []string{"ok.test:8080"}},
-		"empty":            {quicHosts: []string{}},
-		"another spelling": {quicHosts: []string{"OK.test:443"}, wantQUIC: []string{"ok.test:443"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			server := &fakeSOCKS5{answer: func(_ int, p []byte) [][]byte {
-				return [][]byte{quicServerInitial(t, p)}
-			}}
-			opts := testOptions(fakeSpoofdpi(t), server.start(t))
-			opts.Repeat = 1
-			opts.Hosts = []string{"ok.test", "ok.test:8080", "other.test"}
-			opts.QUICHosts = tc.quicHosts
-			var asked atomic.Int32
-			opts.supportsQUIC = func(context.Context, site) bool {
-				asked.Add(1)
-				return true
-			}
-
-			var stdout, stderr bytes.Buffer
-			require.NoError(t, Run(context.Background(), opts, &stdout, &stderr),
-				stderr.String())
-			assert.Zero(t, asked.Load(), "no server is checked for QUIC support")
-			assert.NotContains(t, stderr.String(), "speak QUIC")
-			assert.Equal(t, 2*len(tc.wantQUIC), strings.Count(stdout.String(), "quic   1/1"),
-				"each case checks the listed hosts over QUIC")
-			server.mu.Lock()
-			defer server.mu.Unlock()
-			assert.ElementsMatch(t, tc.wantQUIC,
-				slices.Compact(slices.Sorted(slices.Values(server.dests))),
-				"the QUIC tries go to the listed hosts only")
-		})
+// TestRun_SchemeHosts checks over QUIC only the quic:// hosts and over
+// HTTPS only the https:// ones, without checking which servers speak QUIC.
+func TestRun_SchemeHosts(t *testing.T) {
+	server := &fakeSOCKS5{answer: func(_ int, p []byte) [][]byte {
+		return [][]byte{quicServerInitial(t, p)}
+	}}
+	opts := testOptions(fakeSpoofdpi(t), server.start(t))
+	opts.Repeat = 1
+	opts.Hosts = []string{
+		"https://ok.test", "QUIC://ok.test:8080", "quic://other.test", "HTTPS://other.test",
 	}
+	var asked atomic.Int32
+	opts.supportsQUIC = func(context.Context, site) bool {
+		asked.Add(1)
+		return true
+	}
+
+	var stdout, stderr bytes.Buffer
+	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr), stderr.String())
+	assert.Zero(t, asked.Load(), "no server is checked for QUIC support")
+	assert.NotContains(t, stderr.String(), "speak QUIC")
+	assert.Equal(t, ""+
+		"case 1: "+testRule+"  warn 1\n"+
+		"  ok.test       https  1/1\n"+
+		"  ok.test:8080  quic   1/1\n"+
+		"  other.test    https  1/1\n"+
+		"                quic   1/1",
+		strings.Split(stdout.String(), "\n\n")[1],
+		"an https:// and a quic:// host of one site make one target with both")
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	assert.ElementsMatch(t, []string{"ok.test:8080", "other.test:443"},
+		slices.Compact(slices.Sorted(slices.Values(server.dests))),
+		"the QUIC tries go to the quic:// hosts only")
 }
 
 func TestRun_CancelMidQUIC(t *testing.T) {
@@ -587,7 +581,7 @@ func TestRun_CancelMidQUIC(t *testing.T) {
 	opts := testOptions(fakeSpoofdpi(t), server.start(t))
 	opts.Repeat = 3
 	opts.supportsQUIC = quicAt("ok.test")
-	opts.Adds = []string{"--desync-tls-split-disorder", "--desync-tls-split-disorder"}
+	opts.Rules = []string{testRule, testRule}
 
 	var stdout, stderr bytes.Buffer
 	start := time.Now()
@@ -656,7 +650,7 @@ func TestRun_SpoofdpiExitsEarly(t *testing.T) {
 		"case default\n"+
 		"  error: spoofdpi exited before starting: FTL bad flag\n"+
 		"\n"+
-		"case 1: --desync-tls-split-disorder\n"+
+		"case 1: "+testRule+"\n"+
 		"  error: spoofdpi exited before starting: FTL bad flag\n"+
 		"\n",
 		stdout.String(), "a failed case still has its block, and there is no best")
@@ -698,42 +692,6 @@ func TestRun_BlocksAreWrittenAsCasesFinish(t *testing.T) {
 	assert.True(t, strings.HasPrefix(stdout.writes[2], "best\n"))
 }
 
-func TestRun_IgnoredFlagsAreWarnedAndDropped(t *testing.T) {
-	bin := fakeSpoofdpi(t)
-	outDir := filepath.Join(t.TempDir(), "logs")
-	opts := testOptions(bin, fakeProxy(t, DefaultUserAgent))
-	opts.OutDir = outDir
-	opts.Adds = []string{
-		"--config /tmp/a -c /tmp/b --log-level=info --tsl-typo --desync-tls-fake-stutter 1",
-	}
-
-	var stdout, stderr bytes.Buffer
-	require.NoError(t, Run(context.Background(), opts, &stdout, &stderr), stderr.String())
-
-	progress := stderr.String()
-	for _, want := range []string{
-		"livetest: case 1: ignored --config /tmp/a (set by livetest)",
-		"livetest: case 1: ignored -c /tmp/b (set by livetest)",
-		"livetest: case 1: ignored --log-level=info (set by livetest)",
-		"livetest: case 1: ignored unknown flag --tsl-typo",
-	} {
-		assert.Contains(t, progress, want+"\n")
-	}
-	assert.Contains(t, stdout.String(), "case 1: --desync-tls-fake-stutter 1  warn 1\n",
-		"the header shows the options that are kept")
-
-	log := readLog(t, outDir, "1")
-	assert.Contains(
-		t,
-		log,
-		"--auto-configure-network=false --clean --desync-tls-fake-stutter 1\n",
-	)
-	for _, dropped := range []string{"/tmp/a", "/tmp/b", "=info", "--tsl-typo"} {
-		assert.NotContains(t, log, dropped)
-	}
-	assert.Contains(t, stdout.String(), "https  2/2")
-}
-
 func TestRun_UserAgent(t *testing.T) {
 	bin := fakeSpoofdpi(t)
 	opts := testOptions(bin, fakeProxy(t, "foo"))
@@ -754,8 +712,9 @@ func TestRun_CannotCreateOut(t *testing.T) {
 	assert.Error(t, Run(context.Background(), opts, &stdout, &stderr))
 }
 
-// TestImportIsolation keeps the livetest package independent of the server: it runs
-// spoofdpi as a separate process instead.
+// TestImportIsolation keeps the server's runtime code out of the livetest
+// package: it runs spoofdpi as a separate process instead. It reads only
+// the server's configuration, to check the options it runs spoofdpi with.
 func TestImportIsolation(t *testing.T) {
 	goBin, err := exec.LookPath("go")
 	if err != nil {
@@ -765,7 +724,7 @@ func TestImportIsolation(t *testing.T) {
 	require.NoError(t, err)
 
 	deps := strings.Fields(string(out))
-	for _, pkg := range []string{"internal/config", "internal/proxy", "internal/desync"} {
+	for _, pkg := range []string{"internal/proxy", "internal/desync"} {
 		for _, dep := range deps {
 			assert.False(t,
 				strings.HasPrefix(dep, "github.com/xvzc/spoofdpi/"+pkg),
@@ -926,7 +885,7 @@ func TestRun_CancelMidCase(t *testing.T) {
 	opts := testOptions(bin, listen)
 	opts.Repeat = 3
 	opts.Hosts = []string{"ok.test", "hold.test"}
-	opts.Adds = []string{"--desync-tls-split-disorder", "--desync-tls-split-disorder"}
+	opts.Rules = []string{testRule, testRule}
 
 	var stdout, stderr bytes.Buffer
 	err := Run(ctx, opts, &stdout, &stderr)
@@ -1043,8 +1002,6 @@ func TestStopOnSignal_IgnoredSIGHUP(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
-
-var testCaseFlags = SplitServerFlags(testServerFlags)
 
 // fakeSOCKS5 stands in for spoofdpi in socks5 mode. It answers CONNECT
 // requests, over TLS with the certificate of testTLS, and plain HTTP proxy

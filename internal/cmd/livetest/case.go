@@ -11,11 +11,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/xvzc/spoofdpi/internal/config"
 )
 
 // baselineID is the ID of the baseline case.
@@ -30,46 +31,78 @@ type testCase struct {
 	// id names the case in the results: baselineID, or the position of
 	// the case among the cases given, from 1.
 	id string
-	// args are the spoofdpi options of the case, without those the filter
-	// drops.
-	args []string
-	// ignored describes each argument dropped from the case's arguments.
-	ignored []string
-	// sites are the sites the case requests, in the order of the run's
-	// sites; nil means every site of the run.
-	sites []site
-}
-
-// testCases returns the cases to run: the baseline, which runs spoofdpi
-// with its defaults, first, then one case per element of argsList, in
-// order, numbered from 1, without the arguments filter drops.
-func testCases(argsList [][]string, filter argFilter) []testCase {
-	cases := []testCase{{id: baselineID}}
-	for i, args := range argsList {
-		tc := testCase{id: strconv.Itoa(i + 1)}
-		tc.args, tc.ignored = filter.filter(args)
-		cases = append(cases, tc)
-	}
-	return cases
+	// name is the name the case's rule gives, if any.
+	name string
+	// rule is the --desync-rule value spoofdpi runs with for the case;
+	// empty for the baseline.
+	rule string
+	// targets are the sites the case requests, with the protocols of each.
+	targets []target
 }
 
 // spoofdpiArgs returns the command line spoofdpi runs with for c: the
-// options livetest controls, opts.CommonArgs without the flags c.args set,
-// then c.args, so that the case's own options replace the common ones.
-// The explicit "serve" keeps spoofdpi on the server command whatever the
+// options livetest controls, opts.CommonArgs, then the case's rule. The
+// explicit "serve" keeps spoofdpi on the server command whatever the
 // options are, and --clean keeps a config file from changing the results.
 func spoofdpiArgs(opts Options, c testCase) []string {
+	var rules []string
+	if c.rule != "" {
+		rules = []string{c.rule}
+	}
+	return append([]string{"serve"}, serverArgs(opts.listen, opts.CommonArgs, rules)...)
+}
+
+// serverArgs returns the arguments of the server command, without its
+// name, that run it on listen with commonArgs and a --desync-rule for each
+// of rules.
+func serverArgs(listen string, commonArgs, rules []string) []string {
 	args := []string{
-		"serve",
 		"--no-tui",
 		"--log-level", childLogLevel,
 		"--app-mode", "socks5",
-		"--listen-addr", opts.listen,
+		"--listen-addr", listen,
 		"--auto-configure-network=false",
 		"--clean",
 	}
-	common := newArgFilter(opts.CaseFlags).without(opts.CommonArgs, c.args)
-	return slices.Concat(args, common, c.args)
+	args = append(args, commonArgs...)
+	for _, rule := range rules {
+		args = append(args, "--desync-rule="+rule)
+	}
+	return args
+}
+
+// checkListenAddr is the address in the arguments ruleNames checks. It is
+// never listened on.
+const checkListenAddr = "127.0.0.1:1"
+
+// ruleNames checks commonArgs and rules as the server reads them, all the
+// rules in one command line, and returns the name of each rule, "" for one
+// without a name. Its errors name a rule as the server does, as
+// --desync-rule[0] for the first.
+func ruleNames(ctx context.Context, commonArgs, rules []string) ([]string, error) {
+	cfg, err := config.LoadArgs(ctx, serverArgs(checkListenAddr, commonArgs, rules))
+	if err != nil {
+		return nil, err
+	}
+	// A rule is in the rules of every kind of flow it sets options of,
+	// and every rule sets some.
+	kinds := [][]config.Rule[config.DesyncPatch]{
+		cfg.Rules.TLS, cfg.Rules.QUIC, cfg.Rules.UDP,
+	}
+	names := make([]string, len(rules))
+	for j := range rules {
+		origin := fmt.Sprintf("--desync-rule[%d]", j)
+		for _, kind := range kinds {
+			i := slices.IndexFunc(kind, func(r config.Rule[config.DesyncPatch]) bool {
+				return r.Origin == origin
+			})
+			if i >= 0 {
+				names[j] = kind[i].Name
+				break
+			}
+		}
+	}
+	return names, nil
 }
 
 var (
@@ -80,15 +113,9 @@ var (
 	errStartTimeout = errors.New("spoofdpi did not start in time")
 )
 
-// runCase starts spoofdpi for c, requests every site of sites through it,
-// checks over QUIC each one in quicSites, and stops it.
-func runCase(
-	ctx context.Context,
-	opts Options,
-	c testCase,
-	sites []site,
-	quicSites map[site]bool,
-) ([]result, error) {
+// runCase starts spoofdpi for c, requests the targets of c through it, and
+// stops it.
+func runCase(ctx context.Context, opts Options, c testCase) ([]result, error) {
 	logPath := ""
 	logOut := io.Discard
 	if opts.OutDir != "" {
@@ -126,7 +153,7 @@ func runCase(
 		close(scanDone)
 	}()
 
-	results, err := requestAll(ctx, opts, c, sites, quicSites, started, scanDone)
+	results, err := requestAll(ctx, opts, c, started, scanDone)
 
 	// Interrupt spoofdpi and wait for it to exit. The log is read to the
 	// end before Wait, which closes the pipe.
@@ -157,17 +184,16 @@ func runCase(
 	return results, err
 }
 
-// requestAll waits for spoofdpi to start, then requests every site of
-// sites through it for c, and checks over QUIC each one in quicSites, all
-// at the same time and the tries of each one after another. scanDone is
+// requestAll waits for spoofdpi to start, then requests each target of c
+// through it over HTTPS and checks it over QUIC, as the target says, all at
+// the same time and the tries of each one after another. scanDone is
 // closed when spoofdpi's output ends. If ctx is cancelled, it returns the
-// results so far, in the order of sites, without the sites that have none.
+// results so far, in the order of the targets, without the targets that
+// have none.
 func requestAll(
 	ctx context.Context,
 	opts Options,
 	c testCase,
-	sites []site,
-	quicSites map[site]bool,
 	started, scanDone <-chan struct{},
 ) ([]result, error) {
 	select {
@@ -180,19 +206,21 @@ func requestAll(
 		return nil, ctx.Err()
 	}
 
-	perSite := make([]result, len(sites))
+	perTarget := make([]result, len(c.targets))
 	var wg sync.WaitGroup
-	for i, s := range sites {
-		perSite[i] = result{caseID: c.id, site: s}
-		wg.Go(func() { perSite[i].https = requestURL(ctx, opts, s.url()) })
-		if quicSites[s] {
-			wg.Go(func() { perSite[i].quic = checkQUIC(ctx, opts, s) })
+	for i, t := range c.targets {
+		perTarget[i] = result{caseID: c.id, caseName: c.name, site: t.site}
+		if t.https {
+			wg.Go(func() { perTarget[i].https = requestURL(ctx, opts, t.site.url()) })
+		}
+		if t.quic {
+			wg.Go(func() { perTarget[i].quic = checkQUIC(ctx, opts, t.site) })
 		}
 	}
 	wg.Wait()
 
-	results := make([]result, 0, len(perSite))
-	for _, res := range perSite {
+	results := make([]result, 0, len(perTarget))
+	for _, res := range perTarget {
 		if res.https.tries > 0 || res.quic.tries > 0 {
 			results = append(results, res)
 		}

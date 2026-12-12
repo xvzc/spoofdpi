@@ -12,50 +12,38 @@ import (
 	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
 )
 
-// recommendedCases returns the cases recommend returns for results, each
-// set of options once, in the order they first appear, with the hosts of
-// the targets that recommend it.
+// recommendedCases returns a livetest case for each rule that recommend
+// returns for results, by its body, once, in the order they first appear:
+// its rule matches the targets that recommend it, which the case requests,
+// over HTTPS for a rule of TLS options and over QUIC for one of QUIC
+// options.
 func recommendedCases(results []Result) []livetest.Case {
-	var cases []livetest.Case
+	var recs []recommendation
+	var targets [][]Target
 	for _, r := range results {
-		for _, args := range recommend(r) {
-			i := slices.IndexFunc(cases, func(c livetest.Case) bool {
-				return slices.Equal(c.Args, args)
-			})
+		for _, rec := range recommend(r) {
+			i := slices.Index(recs, rec)
 			if i < 0 {
-				i = len(cases)
-				cases = append(cases, livetest.Case{Args: args})
+				i = len(recs)
+				recs = append(recs, rec)
+				targets = append(targets, nil)
 			}
-			cases[i].Hosts = append(cases[i].Hosts, livetestHost(r.Target))
+			if !slices.Contains(targets[i], r.Target) {
+				targets[i] = append(targets[i], r.Target)
+			}
+		}
+	}
+	cases := make([]livetest.Case, len(recs))
+	for i, rec := range recs {
+		cases[i].Rule = ruleValue(targets[i], rec.body)
+		for _, t := range targets[i] {
+			cases[i].Targets = append(cases[i].Targets, livetest.Target{
+				Host: t.Host, Port: t.Port, HTTPS: !rec.quic, QUIC: rec.quic,
+			})
 		}
 	}
 	return cases
 }
-
-// livetestHosts returns the targets of results as host[:port] values.
-func livetestHosts(results []Result) []string {
-	hosts := make([]string, len(results))
-	for i, r := range results {
-		hosts[i] = livetestHost(r.Target)
-	}
-	return hosts
-}
-
-// livetestQUICHosts returns, as host[:port] values, the targets of results
-// whose QUIC check found them clear or censored: the ones whose servers
-// speak QUIC. It is not nil, even when there is none.
-func livetestQUICHosts(results []Result) []string {
-	hosts := []string{}
-	for _, r := range results {
-		if r.QUIC.Status == QUICClear || r.QUIC.Status == QUICCensored {
-			hosts = append(hosts, livetestHost(r.Target))
-		}
-	}
-	return hosts
-}
-
-// livetestHost returns t as a host[:port] value of livetest.
-func livetestHost(t Target) string { return livetest.JoinHost(t.Host, t.Port) }
 
 // residualSite is a server whose targets' checks may have left a residual
 // block.

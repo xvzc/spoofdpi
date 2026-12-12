@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -99,7 +98,7 @@ func JoinHost(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-// site is a host that every case requests.
+// site is a host and port that a case requests.
 type site struct {
 	// host is the host as given, without the brackets of an IPv6
 	// address.
@@ -122,60 +121,90 @@ func (s site) key() string {
 	return JoinHost(host, s.port)
 }
 
-// parseHosts parses the --host values, in order, and rejects a host given
-// twice.
-func parseHosts(values []string) ([]site, error) {
-	sites := make([]site, 0, len(values))
-	seen := map[string]bool{}
-	for _, v := range values {
-		host, port, err := SplitHost(v)
-		if err != nil {
-			return nil, fmt.Errorf("--host: %w", err)
-		}
-		s := site{host: host, port: port}
-		if seen[s.key()] {
-			return nil, fmt.Errorf("--host: %q is given twice", v)
-		}
-		seen[s.key()] = true
-		sites = append(sites, s)
-	}
-	return sites, nil
+// target is a site that a case requests, with the protocols it tries.
+type target struct {
+	site site
+	// https is set for HTTPS requests and quic for QUIC checks.
+	https, quic bool
 }
 
-// matchSites returns the sites of sites that values name, as host[:port]
-// values, in the order of values. It rejects a value that names none of
-// them and a site named twice. Its errors do not name the flag: the caller
-// adds it. The result is not nil, even for no values.
-func matchSites(values []string, sites []site) ([]site, error) {
-	matched := make([]site, 0, len(values))
+// The schemes of a --host value; schemeNone is a value without one.
+const (
+	schemeNone  = ""
+	schemeHTTPS = "https"
+	schemeQUIC  = "quic"
+)
+
+// parseHosts parses the --host values, in order, into the targets that
+// every case requests, and returns the sites given without a scheme, whose
+// servers are to be checked for QUIC support. A value without a scheme or
+// with https:// gives a target with HTTPS, and one with quic:// a target
+// with QUIC. An https:// and a quic:// value of one site make one target
+// with both, in the place of the first.
+func parseHosts(values []string) (targets []target, bare []site, err error) {
+	// given maps the key of each site to its values by scheme.
+	given := map[string]map[string]string{}
+	index := map[string]int{}
 	for _, v := range values {
-		host, port, err := SplitHost(v)
+		scheme, s, err := parseHost(v)
 		if err != nil {
-			return nil, err
+			return nil, nil, fmt.Errorf("--host: %w", err)
 		}
-		key := site{host: host, port: port}.key()
-		i := slices.IndexFunc(sites, func(s site) bool { return s.key() == key })
-		switch {
-		case i < 0:
-			return nil, fmt.Errorf("%q is not a --host", v)
-		case slices.Contains(matched, sites[i]):
-			return nil, fmt.Errorf("%q is given twice", v)
+		key := s.key()
+		schemes := given[key]
+		if schemes == nil {
+			schemes = map[string]string{}
+			given[key] = schemes
 		}
-		matched = append(matched, sites[i])
+		if _, ok := schemes[scheme]; ok {
+			return nil, nil, fmt.Errorf("--host: %q is given twice", v)
+		}
+		for _, other := range []string{schemeNone, schemeHTTPS, schemeQUIC} {
+			otherValue, ok := schemes[other]
+			if ok && (other == schemeNone) != (scheme == schemeNone) {
+				return nil, nil, fmt.Errorf("--host: %q and %q name the same site: "+
+					"give it once without a scheme, or as https:// and quic:// values",
+					otherValue, v)
+			}
+		}
+		schemes[scheme] = v
+
+		i, ok := index[key]
+		if !ok {
+			i = len(targets)
+			index[key] = i
+			targets = append(targets, target{site: s})
+		}
+		switch scheme {
+		case schemeNone:
+			targets[i].https = true
+			bare = append(bare, s)
+		case schemeHTTPS:
+			targets[i].https = true
+		case schemeQUIC:
+			targets[i].quic = true
+		}
 	}
-	return matched, nil
+	return targets, bare, nil
 }
 
-// parseAdds parses the --add values, in order: the spoofdpi options of each
-// case, split on white space, without interpreting quotes.
-func parseAdds(values []string) ([][]string, error) {
-	argsList := make([][]string, 0, len(values))
-	for _, v := range values {
-		args := strings.Fields(v)
-		if len(args) == 0 {
-			return nil, fmt.Errorf("--add %q: give the options of the case", v)
+// parseHost parses a --host value, [scheme://]host[:port], whose scheme,
+// in any case, is https or quic, and returns the scheme in lower case.
+// Its errors do not name the flag: the caller adds it.
+func parseHost(v string) (scheme string, s site, err error) {
+	rest := v
+	if before, after, ok := strings.Cut(v, "://"); ok {
+		scheme, rest = strings.ToLower(before), after
+		if scheme != schemeHTTPS && scheme != schemeQUIC {
+			return "", site{}, fmt.Errorf("%q: the scheme must be https:// or quic://", v)
 		}
-		argsList = append(argsList, args)
 	}
-	return argsList, nil
+	host, port, err := SplitHost(rest)
+	switch {
+	case err != nil && scheme != schemeNone:
+		return "", site{}, fmt.Errorf("%q: %w", v, err)
+	case err != nil:
+		return "", site{}, err
+	}
+	return scheme, site{host: host, port: port}, nil
 }

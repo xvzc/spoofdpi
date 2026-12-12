@@ -3,123 +3,134 @@ package livetest
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/urfave/cli/v3"
-	servecmd "github.com/xvzc/spoofdpi/internal/cmd/serve"
 	"github.com/xvzc/spoofdpi/internal/config"
 )
 
-func TestTestCases(t *testing.T) {
-	got := testCases([][]string{
-		{"--desync-tls-split-disorder", "--log-level", "info"},
-		{},
-	}, newArgFilter(testCaseFlags))
-	assert.Equal(t, []testCase{
-		{id: "default"},
-		{
-			id:      "1",
-			args:    []string{"--desync-tls-split-disorder"},
-			ignored: []string{"--log-level info (set by livetest)"},
-		},
-		{id: "2", args: []string{}},
-	}, got, "the baseline runs first, with spoofdpi's defaults; cases are numbered from 1")
-}
-
 func TestSpoofdpiArgs(t *testing.T) {
-	opts := Options{listen: "127.0.0.1:18080"}
-	common := []string{
+	opts := Options{
+		listen: "127.0.0.1:18080",
+		CommonArgs: []string{
+			"--dns-mode=https",
+			`--dns-rule=match.domains=["a.test"], mode="system"`,
+			`--conn-rule=match.domains=["a.test"], tcp-timeout=1000`,
+		},
+	}
+	fixed := []string{
 		"serve", "--no-tui", "--log-level", "debug", "--app-mode", "socks5",
 		"--listen-addr", "127.0.0.1:18080", "--auto-configure-network=false", "--clean",
 	}
-	added := testCase{
-		args: []string{"--desync-tls-fake-stutter", "1"},
-		id:   "1",
-	}
-	baseline := testCase{id: baselineID}
+	rule := `match.domains=["a.test"], tls-split-disorder=true`
 
+	assert.Equal(t, append(append([]string{}, fixed...), opts.CommonArgs...),
+		spoofdpiArgs(opts, testCase{id: baselineID}),
+		"the baseline runs with --clean and the common options, and no --desync-rule")
 	assert.Equal(t,
-		append(append([]string{}, common...), "--desync-tls-fake-stutter", "1"),
-		spoofdpiArgs(opts, added))
+		append(append(append([]string{}, fixed...), opts.CommonArgs...),
+			"--desync-rule="+rule),
+		spoofdpiArgs(opts, testCase{id: "2", rule: rule}),
+		"a case runs with its own rule last")
 
-	assert.Equal(
-		t,
-		common,
-		spoofdpiArgs(opts, baseline),
-		"the baseline runs with --clean too",
-	)
-
-	opts.CaseFlags = testCaseFlags
-	opts.CommonArgs = []string{
-		"--extra-flag",
-		"--desync-tls-fake-stutter=2",
-		"--desync-tls-fake-ack-offset",
-		"-4",
-	}
-	assert.Equal(t,
-		append(append([]string{}, common...),
-			"--extra-flag", "--desync-tls-fake-ack-offset", "-4",
-			"--desync-tls-fake-stutter", "1"),
-		spoofdpiArgs(opts, added),
-		"a flag the case sets is left out of the common options, with its value")
-	assert.Equal(t,
-		append(append([]string{}, common...), opts.CommonArgs...),
-		spoofdpiArgs(opts, baseline), "the baseline runs with every common option")
+	opts.CommonArgs = nil
+	assert.Equal(t, fixed, spoofdpiArgs(opts, testCase{id: baselineID}))
 }
 
 // TestSpoofdpiArgs_ServerParses parses the command lines of cases with
-// common options with the server's own parser, which takes most options
-// only once.
+// common options with the server's own parser.
 func TestSpoofdpiArgs_ServerParses(t *testing.T) {
-	// config.CreateCommand sets both.
-	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
-	t.Cleanup(func() {
-		cli.HelpFlag, cli.RootCommandHelpTemplate = helpFlag, helpTemplate
-	})
+	t.Setenv("SPOOFDPI_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
 	opts := Options{
-		listen:    "127.0.0.1:18080",
-		CaseFlags: caseFlagsFromServer(servecmd.Flags()),
+		listen: "127.0.0.1:18080",
 		CommonArgs: []string{
 			"--dns-mode=https",
 			"--desync-fake-ttl-offset=-2",
-			"--desync-tls-split-disorder=true",
+			`--dns-rule=match.domains=["a.test"], mode="system"`,
 		},
 	}
 	parse := func(t *testing.T, c testCase) *config.Config {
 		t.Helper()
-		var cfg *config.Config
-		cmd := config.CreateCommand(
-			func(_ context.Context, _ string, c *config.Config) error {
-				cfg = c
-				return nil
-			},
-			"", "", "")
 		args := spoofdpiArgs(opts, c)
 		require.Equal(t, "serve", args[0])
-		require.NoError(t,
-			cmd.Run(context.Background(), append([]string{"spoofdpi"}, args[1:]...)),
-			"%q", args)
-		require.NotNil(t, cfg)
+		cfg, err := config.LoadArgs(context.Background(), args[1:])
+		require.NoError(t, err, "%q", args)
 		return cfg
 	}
 
 	cfg := parse(t, testCase{id: baselineID})
 	assert.Equal(t, int8(-2), cfg.Desync.FakeTTLOffset)
 	assert.Equal(t, config.DNSModeHTTPS, cfg.DNS.Mode)
+	assert.Len(t, cfg.Rules.DNS, 1)
+	assert.Empty(t, cfg.Rules.TLS)
 
-	cfg = parse(t, testCase{id: "1", args: []string{
-		"--desync-fake-ttl-offset", "0", "--desync-tls-split-disorder=false",
-	}})
-	assert.Equal(
-		t,
-		int8(0),
-		cfg.Desync.FakeTTLOffset,
-		"the case's option replaces the common one",
-	)
-	assert.Equal(t, config.DNSModeHTTPS, cfg.DNS.Mode, "the other common options stay")
+	cfg = parse(t, testCase{
+		id: "1", rule: `name="x", match.domains=["a.test"], tls-split-disorder=true`,
+	})
+	require.Len(t, cfg.Rules.TLS, 1)
+	assert.Equal(t, "x", cfg.Rules.TLS[0].Name)
+	assert.Equal(t, "--desync-rule[0]", cfg.Rules.TLS[0].Origin)
+	assert.Equal(t, int8(-2), cfg.Desync.FakeTTLOffset, "the common options stay")
+	assert.Len(t, cfg.Rules.DNS, 1)
+}
+
+func TestRuleNames(t *testing.T) {
+	t.Setenv("SPOOFDPI_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
+	names, err := ruleNames(context.Background(), []string{"--dns-mode=https"}, []string{
+		`name="ru", match.domains=["a.test"], tls-split-disorder=true`,
+		`match.domains=["a.test"], quic-fake-preflight=2`,
+		`name="udp", match.cidrs=["192.0.2.0/24"], udp-fake-preflight=1`,
+		`name="ttl", match.domains=["a.test"], fake-ttl-offset=-1`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ru", "", "udp", "ttl"}, names,
+		"the name of each rule, whatever kind of flow it is for")
+
+	names, err = ruleNames(context.Background(), nil, nil)
+	require.NoError(t, err)
+	assert.Empty(t, names)
+
+	_, err = ruleNames(context.Background(), nil, []string{
+		`match.domains=["a.test"], tls-split-disorder=true`,
+		`tls-split-disorder=true`,
+	})
+	assert.EqualError(t, err, "--desync-rule[1]: rule must have match attribute",
+		"the error names the rule as the server does")
+}
+
+// TestRunCase tries each target over the protocols it names only.
+func TestRunCase(t *testing.T) {
+	server := &fakeSOCKS5{answer: func(_ int, p []byte) [][]byte {
+		return [][]byte{quicServerInitial(t, p)}
+	}}
+	opts := testOptions(fakeSpoofdpi(t), server.start(t))
+	opts.Repeat = 1
+
+	results, err := runCase(context.Background(), opts, testCase{
+		id: "1", name: "ru", rule: testRule,
+		targets: []target{
+			{site: at("https.test"), https: true},
+			{site: at("quic.test"), quic: true},
+			{site: site{host: "both.test", port: 8443}, https: true, quic: true},
+		},
+	})
+	require.NoError(t, err)
+	ok := tallyOf(codeOK)
+	assert.Equal(t, []result{
+		{caseID: "1", caseName: "ru", site: at("https.test"), https: ok, warns: 1},
+		{caseID: "1", caseName: "ru", site: at("quic.test"), quic: ok, warns: 1},
+		{
+			caseID: "1", caseName: "ru", site: site{host: "both.test", port: 8443},
+			https: ok, quic: ok, warns: 1,
+		},
+	}, results)
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	assert.ElementsMatch(t, []string{"quic.test:443", "both.test:8443"}, server.dests,
+		"only the targets with QUIC are checked over QUIC")
 }
 
 func TestScanLog(t *testing.T) {

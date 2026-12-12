@@ -105,46 +105,165 @@ func TestSite(t *testing.T) {
 }
 
 func TestParseHosts(t *testing.T) {
-	got, err := parseHosts([]string{"a.test", "a.test:8443", "[::1]", "B.test:443"})
-	require.NoError(t, err)
-	assert.Equal(t, []site{
-		{host: "a.test", port: 443},
-		{host: "a.test", port: 8443},
-		{host: "::1", port: 443},
-		{host: "B.test", port: 443},
-	}, got, "in order")
-
-	for name, tc := range map[string]struct {
-		hosts   []string
-		wantErr string
+	tcs := []struct {
+		name    string
+		values  []string
+		targets []target
+		bare    []site
 	}{
-		"bad host":           {[]string{"a.test", "a.test/x"}, `--host: "a.test/x": give host[:port]`},
-		"same host":          {[]string{"a.test", "A.TEST:443"}, `--host: "A.TEST:443" is given twice`},
-		"same ipv6 host":     {[]string{"[::1]", "[0:0::1]:443"}, `--host: "[0:0::1]:443" is given twice`},
-		"same host and port": {[]string{"a.test:8443", "a.test:8443"}, "is given twice"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := parseHosts(tc.hosts)
-			assert.ErrorContains(t, err, tc.wantErr)
+		{
+			name:    "bare host, default port",
+			values:  []string{"a.test"},
+			targets: []target{{site: at("a.test"), https: true}},
+			bare:    []site{at("a.test")},
+		},
+		{
+			name:    "https only",
+			values:  []string{"https://a.test:8443"},
+			targets: []target{{site: site{host: "a.test", port: 8443}, https: true}},
+		},
+		{
+			name:    "quic only",
+			values:  []string{"quic://a.test"},
+			targets: []target{{site: at("a.test"), quic: true}},
+		},
+		{
+			name:   "upper-case schemes",
+			values: []string{"HTTPS://a.test", "QUIC://b.test", "Quic://c.test"},
+			targets: []target{
+				{site: at("a.test"), https: true},
+				{site: at("b.test"), quic: true},
+				{site: at("c.test"), quic: true},
+			},
+		},
+		{
+			name:    "quic ipv6 with port",
+			values:  []string{"quic://[2001:db8::1]:8443"},
+			targets: []target{{site: site{host: "2001:db8::1", port: 8443}, quic: true}},
+		},
+		{
+			name:   "https and quic of one site merge in the place of the first",
+			values: []string{"quic://a.test", "b.test", "https://A.test:443"},
+			targets: []target{
+				{site: at("a.test"), https: true, quic: true},
+				{site: at("b.test"), https: true},
+			},
+			bare: []site{at("b.test")},
+		},
+		{
+			name:   "in order, with ports",
+			values: []string{"a.test", "a.test:8443", "[::1]", "https://B.test"},
+			targets: []target{
+				{site: at("a.test"), https: true},
+				{site: site{host: "a.test", port: 8443}, https: true},
+				{site: at("::1"), https: true},
+				{site: at("B.test"), https: true},
+			},
+			bare: []site{at("a.test"), {host: "a.test", port: 8443}, at("::1")},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			targets, bare, err := parseHosts(tc.values)
+			require.NoError(t, err)
+			assert.Equal(t, tc.targets, targets)
+			assert.Equal(t, tc.bare, bare)
 		})
 	}
 }
 
-func TestParseAdds(t *testing.T) {
-	got, err := parseAdds([]string{
-		"--desync-tls-split mode=chunk:size=17",
-		"  --desync-tls-fake-preflight-data 0x16,0x03  --y -10 ",
-		"--x 'a b'",
-	})
-	require.NoError(t, err)
-	assert.Equal(t, [][]string{
-		{"--desync-tls-split", "mode=chunk:size=17"},
-		{"--desync-tls-fake-preflight-data", "0x16,0x03", "--y", "-10"},
-		{"--x", "'a", "b'"},
-	}, got, "in order, split on white space, commas kept, quotes not interpreted")
-
-	for _, empty := range []string{"", "   "} {
-		_, err := parseAdds([]string{"--x", empty})
-		assert.EqualError(t, err, `--add "`+empty+`": give the options of the case`)
+func TestParseHosts_Errors(t *testing.T) {
+	tcs := []struct {
+		name    string
+		values  []string
+		wantErr string
+	}{
+		{
+			name:    "http scheme",
+			values:  []string{"http://a.test"},
+			wantErr: `--host: "http://a.test": the scheme must be https:// or quic://`,
+		},
+		{
+			name:    "ftp scheme",
+			values:  []string{"ftp://a.test"},
+			wantErr: `--host: "ftp://a.test": the scheme must be https:// or quic://`,
+		},
+		{
+			name:    "path",
+			values:  []string{"https://a.test/x"},
+			wantErr: `--host: "https://a.test/x": "a.test/x": give host[:port], without a path or query`,
+		},
+		{
+			name:    "trailing slash",
+			values:  []string{"quic://a.test/"},
+			wantErr: `"a.test/": give host[:port], without a path or query`,
+		},
+		{
+			name:    "query",
+			values:  []string{"https://a.test?q"},
+			wantErr: "without a path or query",
+		},
+		{
+			name:    "fragment",
+			values:  []string{"https://a.test#f"},
+			wantErr: "without a path or query",
+		},
+		{
+			name:    "user info",
+			values:  []string{"https://u@a.test"},
+			wantErr: `"u@a.test": give host[:port], without user info`,
+		},
+		{
+			name:    "bad port",
+			values:  []string{"quic://a.test:0"},
+			wantErr: `"a.test:0": the port must be from 1 to 65535`,
+		},
+		{
+			name:    "bad bare host",
+			values:  []string{"a.test", "a.test/x"},
+			wantErr: `--host: "a.test/x": give host[:port]`,
+		},
+		{
+			name:    "missing host",
+			values:  []string{"https://"},
+			wantErr: `--host: "https://": host is missing`,
+		},
+		{
+			name:    "same bare host twice",
+			values:  []string{"a.test", "A.TEST:443"},
+			wantErr: `--host: "A.TEST:443" is given twice`,
+		},
+		{
+			name:    "same ipv6 host twice",
+			values:  []string{"[::1]", "[0:0::1]:443"},
+			wantErr: `--host: "[0:0::1]:443" is given twice`,
+		},
+		{
+			name:    "same https host twice",
+			values:  []string{"https://a.test", "HTTPS://a.test:443"},
+			wantErr: `--host: "HTTPS://a.test:443" is given twice`,
+		},
+		{
+			name:    "same quic host twice",
+			values:  []string{"quic://a.test", "https://a.test", "quic://a.test"},
+			wantErr: `--host: "quic://a.test" is given twice`,
+		},
+		{
+			name:   "bare and scheme of one site",
+			values: []string{"a.test", "https://a.test"},
+			wantErr: `--host: "a.test" and "https://a.test" name the same site: ` +
+				`give it once without a scheme, or as https:// and quic:// values`,
+		},
+		{
+			name:    "scheme and bare of one site",
+			values:  []string{"quic://a.test:8443", "a.test:8443"},
+			wantErr: `--host: "quic://a.test:8443" and "a.test:8443" name the same site`,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parseHosts(tc.values)
+			assert.ErrorContains(t, err, tc.wantErr)
+		})
 	}
 }

@@ -413,7 +413,7 @@ func TestCommand_TryRecommended(t *testing.T) {
 
 	called := false
 	runLivetest := func(
-		context.Context, []string, []string, []string, []livetest.Case, io.Writer, io.Writer,
+		context.Context, []string, []livetest.Case, io.Writer, io.Writer,
 	) error {
 		called = true
 		return nil
@@ -423,7 +423,7 @@ func TestCommand_TryRecommended(t *testing.T) {
 	require.NotNil(t, opts.Livetest)
 	require.NoError(
 		t,
-		opts.Livetest(context.Background(), nil, nil, nil, nil, io.Discard, io.Discard),
+		opts.Livetest(context.Background(), nil, nil, io.Discard, io.Discard),
 	)
 	assert.True(t, called, "Livetest is the function the command was built with")
 }

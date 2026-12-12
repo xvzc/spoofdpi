@@ -87,9 +87,9 @@ type Options struct {
 	// TryRecommended runs Livetest with the recommended cases after the
 	// report.
 	TryRecommended bool
-	// Livetest runs livetest with the targets, the ones that speak QUIC
-	// and the recommended cases, and with DNSArgs and the safe-sni as the
-	// options of every case; it is needed only with TryRecommended.
+	// Livetest runs livetest with the recommended cases, and with DNSArgs
+	// and the safe-sni as the options of every case; it is needed only with
+	// TryRecommended.
 	Livetest livetest.RunFunc
 }
 
@@ -126,24 +126,23 @@ type deps struct {
 }
 
 // Run probes every target and writes the report to stdout. Unless
-// opts.SafeSNI is given, it first looks for the safe-sni, the server name
-// of its fake packets, with measure.FindSafeSNI, and uses the server's
-// default safe-sni when none verifies. The DNS and the safe-sni
-// used and warnings go to stderr, and, when stderr is a terminal, a
-// status line rewritten in place that shows the progress. Up to
-// maxConcurrentTargets targets run at a time, except that targets at the
-// same address run one after another: first the hop counts of all of
-// them, then, per target, its QUIC checks, unless opts.QUICHosts leaves it
-// out, and its DPI checks. It returns an error when the probe cannot run,
-// for example because opts is invalid; the measurements do not change it. SIGINT, SIGTERM and SIGHUP,
-// or cancelling ctx, stop the probe; Run then reports the targets that
-// finished and returns an *InterruptedError.
+// opts.SafeSNI is given, it first looks for the safe-sni, the server name of
+// its fake packets, with measure.FindSafeSNI, and uses the server's default
+// safe-sni when none verifies. The DNS and the safe-sni used and warnings go
+// to stderr, and, when stderr is a terminal, a status line rewritten in
+// place that shows the progress. Up to maxConcurrentTargets targets run at a
+// time, except that targets at the same address run one after another: first
+// the hop counts of all of them, then, per target, its QUIC checks, unless
+// opts.QUICHosts leaves it out, and its DPI checks. It returns an error when
+// the probe cannot run, for example because opts is invalid; the
+// measurements do not change it. SIGINT, SIGTERM and SIGHUP, or cancelling
+// ctx, stop the probe; Run then reports the targets that finished and
+// returns an *InterruptedError.
 //
 // With opts.TryRecommended, after the report, Run waits for the residual
 // blocks at the targets to clear, drops the targets where one does not,
-// and runs opts.Livetest with the targets left, those of them whose QUIC
-// is clear or censored as the ones to check over QUIC, the recommended
-// cases, each against the targets left that recommend it, and
+// and runs opts.Livetest with the rules that the targets left recommend,
+// each as a case that matches and requests those targets, and with
 // opts.DNSArgs and --desync-safe-sni with the safe-sni used, whose error
 // it returns. It runs no livetest when it was stopped, or when no case or
 // no target is left.
@@ -369,7 +368,8 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 		_, _ = fmt.Fprintln(stderr, "probe: note: no hosts left to try")
 		return nil
 	}
-	// Only the targets left that recommend a case run it.
+	// Each case matches and requests only the targets left that recommend
+	// its rule.
 	cases := recommendedCases(kept)
 	if len(cases) == 0 {
 		_, _ = fmt.Fprintln(stderr, "probe: note: no recommended cases to try")
@@ -384,8 +384,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	}
 	// Each case's spoofdpi then uses the same safe-sni, without a search.
 	commonArgs := append(slices.Clone(opts.DNSArgs), "--desync-safe-sni="+p.safeSNI)
-	return opts.Livetest(livetestCtx, commonArgs, livetestHosts(kept),
-		livetestQUICHosts(kept), cases, stdout, livetestStderr)
+	return opts.Livetest(livetestCtx, commonArgs, cases, stdout, livetestStderr)
 }
 
 // chooseSafeSNI returns the safe-sni to use: given, if not empty, or else

@@ -1039,13 +1039,13 @@ func TestRun_FakeAndServer(t *testing.T) {
 		"    hops(udp)   0 actual / - (not learned)\n"+
 		"    server      ok\n"+
 		"  recommended\n"+
-		"    --desync-tls-fake-preflight 2\n"+
-		"    --desync-tls-fake-preflight 2 "+
-		"--desync-tls-fake-seq-offset=-2048\n"+
-		"    --desync-tls-fake-preflight 2 "+
-		"--desync-tls-fake-ack-offset=-256\n"+
-		"    --desync-tls-fake-preflight 2 "+
-		"--desync-tls-fake-bad-md5sig\n"+
+		"    match.domains=[\"blocked.test\"], tls-fake-preflight=2\n"+
+		"    match.domains=[\"blocked.test\"], tls-fake-preflight=2"+
+		", tls-fake-seq-offset=-2048\n"+
+		"    match.domains=[\"blocked.test\"], tls-fake-preflight=2"+
+		", tls-fake-ack-offset=-256\n"+
+		"    match.domains=[\"blocked.test\"], tls-fake-preflight=2"+
+		", tls-fake-bad-md5sig=true\n"+
 		"\n"+
 		"clear.test (203.0.113.2)\n"+
 		"  https\n"+
@@ -1332,10 +1332,8 @@ func TestRun_QUICServerResidual(t *testing.T) {
 type livetestCall struct {
 	mu    sync.Mutex
 	calls int
-	// commonArgs, hosts, quicHosts and cases are those of the last call.
+	// commonArgs and cases are those of the last call.
 	commonArgs []string
-	hosts      []string
-	quicHosts  []string
 	cases      []livetest.Case
 	// ctxErr is the error of the context of the last call.
 	ctxErr error
@@ -1347,7 +1345,7 @@ type livetestCall struct {
 
 func (l *livetestCall) run(
 	ctx context.Context,
-	commonArgs, hosts, quicHosts []string,
+	commonArgs []string,
 	cases []livetest.Case,
 	stdout, _ io.Writer,
 ) error {
@@ -1355,8 +1353,6 @@ func (l *livetestCall) run(
 	defer l.mu.Unlock()
 	l.calls++
 	l.commonArgs = commonArgs
-	l.hosts = hosts
-	l.quicHosts = quicHosts
 	l.cases = cases
 	l.ctxErr = ctx.Err()
 	if l.atCall != nil {
@@ -1425,15 +1421,15 @@ func TestRun_TryRecommended(t *testing.T) {
 
 	assert.Equal(t, 1, lt.calls)
 	assert.NoError(t, lt.ctxErr, "livetest runs on a live context")
-	assert.Equal(t, []string{"a.test", "b.test:8443", "clear.test"}, lt.hosts,
-		"every host, with its port, except c.test, whose residual block did not clear")
 	assert.Equal(t, []livetest.Case{{
-		Args:  []string{"--desync-tls-split", "mode=chunk:size=8"},
-		Hosts: []string{"a.test", "b.test:8443"},
-	}}, lt.cases, "each recommended set of options once, against the hosts left that "+
-		"recommend it; c.test's case has none left")
-	assert.Equal(t, []string{"a.test", "b.test:8443", "clear.test"}, lt.quicHosts,
-		"the hosts left whose QUIC is clear")
+		Rule: `match.domains=["a.test", "b.test"], tls-split="mode=chunk:size=8"`,
+		Targets: []livetest.Target{
+			{Host: "a.test", Port: 443, HTTPS: true},
+			{Host: "b.test", Port: 8443, HTTPS: true},
+		},
+	}}, lt.cases, "each recommended rule once, matching and requesting the targets "+
+		"left that recommend it; c.test, whose residual block did not clear, and "+
+		"clear.test, which recommends none, are in no case")
 	assert.Equal(t, []string{"--dns-mode=https", "--desync-safe-sni=safe.test"},
 		lt.commonArgs,
 		"the --dns-* options and the safe-sni go to livetest once, as common options")

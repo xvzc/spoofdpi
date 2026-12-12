@@ -3,12 +3,12 @@ package probe
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/urfave/cli/v3"
 	"github.com/xvzc/spoofdpi/internal/config"
 )
 
@@ -54,18 +54,18 @@ func learned(tcpGap, udpGap int) func(r *Result) {
 	}
 }
 
-// optionsOf returns the options of each of cases, joined with spaces.
-func optionsOf(cases [][]string) []string {
-	var options []string
-	for _, args := range cases {
-		options = append(options, strings.Join(args, " "))
+// bodiesOf returns the body of each of recs.
+func bodiesOf(recs []recommendation) []string {
+	var bodies []string
+	for _, rec := range recs {
+		bodies = append(bodies, rec.body)
 	}
-	return options
+	return bodies
 }
 
 const (
-	fakeTTLOptions  = "--desync-tls-fake-preflight 2"
-	quicFakeOptions = "--desync-quic-fake-preflight 2"
+	fakeTTLOptions  = "tls-fake-preflight=2"
+	quicFakeOptions = "quic-fake-preflight=2"
 )
 
 func TestRecommend(t *testing.T) {
@@ -92,7 +92,7 @@ func TestRecommend(t *testing.T) {
 			r: censoredResult(func(r *Result) {
 				r.DPI.Chunks = ChunksResult{State: StepDone, PassAt: 35, SmallestBlocked: 35}
 			}),
-			options: []string{"--desync-tls-split mode=chunk:size=35"},
+			options: []string{"tls-split=\"mode=chunk:size=35\""},
 		},
 		{
 			name: "chunks reassembled, passes at 8",
@@ -101,7 +101,7 @@ func TestRecommend(t *testing.T) {
 					State: StepDone, Reassembled: true, PassAt: 8, SmallestBlocked: 11,
 				}
 			}),
-			options: []string{"--desync-tls-split mode=chunk:size=8"},
+			options: []string{"tls-split=\"mode=chunk:size=8\""},
 		},
 		{
 			name: "chunks reassembled at every size",
@@ -131,7 +131,7 @@ func TestRecommend(t *testing.T) {
 				r.DPI.Disorder = DisorderResult{State: StepDone, Pass: true, Size: 35}
 			}),
 			options: []string{
-				"--desync-tls-split mode=chunk:size=35 --desync-tls-split-disorder",
+				"tls-split=\"mode=chunk:size=35\", tls-split-disorder=true",
 			},
 		},
 		{
@@ -140,7 +140,7 @@ func TestRecommend(t *testing.T) {
 				r.DPI.Disorder = DisorderResult{State: StepDone, Pass: true, Size: 11}
 			}),
 			options: []string{
-				"--desync-tls-split mode=chunk:size=11 --desync-tls-split-disorder",
+				"tls-split=\"mode=chunk:size=11\", tls-split-disorder=true",
 			},
 		},
 		{
@@ -198,7 +198,7 @@ func TestRecommend(t *testing.T) {
 				learned(-1, 0)(r)
 				r.DPI.Fake = ttlFake
 			}),
-			options: []string{"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1"},
+			options: []string{"tls-fake-preflight=2, fake-ttl-offset=1"},
 		},
 		{
 			name: "fake ttl with a gap of +2",
@@ -206,7 +206,7 @@ func TestRecommend(t *testing.T) {
 				learned(2, 0)(r)
 				r.DPI.Fake = ttlFake
 			}),
-			options: []string{"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=-2"},
+			options: []string{"tls-fake-preflight=2, fake-ttl-offset=-2"},
 		},
 		{
 			name: "fake ttl with a gap past the offset's least value",
@@ -242,8 +242,8 @@ func TestRecommend(t *testing.T) {
 			})),
 			options: []string{
 				fakeTTLOptions,
-				"--desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64",
-				"--desync-tls-fake-preflight 2 --desync-tls-fake-ack-offset=-2048",
+				"tls-fake-preflight=2, tls-fake-seq-offset=-64",
+				"tls-fake-preflight=2, tls-fake-ack-offset=-2048",
 			},
 		},
 		{
@@ -256,8 +256,8 @@ func TestRecommend(t *testing.T) {
 			})),
 			options: []string{
 				fakeTTLOptions,
-				"--desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-1048576",
-				"--desync-tls-fake-preflight 2 --desync-tls-fake-ack-offset=-2147483648",
+				"tls-fake-preflight=2, tls-fake-seq-offset=-1048576",
+				"tls-fake-preflight=2, tls-fake-ack-offset=-2147483648",
 			},
 		},
 		{
@@ -342,7 +342,7 @@ func TestRecommend(t *testing.T) {
 			})),
 			options: []string{
 				fakeTTLOptions,
-				"--desync-tls-fake-preflight 2 --desync-tls-fake-bad-md5sig",
+				"tls-fake-preflight=2, tls-fake-bad-md5sig=true",
 			},
 		},
 		{
@@ -373,11 +373,11 @@ func TestRecommend(t *testing.T) {
 				})(r)
 			}),
 			options: []string{
-				"--desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1",
-				"--desync-tls-fake-preflight 2 " +
-					"--desync-tls-fake-seq-offset=-2 --desync-fake-ttl-offset=1",
-				"--desync-tls-fake-preflight 2 " +
-					"--desync-tls-fake-bad-md5sig --desync-fake-ttl-offset=1",
+				"tls-fake-preflight=2, fake-ttl-offset=1",
+				"tls-fake-preflight=2" +
+					", tls-fake-seq-offset=-2, fake-ttl-offset=1",
+				"tls-fake-preflight=2" +
+					", tls-fake-bad-md5sig=true, fake-ttl-offset=1",
 			},
 		},
 		{
@@ -398,7 +398,7 @@ func TestRecommend(t *testing.T) {
 				learned(-1, 1)(r)
 				r.QUIC = QUICResult{Status: QUICCensored, DPI: QUICDPIResult{Fake: passedFake}}
 			}),
-			options: []string{"--desync-quic-fake-preflight 2 --desync-fake-ttl-offset=-1"},
+			options: []string{"quic-fake-preflight=2, fake-ttl-offset=-1"},
 		},
 		{
 			name: "quic fake with a gap out of range",
@@ -456,7 +456,7 @@ func TestRecommend(t *testing.T) {
 				r.DPI.Fake = ttlFake
 			}),
 			options: []string{
-				"--desync-tls-fake-preflight 2",
+				"tls-fake-preflight=2",
 			},
 		},
 		{
@@ -471,27 +471,29 @@ func TestRecommend(t *testing.T) {
 				r.Target = Target{Input: "例え.テスト", Host: "xn--r8jz45g.xn--zckzah"}
 				r.DPI.Fake = ttlFake
 			}),
-			options: []string{"--desync-tls-fake-preflight 2"},
+			options: []string{"tls-fake-preflight=2"},
 		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			cases := recommend(tc.r)
-			assert.Equal(t, tc.options, optionsOf(cases))
-			assert.Equal(t, cases, recommend(tc.r), "deterministic")
+			recs := recommend(tc.r)
+			assert.Equal(t, tc.options, bodiesOf(recs))
+			assert.Equal(t, recs, recommend(tc.r), "deterministic")
+			for _, rec := range recs {
+				assert.Equal(t, strings.HasPrefix(rec.body, "quic-"), rec.quic,
+					"a rule of QUIC options is tagged QUIC, one of TLS options TLS: %s",
+					rec.body)
+			}
 		})
 	}
 }
 
-// TestRecommend_ServerFlags checks the options of every kind of recommended
-// case against the server's own flags, by parsing them as the server does.
+// TestRecommend_ServerFlags checks every kind of recommended rule, with
+// the match of a host name and of an IPv4 address, against the server's own
+// rules, by loading them as the server does.
 func TestRecommend_ServerFlags(t *testing.T) {
-	// config.CreateCommand sets both.
-	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
-	t.Cleanup(func() {
-		cli.HelpFlag, cli.RootCommandHelpTemplate = helpFlag, helpTemplate
-	})
+	t.Setenv("SPOOFDPI_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
 	everything := func(tcpGap, udpGap int) Result {
 		return censoredResult(func(r *Result) {
 			// Far enough for a gap down to -127 to keep a learned hop count.
@@ -510,38 +512,69 @@ func TestRecommend_ServerFlags(t *testing.T) {
 			r.QUIC = QUICResult{Status: QUICCensored, DPI: QUICDPIResult{Fake: passedFake}}
 		})
 	}
-	var cases [][]string
+	var recs []recommendation
 	for _, gap := range []int{-1, 2, -127} {
 		got := recommend(everything(gap, gap))
-		for _, args := range got[2:] {
-			require.Contains(t, args, fmt.Sprintf("--desync-fake-ttl-offset=%d", -gap),
-				"the fake cases make up for gap %d", gap)
+		for _, rec := range got[2:] {
+			require.Contains(t, rec.body, fmt.Sprintf("fake-ttl-offset=%d", -gap),
+				"the fake rules make up for gap %d", gap)
 		}
-		cases = append(cases, got...)
+		recs = append(recs, got...)
 	}
 	disorderCase := recommend(censoredResult(func(r *Result) {
 		r.DPI.Disorder = DisorderResult{State: StepDone, Pass: true, Size: 35}
 	}))
-	cases = append(cases, disorderCase...)
-	require.Len(t, cases, 3*7+1)
+	recs = append(recs, disorderCase...)
+	require.Len(t, recs, 3*7+1)
 
-	for _, args := range cases {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			var cfg *config.Config
-			cmd := config.CreateCommand(
-				func(_ context.Context, _ string, c *config.Config) error {
-					cfg = c
-					return nil
-				},
-				"", "", "")
-			err := cmd.Run(
-				context.Background(),
-				append([]string{"spoofdpi", "--clean"}, args...),
-			)
-			require.NoError(t, err, "options %q", args)
-			assert.NotNil(t, cfg)
-		})
+	for _, target := range []Target{
+		{Input: "a.test", Host: "a.test", Port: 443},
+		{Input: "a.test.", Host: "a.test.", Port: 443},
+		{Input: "203.0.113.10", Host: "203.0.113.10", Port: 8443},
+	} {
+		for _, rec := range recs {
+			rule := ruleValue([]Target{target}, rec.body)
+			t.Run(rule, func(t *testing.T) {
+				cfg, err := config.LoadArgs(context.Background(),
+					[]string{"--clean", "--desync-rule=" + rule})
+				require.NoError(t, err, "rule %q", rule)
+				kind := cfg.Rules.TLS
+				if rec.quic {
+					kind = cfg.Rules.QUIC
+				}
+				assert.Len(t, kind, 1, "the rule is of its tag's kind")
+			})
+		}
 	}
+}
+
+func TestRuleValue(t *testing.T) {
+	a := Target{Input: "a.test", Host: "a.test", Port: 443}
+	a8443 := Target{Input: "a.test", Host: "a.test", Port: 8443}
+	b := Target{Input: "B.test", Host: "b.test", Port: 443}
+	ip := Target{Input: "203.0.113.10", Host: "203.0.113.10", Port: 443}
+	ip8443 := Target{Input: "203.0.113.10", Host: "203.0.113.10", Port: 8443}
+	body := "tls-fake-preflight=2"
+
+	assert.Equal(t, `match.domains=["a.test"], tls-fake-preflight=2`,
+		ruleValue([]Target{a}, body))
+	assert.Equal(t, `match.cidrs=["203.0.113.10/32"], tls-fake-preflight=2`,
+		ruleValue([]Target{ip}, body), "an IPv4 address is matched as a /32")
+	assert.Equal(t,
+		`match.domains=["a.test", "b.test"], match.cidrs=["203.0.113.10/32"], `+
+			`tls-fake-preflight=2`,
+		ruleValue([]Target{a, ip, a8443, b, ip8443}, body),
+		"each host once, in the order it first appears, whatever the port")
+
+	dotted := target(t, "a.test.")
+	require.Equal(t, "a.test.", dotted.Host, "probe takes a trailing dot")
+	rule := ruleValue([]Target{dotted, a, target(t, "B.test.:8443")}, body)
+	assert.Equal(t, `match.domains=["a.test", "b.test"], tls-fake-preflight=2`, rule,
+		"one trailing dot is dropped, then each host is given once")
+	t.Setenv("SPOOFDPI_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
+	_, err := config.LoadArgs(context.Background(),
+		[]string{"--clean", "--desync-rule=" + rule})
+	assert.NoError(t, err, "the server takes the rule of a host with a trailing dot")
 }
 
 func TestGapOffset(t *testing.T) {
@@ -557,27 +590,27 @@ func TestGapOffset(t *testing.T) {
 		{
 			name:     "no gap",
 			mismatch: func() (int, bool) { return 0, true },
-			want:     []string{"--desync-fake-ttl-offset=0"},
+			want:     []string{"fake-ttl-offset=0"},
 		},
 		{
 			name:     "learned below the actual hop count",
 			mismatch: func() (int, bool) { return -1, true },
-			want:     []string{"--desync-fake-ttl-offset=1"},
+			want:     []string{"fake-ttl-offset=1"},
 		},
 		{
 			name:     "learned above the actual hop count",
 			mismatch: func() (int, bool) { return 2, true },
-			want:     []string{"--desync-fake-ttl-offset=-2"},
+			want:     []string{"fake-ttl-offset=-2"},
 		},
 		{
 			name:     "least offset",
 			mismatch: func() (int, bool) { return 128, true },
-			want:     []string{"--desync-fake-ttl-offset=-128"},
+			want:     []string{"fake-ttl-offset=-128"},
 		},
 		{
 			name:     "largest offset",
 			mismatch: func() (int, bool) { return -127, true },
-			want:     []string{"--desync-fake-ttl-offset=127"},
+			want:     []string{"fake-ttl-offset=127"},
 		},
 		{
 			name:     "below the least offset",

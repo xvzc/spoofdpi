@@ -80,9 +80,11 @@ const (
 // site.
 type result struct {
 	caseID string
-	site   site
-	// https counts the requests and quic the QUIC tries; quic has no tries
-	// for a site whose server does not speak QUIC.
+	// caseName is the name of the case's rule, if it has one.
+	caseName string
+	site     site
+	// https counts the requests and quic the QUIC tries; a protocol the
+	// case does not try for the site has none.
 	https, quic tally
 	// warns and errs count the warnings and errors spoofdpi logged during
 	// the case.

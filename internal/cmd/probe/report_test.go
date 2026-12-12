@@ -246,6 +246,24 @@ func TestWriteReport_Failures(t *testing.T) {
 		got)
 }
 
+// TestWriteReport_RecommendedIPv4 matches the recommended rules of an IPv4
+// target by its address.
+func TestWriteReport_RecommendedIPv4(t *testing.T) {
+	got := report(t, Result{
+		Target: target(t, "203.0.113.10:8443"),
+		Addr:   netip.MustParseAddr("203.0.113.10"),
+		TCP:    TCPResult{Status: TCPMeasured, Hops: 12},
+		DPI: DPIResult{
+			Measured: true,
+			Block:    BlockResult{State: StepDone, Kind: BlockRST},
+			Chunks:   ChunksResult{State: StepDone, Reassembled: true, PassAt: 8},
+		},
+	})
+	assert.True(t, strings.HasSuffix(got, ""+
+		"  recommended\n"+
+		`    match.cidrs=["203.0.113.10/32"], tls-split="mode=chunk:size=8"`+"\n"), got)
+}
+
 func TestWriteReport_DPI(t *testing.T) {
 	addr := netip.MustParseAddr("203.0.113.10")
 	hops := TCPResult{Status: TCPMeasured, Hops: 12}
@@ -272,8 +290,8 @@ func TestWriteReport_DPI(t *testing.T) {
 		"      disorder  ok\n"+
 		"      position  7\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=8\n"+
-		"    --desync-tls-split mode=chunk:size=11 --desync-tls-split-disorder\n",
+		"    match.domains=[\"a.test\"], tls-split=\"mode=chunk:size=8\"\n"+
+		"    match.domains=[\"a.test\"], tls-split=\"mode=chunk:size=11\", tls-split-disorder=true\n",
 		block(DPIResult{
 			Measured: true,
 			Block:    BlockResult{State: StepDone, Kind: BlockRST},
@@ -305,7 +323,7 @@ func TestWriteReport_DPI(t *testing.T) {
 		"      disorder  x (blocked on out-of-order segments)\n"+
 		"      position  unknown (block is neither RST nor silent)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=35\n",
+		"    match.domains=[\"a.test\"], tls-split=\"mode=chunk:size=35\"\n",
 		block(DPIResult{
 			Measured: true,
 			Block:    BlockResult{State: StepDone, Kind: BlockOther, Reason: "TLS alert 40"},
@@ -421,10 +439,10 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      ack_offset   drops at every offset\n"+
 		"      bad_md5      breaks (bad sni)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n"+
-		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n"+
-		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-2048 --desync-fake-ttl-offset=1\n"+
-		"    --desync-tls-fake-preflight 2 --desync-tls-fake-ack-offset=-32768 --desync-fake-ttl-offset=1\n",
+		"    match.domains=[\"www.pornhub.com\"], tls-split=\"mode=chunk:size=2\", tls-split-disorder=true\n"+
+		"    match.domains=[\"www.pornhub.com\"], tls-fake-preflight=2, fake-ttl-offset=1\n"+
+		"    match.domains=[\"www.pornhub.com\"], tls-fake-preflight=2, tls-fake-seq-offset=-2048, fake-ttl-offset=1\n"+
+		"    match.domains=[\"www.pornhub.com\"], tls-fake-preflight=2, tls-fake-ack-offset=-32768, fake-ttl-offset=1\n",
 		block(withFake, ServerResult{
 			Measured: true,
 			State:    StepDone,
@@ -456,8 +474,8 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      ack_offset   unknown (seq not verified)\n"+
 		"      bad_md5      unknown (seq not learned)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n"+
-		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n",
+		"    match.domains=[\"www.pornhub.com\"], tls-split=\"mode=chunk:size=2\", tls-split-disorder=true\n"+
+		"    match.domains=[\"www.pornhub.com\"], tls-fake-preflight=2, fake-ttl-offset=1\n",
 		block(noOffset, ServerResult{
 			Measured: true,
 			State:    StepDone,
@@ -475,7 +493,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      fake      unknown (needs root)\n"+
 		"    server      unknown (needs root)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n",
+		"    match.domains=[\"www.pornhub.com\"], tls-split=\"mode=chunk:size=2\", tls-split-disorder=true\n",
 		block(needsRoot, ServerResult{
 			Measured: true, State: StepDone, Reason: "needs root",
 		}), "without root")
@@ -484,7 +502,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      fake      unknown (needs root)\n"+
 		"    server      unknown (server rejects unknown SNI)\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n",
+		"    match.domains=[\"www.pornhub.com\"], tls-split=\"mode=chunk:size=2\", tls-split-disorder=true\n",
 		block(needsRoot, ServerResult{
 			Measured: true, State: StepDone,
 			BadSNI: "alert 112 (unrecognized_name)", Reason: "server rejects unknown SNI",
@@ -499,7 +517,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      note      residual block after the server check\n"+
 		"    server      ?\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n",
+		"    match.domains=[\"www.pornhub.com\"], tls-split=\"mode=chunk:size=2\", tls-split-disorder=true\n",
 		block(ttlFails, ServerResult{Measured: true, State: StepSkipped}),
 		"ttl x leaves out the other fakes; a residual block after the server check")
 
@@ -517,8 +535,8 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      bad_sni      answers\n"+
 		"      seq_offset   UNSTABLE\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n"+
-		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n",
+		"    match.domains=[\"www.pornhub.com\"], tls-split=\"mode=chunk:size=2\", tls-split-disorder=true\n"+
+		"    match.domains=[\"www.pornhub.com\"], tls-fake-preflight=2, fake-ttl-offset=1\n",
 		block(partial, ServerResult{
 			Measured:  true,
 			State:     StepDone,
@@ -542,7 +560,7 @@ func TestWriteReport_FakeAndServer(t *testing.T) {
 		"      fake      ?\n"+
 		"    server      ?\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n",
+		"    match.domains=[\"www.pornhub.com\"], tls-split=\"mode=chunk:size=2\", tls-split-disorder=true\n",
 		block(skipped, ServerResult{Measured: true, State: StepSkipped}),
 		"residual block before the fake check")
 
@@ -719,7 +737,7 @@ func TestWriteReport_QUICFakeAndServer(t *testing.T) {
 				"      fake      ok\n",
 				"    server      ok\n",
 				"  recommended\n",
-				"    --desync-quic-fake-preflight 2\n"),
+				"    match.domains=[\"a.test\"], quic-fake-preflight=2\n"),
 		},
 		{
 			name: "fake blocked, server breaks",
@@ -811,8 +829,8 @@ func TestWriteReport_BothSections(t *testing.T) {
 		"    status      censored\n"+
 		"    hops(udp)   11 actual / 11 learned\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=2 --desync-tls-split-disorder\n"+
-		"    --desync-tls-fake-preflight 2\n",
+		"    match.domains=[\"www.xvideos.com\"], tls-split=\"mode=chunk:size=2\", tls-split-disorder=true\n"+
+		"    match.domains=[\"www.xvideos.com\"], tls-fake-preflight=2\n",
 		got)
 }
 
@@ -891,12 +909,12 @@ func TestWriteReport_Recommended(t *testing.T) {
 		"      fake      ok\n"+
 		"    server      ok\n"+
 		"  recommended\n"+
-		"    --desync-tls-split mode=chunk:size=8\n"+
-		"    --desync-tls-split mode=chunk:size=11 --desync-tls-split-disorder\n"+
-		"    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1\n"+
-		"    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 "+
-		"--desync-fake-ttl-offset=1\n"+
-		"    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=1\n",
+		"    match.domains=[\"example.org\"], tls-split=\"mode=chunk:size=8\"\n"+
+		"    match.domains=[\"example.org\"], tls-split=\"mode=chunk:size=11\", tls-split-disorder=true\n"+
+		"    match.domains=[\"example.org\"], tls-fake-preflight=2, fake-ttl-offset=1\n"+
+		"    match.domains=[\"example.org\"], tls-fake-preflight=2, tls-fake-seq-offset=-64"+
+		", fake-ttl-offset=1\n"+
+		"    match.domains=[\"example.org\"], quic-fake-preflight=2, fake-ttl-offset=1\n",
 		buf.String())
 }
 

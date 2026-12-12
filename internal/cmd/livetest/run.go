@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
+	"strconv"
 	"time"
-
-	"github.com/urfave/cli/v3"
 )
 
 // The defaults of the livetest command's options, which a RunFunc runs
@@ -18,108 +16,135 @@ const (
 	defaultTimeout = 6 * time.Second
 )
 
+// Target is a site that a Case requests.
+type Target struct {
+	// Host is a host name or an IP address, without the brackets of an
+	// IPv6 address.
+	Host string
+	Port int
+	// HTTPS requests the site over HTTPS.
+	HTTPS bool
+	// QUIC checks the site over QUIC, whether or not its server speaks it.
+	QUIC bool
+}
+
 // Case is a case a RunFunc tests.
 type Case struct {
-	// Args are the spoofdpi options of the case, as an --add value gives
-	// them.
-	Args []string
-	// Hosts are the hosts the case requests, each one of the run's hosts;
-	// nil means every host.
-	Hosts []string
+	// Rule is the case's --desync-rule value, which must have a match.
+	Rule string
+	// Targets are the sites the case requests; there must be at least one.
+	Targets []Target
 }
 
 // RunFunc tests cases, after the baseline, as the livetest command does
 // with its default options and the server options commonArgs, which every
-// case runs with. hosts are --host values, which the baseline requests,
-// and each case requests its own hosts or every host. quicHosts are the
-// hosts checked over QUIC, as --quic-host values give them; nil means
-// those whose servers speak QUIC, as without --quic-host. A case checks
-// over QUIC only the ones it requests. It writes the report to stdout and
-// progress and warnings to stderr. It fails as Run does.
+// case runs with. Each case requests its own targets, and the baseline
+// every target of the cases, with the protocols any case tries for it.
+// It checks no server for QUIC support. It writes the report to stdout and
+// progress and warnings to stderr. It fails as Run does, and when there is
+// no case.
 type RunFunc func(
 	ctx context.Context,
-	commonArgs, hosts, quicHosts []string,
+	commonArgs []string,
 	cases []Case,
 	stdout, stderr io.Writer,
 ) error
 
 // NewRunFunc returns the RunFunc that runs the spoofdpi binary executable
-// returns. serverFlags returns the server command's flags, from which the
-// flags a case may set are read, as for NewCommand; it is called only when
-// the RunFunc runs. The hosts are checked as --host values are, the QUIC
-// hosts as --quic-host values are, and the arguments of the cases filtered
-// as those of --add values are.
-func NewRunFunc(
-	executable func() (string, error),
-	serverFlags func() []cli.Flag,
-) RunFunc {
+// returns. The common options and the rules are checked as those of the
+// livetest command are.
+func NewRunFunc(executable func() (string, error)) RunFunc {
 	return func(
 		ctx context.Context,
-		commonArgs, hosts, quicHosts []string,
+		commonArgs []string,
 		cases []Case,
 		stdout, stderr io.Writer,
 	) error {
+		if len(cases) == 0 {
+			return errors.New("no cases to test")
+		}
+		tcs := make([]testCase, 0, len(cases)+1)
+		rules := make([]string, len(cases))
+		tcs = append(tcs, testCase{id: baselineID})
+		for i, c := range cases {
+			targets, err := caseTargets(c.Targets)
+			if err != nil {
+				return fmt.Errorf("case %d: %w", i+1, err)
+			}
+			rules[i] = c.Rule
+			tcs = append(
+				tcs,
+				testCase{id: strconv.Itoa(i + 1), rule: c.Rule, targets: targets},
+			)
+		}
+		tcs[0].targets = unionTargets(tcs[1:])
+
 		bin, err := executable()
 		if err != nil {
 			return fmt.Errorf("find the spoofdpi executable: %w", err)
 		}
-		return runCases(ctx, bin, caseFlagsFromServer(serverFlags()), commonArgs,
-			hosts, quicHosts, cases, stdout, stderr)
+		names, err := ruleNames(ctx, commonArgs, rules)
+		if err != nil {
+			return err
+		}
+		for i, name := range names {
+			tcs[i+1].name = name
+		}
+		opts := Options{
+			Bin:        bin,
+			CommonArgs: commonArgs,
+			Repeat:     defaultRepeat,
+			Timeout:    defaultTimeout,
+			UserAgent:  DefaultUserAgent,
+		}
+		return run(ctx, opts, tcs, nil, stdout, stderr)
 	}
 }
 
-// runCases is a RunFunc that runs bin, whose cases may set the flags of
-// caseFlags.
-func runCases(
-	ctx context.Context,
-	bin string,
-	caseFlags CaseFlags,
-	commonArgs, hosts, quicHosts []string,
-	cases []Case,
-	stdout, stderr io.Writer,
-) error {
-	if len(cases) == 0 {
-		return errors.New("no cases to test")
+// caseTargets returns the targets of a Case, checking that there is one,
+// that each names a valid host and port and tries a protocol, and that no
+// site is given twice.
+func caseTargets(targets []Target) ([]target, error) {
+	if len(targets) == 0 {
+		return nil, errors.New("no targets to test")
 	}
-	sites, err := parseHosts(hosts)
-	if err != nil {
-		return err
-	}
-	if len(sites) == 0 {
-		return errors.New("no hosts to test")
-	}
-	quicSites, err := parseQUICHosts(quicHosts, sites)
-	if err != nil {
-		return err
-	}
-	argsList := make([][]string, len(cases))
-	for i, c := range cases {
-		argsList[i] = c.Args
-	}
-	tcs := testCases(argsList, newArgFilter(caseFlags))
-	for i, c := range cases {
-		if c.Hosts == nil {
-			continue
-		}
-		if len(c.Hosts) == 0 {
-			return fmt.Errorf("case %d: no hosts to test", i+1)
-		}
-		named, err := matchSites(c.Hosts, sites)
+	parsed := make([]target, 0, len(targets))
+	seen := map[string]bool{}
+	for _, t := range targets {
+		v := JoinHost(t.Host, t.Port)
+		host, port, err := SplitHost(v)
 		if err != nil {
-			return fmt.Errorf("case %d: %w", i+1, err)
+			return nil, fmt.Errorf("target: %w", err)
 		}
-		// The case lists its sites in the order of the run's.
-		tcs[i+1].sites = slices.DeleteFunc(slices.Clone(sites), func(s site) bool {
-			return !slices.Contains(named, s)
-		})
+		s := site{host: host, port: port}
+		switch {
+		case !t.HTTPS && !t.QUIC:
+			return nil, fmt.Errorf("target %q tries neither HTTPS nor QUIC", v)
+		case seen[s.key()]:
+			return nil, fmt.Errorf("target %q is given twice", v)
+		}
+		seen[s.key()] = true
+		parsed = append(parsed, target{site: s, https: t.HTTPS, quic: t.QUIC})
 	}
-	opts := Options{
-		Bin:        bin,
-		CommonArgs: commonArgs,
-		Repeat:     defaultRepeat,
-		Timeout:    defaultTimeout,
-		CaseFlags:  caseFlags,
-		UserAgent:  DefaultUserAgent,
+	return parsed, nil
+}
+
+// unionTargets returns every site of the targets of cases once, in the
+// order they first appear, with every protocol that any case tries for it.
+func unionTargets(cases []testCase) []target {
+	var union []target
+	index := map[string]int{}
+	for _, c := range cases {
+		for _, t := range c.targets {
+			i, ok := index[t.site.key()]
+			if !ok {
+				index[t.site.key()] = len(union)
+				union = append(union, t)
+				continue
+			}
+			union[i].https = union[i].https || t.https
+			union[i].quic = union[i].quic || t.quic
+		}
 	}
-	return run(ctx, opts, sites, quicSites, tcs, stdout, stderr)
+	return union
 }

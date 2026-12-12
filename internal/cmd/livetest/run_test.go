@@ -4,217 +4,140 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/urfave/cli/v3"
-	servecmd "github.com/xvzc/spoofdpi/internal/cmd/serve"
 )
 
 func TestNewRunFunc(t *testing.T) {
-	bin := fakeSpoofdpi(t)
-	called := false
-	serverFlags := func() []cli.Flag {
-		called = true
-		return servecmd.Flags()
-	}
+	t.Setenv("SPOOFDPI_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
+	runCases := NewRunFunc(binary(fakeSpoofdpi(t)))
 
-	runCases := NewRunFunc(binary(bin), serverFlags)
-	assert.False(t, called, "the server flags are read only when the cases run")
-
+	rule1 := `match.domains=["a.test", "c.test"], tls-split="mode=chunk:size=8"`
+	rule2 := `name="q", match.domains=["a.test"], quic-fake-preflight=2`
 	var stdout, stderr bytes.Buffer
-	err := runCases(
-		context.Background(),
-		[]string{"--dns-mode=https"},
-		[]string{"ok.test", "ok.test:8443"},
-		nil,
-		[]Case{
-			{
-				Args: []string{
-					"--desync-tls-split",
-					"mode=chunk:size=8",
-					"--log-level",
-					"info",
-				},
-			},
-		},
-		&stdout,
-		&stderr,
-	)
+	err := runCases(context.Background(), []string{"--dns-mode=https"}, []Case{
+		{Rule: rule1, Targets: []Target{
+			{Host: "c.test", Port: 443, HTTPS: true},
+			{Host: "a.test", Port: 443, HTTPS: true},
+		}},
+		{Rule: rule2, Targets: []Target{
+			{Host: "a.test", Port: 443, QUIC: true},
+			{Host: "long-name.test", Port: 8443, HTTPS: true, QUIC: true},
+		}},
+	}, &stdout, &stderr)
 	require.NoError(t, err, stderr.String())
-	assert.True(t, called)
 
 	progress := stderr.String()
-	assert.Contains(
-		t,
-		progress,
-		"livetest: case 1: ignored --log-level info (set by livetest)",
-	)
 	assert.Contains(t, progress, "livetest: options of every case: --dns-mode=https\n",
 		"the common options are passed on")
-	assert.Contains(t, progress, "livetest: servers that speak QUIC: ",
-		"without QUIC hosts, livetest checks which servers speak QUIC")
-	assert.NotContains(t, progress, "livetest: case default:", "no start line")
-	assert.NotContains(t, progress, "livetest: case 1: --desync", "no start line")
-	assert.Regexp(t, `(?s)\Acase default: --dns-mode=https  warn 1\n`+
-		`  ok\.test       https  +\d+/10.*\n`+
-		`  ok\.test:8443  https  +\d+/10.*`+
-		`case 1: --desync-tls-split mode=chunk:size=8  warn 1\n`+
-		`  ok\.test       https  +\d+/10.*\n`+
-		`  ok\.test:8443  https  +\d+/10`, stdout.String(),
-		"every case requests every host 10 times; the baseline's header shows the "+
-			"common options")
-}
-
-// TestNewRunFunc_CaseHosts runs a case against some of the hosts, with
-// the hosts to check over QUIC given.
-func TestNewRunFunc_CaseHosts(t *testing.T) {
-	runCases := NewRunFunc(binary(fakeSpoofdpi(t)), servecmd.Flags)
-
-	var stdout, stderr bytes.Buffer
-	err := runCases(context.Background(), nil,
-		[]string{"a.test", "long-name.test:8443", "c.test"}, []string{},
-		[]Case{
-			{
-				Args:  []string{"--desync-tls-split-disorder"},
-				Hosts: []string{"c.test", "a.test:443"},
-			},
-			{Args: []string{"--desync-tls-split", "mode=chunk:size=8"}},
-		},
-		&stdout, &stderr)
-	require.NoError(t, err, stderr.String())
-	assert.NotContains(t, stderr.String(), "speak QUIC",
-		"with QUIC hosts given, no server is checked for QUIC support")
+	assert.NotContains(t, progress, "speak QUIC", "no server is checked for QUIC support")
 
 	out := stdout.String()
 	blocks := strings.Split(out, "\n\n")
 	require.Len(t, blocks, 4, out)
-	assert.Regexp(t, `\Acase default  warn 1\n`+
+	assert.Regexp(t, `\Acase default: --dns-mode=https  warn 1\n`+
+		`  c\.test               https  +\d+/10.*\n`+
 		`  a\.test               https  +\d+/10.*\n`+
+		`                       quic   +\d+/10.*\n`+
 		`  long-name\.test:8443  https  +\d+/10.*\n`+
-		`  c\.test               https  +\d+/10.*\z`, blocks[0],
-		"the baseline requests every host")
-	assert.Regexp(t, `\Acase 1: --desync-tls-split-disorder  warn 1\n`+
-		`  a\.test               https  +\d+/10.*\n`+
-		`  c\.test               https  +\d+/10.*\z`, blocks[1],
-		"the case requests its hosts only, in the order of the run's, laid out as "+
-			"the other blocks")
-	assert.Regexp(t, `\Acase 2: --desync-tls-split mode=chunk:size=8  warn 1\n`+
-		`  a\.test .*\n  long-name\.test:8443 .*\n  c\.test .*\z`, blocks[2],
-		"a case without hosts requests every host")
+		`                       quic   +\d+/10.*\z`, blocks[0],
+		"the baseline requests every target of the cases, in the order they first "+
+			"appear, with every protocol a case tries for it, 10 times")
+	assert.Regexp(t, `\Acase 1: `+regexp.QuoteMeta(rule1)+`  warn 1\n`+
+		`  c\.test               https  +\d+/10.*\n`+
+		`  a\.test               https  +\d+/10.*\z`, blocks[1],
+		"a case requests its own targets only, laid out as the other blocks")
+	assert.Regexp(t, `\Acase 2 \(q\): `+regexp.QuoteMeta(rule2)+`  warn 1\n`+
+		`  a\.test               quic   +\d+/10.*\n`+
+		`  long-name\.test:8443  https  +\d+/10.*\n`+
+		`                       quic   +\d+/10.*\z`, blocks[2],
+		"a named case has its name in its header")
 	assert.True(t, strings.HasPrefix(blocks[3], "best\n"), out)
 }
 
-// TestNewRunFunc_CaseQUICHosts checks over QUIC, in a case, only the QUIC
-// hosts the case requests.
-func TestNewRunFunc_CaseQUICHosts(t *testing.T) {
-	runCases := NewRunFunc(binary(fakeSpoofdpi(t)), servecmd.Flags)
+// TestNewRunFunc_HostSpellings ranks one host spelled two ways by two
+// cases as one site.
+func TestNewRunFunc_HostSpellings(t *testing.T) {
+	t.Setenv("SPOOFDPI_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
+	runCases := NewRunFunc(binary(fakeSpoofdpi(t)))
+	rule := `match.domains=["a.test"], tls-split-disorder=true`
 
 	var stdout, stderr bytes.Buffer
-	err := runCases(
-		context.Background(),
-		nil,
-		[]string{"a.test", "b.test", "c.test"},
-		[]string{"a.test", "b.test"},
-		[]Case{
-			{
-				Args:  []string{"--desync-tls-split-disorder"},
-				Hosts: []string{"b.test", "c.test"},
-			},
-		},
-		&stdout,
-		&stderr,
-	)
+	err := runCases(context.Background(), nil, []Case{
+		{Rule: rule, Targets: []Target{{Host: "A.test", Port: 443, HTTPS: true}}},
+		{Rule: rule, Targets: []Target{{Host: "a.test", Port: 443, HTTPS: true}}},
+	}, &stdout, &stderr)
 	require.NoError(t, err, stderr.String())
 
-	out := stdout.String()
-	blocks := strings.Split(out, "\n\n")
-	require.Len(t, blocks, 3, out)
-	assert.Regexp(t, `\Acase default  warn 1\n`+
-		`  a\.test  https .*\n`+
-		`          quic .*\n`+
-		`  b\.test  https .*\n`+
-		`          quic .*\n`+
-		`  c\.test  https .*\z`, blocks[0],
-		"the baseline checks every QUIC host over QUIC")
-	assert.Regexp(t, `\Acase 1: --desync-tls-split-disorder  warn 1\n`+
-		`  b\.test  https .*\n`+
-		`          quic .*\n`+
-		`  c\.test  https .*\z`, blocks[1],
-		"the case checks over QUIC only the QUIC hosts it requests")
+	_, best, ok := strings.Cut(stdout.String(), "best\n")
+	require.True(t, ok, stdout.String())
+	assert.Equal(t, "  A.test  https  none\n", best,
+		"one row, under the spelling that came first")
 }
 
 func TestNewRunFunc_Errors(t *testing.T) {
-	hosts := []string{"a.test"}
-	cases := []Case{{Args: []string{"--desync-tls-split-disorder"}}}
+	t.Setenv("SPOOFDPI_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
+	rule := `match.domains=["a.test"], tls-split-disorder=true`
+	https := []Target{{Host: "a.test", Port: 443, HTTPS: true}}
 	tcs := []struct {
 		name       string
 		executable func() (string, error)
-		hosts      []string
-		quicHosts  []string
 		cases      []Case
 		wantErr    string
 	}{
 		{
 			name:    "no cases",
-			hosts:   hosts,
 			wantErr: "no cases to test",
 		},
 		{
-			name:    "no hosts",
-			cases:   cases,
-			wantErr: "no hosts to test",
-		},
-		{
-			name:    "bad host",
-			hosts:   []string{"https://a.test/"},
-			cases:   cases,
-			wantErr: `--host: "https://a.test/": give host[:port], without a scheme`,
-		},
-		{
-			name:      "QUIC host not a host",
-			hosts:     hosts,
-			quicHosts: []string{"b.test"},
-			cases:     cases,
-			wantErr:   `--quic-host: "b.test" is not a --host`,
-		},
-		{
-			name:  "case host not a host",
-			hosts: hosts,
+			name: "case without targets",
 			cases: []Case{
-				{Args: []string{"--desync-tls-split-disorder"}},
-				{Args: []string{"--desync-tls-split-disorder"}, Hosts: []string{"b.test"}},
+				{Rule: rule, Targets: https},
+				{Rule: rule, Targets: []Target{}},
 			},
-			wantErr: `case 2: "b.test" is not a --host`,
+			wantErr: "case 2: no targets to test",
 		},
 		{
-			name:  "case host twice",
-			hosts: hosts,
+			name: "target trying no protocol",
 			cases: []Case{
-				{
-					Args:  []string{"--desync-tls-split-disorder"},
-					Hosts: []string{"a.test", "a.test"},
-				},
+				{Rule: rule, Targets: []Target{{Host: "a.test", Port: 8443}}},
 			},
-			wantErr: `case 1: "a.test" is given twice`,
+			wantErr: `case 1: target "a.test:8443" tries neither HTTPS nor QUIC`,
 		},
 		{
-			name:  "case without hosts",
-			hosts: hosts,
+			name: "target twice",
+			cases: []Case{{Rule: rule, Targets: []Target{
+				{Host: "a.test", Port: 443, HTTPS: true},
+				{Host: "A.test", Port: 443, QUIC: true},
+			}}},
+			wantErr: `case 1: target "A.test" is given twice`,
+		},
+		{
+			name: "bad target",
 			cases: []Case{
-				{Args: []string{"--desync-tls-split-disorder"}, Hosts: []string{}},
+				{Rule: rule, Targets: []Target{{Host: "a.test", Port: 0, HTTPS: true}}},
 			},
-			wantErr: "case 1: no hosts to test",
+			wantErr: `case 1: target: "a.test:0": the port must be from 1 to 65535`,
+		},
+		{
+			name: "rule without match",
+			cases: []Case{
+				{Rule: rule, Targets: https},
+				{Rule: "tls-split-disorder=true", Targets: https},
+			},
+			wantErr: "--desync-rule[1]: rule must have match attribute",
 		},
 		{
 			name: "no executable",
 			executable: func() (string, error) {
 				return "", errors.New("not found")
 			},
-			hosts:   hosts,
-			cases:   cases,
+			cases:   []Case{{Rule: rule, Targets: https}},
 			wantErr: "find the spoofdpi executable: not found",
 		},
 	}
@@ -224,14 +147,47 @@ func TestNewRunFunc_Errors(t *testing.T) {
 			if executable == nil {
 				executable = binary("/nonexistent/spoofdpi")
 			}
-			runCases := NewRunFunc(executable, servecmd.Flags)
+			runCases := NewRunFunc(executable)
 
 			var stdout, stderr bytes.Buffer
-			err := runCases(context.Background(), nil, tc.hosts, tc.quicHosts, tc.cases,
-				&stdout, &stderr)
-			assert.ErrorContains(t, err, tc.wantErr)
+			err := runCases(context.Background(), nil, tc.cases, &stdout, &stderr)
+			assert.EqualError(t, err, tc.wantErr)
 			assert.Empty(t, stdout.String())
 			assert.Empty(t, stderr.String(), "no case runs")
 		})
 	}
+}
+
+func TestCaseTargets(t *testing.T) {
+	got, err := caseTargets([]Target{
+		{Host: "a.test", Port: 443, HTTPS: true},
+		{Host: "::1", Port: 8443, QUIC: true},
+		{Host: "192.0.2.1", Port: 443, HTTPS: true, QUIC: true},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []target{
+		{site: at("a.test"), https: true},
+		{site: site{host: "::1", port: 8443}, quic: true},
+		{site: at("192.0.2.1"), https: true, quic: true},
+	}, got)
+}
+
+func TestUnionTargets(t *testing.T) {
+	got := unionTargets([]testCase{
+		{targets: []target{
+			{site: at("b.test"), https: true},
+			{site: at("a.test"), quic: true},
+		}},
+		{targets: []target{
+			{site: at("c.test"), quic: true},
+			{site: at("A.test"), https: true},
+			{site: at("b.test"), https: true},
+		}},
+	})
+	assert.Equal(t, []target{
+		{site: at("b.test"), https: true},
+		{site: at("a.test"), https: true, quic: true},
+		{site: at("c.test"), quic: true},
+	}, got, "each site once, in the order it first appears, with the protocols ORed")
+	assert.Empty(t, unionTargets(nil))
 }

@@ -2,8 +2,8 @@
 // how many requests through it succeed, so that DPI bypass options can be
 // checked on a live network.
 //
-// Each case starts spoofdpi with its own arguments, sends requests to every
-// host through it, and stops it. Run it as root (for example with
+// Each case starts spoofdpi with its own desync rule, sends requests to its
+// hosts through it, and stops it. Run it as root (for example with
 // sudo) so that spoofdpi can send fake packets; one sudo then covers every
 // case.
 package livetest
@@ -17,6 +17,8 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,26 +29,18 @@ type Options struct {
 	// Bin is the spoofdpi binary to run.
 	Bin string
 	// Hosts are the sites every case requests, as given to --host
-	// (host[:port]).
+	// ([https://|quic://]host[:port]).
 	Hosts []string
-	// QUICHosts are the sites of Hosts that every case checks over QUIC,
-	// as given to --quic-host. nil means the sites whose servers Run
-	// finds to speak QUIC.
-	QUICHosts []string
-	// Adds are the cases to test, as given to --add: the spoofdpi options
-	// of each, in the order they run.
-	Adds []string
+	// Rules are the cases to test, as given to --desync-rule: the rule of
+	// each, in the order they run.
+	Rules []string
 	// CommonArgs are spoofdpi options that every case, the baseline
-	// included, runs with, except those a case sets itself. They must be
-	// options a case may set.
+	// included, runs with.
 	CommonArgs []string
 	// Repeat is the number of requests, or QUIC checks, per host and case.
 	Repeat int
 	// Timeout is the timeout of each request or QUIC check.
 	Timeout time.Duration
-	// CaseFlags are the server flags a case may set. Other flags are
-	// dropped from the arguments of a case, with a warning.
-	CaseFlags CaseFlags
 	// UserAgent is the User-Agent header of each request.
 	UserAgent string
 	// OutDir, if set, is the directory each case's log is written to.
@@ -121,44 +115,52 @@ func (e *InterruptedError) ExitStatus() int {
 const DefaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-// Run tests every case against every host and writes to stdout the
-// results of each case as it finishes, then the best case for each host.
-// Unless opts.QUICHosts is set, it first checks, directly, which hosts'
-// servers speak QUIC on their port; every case also checks those hosts,
-// or the ones of opts.QUICHosts, over QUIC through spoofdpi.
-// Progress, the arguments dropped from cases and the cases that fail to
-// run go to stderr.
+// Run tests the baseline, then one case per rule of opts.Rules, against
+// every host, and writes to stdout the results of each case as it
+// finishes, then the best case for each host and protocol. It first checks
+// the common options and the rules as spoofdpi reads them. When a host is
+// given without a scheme, it checks, directly, whether its server speaks
+// QUIC on its port; every case then checks it over QUIC through spoofdpi
+// too. Progress and warnings go to stderr.
 // It returns an error when the test cannot run, for example because opts is
 // invalid; the results of the cases do not change it. SIGINT, SIGTERM and
 // SIGHUP, or cancelling ctx, stop the running case; Run then reports the
 // results so far and returns an *InterruptedError.
 func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
-	sites, quicSites, cases, err := opts.parse()
+	targets, bare, err := opts.parse()
 	if err != nil {
 		return err
 	}
-	return run(ctx, opts, sites, quicSites, cases, stdout, stderr)
+	names, err := ruleNames(ctx, opts.CommonArgs, opts.Rules)
+	if err != nil {
+		return err
+	}
+	cases := []testCase{{id: baselineID, targets: slices.Clone(targets)}}
+	for j, rule := range opts.Rules {
+		cases = append(cases, testCase{
+			id:      strconv.Itoa(j + 1),
+			name:    names[j],
+			rule:    rule,
+			targets: slices.Clone(targets),
+		})
+	}
+	return run(ctx, opts, cases, bare, stdout, stderr)
 }
 
-// run is Run with the sites, the sites to check over QUIC, where nil
-// means those whose servers speak QUIC, and the cases to test, in order.
-// A case requests the sites of its own, if it has any.
+// run is Run with the cases to test, in order, the baseline first, and
+// the sites whose servers are checked for QUIC support: every case checks
+// those that speak QUIC over QUIC too. The baseline's targets are every
+// site of the run.
 func run(
 	ctx context.Context,
 	opts Options,
-	sites []site,
-	speaking []site,
 	cases []testCase,
+	quicUnknown []site,
 	stdout, stderr io.Writer,
 ) error {
 	if os.Geteuid() != 0 {
 		_, _ = fmt.Fprintln(stderr,
 			"livetest: warning: not running as root; spoofdpi may not send fake packets")
-	}
-	for _, c := range cases {
-		for _, ignored := range c.ignored {
-			_, _ = fmt.Fprintf(stderr, "livetest: case %s: ignored %s\n", c.id, ignored)
-		}
 	}
 	if opts.OutDir != "" {
 		if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
@@ -184,25 +186,28 @@ func run(
 			strings.Join(opts.CommonArgs, " "))
 	}
 
-	if speaking == nil {
-		speaking = checkQUICSupport(ctx, opts, sites, stderr)
-	}
-	quic := map[site]bool{}
-	for _, s := range speaking {
-		quic[s] = true
+	if len(quicUnknown) > 0 {
+		speaking := checkQUICSupport(ctx, opts, quicUnknown, stderr)
+		for i := range cases {
+			for j, t := range cases[i].targets {
+				if slices.Contains(speaking, t.site) {
+					cases[i].targets[j].quic = true
+				}
+			}
+		}
 	}
 
+	sites := make([]site, len(cases[0].targets))
+	for i, t := range cases[0].targets {
+		sites[i] = t.site
+	}
 	l := newLayout(sites, opts.Repeat)
 	var results []result
 	for _, c := range cases {
 		if ctx.Err() != nil {
 			break
 		}
-		caseSites := sites
-		if c.sites != nil {
-			caseSites = c.sites
-		}
-		res, err := runCase(ctx, opts, c, caseSites, quic)
+		res, err := runCase(ctx, opts, c)
 		results = append(results, res...)
 		if ctx.Err() != nil {
 			if len(res) == 0 {
@@ -308,48 +313,18 @@ func stopOnSignal(ctx context.Context) (context.Context, func()) {
 	}
 }
 
-// parse validates opts and returns the sites to request, the sites to
-// check over QUIC, nil when opts.QUICHosts is, and the cases to run, the
-// baseline first.
-func (opts Options) parse() (sites, quicSites []site, cases []testCase, err error) {
+// parse validates opts and returns the targets of the hosts, which every
+// case requests, and the sites of the hosts given without a scheme.
+func (opts Options) parse() (targets []target, bare []site, err error) {
 	switch {
 	case len(opts.Hosts) == 0:
-		return nil, nil, nil, errors.New("at least one --host is required")
-	case len(opts.Adds) == 0:
-		return nil, nil, nil, errors.New("at least one --add is required")
+		return nil, nil, errors.New("at least one --host is required")
 	case opts.Repeat < 1:
-		return nil, nil, nil, errors.New("--repeat must be at least 1")
+		return nil, nil, errors.New("--repeat must be at least 1")
 	case opts.Timeout <= 0:
-		return nil, nil, nil, errors.New("--timeout must be positive")
+		return nil, nil, errors.New("--timeout must be positive")
 	case opts.UserAgent == "":
-		return nil, nil, nil, errors.New("--user-agent must not be empty")
-	case len(opts.CaseFlags.Allowed) == 0:
-		return nil, nil, nil, errors.New("no server flags are allowed in cases")
+		return nil, nil, errors.New("--user-agent must not be empty")
 	}
-	sites, err = parseHosts(opts.Hosts)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	quicSites, err = parseQUICHosts(opts.QUICHosts, sites)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	added, err := parseAdds(opts.Adds)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return sites, quicSites, testCases(added, newArgFilter(opts.CaseFlags)), nil
-}
-
-// parseQUICHosts parses the --quic-host values, each one of sites, and
-// returns their sites, or nil when values is nil.
-func parseQUICHosts(values []string, sites []site) ([]site, error) {
-	if values == nil {
-		return nil, nil
-	}
-	quicSites, err := matchSites(values, sites)
-	if err != nil {
-		return nil, fmt.Errorf("--quic-host: %w", err)
-	}
-	return quicSites, nil
+	return parseHosts(opts.Hosts)
 }

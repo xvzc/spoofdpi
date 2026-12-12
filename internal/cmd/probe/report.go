@@ -18,8 +18,8 @@ import (
 // QUIC check, the UDP hop counts, a dpi subsection with whether a fake
 // Initial fools the DPI and a server line with how the server handles a
 // fake Initial. A recommended section follows, when the results suggest
-// any, with the options of each spoofdpi livetest case they suggest, as
-// recommend returns them.
+// any, with the --desync-rule value of each rule recommend returns: a match
+// of the target, then the rule's options.
 func WriteReport(w io.Writer, results []Result) error {
 	var b strings.Builder
 	for i, r := range results {
@@ -88,11 +88,15 @@ func writeBlock(b *strings.Builder, r Result) {
 }
 
 // recommendedSection returns the lines of the recommended section: the
-// options of each case recommend returns, one case per line.
+// --desync-rule value of each rule recommend returns, matching the target,
+// one rule per line.
 func recommendedSection(r Result) []line {
 	var lines []line
-	for _, args := range recommend(r) {
-		lines = append(lines, line{name: strings.Join(args, " "), raw: true})
+	for _, rec := range recommend(r) {
+		lines = append(
+			lines,
+			line{name: ruleValue([]Target{r.Target}, rec.body), raw: true},
+		)
 	}
 	return lines
 }

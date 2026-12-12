@@ -15,7 +15,7 @@ func at(host string) site { return site{host: host, port: defaultPort} }
 func TestWriteCase(t *testing.T) {
 	baseline := testCase{id: "default"}
 	numbered := testCase{
-		args: []string{"--desync-tls-split", "mode=chunk:size=17"},
+		rule: `match.domains=["a.test"], tls-split="mode=chunk:size=17"`,
 		id:   "1",
 	}
 	results := []result{
@@ -52,7 +52,7 @@ func TestWriteCase(t *testing.T) {
 			c:       numbered,
 			results: results,
 			want: "" +
-				"case 1: --desync-tls-split mode=chunk:size=17  warn 10  err 2\n" +
+				"case 1: match.domains=[\"a.test\"], tls-split=\"mode=chunk:size=17\"  warn 10  err 2\n" +
 				"  www.pornhub.com  https   0/10  RST(10)\n" +
 				"  www.google.com   https   2/2\n" +
 				"                   quic    2/4   TLE(1) UNK(1)\n" +
@@ -92,11 +92,15 @@ func TestWriteCase(t *testing.T) {
 				"\n",
 		},
 		{
-			name:    "case without arguments",
-			c:       testCase{id: "2"},
-			results: []result{{caseID: "2", site: at("a.test"), https: tallyOf(codeOK)}},
+			name: "named case",
+			c: testCase{
+				id: "2", name: "ru", rule: `name="ru", match.domains=["a.test"], tls-skip=true`,
+			},
+			results: []result{
+				{caseID: "2", caseName: "ru", site: at("a.test"), https: tallyOf(codeOK)},
+			},
 			want: "" +
-				"case 2: spoofdpi defaults\n" +
+				"case 2 (ru): name=\"ru\", match.domains=[\"a.test\"], tls-skip=true\n" +
 				"  a.test  https  1/1\n" +
 				"\n",
 		},
@@ -105,7 +109,7 @@ func TestWriteCase(t *testing.T) {
 			c:       numbered,
 			caseErr: errors.New("spoofdpi exited before starting: FTL bad flag"),
 			want: "" +
-				"case 1: --desync-tls-split mode=chunk:size=17\n" +
+				"case 1: match.domains=[\"a.test\"], tls-split=\"mode=chunk:size=17\"\n" +
 				"  error: spoofdpi exited before starting: FTL bad flag\n" +
 				"\n",
 		},
@@ -116,7 +120,7 @@ func TestWriteCase(t *testing.T) {
 				{caseID: "1", site: at("a.test"), https: tallyOf(codeOK), errs: 3},
 			},
 			want: "" +
-				"case 1: --desync-tls-split mode=chunk:size=17  err 3\n" +
+				"case 1: match.domains=[\"a.test\"], tls-split=\"mode=chunk:size=17\"  err 3\n" +
 				"  a.test  https  1/1\n" +
 				"\n",
 		},
@@ -197,14 +201,14 @@ func TestLayout_LinesUpBlocks(t *testing.T) {
 	assert.Equal(t, layout{host: len("long-name.test:8443"), count: 2}, l)
 
 	var out bytes.Buffer
-	require.NoError(t, writeCase(&out, l, testCase{id: "1"}, []result{
+	require.NoError(t, writeCase(&out, l, testCase{id: "1", rule: "r"}, []result{
 		{caseID: "1", site: at("a.test"), https: tallyOf(codeOK, codeRST, codeOK)},
 	}, nil, nil))
 	require.NoError(t, writeBest(&out, l, []result{
 		{caseID: "1", site: at("a.test"), https: tallyOf(codeOK, codeRST, codeOK)},
 	}, ""))
 	assert.Equal(t, ""+
-		"case 1: spoofdpi defaults\n"+
+		"case 1: r\n"+
 		"  a.test               https   2/3   RST(1)\n"+
 		"\n"+
 		"best\n"+
@@ -230,6 +234,7 @@ func TestWriteBest(t *testing.T) {
 		{caseID: "1", site: at("b.test"), https: tallyOf(codeEOF, codeEOF)},
 		{caseID: "12", site: at("long-name.test"), https: tallyOf(codeOK)},
 		{caseID: "12", site: at("same.test"), https: tallyOf(codeOK, codeRST)},
+		{caseID: "13", caseName: "ru", site: at("named.test"), https: tallyOf(codeOK)},
 		{caseID: "default", site: at("same.test"), https: tallyOf(codeOK, codeRST)},
 	}
 
@@ -237,14 +242,16 @@ func TestWriteBest(t *testing.T) {
 	require.NoError(t, writeBest(&out, layout{}, results, "out/livetest"))
 	assert.Equal(t, ""+
 		"best\n"+
-		"  a.test          https  case 1   2/2\n"+
-		"                  quic   case 1   1/1\n"+
+		"  a.test          https  case 1        2/2\n"+
+		"                  quic   case 1        1/1\n"+
 		"  b.test          https  none\n"+
-		"  long-name.test  https  case 12  1/1\n"+
-		"  same.test       https  case 12  1/2\n"+
+		"  long-name.test  https  case 12       1/1\n"+
+		"  same.test       https  case 12       1/2\n"+
+		"  named.test      https  case 13 (ru)  1/1\n"+
 		"\n"+
 		"logs: out/livetest/<case>.log\n",
-		out.String(), "none keeps the columns aligned; the earlier case wins a tie")
+		out.String(), "none keeps the columns aligned; the earlier case wins a tie; "+
+			"a named case has its name")
 
 	out.Reset()
 	require.NoError(t, writeBest(&out, layout{}, []result{
@@ -278,6 +285,28 @@ func TestWriteBest(t *testing.T) {
 	}, ""))
 	assert.Equal(t, "best\n  a.test  quic  none\n", out.String(),
 		"a site with QUIC results only, as when interrupted, has no HTTPS best")
+}
+
+func TestResultsBySite(t *testing.T) {
+	results := []result{
+		{caseID: "default", site: at("A.test")},
+		{caseID: "default", site: at("b.test")},
+		{caseID: "1", site: at("a.test")},
+		{caseID: "1", site: at("::1")},
+		{caseID: "2", site: site{host: "0:0::1", port: defaultPort}},
+	}
+	got := resultsBySite(results)
+	require.Len(t, got, 3)
+	assert.Equal(t, []result{results[0], results[2]}, got[0],
+		"sites with the same key are one site")
+	assert.Equal(t, []result{results[1]}, got[1])
+	assert.Equal(t, []result{results[3], results[4]}, got[2])
+}
+
+func TestCaseLabel(t *testing.T) {
+	assert.Equal(t, "default", caseLabel("default", ""))
+	assert.Equal(t, "1", caseLabel("1", ""))
+	assert.Equal(t, "2 (ru)", caseLabel("2", "ru"))
 }
 
 func TestBestResult(t *testing.T) {

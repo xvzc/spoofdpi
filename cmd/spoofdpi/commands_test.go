@@ -442,7 +442,9 @@ func TestLivetestHelp(t *testing.T) {
 	out := helpOutput(t, "spoofdpi", "livetest", "--help")
 	assert.Contains(t, out, "USAGE:\n  spoofdpi livetest [options]\n")
 	assert.Contains(t, out, "--host ")
-	assert.Contains(t, out, "--add ")
+	assert.Contains(t, out, "--desync-rule ")
+	assert.NotContains(t, out, "--add ")
+	assert.NotContains(t, out, "--quic-host")
 	assert.NotContains(t, out, "--url ")
 	_, server, ok := strings.Cut(out, "SERVER OPTIONS:\n")
 	require.True(t, ok)
@@ -451,6 +453,10 @@ func TestLivetestHelp(t *testing.T) {
 	assert.NotContains(t, out, "--desync-tls-fake-stutter int",
 		"without the server's usage")
 	assert.NotContains(t, out, "--app-mode", "options livetest sets are left out")
+	assert.NotContains(t, server, "--desync-rule",
+		"--desync-rule gives the cases, not a server option")
+	assert.Contains(t, server, "--dns-rule,")
+	assert.Contains(t, server, "--conn-rule")
 }
 
 func TestProbeHelp(t *testing.T) {
@@ -479,21 +485,4 @@ func TestSelectCommand_ServerFlagsOnlyForLivetest(t *testing.T) {
 		registry.selectCommand(args)
 		assert.Equal(t, args[len(args)-1] == "livetest", called, args)
 	}
-}
-
-func TestSelectCommand_ProbeReadsServerFlagsOnlyForLivetest(t *testing.T) {
-	called := false
-	registry := newCommandRegistry(
-		func() *cli.Command { return config.CreateCommand(failServer(t), version, commit, build) },
-		func() []cli.Flag { called = true; return servecmd.Flags() },
-		testExecutable,
-	)
-	selected := registry.selectCommand(
-		[]string{"spoofdpi", "probe", "--try-recommended", "--help"},
-	)
-	var out bytes.Buffer
-	selected.cmd.Writer = &out
-	require.NoError(t, selected.cmd.Run(context.Background(), selected.args))
-	assert.Contains(t, out.String(), "--try-recommended")
-	assert.False(t, called, "the probe's livetest reads them only when it runs")
 }

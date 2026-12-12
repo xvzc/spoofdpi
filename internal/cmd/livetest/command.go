@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/urfave/cli/v3"
@@ -29,16 +30,15 @@ OPTIONS:
   {{end}}{{end}}
 SERVER OPTIONS:
   These options of 'spoofdpi serve' apply to every case, the baseline
-  included; an option a case sets replaces the common one. See
-  'spoofdpi serve --help'.
+  included. See 'spoofdpi serve --help'.
 %s
 `
 
 // NewCommand returns the livetest command. executable returns the spoofdpi
 // binary each case runs, normally the running binary itself. serverFlags
-// are the server command's flags: the ones a case may set are read from
-// them, so that new server flags are covered, and the command takes them
-// as common options of every case.
+// are the server command's flags: the command takes its --desync-rule as
+// the cases, and the ones it does not set itself as common options of
+// every case, so that new server flags are covered.
 func NewCommand(
 	executable func() (string, error),
 	serverFlags []cli.Flag,
@@ -46,21 +46,42 @@ func NewCommand(
 	return newCommand(executable, serverFlags, os.Stderr, "", nil)
 }
 
-// commonFlags returns the server flags that a case may set, which the
-// livetest command takes as common options, in the help category
-// serverCategory.
-func commonFlags(serverFlags []cli.Flag) []cli.Flag {
-	var flags []cli.Flag
+// caseRuleFlag is the name of the server flag that gives the cases.
+const caseRuleFlag = "desync-rule"
+
+// reservedFlags are the server flags the livetest command does not take:
+// those it sets itself, and those that do not run the server.
+var reservedFlags = []string{
+	"no-tui", "app-mode", "listen-addr", "log-level", "clean", "config",
+	"auto-configure-network", "freebsd-fib", "help", "version",
+}
+
+// serverOptions sorts the server flags that the livetest command takes,
+// all but those with a name or alias in reservedFlags: caseRule is
+// --desync-rule, given the livetest command's usage, and common are the
+// others, put in the help category serverCategory.
+func serverOptions(serverFlags []cli.Flag) (caseRule cli.Flag, common []cli.Flag) {
 	for _, f := range serverFlags {
-		if controlReason(ServerFlag{Names: f.Names()}) != "" {
+		names := f.Names()
+		switch {
+		case slices.ContainsFunc(names, func(name string) bool {
+			return slices.Contains(reservedFlags, name)
+		}):
+			continue
+		case names[0] == caseRuleFlag:
+			if g, ok := f.(*cli.GenericFlag); ok {
+				g.Usage = "desync rule of a case, as the inside of a TOML inline " +
+					"table, with match (repeatable; one case each, run in order)"
+			}
+			caseRule = f
 			continue
 		}
 		if c, ok := f.(cli.CategorizableFlag); ok {
 			c.SetCategory(serverCategory)
 		}
-		flags = append(flags, f)
+		common = append(common, f)
 	}
-	return flags
+	return caseRule, common
 }
 
 // commonArgs returns the flags of flags set on cmd as spoofdpi arguments,
@@ -105,20 +126,6 @@ func commonFlagsHelp(flags []cli.Flag) string {
 	return strings.Join(lines, "\n")
 }
 
-// caseFlagsFromServer returns the server flags a case may set and the ones
-// the livetest command controls, read from the server command's flags.
-func caseFlagsFromServer(flags []cli.Flag) CaseFlags {
-	serverFlags := make([]ServerFlag, 0, len(flags))
-	for _, f := range flags {
-		doc, ok := f.(cli.DocGenerationFlag)
-		serverFlags = append(serverFlags, ServerFlag{
-			Names:      f.Names(),
-			TakesValue: ok && doc.TakesValue(),
-		})
-	}
-	return SplitServerFlags(serverFlags)
-}
-
 // newCommand is NewCommand with the writer for progress and warnings, the
 // address spoofdpi listens on, where empty means a free port that Run
 // picks, and the certificates the requests trust, where nil means the
@@ -130,43 +137,34 @@ func newCommand(
 	listen string,
 	rootCAs *x509.CertPool,
 ) *cli.Command {
-	caseFlags := caseFlagsFromServer(serverFlags)
-	common := commonFlags(serverFlags)
+	caseRule, common := serverOptions(serverFlags)
 	return &cli.Command{
 		Name:  "livetest",
 		Usage: "Test DPI-bypass options against real sites",
 		Description: `Runs spoofdpi once per case and reports the outcomes of HTTPS requests
-  to each --host, and of QUIC checks for the hosts whose servers speak
-  QUIC on their port, or for the --quic-host ones when given. Each --add
-  adds a case with the spoofdpi options it gives; the cases are numbered
-  from 1. The "default" case runs first with spoofdpi's defaults. Every
-  case, with the server options given, runs against every --host. Options
-  the command sets itself, unknown options and other arguments in an
-  --add are ignored with a warning.`,
+  to each --host and of QUIC checks. Each --desync-rule adds a case that
+  runs spoofdpi with that rule; the cases are numbered from 1. The
+  "default" case runs first with spoofdpi's defaults; without
+  --desync-rule, it is the only one. Every case, with the server options
+  given, tries every --host: an https:// one over HTTPS, a quic:// one
+  over QUIC, and one without a scheme over HTTPS, and over QUIC when its
+  server speaks QUIC on its port.`,
 		CustomRootCommandHelpTemplate: fmt.Sprintf(helpTemplate, commonFlagsHelp(common)),
 		HideHelpCommand:               true,
 		ErrWriter:                     io.Discard,
 		OnUsageError: func(ctx context.Context, cmd *cli.Command, err error, sub bool) error {
 			return err
 		},
-		// Commas in an --add value belong to spoofdpi's arguments.
+		// Commas in a value of a server option belong to the value.
 		DisableSliceFlagSeparator: true,
 		Flags: append([]cli.Flag{
 			&cli.StringSliceFlag{
 				Name: "host",
-				Usage: "site to test, as host[:port], port 443 by default; an IPv6 " +
-					"address in brackets, as [::1]:8443 (repeatable, at least one)",
+				Usage: "site to test, as [https://|quic://]host[:port], port 443 by " +
+					"default; an IPv6 address in brackets, as [::1]:8443 (repeatable, " +
+					"at least one)",
 			},
-			&cli.StringSliceFlag{
-				Name: "quic-host",
-				Usage: "--host to check over QUIC, as host[:port]; when given, only " +
-					"these are, without checking which servers speak QUIC (repeatable)",
-			},
-			&cli.StringSliceFlag{
-				Name: "add",
-				Usage: `spoofdpi options of a case, such as "--desync-tls-split mode=chunk:size=8" ` +
-					`(repeatable, at least one, run in order)`,
-			},
+			caseRule,
 			&cli.IntFlag{
 				Name:     "repeat",
 				Usage:    "requests, or QUIC checks, per host and case",
@@ -199,21 +197,18 @@ func newCommand(
 			if err != nil {
 				return fmt.Errorf("find the spoofdpi executable: %w", err)
 			}
+			rules, _ := cmd.Value(caseRuleFlag).([]string)
 			opts := Options{
 				Bin:        bin,
 				Hosts:      cmd.StringSlice("host"),
-				Adds:       cmd.StringSlice("add"),
+				Rules:      rules,
 				CommonArgs: commonArgs(cmd, common),
 				Repeat:     cmd.Int("repeat"),
 				Timeout:    cmd.Duration("timeout"),
-				CaseFlags:  caseFlags,
 				UserAgent:  cmd.String("user-agent"),
 				OutDir:     cmd.String("out"),
 				listen:     listen,
 				rootCAs:    rootCAs,
-			}
-			if cmd.IsSet("quic-host") {
-				opts.QUICHosts = cmd.StringSlice("quic-host")
 			}
 			return Run(ctx, opts, cmd.Root().Writer, stderr)
 		},

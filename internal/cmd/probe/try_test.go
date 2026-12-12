@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,8 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
+	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/measure"
 )
 
@@ -33,56 +34,65 @@ func censoredAt(t *testing.T, host, addr string, passAt int) Result {
 }
 
 func TestRecommendedCases(t *testing.T) {
+	t.Setenv("SPOOFDPI_CONFIG", filepath.Join(t.TempDir(), "nonexistent.toml"))
+	withQUIC := func(r Result) Result {
+		r.QUIC = QUICResult{Status: QUICCensored, DPI: QUICDPIResult{Fake: passedFake}}
+		return r
+	}
 	got := recommendedCases([]Result{
-		censoredAt(t, "a.test", "203.0.113.10", 8),
+		withQUIC(censoredAt(t, "a.test", "203.0.113.10", 8)),
 		{Target: target(t, "clear.test"), Addr: netip.MustParseAddr("203.0.113.11")},
 		censoredAt(t, "B.test:8443", "203.0.113.10", 5),
 		censoredAt(t, "c.test", "203.0.113.10", 8),
+		withQUIC(censoredAt(t, "203.0.113.12", "203.0.113.12", 8)),
+		censoredAt(t, "a.test:8443", "203.0.113.10", 8),
+		censoredAt(t, "c.test.", "203.0.113.10", 8),
 	})
 
 	assert.Equal(t, []livetest.Case{
 		{
-			Args:  []string{"--desync-tls-split", "mode=chunk:size=8"},
-			Hosts: []string{"a.test", "c.test"},
+			Rule: `match.domains=["a.test", "c.test"], match.cidrs=["203.0.113.12/32"], ` +
+				`tls-split="mode=chunk:size=8"`,
+			Targets: []livetest.Target{
+				{Host: "a.test", Port: 443, HTTPS: true},
+				{Host: "c.test", Port: 443, HTTPS: true},
+				{Host: "203.0.113.12", Port: 443, HTTPS: true},
+				{Host: "a.test", Port: 8443, HTTPS: true},
+				{Host: "c.test.", Port: 443, HTTPS: true},
+			},
 		},
 		{
-			Args:  []string{"--desync-tls-split", "mode=chunk:size=5"},
-			Hosts: []string{"b.test:8443"},
+			Rule: `match.domains=["a.test"], match.cidrs=["203.0.113.12/32"], ` +
+				`quic-fake-preflight=2`,
+			Targets: []livetest.Target{
+				{Host: "a.test", Port: 443, QUIC: true},
+				{Host: "203.0.113.12", Port: 443, QUIC: true},
+			},
 		},
-	}, got, "each set of options once, in the order they first appear, against the "+
-		"hosts that recommend it")
+		{
+			Rule:    `match.domains=["b.test"], tls-split="mode=chunk:size=5"`,
+			Targets: []livetest.Target{{Host: "b.test", Port: 8443, HTTPS: true}},
+		},
+	}, got, "each rule once, in the order it first appears, matching and requesting "+
+		"the targets that recommend it, over HTTPS for a TLS rule and QUIC for a QUIC "+
+		"one; two ports of one host, or a host with and without a trailing dot, are "+
+		"one domain; a clear target is in no case")
 	assert.Empty(t, recommendedCases(nil))
+
+	for _, c := range got {
+		_, err := config.LoadArgs(context.Background(),
+			[]string{"--clean", "--desync-rule=" + c.Rule})
+		assert.NoError(t, err, "the server takes the rule %q", c.Rule)
+	}
 }
 
-func TestLivetestHosts(t *testing.T) {
-	withQUIC := func(r Result, status QUICStatus) Result {
-		r.QUIC.Status = status
-		return r
+// targetNames returns the targets of results as the report shows them.
+func targetNames(results []Result) []string {
+	names := make([]string, len(results))
+	for i, r := range results {
+		names[i] = r.Target.String()
 	}
-	addr := netip.MustParseAddr("203.0.113.10")
-	results := []Result{
-		withQUIC(censoredAt(t, "a.test", addr.String(), 8), QUICCensored),
-		withQUIC(Result{Target: target(t, "Clear.test:8443"), Addr: addr}, QUICClear),
-		withQUIC(censoredAt(t, "skipped.test", addr.String(), 8), QUICSkipped),
-		withQUIC(censoredAt(t, "unknown.test", addr.String(), 8), QUICUnknown),
-		withQUIC(censoredAt(t, "unreachable.test", addr.String(), 8), QUICUnreachable),
-		censoredAt(t, "not-run.test", addr.String(), 8),
-	}
-
-	assert.Equal(t, []string{
-		"a.test", "clear.test:8443", "skipped.test", "unknown.test", "unreachable.test",
-		"not-run.test",
-	}, livetestHosts(results), "every target, with its port")
-	assert.Equal(t, []string{"a.test", "clear.test:8443"}, livetestQUICHosts(results),
-		"only the targets whose QUIC is clear or censored")
-	got := livetestQUICHosts(results[2:])
-	assert.NotNil(t, got, "no QUIC host is not nil, so livetest checks none")
-	assert.Empty(t, got)
-
-	cases := recommendedCases(results)
-	require.Len(t, cases, 1)
-	assert.NotContains(t, cases[0].Hosts, "clear.test:8443",
-		"a clear target is in no case, only in the hosts")
+	return names
 }
 
 func TestProber_ClearedHosts(t *testing.T) {
@@ -137,7 +147,7 @@ func TestProber_ClearedHosts(t *testing.T) {
 	got := p.clearedResults(context.Background(), results, &syncWriter{w: &stderr})
 
 	assert.Equal(t, []string{"a.test", "a-alias.test", "clear.test:8443", "missing.test"},
-		livetestHosts(got), "b.test is dropped; the others are kept, with their ports")
+		targetNames(got), "b.test is dropped; the others are kept, with their ports")
 	server1 := netip.AddrPortFrom(addr1, 443)
 	assert.Equal(t,
 		map[netip.AddrPort]int{server1: 1, netip.AddrPortFrom(addr2, 443): 1}, benign,
@@ -156,7 +166,7 @@ func TestProber_ClearedHosts(t *testing.T) {
 		benign = map[netip.AddrPort]int{}
 		got := p.clearedResults(context.Background(),
 			[]Result{censoredAt(t, "a.test:8443", addr1.String(), 8)}, &bytes.Buffer{})
-		assert.Equal(t, []string{"a.test:8443"}, livetestHosts(got))
+		assert.Equal(t, []string{"a.test:8443"}, targetNames(got))
 		assert.Equal(t, map[netip.AddrPort]int{netip.AddrPortFrom(addr1, 8443): 1}, benign,
 			"the wait goes to the target's port")
 	})
@@ -171,7 +181,7 @@ func TestProber_ClearedHosts(t *testing.T) {
 			[]Result{rst},
 			&syncWriter{w: &stderr},
 		)
-		assert.Equal(t, []string{"a.test"}, livetestHosts(got), "a.test is kept")
+		assert.Equal(t, []string{"a.test"}, targetNames(got), "a.test is kept")
 		assert.Empty(t, benign, "no wait over TLS")
 		assert.Empty(t, stderr.String())
 	})
