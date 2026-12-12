@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -680,4 +681,129 @@ func TestRuleFlag(t *testing.T) {
 	require.NoError(t, cmd.Run(context.Background(), []string{
 		"spoofdpi", "--desync-rule", values[0], "--desync-rule=" + values[1],
 	}))
+}
+
+func TestLoadArgs(t *testing.T) {
+	tcs := []struct {
+		name   string
+		args   []string
+		env    string
+		assert func(t *testing.T, cfg *Config)
+		errHas []string
+	}{
+		{
+			name: "valid rules",
+			args: []string{
+				"--clean",
+				"--desync-rule",
+				`match.domains=["a.example"], name="ru", tls-split-disorder=true`,
+				"--desync-rule",
+				`match.domains=["b.example"], tls-split-disorder=true`,
+				"--dns-rule",
+				`match.domains=["a.example"], mode="https"`,
+			},
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.Rules.TLS, 2)
+				assert.Equal(t, "--desync-rule[0]", cfg.Rules.TLS[0].Origin)
+				assert.Equal(t, "ru", cfg.Rules.TLS[0].Name)
+				assert.Equal(t, "--desync-rule[1]", cfg.Rules.TLS[1].Origin)
+				require.Len(t, cfg.Rules.DNS, 1)
+				assert.Equal(t, "--dns-rule[0]", cfg.Rules.DNS[0].Origin)
+			},
+		},
+		{
+			name: "desync rule without match",
+			args: []string{
+				"--clean",
+				"--desync-rule", `match.domains=["a.example"], tls-split-disorder=true`,
+				"--desync-rule", `tls-split-disorder=true`,
+			},
+			errHas: []string{"--desync-rule[1]", "rule must have match attribute"},
+		},
+		{
+			name: "unknown key in dns rule",
+			args: []string{
+				"--clean", "--dns-rule", `match.domains=["a.example"], nope=1`,
+			},
+			errHas: []string{"--dns-rule[0]"},
+		},
+		{
+			name:   "unknown flag",
+			args:   []string{"--clean", "--bogus"},
+			errHas: []string{"bogus"},
+		},
+		{
+			name:   "help flag",
+			args:   []string{"-h"},
+			errHas: []string{"did not run"},
+		},
+		{
+			name: "match all domains",
+			args: []string{
+				"--clean", "--desync-rule", `match.domains=["**"], tls-split-disorder=true`,
+			},
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.Rules.TLS, 1)
+			},
+		},
+		{
+			name: "clean ignores SPOOFDPI_CONFIG",
+			args: []string{"--clean"},
+			env:  filepath.Join(t.TempDir(), "missing.toml"),
+			assert: func(t *testing.T, cfg *Config) {
+				assert.NotNil(t, cfg)
+			},
+		},
+		{
+			name:   "SPOOFDPI_CONFIG is read without clean",
+			args:   nil,
+			env:    filepath.Join(t.TempDir(), "missing.toml"),
+			errHas: []string{"missing.toml"},
+		},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.env != "" {
+				t.Setenv("SPOOFDPI_CONFIG", tc.env)
+			}
+			helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
+
+			// LoadArgs must only return the error, not print it. The pipe is
+			// read concurrently so that large output cannot block the test.
+			stdout, stderr := os.Stdout, os.Stderr
+			r, w, err := os.Pipe()
+			require.NoError(t, err)
+			printedCh := make(chan []byte)
+			go func() {
+				printed, _ := io.ReadAll(r)
+				printedCh <- printed
+			}()
+			os.Stdout, os.Stderr = w, w
+			restore := func() { os.Stdout, os.Stderr = stdout, stderr }
+			t.Cleanup(restore)
+			cfg, loadErr := LoadArgs(context.Background(), tc.args)
+			restore()
+			require.NoError(t, w.Close())
+			printed := <-printedCh
+			// Help is printed to stdout by urfave/cli itself.
+			if !slices.Contains(tc.args, "-h") {
+				assert.Empty(t, string(printed))
+			}
+
+			assert.Same(t, helpFlag, cli.HelpFlag)
+			assert.Equal(t, helpTemplate, cli.RootCommandHelpTemplate)
+
+			if tc.errHas != nil {
+				require.Error(t, loadErr)
+				assert.Nil(t, cfg)
+				for _, s := range tc.errHas {
+					assert.Contains(t, loadErr.Error(), s)
+				}
+				return
+			}
+			require.NoError(t, loadErr)
+			tc.assert(t, cfg)
+		})
+	}
 }

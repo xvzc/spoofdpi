@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -89,6 +90,33 @@ func CreateCommand(
 	build string,
 ) *cli.Command {
 	return createCommand(runFunc, version, commit, build, &RuntimePatch{})
+}
+
+// LoadArgs loads the Config that the server command would run with for args,
+// the server's arguments without the program name, without running it. It
+// leaves cli.HelpFlag and cli.RootCommandHelpTemplate as they were. Callers
+// must not pass --version, which prints the version and calls os.Exit, or
+// --help, which prints the help instead of loading. Like serve, it appends
+// warnings to WarnMsgs, and callers pass --clean unless the config file
+// should be read.
+func LoadArgs(ctx context.Context, args []string) (*Config, error) {
+	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
+	defer func() { cli.HelpFlag, cli.RootCommandHelpTemplate = helpFlag, helpTemplate }()
+
+	var cfg *Config
+	cmd := CreateCommand(
+		func(_ context.Context, _ string, c *Config) error {
+			cfg = c
+			return nil
+		},
+		"", "", "")
+	if err := cmd.Run(ctx, append([]string{"spoofdpi"}, args...)); err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, errors.New("the server command did not run")
+	}
+	return cfg, nil
 }
 
 // createCommand is CreateCommand whose flags of the runtime sections write
