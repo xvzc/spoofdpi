@@ -20,16 +20,18 @@ import (
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
-// TestFakeEgress_Proxy_RequireRoot and TestFakeEgress_TUN_RequireRoot check
-// that spoofdpi's low-TTL (IPv4) or low-hop-limit (IPv6) fake packets leave
-// through the physical interfaces, those of the IPv4 and the IPv6 route to the
-// internet (and never through the TUN), and the TUN test also checks that a
-// run puts the routes, rules and interfaces back on SIGINT.
+// TestFakeEgress_Proxy_RequireRoot checks, in HTTP proxy mode, that
+// spoofdpi's low-TTL (IPv4) or low-hop-limit (IPv6) fake packets leave
+// through the physical interfaces, those of the IPv4 and the IPv6 route to
+// the internet (see runFakeEgress).
 func TestFakeEgress_Proxy_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	runFakeEgress(t, false)
 }
 
+// TestFakeEgress_TUN_RequireRoot checks the same in TUN mode, that no fake
+// leaves through the TUN, and that a run puts the routes, rules and
+// interfaces back on SIGINT (see runFakeEgress).
 func TestFakeEgress_TUN_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	runFakeEgress(t, true)
@@ -79,13 +81,14 @@ func TestFakeEgress_NonRoot(t *testing.T) {
 func listenAddr() string { return fmt.Sprintf("127.0.0.1:%d", *portFlag) }
 
 // tunModeArgs returns the flags TUN mode needs on this OS, whose physical
-// interfaces are phys. On FreeBSD that is --freebsd-fib with the last FIB, or
-// FIB 15, the largest that freebsd-fib takes, as spoofdpi needs a FIB of its
-// own. With an IPv4 route, that FIB must have no IPv4 default route. With an
-// IPv6 route, spoofdpi refuses IPv6 when that FIB has an IPv6 default route or
-// the IPv6 gateway is not link-local: on an IPv6-only network it then fails to
-// start, so the test skips; on a dual-stack one it runs with IPv4 only, which
-// the test logs. These checks mirror part of spoofdpi's only; runFakeEgress
+// interfaces are phys. On FreeBSD that is --freebsd-fib with the last FIB
+// (net.fibs minus 1), or FIB 15, the largest that freebsd-fib takes, when
+// there are more, as spoofdpi needs a FIB of its own. With an IPv4 route,
+// that FIB must have no IPv4 default route. With an IPv6 route, spoofdpi
+// refuses IPv6 when that FIB has an IPv6 default route or the IPv6 gateway
+// is not link-local: on an IPv6-only network it then fails to start, so the
+// test skips; on a dual-stack one it runs with IPv4 only, which the test
+// logs. These checks mirror part of spoofdpi's only; runFakeEgress
 // skips on the rest. The test skips without a second FIB too.
 func tunModeArgs(t *testing.T, phys physicalIfaces) []string {
 	t.Helper()
@@ -136,7 +139,8 @@ func runFakeEgress(t *testing.T, tun bool) {
 	requireBin(t)
 
 	// The physical interfaces come from the OS's own commands, so that the
-	// check stays independent of spoofdpi's route code.
+	// check stays independent of spoofdpi's route code. Both modes skip on a
+	// host with neither an IPv4 nor an IPv6 one.
 	phys := findPhysicalIfaces(tun)
 	if phys.v4 == "" && phys.v6 == "" {
 		ipv6 := "no IPv6 route to the internet"
@@ -176,7 +180,8 @@ func runFakeEgress(t *testing.T, tun bool) {
 		time.Sleep(2 * time.Second)
 	}
 	// spoofdpi refuses some IPv6-only hosts in TUN mode for reasons that
-	// tunModeArgs does not check, after creating the TUN.
+	// tunModeArgs does not check, after creating the TUN: the test then skips
+	// and quotes the error (see ipv6OnlyRefusals). Any other early exit fails.
 	if tun && phys.ipv6Only() && spoofdpi.exited() {
 		if refusal := ipv6OnlyRefusal(readFile(t, logPath)); refusal != "" {
 			t.Skipf("spoofdpi refuses TUN mode on this IPv6-only host: %s", refusal)

@@ -21,10 +21,15 @@ var ipv6EgressProbe = &net.UDPAddr{IP: net.ParseIP("2001:4860:4860::8888"), Port
 const ipv6RouteProbe = "2001:4860:4860::8888"
 
 // ipv6OnlyRefusals are the starts of the errors with which spoofdpi refuses TUN
-// mode on an IPv6-only host whose setup it cannot use: an interface with an
-// address in the TUN's unique local range (darwin), a FIB or gateway that the
-// TUN cannot forward IPv6 through (FreeBSD), an egress interface without an
-// IPv6 prefix (Linux), or IPv6 disabled on the TUN (Linux).
+// mode on an IPv6-only host whose setup it cannot use:
+//
+//   - "interface": an interface has an address in the TUN's unique local
+//     range (darwin).
+//   - "the TUN cannot forward IPv6": on FreeBSD, the FIB has an IPv6 default
+//     route, the IPv6 gateway is not link-local, or an interface has an
+//     address in the TUN's unique local range; on Linux, the egress
+//     interface has no IPv6 prefix that the TUN can forward from.
+//   - "IPv6 is disabled on": IPv6 is disabled on the TUN (Linux).
 var ipv6OnlyRefusals = []string{
 	"IPv6-only network: interface ",
 	"IPv6-only network: the TUN cannot forward IPv6",
@@ -33,14 +38,24 @@ var ipv6OnlyRefusals = []string{
 
 // physicalIfaces are the interfaces that the fakes of each family leave
 // through: those of the IPv4 and the IPv6 route to the internet, or "" for a
-// family without one.
+// family without one. By network kind:
+//
+//   - IPv4-only: the IPv4 one, from an IPv4 default route.
+//   - Dual-stack on one interface: that interface for both families.
+//   - Dual-stack on two interfaces: one per family (see misroutedFakes).
+//   - IPv6-only: the IPv6 one, from an IPv6 route, which in TUN mode needs a
+//     source address of global scope (see selectPhysicalIfaces). spoofdpi
+//     logs such a network as `network; egress6=<if> kind=ipv6-only`.
 type physicalIfaces struct {
 	v4, v6 string
 }
 
 // findPhysicalIfaces reads the physical interfaces with the OS's own route
 // commands rather than spoofdpi's route code, for TUN mode when tun is set
-// and for the proxy mode otherwise (see selectPhysicalIfaces).
+// and for the proxy mode otherwise (see selectPhysicalIfaces). On darwin and
+// FreeBSD they are the interface of `route -n get default` and of
+// `route -n get -inet6 2001:4860:4860::8888`; on Linux, the dev of
+// `ip -4 route get 1.1.1.1` and of `ip -6 route get 2001:4860:4860::8888`.
 func findPhysicalIfaces(tun bool) physicalIfaces {
 	return selectPhysicalIfaces(
 		physicalIface4(),
@@ -84,6 +99,8 @@ func (p physicalIfaces) captureIfaces() []string {
 	return names
 }
 
+// String returns p as `ipv4=<if> ipv6=<if>`, with "-" for a family without
+// an interface, the form of the tests' `physical interfaces:` log line.
 func (p physicalIfaces) String() string {
 	return fmt.Sprintf("ipv4=%s ipv6=%s", orDash(p.v4), orDash(p.v6))
 }
@@ -97,8 +114,9 @@ func orDash(s string) string {
 
 // misroutedFakes describes the fakes that a capture on iface saw, fakes4 IPv4
 // ones and fakes6 IPv6 ones, of a family whose physical interface in p is
-// another one. A family without a physical interface has nothing to compare
-// with, so its fakes count as routed.
+// another one, such as IPv4 fakes on the IPv6 interface of a dual-stack host
+// with two interfaces. A family without a physical interface has nothing to
+// compare with, so its fakes count as routed.
 func misroutedFakes(p physicalIfaces, iface string, fakes4, fakes6 int) []string {
 	var misrouted []string
 	for _, f := range []struct {

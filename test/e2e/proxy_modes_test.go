@@ -18,6 +18,9 @@ import (
 	"time"
 )
 
+// The sites must differ from each other and from the other hosts of
+// proxyCases, as the log checks find a case by its host, and match no rule of
+// ruleConfig, or their log/<case>/rule check fails.
 var (
 	ipv4SiteFlag = flag.String("ipv4-site", "github.com",
 		"proxy modes: a site with IPv4 addresses only")
@@ -70,6 +73,13 @@ const stopTimeout = 15 * time.Second
 // reaches the sites of every kind on the network the host is on: IPv4-only,
 // dual-stack, or IPv6-only with NAT64. The network kind is read from the
 // startup log, and the expectations follow it.
+//
+// It runs spoofdpi once for each mode (http, socks5), DNS mode (udp, https,
+// system), and ip-families (ip-families-default, or ip-families-ipv4 for
+// --conn-ip-families ipv4), each run a subtest such as
+// http/udp/ip-families-default with a subtest per case (see proxyCases).
+// Every run loads the rules of ruleConfig from proxy-modes/spoofdpi.toml in
+// the artifacts dir (see proxyRun.args).
 func TestProxyModes_NonRoot(t *testing.T) {
 	requireBin(t)
 	if err := distinctHosts(proxyCases("socks5")); err != nil {
@@ -98,7 +108,9 @@ func TestProxyModes_NonRoot(t *testing.T) {
 
 // requireTimeLeft fails t when less than need is left before the -timeout
 // of go test, which would end the test binary without its cleanups and
-// leave spoofdpi running.
+// leave spoofdpi running. When every request times out, the twelve runs of
+// TestProxyModes_NonRoot take about 22 minutes, more than the default
+// -timeout of 10 minutes, so the make targets pass -timeout 30m.
 func requireTimeLeft(t *testing.T, need time.Duration) {
 	t.Helper()
 	if deadline, ok := t.Deadline(); ok && time.Until(deadline) < need {

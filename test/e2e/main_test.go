@@ -63,6 +63,10 @@ var (
 		"",
 		"artifacts dir of all tests (default out/e2e/fake-egress-<time>)",
 	)
+	// appArgsFlag reaches every spoofdpi started with startSpoofdpi, which
+	// TestFakeEgress_NonRoot does not use, as it checks how spoofdpi refuses
+	// to start without root. An option that a test sets itself, such as
+	// --app-mode, breaks that test.
 	appArgsFlag = flag.String(
 		"app-args",
 		"",

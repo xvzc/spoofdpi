@@ -1,13 +1,23 @@
 # AGENTS.md
 
-How to run the root-privileged and end-to-end tests, what each check means, and the rules for
-those runs are in `docs/developer-guide/running-tests.md`. Follow them, and also:
+How to run the root-privileged and end-to-end tests is in
+`docs/developer-guide/running-tests.md`, and what each check means is in the comments of
+the tests in `test/e2e/`. Follow the guide, and also:
 
 - Ask a human to type the sudo password or approve the request before a root
   command, and say which command needs it.
 - Run one OS at a time, Linux first and then FreeBSD. When OSes share a machine,
   such as a FreeBSD VM on the Linux host, finish every run on one before starting
   the other, so that their routes, captures, and load do not mix.
+- Do not change routes, rules, FIBs, or interfaces by hand, and do not edit a test
+  to make a check pass. If a check fails, stop and keep the evidence. Rerun once
+  only for the failures that the guide says can come from the network, and keep
+  both results.
+- In a command that uses `-exec sudo`, keep a `-run` pattern that selects only
+  tests whose names end in `RequireRoot`.
+- When a TUN run does not reset, keep `reset.diff`, and report it before anyone
+  touches the routes.
+- Leave nothing running: check with `pgrep -lx spoofdpi` at the end.
 - Report the results per OS in the form below.
 
 ## Reporting Results

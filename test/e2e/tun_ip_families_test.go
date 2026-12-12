@@ -14,11 +14,13 @@ import (
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
-// TestTUNIPFamilies_RequireRoot runs TUN mode with --conn-ip-families ipv6 and with
-// --conn-ip-families ipv4. In each run, the routes of the family left out, and on
-// Linux its rules, must stay as they were while spoofdpi runs, the prefixes
-// that TUN mode captures for the family in use must be routed into the
-// TUN, and SIGINT must put everything back.
+// TestTUNIPFamilies_RequireRoot runs TUN mode with --conn-ip-families ipv6
+// and with --conn-ip-families ipv4. In each run, the routes of the family
+// left out, and on Linux its rules, must stay as they were while spoofdpi
+// runs, the prefixes that TUN mode captures for the family in use must be
+// routed into the TUN, and SIGINT must put everything back. Each run,
+// ip-families-ipv6 and ip-families-ipv4, skips on a host without a route of
+// its family that TUN mode can use (see findPhysicalIfaces).
 func TestTUNIPFamilies_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	requireBin(t)
@@ -68,7 +70,9 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 		time.Sleep(2 * time.Second)
 	}
 	// spoofdpi refuses the IPv6 setup of some hosts after it created the
-	// TUN, so the refusal is looked for whenever it has exited.
+	// TUN, so the refusal is looked for whenever it has exited: the run then
+	// skips and quotes the error (see ipv6CaptureRefusal). Any other exit
+	// before the snapshot fails the run.
 	if spoofdpi.exited() {
 		if refusal := ipv6CaptureRefusal(readFile(t, logPath)); refusal != "" {
 			t.Skipf("spoofdpi refuses IPv6 capture on this host: %s", refusal)
@@ -159,9 +163,9 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 	})
 }
 
-// ipv6CaptureOnly starts the errors with which spoofdpi refuses the IPv6
-// capture of TUN mode with ip-families ipv6 on a host with IPv4, which it
-// then cannot run without. They end as those of ipv6OnlyRefusals do.
+// ipv6CaptureOnly is the start of the errors with which spoofdpi refuses the
+// IPv6 capture of TUN mode with ip-families ipv6 on a host with IPv4, which
+// it then cannot run without. They end as those of ipv6OnlyRefusals do.
 const ipv6CaptureOnly = "TUN mode captures IPv6 only (ip-families has no ipv4): "
 
 // ipv6CaptureRefusal returns the line of log that refuses the IPv6 capture
