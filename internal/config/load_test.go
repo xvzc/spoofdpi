@@ -26,7 +26,7 @@ func TestResolveRuleSets_dnsTimeout(t *testing.T) {
 		{"match": match, "mode": "https"},
 	}}
 
-	sets, err := resolveRuleSets(raw, &base)
+	sets, err := resolveRuleSets(fileRules(raw), &base)
 	require.NoError(t, err)
 	require.Len(t, sets.DNS, 2)
 	assert.Equal(
@@ -67,7 +67,7 @@ func TestResolveRuleSets_connTimeoutRange(t *testing.T) {
 					key:     tc.value,
 				}}}
 
-				sets, err := resolveRuleSets(raw, &base)
+				sets, err := resolveRuleSets(fileRules(raw), &base)
 				if tc.wantErr != "" {
 					assert.ErrorContains(t, err, tc.wantErr)
 					return
@@ -134,7 +134,7 @@ func TestResolveRuleSets_inheritsFromBase(t *testing.T) {
 		},
 	}}
 
-	sets, err := resolveRuleSets(raw, &base)
+	sets, err := resolveRuleSets(fileRules(raw), &base)
 	require.NoError(t, err)
 	require.Len(t, sets.TLS, 1)
 	rule := sets.TLS[0]
@@ -216,7 +216,7 @@ func TestResolveRuleSets_skipNotInheritedFromBase(t *testing.T) {
 			maps.Copy(item, tc.ruleHTTPS)
 
 			sets, err := resolveRuleSets(
-				map[string][]map[string]any{desyncRulesPath: {item}}, &base,
+				fileRules(map[string][]map[string]any{desyncRulesPath: {item}}), &base,
 			)
 			require.NoError(t, err)
 			require.Len(t, sets.TLS, 1)
@@ -381,10 +381,10 @@ func TestResolveRuleSets_QUICSkipNotInheritedFromBase(t *testing.T) {
 	base.Desync.QUICFakePreflight = 2
 	match := map[string]any{"domains": []any{"example.com"}}
 
-	sets, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: {
+	sets, err := resolveRuleSets(fileRules(map[string][]map[string]any{desyncRulesPath: {
 		{"match": match, "quic-fake-preflight": int64(2)},
 		{"match": match, "quic-skip": true},
-	}}, &base)
+	}}), &base)
 	require.NoError(t, err)
 	require.Len(t, sets.QUIC, 2)
 	first := ruleSettings(&QUICRuleKind, &base.Desync, sets.QUIC[0])
@@ -568,6 +568,229 @@ fake-ttl-max = 5
 			tc.assert(t, cfg)
 		})
 	}
+}
+
+func TestLoad_ruleFlags(t *testing.T) {
+	dir := t.TempDir()
+	fileRulesTOML := `
+[[desync.rules]]
+match = { domains = ["a.example"] }
+tls-split-disorder = false
+[[dns.rules]]
+match = { domains = ["a.example"] }
+mode = "udp"
+[[conn.rules]]
+match = { domains = ["a.example"] }
+ip-families = ["ipv4"]
+`
+	origins := func(rules []Rule[DesyncPatch]) []string {
+		var got []string
+		for _, r := range rules {
+			got = append(got, r.Origin)
+		}
+		return got
+	}
+
+	tcs := []struct {
+		name    string
+		toml    string
+		args    []string
+		assert  func(t *testing.T, cfg *Config)
+		wantErr string
+	}{
+		{
+			name: "the rules of each flag come after the file's, in flag order",
+			toml: fileRulesTOML,
+			args: []string{
+				"--desync-rule", `match.domains=["b.example"], tls-split-disorder=true`,
+				"--dns-rule", `match.domains=["b.example"], mode="https"`,
+				"--conn-rule", `match.domains=["b.example"], ip-families=["ipv6"]`,
+				"--desync-rule", `match.domains=["c.example"], tls-fake-stutter=1`,
+				"--dns-rule", `match.domains=["c.example"], mode="system"`,
+				"--conn-rule", `match.domains=["c.example"], tcp-timeout=5`,
+			},
+			assert: func(t *testing.T, cfg *Config) {
+				assert.Equal(t,
+					[]string{"desync.rules[0]", "--desync-rule[0]", "--desync-rule[1]"},
+					origins(cfg.Rules.TLS))
+				require.Len(t, cfg.Rules.DNS, 3)
+				assert.Equal(t, "dns.rules[0]", cfg.Rules.DNS[0].Origin)
+				assert.Equal(t, "--dns-rule[0]", cfg.Rules.DNS[1].Origin)
+				assert.Equal(t, "--dns-rule[1]", cfg.Rules.DNS[2].Origin)
+				assert.Equal(t, DNSModeSystem, *cfg.Rules.DNS[2].Patch.Mode)
+				require.Len(t, cfg.Rules.Conn, 3)
+				assert.Equal(t, "conn.rules[0]", cfg.Rules.Conn[0].Origin)
+				assert.Equal(t, "--conn-rule[0]", cfg.Rules.Conn[1].Origin)
+				assert.Equal(t, "--conn-rule[1]", cfg.Rules.Conn[2].Origin)
+				assert.Equal(t, 5*time.Millisecond, *cfg.Rules.Conn[2].Patch.TCPTimeout)
+			},
+		},
+		{
+			name: "--clean skips the config file but not the rule flags",
+			args: []string{"--desync-rule", `match.domains=["b.example"], udp-skip=true`},
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.Rules.UDP, 1)
+				assert.Equal(t, "--desync-rule[0]", cfg.Rules.UDP[0].Origin)
+				assert.Empty(t, cfg.Rules.TLS)
+			},
+		},
+		{
+			name: "commas stay in the value, while other slice flags split at them",
+			args: []string{
+				"--desync-rule",
+				`name="ru", match.domains=["a.example", "b.example"], ` +
+					`match.cidrs=["10.0.0.0/8"], tls-split="mode=custom:pos=1,sni"`,
+				"--conn-ip-families", "ipv4,ipv6",
+			},
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.Rules.TLS, 1)
+				r := cfg.Rules.TLS[0]
+				assert.Equal(t, "ru", r.Name)
+				assert.Equal(t, []string{"a.example", "b.example"}, r.Match.Domains)
+				assert.Equal(t, "mode=custom:pos=1,sni", r.Patch.TLSSplit.String())
+				assert.Equal(t, IPFamilyIPv4|IPFamilyIPv6, cfg.Conn.IPFamilies)
+			},
+		},
+		{
+			name: "dotted match keys are the match table",
+			args: []string{
+				"--conn-rule",
+				`match.domains=["a.example"], match.cidrs=["10.0.0.0/8"], tcp-timeout=5`,
+				"--conn-rule",
+				`match={ domains=["a.example"], cidrs=["10.0.0.0/8"] }, tcp-timeout=5`,
+			},
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.Rules.Conn, 2)
+				cidr, err := CanonicalCIDR("10.0.0.0/8")
+				require.NoError(t, err)
+				want := RuleMatch{Domains: []string{"a.example"}, CIDRs: []netip.Prefix{cidr}}
+				assert.Equal(t, want, cfg.Rules.Conn[0].Match)
+				assert.Equal(t, want, cfg.Rules.Conn[1].Match)
+			},
+		},
+		{
+			name: "a rule flag of the same pattern applies over the file's rule",
+			toml: fileRulesTOML,
+			args: []string{
+				"--desync-rule", `match.domains=["a.example"], tls-split-disorder=true`,
+			},
+			assert: func(t *testing.T, cfg *Config) {
+				require.Len(t, cfg.Rules.TLS, 2)
+				merged := TLSRuleKind.Merge(
+					&cfg.Desync, []*Rule[DesyncPatch]{&cfg.Rules.TLS[0], &cfg.Rules.TLS[1]},
+				)
+				assert.True(t, merged.TLSSplitDisorder)
+			},
+		},
+		{
+			name: "a file read error names the flag",
+			args: []string{
+				"--conn-rule",
+				`match.domains=["file:` + dir + `"], tcp-timeout=5`,
+			},
+			wantErr: "--conn-rule[0]: match.domains: failed to load",
+		},
+		{
+			name: "an error of the file's rules comes before one of the flags'",
+			toml: `
+[[desync.rules]]
+match = { domains = ["file:` + dir + `"] }
+udp-skip = true
+`,
+			args:    []string{"--dns-rule", `match.domains=["a.example"`},
+			wantErr: "desync.rules[0]: match.domains: failed to load",
+		},
+		{
+			name: "a TOML syntax error",
+			args: []string{"--desync-rule", `match.domains=["a.example"`},
+			wantErr: "--desync-rule[0]: expected a comma (',') or array terminator (']'), " +
+				"but got '}'",
+		},
+		{
+			name: "a line break before keys beside the rule",
+			args: []string{
+				"--dns-rule", "match.domains=[\"a.example\"], mode=\"https\"}\nother={a=1",
+			},
+			wantErr: "--dns-rule[0]: must be on one line",
+		},
+		{
+			name: "a table header that extends the rule",
+			args: []string{
+				"--desync-rule",
+				"udp-skip=true}\n[rule.match]\ndomains=[\"x.example\"]\n#",
+			},
+			wantErr: "--desync-rule[0]: must be on one line",
+		},
+		{
+			name: "a carriage return",
+			args: []string{
+				"--desync-rule", "match.domains=[\"x.example\"],\rudp-skip=true",
+			},
+			wantErr: "--desync-rule[0]: must be on one line",
+		},
+		{
+			name: "an unknown key",
+			args: []string{
+				"--dns-rule", `match.domains=["a.example"], mode="https"`,
+				"--dns-rule", `match.domains=["a.example"], bogus=1`,
+			},
+			wantErr: "--dns-rule[1]: unknown key 'bogus'",
+		},
+		{
+			name:    "a bad value",
+			args:    []string{"--conn-rule", `match.cidrs=["10.0.0.0/33"], tcp-timeout=5`},
+			wantErr: `--conn-rule[0]: match: invalid cidr "10.0.0.0/33"`,
+		},
+		{
+			name:    "a desync rule that sets no desync option",
+			args:    []string{"--desync-rule", `match.domains=["a.example"]`},
+			wantErr: "--desync-rule[0]: sets no desync option",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, _, err := runCmd(t, tc.toml, tc.args...)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			tc.assert(t, cfg)
+		})
+	}
+
+	t.Run(
+		"file lists resolve against the config dir, or the working dir for a flag",
+		func(t *testing.T) {
+			configDir, workDir := t.TempDir(), t.TempDir()
+			write := func(path, content string) {
+				t.Helper()
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+			}
+			configPath := filepath.Join(configDir, "spoofdpi.toml")
+			write(configPath, `
+[[dns.rules]]
+match = { domains = ["file:file-rule.txt"] }
+mode = "udp"
+`)
+			write(filepath.Join(configDir, "file-rule.txt"), "file.example\n")
+			write(filepath.Join(workDir, "flag-rule.txt"), "flag.example\n")
+			t.Chdir(workDir)
+
+			var cfg *Config
+			cmd := CreateCommand(
+				func(_ context.Context, _ string, c *Config) error { cfg = c; return nil },
+				"", "", "",
+			)
+			require.NoError(t, cmd.Run(context.Background(), []string{
+				"spoofdpi", "--config", configPath,
+				"--dns-rule", `match.domains=["file:flag-rule.txt"], mode="https"`,
+			}))
+			require.Len(t, cfg.Rules.DNS, 2)
+			assert.Equal(t, []string{"file.example"}, cfg.Rules.DNS[0].Match.Domains)
+			assert.Equal(t, []string{"flag.example"}, cfg.Rules.DNS[1].Match.Domains)
+		},
+	)
 }
 
 // An error of the base config is reported before one of the rules.

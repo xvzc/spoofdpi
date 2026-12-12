@@ -609,7 +609,7 @@ func TestCommand_Help(t *testing.T) {
 	)
 	assert.Regexp(
 		t,
-		`(?s)SERVER OPTIONS:\n.*--desync-fake-ttl-offset, .*--dns-mode, .*--conn-tcp-timeout\n`,
+		`(?s)SERVER OPTIONS:\n.*--desync-fake-ttl-offset,\s.*--dns-mode,\s.*--conn-tcp-timeout\n`,
 		stdout,
 		"the server options are listed by name after them",
 	)

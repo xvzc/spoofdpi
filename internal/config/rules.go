@@ -15,7 +15,7 @@ import (
 type Rule[P any] struct {
 	Name string `json:"name"`
 	// Origin names the rule in errors and in the trace log, such as
-	// "desync.rules[0]".
+	// "desync.rules[0]", or "--desync-rule[0]" for a rule of a flag.
 	Origin string    `json:"origin"`
 	Match  RuleMatch `json:"match"`
 	// Patch holds the options that the rule's own entry sets.
@@ -29,7 +29,8 @@ type RuleMatch struct {
 	CIDRs   []netip.Prefix `json:"cidrs,omitempty"`
 }
 
-// RuleSets holds the rules of each kind, in the order of the TOML.
+// RuleSets holds the rules of each kind, in the order of the TOML, then of
+// the rule flags, such as --desync-rule.
 type RuleSets struct {
 	DNS  []Rule[DNSPatch]
 	Conn []Rule[ConnPatch]
@@ -48,6 +49,14 @@ const (
 
 // ruleArrayPaths lists the TOML paths of the rule arrays.
 var ruleArrayPaths = []string{dnsRulesPath, connRulesPath, desyncRulesPath}
+
+// rawRule is an entry of a rule array, as decoded from TOML, with the label
+// that names it in errors and as the Rule's Origin, such as
+// "desync.rules[0]" or "--desync-rule[0]".
+type rawRule struct {
+	label string
+	table map[string]any
+}
 
 // The keys that each kind of rule takes besides name and match.
 var (
@@ -239,7 +248,7 @@ var (
 // resolveRuleSets resolves the raw rule arrays, keyed by their TOML path,
 // on top of the finalized base config.
 func resolveRuleSets(
-	raw map[string][]map[string]any,
+	raw map[string][]rawRule,
 	base *RuntimeConfig,
 ) (RuleSets, error) {
 	var sets RuleSets
@@ -260,14 +269,12 @@ func resolveRuleSets(
 	if sets.UDP, err = UDPRuleKind.resolve(desync, &base.Desync); err != nil {
 		return RuleSets{}, err
 	}
-	for i, item := range desync {
+	for _, item := range desync {
 		if !slices.ContainsFunc(desyncKeys, func(key string) bool {
-			_, ok := item[key]
+			_, ok := item.table[key]
 			return ok
 		}) {
-			return RuleSets{}, fmt.Errorf(
-				"%s: sets no desync option", kindRuleLabel(desyncRulesPath, i),
-			)
+			return RuleSets{}, fmt.Errorf("%s: sets no desync option", item.label)
 		}
 	}
 	return sets, nil
@@ -335,16 +342,15 @@ func kindRuleLabel(path string, i int) string {
 // resolve resolves the raw entries of the kind's rule array over base, and
 // returns those that the kind takes. Every entry is checked, whether the
 // kind takes it or not.
-func (k *RuleKind[S, P]) resolve(raw []map[string]any, base *S) ([]Rule[P], error) {
+func (k *RuleKind[S, P]) resolve(raw []rawRule, base *S) ([]Rule[P], error) {
 	rules := make([]Rule[P], 0, len(raw))
-	for i, item := range raw {
-		label := kindRuleLabel(k.path, i)
-		r, err := k.resolveRule(item, base)
+	for _, item := range raw {
+		r, err := k.resolveRule(item.table, base)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", label, err)
+			return nil, fmt.Errorf("%s: %w", item.label, err)
 		}
-		r.Origin = label
-		if k.takes == nil || k.takes(item) {
+		r.Origin = item.label
+		if k.takes == nil || k.takes(item.table) {
 			rules = append(rules, r)
 		}
 	}

@@ -293,7 +293,7 @@ func TestResolveRuleSets(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			base := ruleTestBase()
-			sets, err := resolveRuleSets(tc.raw, &base)
+			sets, err := resolveRuleSets(fileRules(tc.raw), &base)
 			require.NoError(t, err)
 			tc.assert(t, sets)
 		})
@@ -348,7 +348,10 @@ func TestResolveRuleSets_eachKey(t *testing.T) {
 				item["match"] = map[string]any{"domains": []any{"a.example"}}
 				base := ruleTestBase()
 				sets, err := resolveRuleSets(
-					map[string][]map[string]any{section.name + ".rules": {item}}, &base,
+					fileRules(
+						map[string][]map[string]any{section.name + ".rules": {item}},
+					),
+					&base,
 				)
 				require.NoError(t, err)
 
@@ -561,7 +564,7 @@ func TestResolveRuleSets_errors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			base := ruleTestBase()
 			_, err := resolveRuleSets(
-				map[string][]map[string]any{tc.path: {tc.rule}}, &base,
+				fileRules(map[string][]map[string]any{tc.path: {tc.rule}}), &base,
 			)
 			assert.ErrorContains(t, err, tc.wantErr)
 		})
@@ -573,19 +576,19 @@ func TestResolveRuleSets_emptyDesyncRule(t *testing.T) {
 
 	t.Run("names the entry", func(t *testing.T) {
 		base := ruleTestBase()
-		_, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: {
+		_, err := resolveRuleSets(fileRules(map[string][]map[string]any{desyncRulesPath: {
 			{"match": domains, "tls-skip": true},
 			{"match": domains},
-		}}, &base)
+		}}), &base)
 		assert.EqualError(t, err, "desync.rules[1]: sets no desync option")
 	})
 
 	t.Run("an unknown key is reported first", func(t *testing.T) {
 		base := ruleTestBase()
-		_, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: {
+		_, err := resolveRuleSets(fileRules(map[string][]map[string]any{desyncRulesPath: {
 			{"match": domains},
 			{"match": domains, "bogus": true},
-		}}, &base)
+		}}), &base)
 		assert.EqualError(t, err, "desync.rules[1]: unknown key 'bogus'")
 	})
 }
@@ -601,7 +604,7 @@ func TestResolveRuleSets_split(t *testing.T) {
 
 	t.Run("rule's own split", func(t *testing.T) {
 		base := ruleTestBase()
-		sets, err := resolveRuleSets(rule("mode=custom:pos=1,sni"), &base)
+		sets, err := resolveRuleSets(fileRules(rule("mode=custom:pos=1,sni")), &base)
 		require.NoError(t, err)
 		require.Len(t, sets.TLS, 1)
 		assert.Equal(t, TLSSplit{Mode: TLSSplitCustom, Positions: []SegmentPlan{
@@ -616,7 +619,7 @@ func TestResolveRuleSets_split(t *testing.T) {
 
 	t.Run("invalid split", func(t *testing.T) {
 		base := ruleTestBase()
-		_, err := resolveRuleSets(rule("mode=custom"), &base)
+		_, err := resolveRuleSets(fileRules(rule("mode=custom")), &base)
 		assert.ErrorContains(t, err, `desync.rules[0]: field "tls-split"`)
 	})
 }
@@ -645,7 +648,9 @@ func TestResolveRuleSets_removedNames(t *testing.T) {
 		t.Run(tc.path+" "+tc.key, func(t *testing.T) {
 			base := ruleTestBase()
 			_, err := resolveRuleSets(
-				map[string][]map[string]any{tc.path: {{"match": domains, tc.key: int64(1)}}},
+				fileRules(
+					map[string][]map[string]any{tc.path: {{"match": domains, tc.key: int64(1)}}},
+				),
 				&base,
 			)
 			assert.ErrorContains(t, err, tc.path+"[0]: unknown key '"+tc.key+"'")
@@ -663,7 +668,10 @@ func resolvedDesyncRules(
 	for _, item := range raw {
 		item["match"] = map[string]any{"domains": []any{"a.example"}}
 	}
-	sets, err := resolveRuleSets(map[string][]map[string]any{desyncRulesPath: raw}, base)
+	sets, err := resolveRuleSets(
+		fileRules(map[string][]map[string]any{desyncRulesPath: raw}),
+		base,
+	)
 	require.NoError(t, err)
 	return sets
 }
@@ -786,11 +794,11 @@ func TestRuleKind_Merge(t *testing.T) {
 
 	t.Run("connection rules merge ip-families", func(t *testing.T) {
 		match := map[string]any{"domains": []any{"a.example"}}
-		sets, err := resolveRuleSets(map[string][]map[string]any{connRulesPath: {
+		sets, err := resolveRuleSets(fileRules(map[string][]map[string]any{connRulesPath: {
 			{"match": match, "ip-families": []any{"ipv4", "ipv6"}},
 			{"match": match, "tcp-timeout": int64(7)},
 			{"match": match, "ip-families": []any{"ipv4"}},
-		}}, &base)
+		}}), &base)
 		require.NoError(t, err)
 		rules := pointers(sets.Conn)
 		assert.Equal(t, ConnOptions{

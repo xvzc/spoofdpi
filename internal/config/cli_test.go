@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -571,8 +572,12 @@ quic-fake-preflight = 1
 // flagsWithoutOption.
 func TestCreateCommand_optionFlags(t *testing.T) {
 	// flagsWithoutOption are the flags that set no option of the config: they
-	// choose the config file, load no config file, or print the version.
-	flagsWithoutOption := []string{"clean", "config", "version"}
+	// choose the config file, load no config file, print the version, or add
+	// a rule.
+	flagsWithoutOption := slices.Concat(
+		[]string{"clean", "config", "version"},
+		slices.Collect(maps.Values(ruleFlagNames)),
+	)
 
 	helpFlag, helpTemplate := cli.HelpFlag, cli.RootCommandHelpTemplate
 	t.Cleanup(
@@ -656,4 +661,23 @@ func TestCreateCommand_optionFlags(t *testing.T) {
 			assert.Contains(t, known, flag, "flag %q is of no option", flag)
 		}
 	})
+}
+
+// A rule flag takes each of its uses whole, commas included.
+func TestRuleFlag(t *testing.T) {
+	values := []string{
+		`match.domains=["a.example", "b.example"], tls-split-disorder=true`,
+		`match.cidrs=["10.0.0.0/8"], udp-skip=true`,
+	}
+	cmd := &cli.Command{
+		Name:  "spoofdpi",
+		Flags: []cli.Flag{ruleFlag(desyncRulesPath)},
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			assert.Equal(t, values, cmd.Value("desync-rule"))
+			return nil
+		},
+	}
+	require.NoError(t, cmd.Run(context.Background(), []string{
+		"spoofdpi", "--desync-rule", values[0], "--desync-rule=" + values[1],
+	}))
 }
