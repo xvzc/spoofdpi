@@ -19,8 +19,9 @@ import (
 )
 
 // The sites must differ from each other and from the other hosts of
-// proxyCases, as the log checks find a case by its host, and match no rule of
-// ruleConfig, or their log/<case>/rule check fails.
+// proxyCases, as the log checks find a case by its host. They must match no
+// rule of ruleConfig, so they must not be example.org or resolve into
+// 104.16.0.0/12 or 1.0.0.0/24, or their log/<case>/rule check fails.
 var (
 	ipv4SiteFlag = flag.String("ipv4-site", "github.com",
 		"proxy modes: a site with IPv4 addresses only")
@@ -72,14 +73,33 @@ const stopTimeout = 15 * time.Second
 // packets, with each DNS mode and with IPv6 on and off, and checks that it
 // reaches the sites of every kind on the network the host is on: IPv4-only,
 // dual-stack, or IPv6-only with NAT64. The network kind is read from the
-// startup log, and the expectations follow it.
+// startup log, and the expectations follow it, so it needs no setting per
+// network. Without fake packets, it needs no root.
 //
 // It runs spoofdpi once for each mode (http, socks5), DNS mode (udp, https,
 // system), and ip-families (ip-families-default, or ip-families-ipv4 for
 // --conn-ip-families ipv4), each run a subtest such as
 // http/udp/ip-families-default with a subtest per case (see proxyCases).
 // Every run loads the rules of ruleConfig from proxy-modes/spoofdpi.toml in
-// the artifacts dir (see proxyRun.args).
+// the artifacts dir (see proxyRun.args), and keeps its spoofdpi.log in
+// proxy-modes/<mode>/<dns mode>/<ip-families> there. To run a part of the
+// matrix, narrow -run, such as -run 'TestProxyModes_NonRoot/socks5/udp/' or
+// -run 'TestProxyModes_NonRoot/.*/.*/ip-families-ipv4'.
+//
+// It reaches real sites and DNS servers: -ipv4-site and -dual-stack-site
+// (github.com and www.google.com by default), example.org,
+// www.cloudflare.com, 1.1.1.1, 1.0.0.1, 8.8.8.8, dns.google, and the system
+// resolver. On a dual-stack macOS host, it took about 40 seconds; run it with
+// -timeout 30m, as both make targets do (see requireTimeLeft). On macOS,
+// check with pgrep -lx spoofdpi that no spoofdpi is left after a killed run.
+//
+// A fetch or a UDP query can fail because of the network, not spoofdpi: a
+// site that is down or changed its addresses, such as an IPv4-only site that
+// gained IPv6 or www.cloudflare.com leaving 104.16.0.0/12, or a DNS server
+// that is not reachable. The test does not retry. Check the error and the
+// run's spoofdpi.log, try the request without spoofdpi, and rerun once; keep
+// both results. If a site no longer fits its case, pass another one with
+// -ipv4-site or -dual-stack-site.
 func TestProxyModes_NonRoot(t *testing.T) {
 	requireBin(t)
 	if err := distinctHosts(proxyCases("socks5")); err != nil {

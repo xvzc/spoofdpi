@@ -11,8 +11,8 @@ the tests in `test/e2e/`. Follow the guide, and also:
   the other, so that their routes, captures, and load do not mix.
 - Do not change routes, rules, FIBs, or interfaces by hand, and do not edit a test
   to make a check pass. If a check fails, stop and keep the evidence. Rerun once
-  only for the failures that the guide says can come from the network, and keep
-  both results.
+  only for the failures that the guide or the test's comments say can come from
+  the network, and keep both results.
 - In a command that uses `-exec sudo`, keep a `-run` pattern that selects only
   tests whose names end in `RequireRoot`.
 - When a TUN run does not reset, keep `reset.diff`, and report it before anyone

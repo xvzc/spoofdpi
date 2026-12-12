@@ -21,6 +21,24 @@ import (
 // routed into the TUN, and SIGINT must put everything back. Each run,
 // ip-families-ipv6 and ip-families-ipv4, skips on a host without a route of
 // its family that TUN mode can use (see findPhysicalIfaces).
+//
+// It sends no fake packets, and needs root, a route of each family for that
+// family's run, and on FreeBSD the same FIB setup as
+// TestFakeEgress_TUN_RequireRoot (see tunModeArgs). Each run keeps the
+// snapshots (see snapshot) taken before the start, while spoofdpi runs, and
+// after it exits as before.txt, during.txt, and after.txt in
+// tun-ip-families/<family> of the artifacts dir, with spoofdpi.log. make
+// test-e2e runs it with the other root tests; to run it alone, build
+// spoofdpi first and run:
+//
+//	sudo -v
+//	go test -exec sudo -tags e2e -count=1 -v \
+//	  -run '^TestTUNIPFamilies_RequireRoot$' ./test/e2e/ \
+//	  -args -bin="$PWD/out/e2e/spoofdpi"
+//
+// ipv4-untouched, ipv6-untouched, and reset-diff can fail when a VPN, DHCP,
+// or another tool changes routes during the run. Read the snapshots, and
+// rerun once if the change is unrelated.
 func TestTUNIPFamilies_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	requireBin(t)

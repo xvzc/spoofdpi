@@ -11,7 +11,7 @@ This document describes how to run the tests in spoofdpi, from the unit tests to
 | `make test-network` | Unit tests and the tests tagged `network` | no |
 | `make test-root` | [Root-privileged tests](#root-privileged-tests) | yes |
 | `make test-e2e` | Builds spoofdpi, then runs the [end-to-end tests](#end-to-end-tests) | yes |
-| `make test-e2e-proxy` | Builds spoofdpi, then runs the [proxy mode test](#proxy-mode-test) alone | no |
+| `make test-e2e-proxy` | Builds spoofdpi, then runs the proxy mode test alone | no |
 | `make test-all` | `test`, `test-root`, and `test-e2e`, in that order | yes |
 
 Pass extra `go test` flags with `ARGS`, such as `make test ARGS="-run TestFoo"`, and end-to-end flags with `E2E_ARGS`, such as `make test-e2e E2E_ARGS="-url https://example.org/"`, and spoofdpi options for every end-to-end run with `APP_ARGS`, such as `make test-e2e APP_ARGS="--desync-fake-ttl-offset=-2"`. The sections below show the commands each target runs, without `-app-args`, which `make` adds to every end-to-end command.
@@ -72,7 +72,7 @@ On FreeBSD, `TestIPv6Jobs_RequireRoot` needs `net.fibs` of at least 2 and an IPv
 
 ## End-to-End Tests
 
-The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--desync-tls-fake-preflight 1` and fetch a few sites through it. They check that the fake packets leave through the physical interfaces and never through the TUN, and that TUN mode puts the routes, rules, and interfaces back after SIGINT. The [proxy mode test](#proxy-mode-test) runs the HTTP and SOCKS5 modes without fake packets and without root.
+The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--desync-tls-fake-preflight 1` and fetch a few sites through it. They check that the fake packets leave through the physical interfaces and never through the TUN, and that TUN mode puts the routes, rules, and interfaces back after SIGINT. The proxy mode test runs the HTTP and SOCKS5 modes without fake packets and without root.
 
 Run them with `make test-e2e`, which builds spoofdpi first and then runs the commands below. The tests never build spoofdpi themselves, because the Go toolchain is usually not on root's `PATH` under `sudo`. When you run the commands by hand, build it first, and again after every source change:
 
@@ -107,7 +107,7 @@ Options, passed after `-args`:
 | `-bin` | `out/e2e/spoofdpi` | The spoofdpi binary to run. |
 | `-url` | `https://www.youtube.com/`, `https://discord.com/`, `https://www.pornhub.com/` | Sites to fetch; repeatable or comma-separated. |
 | `-port` | `18089` | The proxy port in HTTP proxy mode. |
-| `-proxy-modes-port` | `18090` | The proxy port of the [proxy mode test](#proxy-mode-test); keep it different from `-port`. |
+| `-proxy-modes-port` | `18090` | The proxy port of the proxy mode test; keep it different from `-port`. |
 | `-start-timeout` | `20s` | How long to wait for spoofdpi to start. |
 | `-out` | `out/e2e/fake-egress-<time>` | Where the artifacts of all tests go. |
 | `-app-args` | none | spoofdpi options added to the tests' runs, split on white space; `make` passes `APP_ARGS` here. Do not repeat an option that a test sets, such as `--app-mode`. |
@@ -116,52 +116,9 @@ Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, 
 
 Skip conditions and each check are described in the comments of `test/e2e/fake_egress_test.go`, and how the physical interfaces are found in those of `test/e2e/physical_iface_test.go`.
 
-The [TUN IP families test](#tun-ip-families-test) runs in the same step as root.
+`make test-e2e` also runs the proxy mode test, `TestProxyModes_NonRoot`, in its `-run NonRoot` step, and `TestTUNIPFamilies_RequireRoot` with the other root tests. Their details are in the comments of `test/e2e/proxy_modes_test.go` and `test/e2e/tun_ip_families_test.go`.
 
 Some failures come from the network, not from spoofdpi:
 
 - `reset-diff` fails when a VPN, DHCP, or another tool changes routes during the run. Read `reset.diff`, and rerun once if the change is unrelated.
 - `fetch/<host>` can fail when a fake reaches the server, for example when the learned hop count is off by one. Check the TTLs in the log, and rerun once. To find the connection that taught a hop count, search `spoofdpi.log` for the SYN/ACK's `dst=<ip>:<port>` in a `ttl(tcp)` line, then for `local=<ip>:<port>` in a `new remote conn` line.
-
-## Proxy Mode Test
-
-`TestProxyModes_NonRoot` checks the HTTP and SOCKS5 modes, with each DNS mode and with `--conn-ip-families ipv4`, on whatever network the host is on: IPv4-only, dual-stack, or IPv6-only with NAT64 (see [IPv6-only Networks](../user-guide/app.md#ipv6-only-networks)). It follows the network kind that spoofdpi logs at startup, so it needs no setting per network; it needs no root, as fake packets are off. It reaches real sites and DNS servers: github.com, www.google.com, example.org, www.cloudflare.com, 1.1.1.1, 1.0.0.1, 8.8.8.8, dns.google, and the system resolver; a site that is down, or whose addresses no longer fit its case, fails it (see the end of this section). On a dual-stack macOS host, a run took about 40 seconds.
-
-Run it with `make test-e2e-proxy`, which builds spoofdpi first, or by hand after building it:
-
-```console
-$ go test -tags e2e -count=1 -timeout 30m -v -run '^TestProxyModes_NonRoot$' ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
-```
-
-`make test-e2e` runs it too, in its `-run NonRoot` step. Keep `-timeout 30m`, which both targets pass: when requests time out, the test takes longer than the default of 10 minutes. On macOS, check with `pgrep -lx spoofdpi` after a killed run. Each request is a subtest, such as `TestProxyModes_NonRoot/http/udp/ip-families-default/fetch-ipv4-only-site`. To run a part of the matrix, narrow `-run`, such as `-run 'TestProxyModes_NonRoot/socks5/udp/'` or `-run 'TestProxyModes_NonRoot/.*/.*/ip-families-ipv4'`.
-
-The run matrix, the config file passed with `--config`, skip conditions, and each check are described in the comments of `test/e2e/proxy_modes_test.go` and `test/e2e/proxy_modes_log_test.go`.
-
-Options, passed after `-args`, besides `-bin`, `-proxy-modes-port`, `-start-timeout`, and `-out` above. The sites must differ from each other and from the hosts above, and must not be `example.org` or resolve into `104.16.0.0/12` or `1.0.0.0/24`, which the test's rules match.
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `-ipv4-site` | `github.com` | A site with IPv4 addresses only, for `fetch-ipv4-only-site`. |
-| `-dual-stack-site` | `www.google.com` | A site with IPv4 and IPv6 addresses, for `fetch-dual-stack-site`. |
-| `-fetch-timeout` | `10s` | Timeout of each fetch and SOCKS5 UDP query. |
-
-Each run keeps `spoofdpi.log` in `proxy-modes/<mode>/<dns mode>/<ip-families>` of the artifacts directory.
-
-A fetch or a UDP query can fail because of the network, not spoofdpi: a site that is down or changed its addresses, such as an IPv4-only site that gained IPv6 or www.cloudflare.com leaving `104.16.0.0/12`, or a DNS server that is not reachable. The test does not retry. Check the error and the run's `spoofdpi.log`, try the request without spoofdpi, and rerun once; keep both results. If a site no longer fits its case, pass another one with `-ipv4-site` or `-dual-stack-site`.
-
-## TUN IP Families Test
-
-`TestTUNIPFamilies_RequireRoot` runs TUN mode twice, with `--conn-ip-families ipv6` and with `--conn-ip-families ipv4`, without fake packets, and checks that TUN mode routes only the family in use into the TUN and puts everything back after SIGINT. Each run needs a route of its family, as in [End-to-End Tests](#end-to-end-tests), and on FreeBSD the same FIB setup.
-
-`make test-e2e` runs it with the other root tests. To run it alone, build spoofdpi first:
-
-```console
-$ sudo -v
-$ go test -exec sudo -tags e2e -count=1 -v -run '^TestTUNIPFamilies_RequireRoot$' ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
-```
-
-Each run takes snapshots of the routes, and on Linux the rules, before the start, while spoofdpi runs, and after it exits, kept as `before.txt`, `during.txt`, and `after.txt` in `tun-ip-families/<family>` of the artifacts directory, with `spoofdpi.log`.
-
-Each check is a subtest, such as `TestTUNIPFamilies_RequireRoot/ip-families-ipv6/ipv4-untouched`. Skip conditions and each check are described in the comments of `test/e2e/tun_ip_families_test.go`.
-
-`ipv4-untouched`, `ipv6-untouched`, and `reset-diff` can fail when a VPN, DHCP, or another tool changes routes during the run. Read the snapshots, and rerun once if the change is unrelated.
