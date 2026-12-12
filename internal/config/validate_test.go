@@ -23,6 +23,13 @@ func TestCheckDomainPattern(t *testing.T) {
 		{"invalid characters", "ex&ample.com", true},
 		{"invalid start with hyphen", "-example.com", true},
 		{"valid hyphen in middle", "ex-ample.com", false},
+		{"invalid end with hyphen", "example-.com", true},
+		{"valid underscore in middle", "foo_bar.example.com", false},
+		{"valid underscore at start", "_dmarc.example.com", false},
+		{"valid underscore label", "_.example.com", false},
+		{"valid underscore at end", "foo_.example.com", false},
+		{"invalid underscore with wildcard", "_*.example.com", true},
+		{"invalid trailing dot", "example.com.", true},
 	}
 
 	for _, tc := range tcs {

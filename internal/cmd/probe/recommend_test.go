@@ -575,6 +575,12 @@ func TestRuleValue(t *testing.T) {
 	_, err := config.LoadArgs(context.Background(),
 		[]string{"--clean", "--desync-rule=" + rule})
 	assert.NoError(t, err, "the server takes the rule of a host with a trailing dot")
+
+	rule = ruleValue([]Target{target(t, "foo_bar.test")}, body)
+	assert.Equal(t, `match.domains=["foo_bar.test"], tls-fake-preflight=2`, rule)
+	_, err = config.LoadArgs(context.Background(),
+		[]string{"--clean", "--desync-rule=" + rule})
+	assert.NoError(t, err, "the server takes the rule of a host with an underscore")
 }
 
 func TestGapOffset(t *testing.T) {

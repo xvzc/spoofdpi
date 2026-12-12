@@ -15,6 +15,7 @@ func TestDomainTrie_SearchAll(t *testing.T) {
 	assert.NoError(t, tr.Add("**.google.com", "google globstar"))
 	assert.NoError(t, tr.Add("a.*.org", "middle wildcard"))
 	assert.NoError(t, tr.Add("a.**.org", "middle globstar"))
+	assert.NoError(t, tr.Add("foo_bar.example.net", "underscore"))
 
 	tcs := []struct {
 		name   string
@@ -42,6 +43,7 @@ func TestDomainTrie_SearchAll(t *testing.T) {
 		{"middle globstar takes several", "a.b.c.org", []string{"middle globstar"}},
 		{"no match", "naver.com", nil},
 		{"trailing dot", "example.com.", []string{"exact"}},
+		{"underscore label", "foo_bar.example.net", []string{"underscore"}},
 	}
 
 	for _, tc := range tcs {

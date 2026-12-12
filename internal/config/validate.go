@@ -107,9 +107,11 @@ var (
 )
 
 func checkDomainPattern(v string) error {
-	// Label must start/end with alphanumeric, can contain hyphens in between.
-	// Wildcards '*' and '**' are allowed as standalone segments.
-	rs := `^((?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)|\*{2}|\*)(?:\.((?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)|\*{2}|\*))*$`
+	// A label is letters, digits, underscores and hyphens, and does not
+	// start or end with a hyphen. Underscores are allowed, as in DNS names
+	// such as _dmarc.example.com or foo_bar.example.com. Wildcards '*' and
+	// '**' are allowed as standalone segments.
+	rs := `^((?:[a-zA-Z0-9_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?)|\*{2}|\*)(?:\.((?:[a-zA-Z0-9_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?)|\*{2}|\*))*$`
 	r, err := regexp.Compile(rs)
 	if err != nil {
 		return err
