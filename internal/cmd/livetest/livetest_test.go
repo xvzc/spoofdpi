@@ -136,10 +136,13 @@ func fakeSpoofdpi(t *testing.T) string {
 	script := "#!/bin/sh\n" +
 		"echo \"args: $*\"\n" +
 		"echo 'WRN warmup'\n" +
-		// One write, so that the WRN line is in the pipe by the time the
-		// started line is read, and is counted however late spoofdpi is
-		// stopped.
+		// livetest may stop spoofdpi as soon as it reads the started line,
+		// and the shell may write the two lines apart, so a SIGINT only
+		// marks the stop until both are written.
+		"trap 'stop=1' INT\n" +
 		"printf 'INF server started on test\\nWRN after start\\n'\n" +
+		"trap - INT\n" +
+		"[ -n \"$stop\" ] && exit 0\n" +
 		"exec sleep 30\n"
 	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
 	return bin
