@@ -456,8 +456,9 @@ func TestNewPolicy_samePattern(t *testing.T) {
 	assert.Equal(t, "b", got.SafeSNI)
 }
 
-// loadConfig loads the config of the TOML text src as the server does.
-func loadConfig(t testing.TB, src string) *config.Config {
+// loadConfig loads the config of the TOML text src, with the flags args, as
+// the server does.
+func loadConfig(t testing.TB, src string, args ...string) *config.Config {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "spoofdpi.toml")
 	require.NoError(t, os.WriteFile(path, []byte(src), 0o644))
@@ -471,7 +472,10 @@ func loadConfig(t testing.TB, src string) *config.Config {
 		"", "", "")
 	require.NoError(
 		t,
-		cmd.Run(context.Background(), []string{"spoofdpi", "--config", path}),
+		cmd.Run(
+			context.Background(),
+			append([]string{"spoofdpi", "--config", path}, args...),
+		),
 	)
 	require.NotNil(t, cfg)
 	return cfg
@@ -601,6 +605,37 @@ func TestNewPolicy_mergesRules(t *testing.T) {
 			other := p.TLSFor(log, "other.ru", "other.ru", nil)
 			assert.Equal(t, "mode=chunk:size=35", other.TLSSplit.String())
 			assert.False(t, other.TLSSplitDisorder)
+		})
+	}
+}
+
+// The rules of the rule flags come after the file's: of two equally specific
+// rules, the flag's wins, but a more specific rule of the file wins over a
+// less specific one of a flag.
+func TestNewPolicy_ruleFlags(t *testing.T) {
+	cfg := loadConfig(t, `
+[[desync.rules]]
+match.domains      = ["example.ru"]
+tls-split-disorder = false
+
+[[desync.rules]]
+match.domains      = ["www.example.ru"]
+tls-split-disorder = false
+`,
+		"--desync-rule", `match.domains=["example.ru"], tls-split-disorder=true`,
+		"--desync-rule", `match.domains=["*.example.ru"], tls-split-disorder=true`,
+	)
+	p, err := NewPolicy(&cfg.RuntimeConfig, cfg.Rules, nil)
+	require.NoError(t, err)
+	log := zerolog.Nop()
+
+	for host, want := range map[string]bool{
+		"example.ru":     true,
+		"www.example.ru": false,
+		"api.example.ru": true,
+	} {
+		t.Run(host, func(t *testing.T) {
+			assert.Equal(t, want, p.TLSFor(log, host, host, nil).TLSSplitDisorder)
 		})
 	}
 }

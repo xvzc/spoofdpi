@@ -219,8 +219,11 @@ func createCommand(
 					return nil
 				},
 			},
+
+			ruleFlag(desyncRulesPath),
 		},
 			DNSFlags(&flagPatch.DNS),
+			[]cli.Flag{ruleFlag(dnsRulesPath)},
 			tlsFlags(defaultCfg, &flagPatch.Desync),
 			udpFlags(defaultCfg, &flagPatch.Desync),
 			quicFlags(defaultCfg, &flagPatch.Desync),
@@ -330,6 +333,8 @@ func createCommand(
 					},
 				},
 
+				ruleFlag(connRulesPath),
+
 				&cli.Int64Flag{
 					Name: "conn-tcp-timeout",
 					Usage: fmt.Sprintf(`
@@ -403,6 +408,45 @@ func createCommand(
 	}
 
 	return cmd
+}
+
+// ruleFlagNames maps the TOML path of each rule array to the flag that adds
+// a rule to it.
+var ruleFlagNames = map[string]string{
+	dnsRulesPath:    "dns-rule",
+	connRulesPath:   "conn-rule",
+	desyncRulesPath: "desync-rule",
+}
+
+// ruleFlag builds the flag that adds a rule to the rule array at path, such
+// as --desync-rule for [[desync.rules]]. Load reads its values.
+func ruleFlag(path string) cli.Flag {
+	return &cli.GenericFlag{
+		Name: ruleFlagNames[path],
+		Usage: fmt.Sprintf(`<toml_inline_table_body>
+				Rule for [[%s]], as the inside of a TOML inline table (repeatable)`,
+			path,
+		),
+		Value: &ruleFlagValues{},
+	}
+}
+
+// ruleFlagValues holds the values of a rule flag, one per use of the flag.
+// Unlike a cli.StringSliceFlag, it does not split a value at its commas,
+// which separate the keys of the rule.
+type ruleFlagValues []string
+
+func (v *ruleFlagValues) Set(s string) error {
+	*v = append(*v, s)
+	return nil
+}
+
+func (v *ruleFlagValues) String() string {
+	return strings.Join(*v, " ")
+}
+
+func (v *ruleFlagValues) Get() any {
+	return []string(*v)
 }
 
 // enumUsage renders the accepted values of an enum flag as a usage hint,

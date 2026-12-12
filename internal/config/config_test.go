@@ -2216,3 +2216,17 @@ func patchWithKeys[P any](s any, keys ...string) P {
 func ruleSettings[S, P any](kind *RuleKind[S, P], base *S, r Rule[P]) S {
 	return kind.Merge(base, []*Rule[P]{&r})
 }
+
+// fileRules labels the raw entries of the rule arrays as entries of the
+// config file, such as "desync.rules[0]".
+func fileRules(raw map[string][]map[string]any) map[string][]rawRule {
+	labelled := map[string][]rawRule{}
+	for path, tables := range raw {
+		for i, table := range tables {
+			labelled[path] = append(
+				labelled[path], rawRule{label: kindRuleLabel(path, i), table: table},
+			)
+		}
+	}
+	return labelled
+}

@@ -419,7 +419,7 @@ func TestFromTomlFile(t *testing.T) {
 		// Resolve rules on top of the finalized base RuntimeConfig.
 		raw, err := kindRulesFromMap(m)
 		assert.NoError(t, err)
-		sets, err := resolveRuleSets(raw, &cfg.RuntimeConfig)
+		sets, err := resolveRuleSets(fileRules(raw), &cfg.RuntimeConfig)
 		assert.NoError(t, err)
 		require.Len(t, sets.DNS, 1)
 		require.Len(t, sets.TLS, 1)
