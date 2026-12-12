@@ -19,36 +19,8 @@ import (
 	"github.com/xvzc/spoofdpi/internal/measure"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/proto"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
-
-// fakeTLSServer listens on loopback and serves every connection with
-// serve, which reads the whole ClientHello first.
-func fakeTLSServer(
-	t *testing.T,
-	serve func(conn net.Conn, hello *proto.TLSMessage),
-) netip.AddrPort {
-	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer func() { _ = conn.Close() }()
-				hello, err := proto.ReadTLSMessage(conn)
-				if err != nil {
-					return
-				}
-				serve(conn, hello)
-			}()
-		}
-	}()
-	return netip.MustParseAddrPort(ln.Addr().String())
-}
 
 func serverHello(conn net.Conn, _ *proto.TLSMessage) {
 	_, _ = conn.Write([]byte{0x16, 3, 3, 0, 90, 0x02, 0, 0, 86})
@@ -66,7 +38,7 @@ func stayQuiet(conn net.Conn, _ *proto.TLSMessage) {
 func clientHello(t *testing.T, host string) *proto.TLSClientHello {
 	t.Helper()
 	got := make(chan *proto.TLSClientHello, 1)
-	server := fakeTLSServer(t, func(conn net.Conn, msg *proto.TLSMessage) {
+	server := testutil.FakeTLSServer(t, func(conn net.Conn, msg *proto.TLSMessage) {
 		hello, err := proto.ParseTLSClientHello(msg)
 		if err == nil {
 			got <- hello
@@ -131,7 +103,7 @@ func TestHelloAttempt(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			server := fakeTLSServer(t, tc.serve)
+			server := testutil.FakeTLSServer(t, tc.serve)
 			attempts := attemptProber().dpiAttempts(server, "www.example.com")
 			for _, a := range []attempt{
 				{step: stepChunks, size: 5},
@@ -153,7 +125,7 @@ func TestHelloAttempt(t *testing.T) {
 
 func TestHelloAttempt_SNI(t *testing.T) {
 	snis := make(chan string, 2)
-	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+	server := testutil.FakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		snis <- sniOf(t, hello)
 		serverHello(conn, hello)
 	})
@@ -165,7 +137,7 @@ func TestHelloAttempt_SNI(t *testing.T) {
 }
 
 func TestHelloAttempt_DisorderNeedsTTL(t *testing.T) {
-	server := fakeTLSServer(t, serverHello)
+	server := testutil.FakeTLSServer(t, serverHello)
 	p := attemptProber()
 	p.dialTCP = func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
 		var d net.Dialer
@@ -220,7 +192,7 @@ func TestHelloAttempt_DisorderNeedsDelayedPiece(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			server := fakeTLSServer(t, serverHello)
+			server := testutil.FakeTLSServer(t, serverHello)
 			p := attemptProber()
 			p.sender = resultSender{desync.TLSDesyncResult{Pieces: 2, Delayed: tc.delayed}}
 			got := p.dpiAttempts(server, "a.test")(context.Background(),
@@ -426,7 +398,7 @@ func TestFakeAttempt(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			server := fakeTLSServer(t, tc.serve)
+			server := testutil.FakeTLSServer(t, tc.serve)
 			p := fakeProber(t, tc.fakes)
 			o := p.dpiAttempts(server, "a.test")(context.Background(),
 				attempt{step: stepFake, ttl: 7, variant: v, wait: time.Second})
@@ -438,7 +410,7 @@ func TestFakeAttempt(t *testing.T) {
 }
 
 func TestFakeAttempt_Fake(t *testing.T) {
-	server := fakeTLSServer(t, echoServerHello)
+	server := testutil.FakeTLSServer(t, echoServerHello)
 	fakes := &scriptedFakes{wrongFirst: true}
 	p := fakeProber(t, fakes)
 	p.safeSNI = "safe.example"
@@ -455,7 +427,7 @@ func TestFakeAttempt_Fake(t *testing.T) {
 }
 
 func TestFakeAttempt_NotCaptured(t *testing.T) {
-	server := fakeTLSServer(t, echoServerHello)
+	server := testutil.FakeTLSServer(t, echoServerHello)
 	fakes := &scriptedFakes{}
 	p := fakeProber(t, fakes)
 	// The ClientHello does not show up in the capture.
@@ -469,7 +441,7 @@ func TestFakeAttempt_NotCaptured(t *testing.T) {
 
 func TestServerFakeAttempt(t *testing.T) {
 	snis := make(chan string, 1)
-	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+	server := testutil.FakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		if h, err := proto.ParseTLSClientHello(hello); err == nil && h.SNI() != "" {
 			snis <- h.SNI()
 		}
@@ -489,7 +461,7 @@ func TestServerFakeAttempt(t *testing.T) {
 func TestServerFakeHostAttempt(t *testing.T) {
 	snis := make(chan string, 1)
 	fakes := &scriptedFakes{}
-	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+	server := testutil.FakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		if h, err := proto.ParseTLSClientHello(hello); err == nil && h.SNI() != "" {
 			snis <- h.SNI()
 		}
@@ -506,7 +478,7 @@ func TestServerFakeHostAttempt(t *testing.T) {
 }
 
 func TestFakeAttempt_Unavailable(t *testing.T) {
-	server := fakeTLSServer(t, echoServerHello)
+	server := testutil.FakeTLSServer(t, echoServerHello)
 	p := attemptProber()
 	a := attempt{step: stepFake, ttl: 7, wait: time.Second}
 	o := p.dpiAttempts(server, "a.test")(context.Background(), a)

@@ -18,36 +18,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/proto"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
-
-// fakeTLSServer listens on loopback and serves every connection with
-// serve, which reads the whole ClientHello first.
-func fakeTLSServer(
-	t *testing.T,
-	serve func(conn net.Conn, hello *proto.TLSMessage),
-) netip.AddrPort {
-	t.Helper()
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go func() {
-				defer func() { _ = conn.Close() }()
-				hello, err := proto.ReadTLSMessage(conn)
-				if err != nil {
-					return
-				}
-				serve(conn, hello)
-			}()
-		}
-	}()
-	return netip.MustParseAddrPort(ln.Addr().String())
-}
 
 func serverHello(conn net.Conn, _ *proto.TLSMessage) {
 	_, _ = conn.Write([]byte{0x16, 3, 3, 0, 90, 0x02, 0, 0, 86})
@@ -87,7 +59,7 @@ type sniServer struct {
 
 func (s *sniServer) start(t *testing.T) netip.AddrPort {
 	s.count = map[string]int{}
-	return fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+	return testutil.FakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		sni := sniOf(hello)
 		s.mu.Lock()
 		s.count[sni]++
@@ -124,7 +96,7 @@ func TestSendTLSHello(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			server := fakeTLSServer(t, tc.serve)
+			server := testutil.FakeTLSServer(t, tc.serve)
 			for _, sni := range []string{"www.example.com", BenignSNI} {
 				got := SendTLSHello(context.Background(), helloConfig(), server,
 					TLSHello{SNI: sni, Wait: tc.wait})
@@ -136,7 +108,7 @@ func TestSendTLSHello(t *testing.T) {
 
 func TestSendTLSHello_SNI(t *testing.T) {
 	snis := make(chan string, 2)
-	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+	server := testutil.FakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		snis <- sniOf(hello)
 		serverHello(conn, hello)
 	})
@@ -159,7 +131,7 @@ func TestSendTLSHello_ConnectFails(t *testing.T) {
 }
 
 func TestSendTLSHello_Interrupted(t *testing.T) {
-	server := fakeTLSServer(t, stayQuiet)
+	server := testutil.FakeTLSServer(t, stayQuiet)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
 	start := time.Now()
@@ -169,7 +141,7 @@ func TestSendTLSHello_Interrupted(t *testing.T) {
 
 func TestSendTLSHello_Send(t *testing.T) {
 	got := make(chan []byte, 1)
-	server := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+	server := testutil.FakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		got <- bytes.Clone(hello.Raw())
 		serverHello(conn, hello)
 	})
@@ -252,7 +224,7 @@ func TestSendTLSHello_Others(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			server := fakeTLSServer(t, tc.serve)
+			server := testutil.FakeTLSServer(t, tc.serve)
 			got := SendTLSHello(context.Background(), helloConfig(), server, TLSHello{
 				SNI:    "a.test",
 				Wait:   time.Second,
@@ -263,7 +235,7 @@ func TestSendTLSHello_Others(t *testing.T) {
 		})
 	}
 
-	server := fakeTLSServer(t, func(conn net.Conn, _ *proto.TLSMessage) {
+	server := testutil.FakeTLSServer(t, func(conn net.Conn, _ *proto.TLSMessage) {
 		_, _ = conn.Write(serverHelloRecord(other))
 	})
 	got := SendTLSHello(context.Background(), helloConfig(), server,
@@ -602,7 +574,7 @@ func TestSessionID(t *testing.T) {
 }
 
 func TestConnectAttempt(t *testing.T) {
-	server := fakeTLSServer(t, stayQuiet)
+	server := testutil.FakeTLSServer(t, stayQuiet)
 	o := connectAttempt(context.Background(), helloConfig(), server)
 	assert.Equal(t, TLSAnswer{Kind: TLSPass}, o.answer)
 	assert.Positive(t, o.rtt)
@@ -699,7 +671,7 @@ func TestScanTLSCensorship_Connect(t *testing.T) {
 	emfile := &net.OpError{Op: "dial", Err: os.NewSyscallError("socket", syscall.EMFILE)}
 
 	t.Run("retried", func(t *testing.T) {
-		server := fakeTLSServer(t, serverHello)
+		server := testutil.FakeTLSServer(t, serverHello)
 		cfg := helloConfig()
 		var dials int
 		cfg.DialTCP = func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
@@ -808,7 +780,7 @@ func TestScanTLSCensorship_Residual(t *testing.T) {
 }
 
 func TestScanTLSCensorship_Interrupted(t *testing.T) {
-	server := fakeTLSServer(t, stayQuiet)
+	server := testutil.FakeTLSServer(t, stayQuiet)
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
 	cfg := helloConfig()
@@ -828,7 +800,7 @@ func TestWaitTLSResidual(t *testing.T) {
 	assert.Positive(t, waited)
 
 	// A TLS alert is the server answering too.
-	alert := fakeTLSServer(t, func(conn net.Conn, _ *proto.TLSMessage) {
+	alert := testutil.FakeTLSServer(t, func(conn net.Conn, _ *proto.TLSMessage) {
 		_, _ = conn.Write([]byte{0x15, 3, 3, 0, 2, 2, 112})
 	})
 	benign, waited, cleared = WaitTLSResidual(context.Background(), cfg, alert)
@@ -837,7 +809,7 @@ func TestWaitTLSResidual(t *testing.T) {
 	assert.Zero(t, waited)
 
 	// A first answer that takes longer than the recheck is no wait either.
-	slow := fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+	slow := testutil.FakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		time.Sleep(3 * cfg.Recheck)
 		serverHello(conn, hello)
 	})

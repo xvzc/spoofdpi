@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/proto"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 // position is the TLSCensorship of a site blocked as kind, whose attempts
@@ -26,11 +27,11 @@ func position(kind TLSKind, wait time.Duration) TLSCensorship {
 func TestRSTPositionAttempt(t *testing.T) {
 	// On loopback the TTL does not matter: the server gets the ClientHello.
 	o := rstPositionAttempt(context.Background(), helloConfig(),
-		fakeTLSServer(t, resetConn), "a.test", 5, time.Second)
+		testutil.FakeTLSServer(t, resetConn), "a.test", 5, time.Second)
 	assert.Equal(t, TLSAnswer{Kind: TLSReset}, o.answer)
 
 	o = rstPositionAttempt(context.Background(), helloConfig(),
-		fakeTLSServer(t, stayQuiet), "a.test", 5, 200*time.Millisecond)
+		testutil.FakeTLSServer(t, stayQuiet), "a.test", 5, 200*time.Millisecond)
 	assert.Equal(t, TLSAnswer{Kind: TLSSilent}, o.answer)
 }
 
@@ -38,8 +39,15 @@ func TestScanDPILocation_RST(t *testing.T) {
 	cfg := helloConfig()
 	steps := recordSteps(&cfg)
 	// On loopback every TTL reaches the server, which resets the first.
-	loc, ok := ScanDPILocation(context.Background(), cfg, fakeTLSServer(t, resetConn),
-		"a.test", position(TLSReset, time.Second), 3, nil)
+	loc, ok := ScanDPILocation(
+		context.Background(),
+		cfg,
+		testutil.FakeTLSServer(t, resetConn),
+		"a.test",
+		position(TLSReset, time.Second),
+		3,
+		nil,
+	)
 	assert.True(t, ok)
 	assert.Equal(t, DPILocation{Hop: 1, Sent: true}, loc)
 	assert.Equal(t, []string{"position TTL 1"}, *steps)
@@ -80,8 +88,15 @@ func TestScanDPILocation_NotScanned(t *testing.T) {
 func TestScanDPILocation_Interrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(50*time.Millisecond, cancel)
-	_, ok := ScanDPILocation(ctx, helloConfig(), fakeTLSServer(t, stayQuiet), "a.test",
-		position(TLSReset, time.Minute), 5, nil)
+	_, ok := ScanDPILocation(
+		ctx,
+		helloConfig(),
+		testutil.FakeTLSServer(t, stayQuiet),
+		"a.test",
+		position(TLSReset, time.Minute),
+		5,
+		nil,
+	)
 	assert.False(t, ok)
 }
 
@@ -96,7 +111,7 @@ func silentServer(
 	dupAck bool,
 ) netip.AddrPort {
 	t.Helper()
-	return fakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
+	return testutil.FakeTLSServer(t, func(conn net.Conn, hello *proto.TLSMessage) {
 		client := netip.MustParseAddrPort(conn.RemoteAddr().String())
 		self := netip.MustParseAddrPort(conn.LocalAddr().String())
 		const isn = 1000
@@ -173,7 +188,7 @@ func TestSilentPositionAttempt(t *testing.T) {
 }
 
 func TestSilentPositionAttempt_NothingCaptured(t *testing.T) {
-	server := fakeTLSServer(t, stayQuiet)
+	server := testutil.FakeTLSServer(t, stayQuiet)
 	watch := capture.NewFlowWatch(newFakeSource())
 	defer watch.Close()
 	o := silentPositionAttempt(context.Background(), helloConfig(), server, "a.test",
