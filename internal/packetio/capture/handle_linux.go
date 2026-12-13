@@ -89,12 +89,6 @@ func NewHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, er
 	return lh, nil
 }
 
-// IsReadTimeout reports whether err is the error ReadPacketData returns
-// when the read timeout of a handle from NewHandleWithReadTimeout expires.
-func IsReadTimeout(err error) bool {
-	return errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK)
-}
-
 // ReadPacketData reads using unix.Recvfrom
 func (h *LinuxHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
 	var n int

@@ -7,7 +7,8 @@ import (
 	"github.com/google/gopacket/layers"
 )
 
-// Handle is a common interface for both afpacket (Linux) and pcap (Others)
+// Handle is a common interface for both AF_PACKET (Linux) and BPF devices
+// (darwin and FreeBSD).
 type Handle interface {
 	// ReadPacketData reads the next packet from the wire.
 	ReadPacketData() (data []byte, ci gopacket.CaptureInfo, err error)

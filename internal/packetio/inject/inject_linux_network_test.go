@@ -4,15 +4,11 @@ package inject
 
 import (
 	"fmt"
-	"net"
 	"syscall"
 	"testing"
-	"time"
 
-	"github.com/google/gopacket/layers"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
@@ -27,7 +23,7 @@ func TestSenderLive_BoundToDevice_RequireRoot(t *testing.T) {
 	dst := unmapped(client.RemoteAddr())
 
 	lo := loopbackInterface(t)
-	h, linkType := openLiveCapture(t, lo, "")
+	h, linkType := openLiveCapture(t, lo)
 	bindToLo := func(_, _ string, c syscall.RawConn) error {
 		var sockErr error
 		err := c.Control(func(fd uintptr) {
@@ -49,20 +45,4 @@ func TestSenderLive_BoundToDevice_RequireRoot(t *testing.T) {
 
 	require.NoError(t, s.Send(fakePacket(t, src, dst)))
 	assertFake(t, captureFake(t, h, linkType), src, dst)
-}
-
-// openLiveCapture opens a capture on iface and returns it with the link
-// type its packets are decoded as. The AF_PACKET handle takes no pcap
-// filter expressions, so it passes every packet and filter is not used:
-// captureFake picks the fake out by its sequence number.
-func openLiveCapture(
-	t *testing.T,
-	iface *net.Interface,
-	_ string,
-) (capture.Handle, layers.LinkType) {
-	t.Helper()
-	h, err := capture.NewHandleWithReadTimeout(iface, 100*time.Millisecond)
-	require.NoError(t, err)
-	t.Cleanup(h.Close)
-	return h, h.LinkType()
 }

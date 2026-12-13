@@ -4,7 +4,6 @@ package netconfig
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -57,11 +56,9 @@ func TestEgressControlLive_RawSocket_RequireRoot(t *testing.T) {
 		h, err := capture.NewHandleWithReadTimeout(&rt.Iface, 100*time.Millisecond)
 		require.NoError(t, err)
 		t.Cleanup(h.Close)
-		dh, ok := h.(*capture.DefaultHandle)
-		require.True(t, ok)
-		require.NoError(t, dh.SetBPFFilter(fmt.Sprintf(
-			"tcp and src port 47002 and dst host %s and dst port 9", testNet1,
-		)))
+		prog, err := capture.TCPHostFilter(h.LinkType(), []net.IP{testNet1.AsSlice()})
+		require.NoError(t, err)
+		require.NoError(t, h.SetBPFRawInstructionFilter(prog))
 
 		s := openPinned(t, rt)
 		require.NoError(t, s.Send(tcpPacket(t, src, testNet1, 47002)))

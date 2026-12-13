@@ -4,7 +4,6 @@ package inject
 
 import (
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -60,9 +59,7 @@ func TestSenderLive_LocalConnection_RequireRoot(t *testing.T) {
 			dst := unmapped(client.RemoteAddr())
 
 			lo := loopbackInterface(t)
-			h, linkType := openLiveCapture(t, lo, fmt.Sprintf(
-				"tcp and src port %d and dst port %d", src.Port(), dst.Port(),
-			))
+			h, linkType := openLiveCapture(t, lo)
 
 			s, err := Open(tc.fam, Options{})
 			require.NoError(t, err)
@@ -141,9 +138,7 @@ func TestSenderLive_RoutedInterface_RequireRoot(t *testing.T) {
 	src := netip.AddrPortFrom(path.Src, 47000)
 	dst := netip.AddrPortFrom(dstAddr, 9)
 
-	h, linkType := openLiveCapture(t, &path.Iface, fmt.Sprintf(
-		"tcp and dst host %s and dst port %d", dst.Addr(), dst.Port(),
-	))
+	h, linkType := openLiveCapture(t, &path.Iface)
 	s, err := Open(netutil.FamilyV4, Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
@@ -173,6 +168,20 @@ func loopbackInterface(t *testing.T) *net.Interface {
 	}
 	t.Skip("no loopback interface")
 	return nil
+}
+
+// openLiveCapture opens a capture on iface and returns it with the link
+// type its packets are decoded as. It passes every packet: captureFake
+// picks the fake out by its sequence number.
+func openLiveCapture(
+	t *testing.T,
+	iface *net.Interface,
+) (capture.Handle, layers.LinkType) {
+	t.Helper()
+	h, err := capture.NewHandleWithReadTimeout(iface, 100*time.Millisecond)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	return h, h.LinkType()
 }
 
 // captureFake returns the first packet h captures whose TCP sequence

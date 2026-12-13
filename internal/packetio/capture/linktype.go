@@ -14,7 +14,7 @@ import (
 // type they cannot locate the IP header on.
 var ErrUnsupportedLinkType = errors.New("unsupported link type")
 
-// DLT numbers pcap reports that gopacket names differently or not at
+// DLT numbers BIOCGDLT reports that gopacket names differently or not at
 // all: DLT_RAW is 12 on BSD but 101 elsewhere, and 50 is PPP in HDLC-like
 // framing.
 const (
@@ -22,7 +22,7 @@ const (
 	dltPPPHDLC layers.LinkType = 50
 )
 
-// normalizeLinkType maps the link types pcap reports under another number
+// normalizeLinkType maps the link types BIOCGDLT reports under another number
 // to the ones gopacket and the filters know: Raw and PPP.
 func normalizeLinkType(lt layers.LinkType) layers.LinkType {
 	switch lt {

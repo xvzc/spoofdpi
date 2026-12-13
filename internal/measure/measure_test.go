@@ -121,6 +121,10 @@ func versionNegotiation(dcid, scid []byte, versions ...uint32) []byte {
 	return b
 }
 
+// errReadTimeout is the error a capture handle's read returns when its
+// read timeout expires.
+var errReadTimeout error = syscall.EAGAIN
+
 // fakeSource is a capture handle fed through frames. A read with nothing
 // to return fails with errReadTimeout after a short wait, as a capture
 // handle with a read timeout does.
