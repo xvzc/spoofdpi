@@ -15,6 +15,7 @@ type ConnTracker struct {
 	closing bool
 	wg      sync.WaitGroup
 	active  atomic.Int64
+	started atomic.Uint64
 }
 
 // Go handles conn with fn in a tracked goroutine. fn gets the connection's
@@ -37,6 +38,7 @@ func (t *ConnTracker) Go(
 	t.mu.Unlock()
 
 	t.active.Add(1)
+	t.started.Add(1)
 	ctx, cancel := ConnContext(parent)
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 
@@ -81,4 +83,10 @@ func (t *ConnTracker) Wait(timeout time.Duration) bool {
 // returned yet.
 func (t *ConnTracker) Active() int64 {
 	return t.active.Load()
+}
+
+// Started returns the number of goroutines Go has started, including those
+// that have returned. It only grows.
+func (t *ConnTracker) Started() uint64 {
+	return t.started.Load()
 }

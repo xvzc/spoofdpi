@@ -55,7 +55,7 @@ func TestProxy_StopsWithIdleConnection(t *testing.T) {
 	client, err := net.Dial("tcp", p.listener.Addr().String())
 	require.NoError(t, err)
 	defer func() { _ = client.Close() }()
-	require.Eventually(t, func() bool { return p.ActiveConns() == 1 },
+	require.Eventually(t, func() bool { return p.conns.Active() == 1 },
 		time.Second, 5*time.Millisecond)
 
 	start := time.Now()

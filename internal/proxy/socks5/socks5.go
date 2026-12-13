@@ -93,9 +93,10 @@ func (p *Proxy) Addr() string {
 	return p.listenAddr.String()
 }
 
-// ActiveConns returns how many accepted connections are being handled.
-func (p *Proxy) ActiveConns() int64 {
-	return p.conns.Active()
+// StartedConns returns how many accepted connections the proxy has started
+// handling. It only grows.
+func (p *Proxy) StartedConns() uint64 {
+	return p.conns.Started()
 }
 
 func (p *Proxy) handleConnection(ctx context.Context, conn net.Conn) {

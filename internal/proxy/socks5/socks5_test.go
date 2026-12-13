@@ -191,7 +191,7 @@ func TestProxy_StopsWithOpenConnection(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { _ = client.Close() }()
 			released := tc.open(t, client)
-			require.Eventually(t, func() bool { return p.ActiveConns() == 1 },
+			require.Eventually(t, func() bool { return p.conns.Active() == 1 },
 				time.Second, 5*time.Millisecond)
 
 			start := time.Now()

@@ -116,7 +116,7 @@ func runApp(
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
 	}
-	showActiveConns(srv.ActiveConns)
+	showStartedConns(srv.StartedConns)
 
 	logger.Info().Msg("tls info")
 	logger.Info().
@@ -240,11 +240,12 @@ type appProxy interface {
 	// to.
 	Addr() string
 
-	// ActiveConns returns how many connections the proxy is handling now:
-	// each accepted client conn of the HTTP and SOCKS5 proxies, which counts
-	// an HTTP keep-alive conn and a SOCKS5 UDP ASSOCIATE once, and each TCP
-	// conn and UDP flow of the TUN device.
-	ActiveConns() int64
+	// StartedConns returns how many connections the proxy has started
+	// handling, including those that have ended: each accepted client conn
+	// of the HTTP and SOCKS5 proxies, which counts an HTTP keep-alive conn
+	// and a SOCKS5 UDP ASSOCIATE once, and each TCP conn and UDP flow of the
+	// TUN device. It only grows.
+	StartedConns() uint64
 }
 
 // networkConfigurator is how the app configures the network for its mode,

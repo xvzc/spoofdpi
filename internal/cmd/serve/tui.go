@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -21,17 +20,23 @@ var (
 		// Bold(false).
 		MarginBottom(0)
 
-	connsStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("255")).
-			Bold(true).
-			MarginLeft(26)
+	indicatorStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("82"))
+)
 
-	spinnerFrames = []string{
-		"⢀⠀", "⡀⠀", "⠄⠀", "⢂⠀", "⡂⠀", "⠅⠀", "⢃⠀", "⡃⠀", "⠍⠀", "⢋⠀", "⡋⠀", "⠍⠁", "⢋⠁", "⡋⠁",
-		"⠍⠉", "⠋⠉", "⠋⠉", "⠉⠙", "⠉⠙", "⠉⠩", "⠈⢙", "⠈⡙", "⢈⠩", "⡀⢙", "⠄⡙", "⢂⠩", "⡂⢘", "⠅⡘",
-		"⢃⠨", "⡃⢐", "⠍⡐", "⢋⠠", "⡋⢀", "⠍⡁", "⢋⠁", "⡋⠁", "⠍⠉", "⠋⠉", "⠋⠉", "⠉⠙", "⠉⠙", "⠉⠩",
-		"⠈⢙", "⠈⡙", "⠈⠩", "⠀⢙", "⠀⡙", "⠀⠩", "⠀⢘", "⠀⡘", "⠀⠨", "⠀⢐", "⠀⡐", "⠀⠠", "⠀⢀", "⠀⡀",
-	}
+const (
+	// activityIndicator follows the last line of the logo and blinks faster
+	// the more connections started within recentStartsWindow.
+	activityIndicator = "▪"
+
+	// recentStartsWindow is how far back the indicator counts the
+	// connections that started.
+	recentStartsWindow = 3 * time.Second
+
+	// tickInterval is how often the model samples the count of started
+	// connections and redraws the indicator. At 16 ticks a second, the
+	// fastest blink, 8 cycles a second, still shows each on and off phase.
+	tickInterval = time.Second / 16
 )
 
 //go:embed logo.txt
@@ -40,18 +45,30 @@ var logo string
 type (
 	tickMsg time.Time
 	logMsg  string
-	// activeConnsMsg gives the model the count of the connections the
-	// server is handling.
-	activeConnsMsg func() int64
+	// startedConnsMsg gives the model the count of the connections the
+	// server has started handling, which it samples on each tick.
+	startedConnsMsg func() uint64
 )
+
+// connStarts is how many connections started in the tick that ended at at.
+type connStarts struct {
+	at time.Time
+	n  uint64
+}
 
 type model struct {
 	viewport     viewport.Model
-	spinner      spinner.Model
 	logs         []string
 	filteredLogs []string
-	conns        string
-	activeConns  func() int64
+	// startedConns returns the count of the connections the server has
+	// started handling, and lastStarted is its value at the last tick.
+	startedConns func() uint64
+	lastStarted  uint64
+	// recentStarts holds the ticks within recentStartsWindow in which
+	// connections started, oldest first.
+	recentStarts []connStarts
+	// now is the time of the last tick, which sets the blink phase.
+	now          time.Time
 	ready        bool
 	filterInput  string
 	activeFilter string
@@ -60,8 +77,55 @@ type model struct {
 	readyChan chan struct{}
 }
 
-func formatConns(n int64) string {
-	return fmt.Sprintf("active connections: %d", n)
+// pruneStarts drops the entries of starts that are recentStartsWindow old
+// or older at now. starts is oldest first.
+func pruneStarts(starts []connStarts, now time.Time) []connStarts {
+	i := 0
+	for i < len(starts) && now.Sub(starts[i].at) >= recentStartsWindow {
+		i++
+	}
+	return starts[i:]
+}
+
+// countStarts returns how many connections starts holds.
+func countStarts(starts []connStarts) uint64 {
+	var n uint64
+	for _, s := range starts {
+		n += s.n
+	}
+	return n
+}
+
+// blinkRate returns how many on and off cycles a second the indicator
+// blinks with, for n connections started within recentStartsWindow. It
+// returns 0 when the indicator does not blink.
+func blinkRate(n uint64) int {
+	switch {
+	case n == 0:
+		return 0
+	case n < 3:
+		return 1
+	case n < 10:
+		return 2
+	case n < 30:
+		return 4
+	default:
+		return 8
+	}
+}
+
+// indicatorView renders the indicator for a blink rate as blinkRate returns
+// it. At rate 0 it is steady. A blinking indicator is on in the first half
+// of each cycle, counted from the Unix epoch, and a space while off, so the
+// line keeps its width.
+func indicatorView(rate int, now time.Time) string {
+	if rate > 0 {
+		period := int64(time.Second) / int64(rate)
+		if now.UnixNano()%period >= period/2 {
+			return " "
+		}
+	}
+	return indicatorStyle.Render(activityIndicator)
 }
 
 func filterLogs(logs []string, filter string) []string {
@@ -78,18 +142,8 @@ func filterLogs(logs []string, filter string) []string {
 }
 
 func initialModel(readyChan chan struct{}) model {
-	s := spinner.New()
-	s.Spinner = spinner.Spinner{
-		Frames: spinnerFrames,
-		FPS:    time.Second / 25,
-	}
-
-	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("255"))
-
 	return model{
-		spinner:   s,
 		logs:      []string{},
-		conns:     formatConns(0),
 		readyChan: readyChan,
 	}
 }
@@ -98,12 +152,14 @@ func (m model) Init() tea.Cmd {
 	return tea.Batch(
 		tea.EnterAltScreen,
 		tickCmd(),
-		m.spinner.Tick,
 	)
 }
 
+// tickCmd ticks on the multiples of tickInterval of the clock, as the
+// blink phase of indicatorView is, so each tick lands in the same phase of
+// a cycle.
 func tickCmd() tea.Cmd {
-	return tea.Tick(time.Second, func(t time.Time) tea.Msg {
+	return tea.Every(tickInterval, func(t time.Time) tea.Msg {
 		return tickMsg(t)
 	})
 }
@@ -183,19 +239,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.updateViewport()
 		}
 
-	case spinner.TickMsg:
-		var cmd tea.Cmd
-		m.spinner, cmd = m.spinner.Update(msg)
-		cmds = append(cmds, cmd)
-
-	case activeConnsMsg:
-		m.activeConns = msg
-		m.conns = formatConns(m.activeConns())
+	case startedConnsMsg:
+		m.startedConns = msg
+		m.lastStarted = m.startedConns()
 
 	case tickMsg:
-		if m.activeConns != nil {
-			m.conns = formatConns(m.activeConns())
+		m.now = time.Time(msg)
+		if m.startedConns != nil {
+			started := m.startedConns()
+			if n := started - m.lastStarted; n > 0 {
+				m.recentStarts = append(m.recentStarts, connStarts{at: m.now, n: n})
+			}
+			m.lastStarted = started
 		}
+		m.recentStarts = pruneStarts(m.recentStarts, m.now)
 		cmds = append(cmds, tickCmd())
 
 	case logMsg:
@@ -245,10 +302,15 @@ func (m *model) updateViewport() {
 }
 
 func (m model) headerView() string {
-	logoView := logoStyle.Render(strings.TrimPrefix(logo, "\n"))
-
-	connsText := fmt.Sprintf("%s %s", m.conns, m.spinner.View())
-	connsView := connsStyle.Render(connsText)
+	// Each line of the logo is rendered on its own, as lipgloss pads a
+	// block to its widest line and the indicator goes right after the last.
+	logoLines := strings.Split(strings.Trim(logo, "\n"), "\n")
+	lines := make([]string, 0, len(logoLines)+1)
+	for _, line := range logoLines {
+		lines = append(lines, logoStyle.Render(line))
+	}
+	lines[len(lines)-1] += " " +
+		indicatorView(blinkRate(countStarts(m.recentStarts)), m.now)
 
 	width := m.viewport.Width
 	if width == 0 {
@@ -258,7 +320,8 @@ func (m model) headerView() string {
 		Foreground(lipgloss.Color("240")).
 		Render(strings.Repeat("─", width))
 
-	return lipgloss.JoinVertical(lipgloss.Left, logoView, connsView, divider)
+	lines = append(lines, divider)
+	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }
 
 func (m model) footerView() string {
@@ -334,11 +397,11 @@ func (TUIWriter) Write(b []byte) (n int, err error) {
 	return len(b), nil
 }
 
-// showActiveConns makes the TUI show the count that activeConns returns,
-// updated every second. It does nothing without the TUI.
-func showActiveConns(activeConns func() int64) {
+// showStartedConns makes the TUI blink its activity indicator by the
+// connections that startedConns counts. It does nothing without the TUI.
+func showStartedConns(startedConns func() uint64) {
 	if p != nil {
-		p.Send(activeConnsMsg(activeConns))
+		p.Send(startedConnsMsg(startedConns))
 	}
 }
 

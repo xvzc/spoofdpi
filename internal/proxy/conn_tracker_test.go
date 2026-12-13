@@ -86,3 +86,23 @@ func TestConnTracker_GoAfterWait(t *testing.T) {
 	assert.ErrorIs(t, err, io.ErrClosedPipe, "the conn is closed instead")
 	assert.True(t, tracker.Wait(time.Second))
 }
+
+func TestConnTracker_Started(t *testing.T) {
+	var tracker ConnTracker
+	assert.Zero(t, tracker.Started())
+
+	for range 3 {
+		srvConn, client := net.Pipe()
+		defer func() { _ = client.Close() }()
+		// fn returns at once, as a connection that ends right away does.
+		tracker.Go(context.Background(), srvConn, func(_ context.Context) {})
+	}
+	require.True(t, tracker.Wait(time.Second))
+	assert.EqualValues(t, 3, tracker.Started(), "ended connections stay counted")
+
+	srvConn, client := net.Pipe()
+	defer func() { _ = client.Close() }()
+	tracker.Go(context.Background(), srvConn, func(_ context.Context) {})
+	assert.EqualValues(t, 3, tracker.Started(),
+		"a connection closed after Wait has started is not counted")
+}

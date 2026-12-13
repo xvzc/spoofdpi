@@ -462,8 +462,10 @@ func (s *Proxy) Addr() string {
 	return "tun"
 }
 
-func (s *Proxy) ActiveConns() int64 {
-	return s.conns.Active()
+// StartedConns returns how many TCP connections and UDP flows the proxy has
+// started handling. It only grows.
+func (s *Proxy) StartedConns() uint64 {
+	return s.conns.Started()
 }
 
 func (s *Proxy) tunToStack(
