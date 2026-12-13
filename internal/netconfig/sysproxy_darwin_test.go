@@ -815,6 +815,32 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 	}, *changes)
 }
 
+func TestCleanSystemProxyLeftovers_CrashKeepsDisabledState(t *testing.T) {
+	original := autoProxyConfig{URL: "http://wpad.example/proxy.pac"}
+	services := map[string]string{"Wi-Fi": fakeAutoProxyOutput(original)}
+	fakeNetworksetup(t, services)
+	pacURLOf := func(r *fakeProxyRun) string {
+		return r.applied[0].Apply.(networksetupAction)[2]
+	}
+
+	first := startFakeProxyRun(t)
+	carried, ok := previousAutoProxy(pacURLOf(first))
+	require.True(t, ok, pacURLOf(first))
+	assert.Equal(t, original, carried, "carried by the first run")
+	first.crash()
+
+	CleanSystemProxyLeftovers(zerolog.Nop())
+	assert.Equal(t, original, parseAutoProxy(services["Wi-Fi"]), "after the clean-up")
+
+	second := startFakeProxyRun(t)
+	carried, ok = previousAutoProxy(pacURLOf(second))
+	require.True(t, ok, pacURLOf(second))
+	assert.Equal(t, original, carried, "carried by the second run")
+	second.stop()
+
+	assert.Equal(t, original, parseAutoProxy(services["Wi-Fi"]), "after the second run")
+}
+
 func TestAutoProxyLeftover_ManualCommandQuotesServiceName(t *testing.T) {
 	l := autoProxyLeftover(
 		"Bob's Wi-Fi",

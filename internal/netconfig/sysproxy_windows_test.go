@@ -589,6 +589,40 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 	}
 }
 
+// TestCleanSystemProxyLeftovers_CrashKeepsExpandString checks the values
+// spoofdpi writes. On a real system, WinINet rewrites AutoConfigURL as
+// REG_SZ, keeping its text, once it is notified of the change.
+func TestCleanSystemProxyLeftovers_CrashKeepsExpandString(t *testing.T) {
+	original := autoConfigURL{
+		Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
+	}
+	notified := useScratchInternetSettings(t, original, nil)
+
+	first := startProxyRun(t)
+	carried, ok := previousAutoConfigURL(first.pacURL)
+	require.True(t, ok, first.pacURL)
+	assert.Equal(t, original, carried, "carried by the first run")
+	first.crash(t)
+
+	CleanSystemProxyLeftovers(zerolog.Nop())
+	assert.Equal(t, original, readScratchAutoConfigURL(t), "after the clean-up")
+
+	second := startProxyRun(t)
+	carried, ok = previousAutoConfigURL(second.pacURL)
+	require.True(t, ok, second.pacURL)
+	assert.Equal(t, original, carried, "carried by the second run")
+	second.stop(t)
+
+	assert.Equal(t, original, readScratchAutoConfigURL(t), "after the second run")
+	ours := func(pacURL string) autoConfigURL {
+		return autoConfigURL{Present: true, URL: pacURL, Type: registry.SZ}
+	}
+	assert.Equal(t,
+		[]autoConfigURL{ours(first.pacURL), original, ours(second.pacURL), original},
+		*notified,
+		"the value at each notification")
+}
+
 func TestSysProxyJobs_NotifyFailureKeepsTheURL(t *testing.T) {
 	const pacURL = "http://127.0.0.1:8081/spoofdpi.pac"
 	useScratchInternetSettings(t, autoConfigURL{}, errors.New("no wininet"))
