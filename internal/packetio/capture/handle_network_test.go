@@ -4,6 +4,7 @@ package capture
 
 import (
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 // TestNewHandleWithReadTimeout_RequireRoot opens a real capture handle on the
 // loopback interface, so it needs root.
 func TestNewHandleWithReadTimeout_RequireRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("spoofdpi cannot capture packets on Windows yet")
+	}
 	testutil.RequireRoot(t)
 
 	ifaces, err := net.Interfaces()

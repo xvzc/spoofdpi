@@ -3,6 +3,7 @@ package serve
 import (
 	"bytes"
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
@@ -12,6 +13,9 @@ import (
 )
 
 func TestLogTUNNotes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("TUN mode is rejected on Windows, so its notes are never logged there")
+	}
 	const (
 		noIPv4     = "warn: the host has no IPv4 egress; TUN mode does not capture IPv4"
 		noIPv6     = "warn: the host has no IPv6 egress; TUN mode does not capture IPv6"

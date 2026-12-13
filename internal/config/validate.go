@@ -220,11 +220,27 @@ func (c *Config) Validate() error {
 	if err := checkFakeTTLRange(&c.Desync); err != nil {
 		return err
 	}
+	if err := checkTUNSupported(runtime.GOOS, c.App); err != nil {
+		return err
+	}
 	if err := checkFreeBSDFIBSet(runtime.GOOS, c.App); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// checkTUNSupported returns an error when o runs in tun mode on goos
+// Windows, where spoofdpi cannot create a TUN device or route traffic
+// into it.
+func checkTUNSupported(goos string, o AppOptions) error {
+	if goos != "windows" || o.Mode != AppModeTUN {
+		return nil
+	}
+	return errors.New(
+		"tun mode is not supported on Windows yet: use http or socks5 mode " +
+			"(--app-mode, or 'mode' in [app])",
+	)
 }
 
 // checkFreeBSDFIBSet returns an error when o runs in tun mode on goos

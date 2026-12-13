@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -37,6 +38,9 @@ func TestFakeSenderOptions(t *testing.T) {
 	}
 
 	t.Run("tun", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("TUN mode is rejected on Windows, which has no egress control")
+		}
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = config.AppModeTUN
 		cfg.App.FreebsdFIB = 2
@@ -461,6 +465,9 @@ func TestOpenFakeSenders(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.cfg.App.Mode == config.AppModeTUN && runtime.GOOS == "windows" {
+				t.Skip("TUN mode is rejected on Windows, which has no egress control")
+			}
 			var logs bytes.Buffer
 			opener := &senderOpener{fail: tc.fail}
 			n := tc.startup

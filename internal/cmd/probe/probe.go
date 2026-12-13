@@ -58,6 +58,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"runtime"
 	"slices"
 	"sync"
 	"syscall"
@@ -478,6 +479,22 @@ func validAddrs(addrs []netip.Addr) []netip.Addr {
 	return valid
 }
 
+// noCaptureReason is why a check that needs packet capture, as the fake
+// and server checks do, is skipped, and noCaptureHint the advice that ends
+// the warnings about a capture that does not open.
+var noCaptureReason, noCaptureHint = noCaptureAdvice(runtime.GOOS)
+
+// noCaptureAdvice returns noCaptureReason and noCaptureHint on goos: root
+// opens a capture, except on Windows, where spoofdpi cannot capture
+// packets yet, elevated or not.
+func noCaptureAdvice(goos string) (reason, hint string) {
+	if goos == "windows" {
+		return "not supported on Windows yet",
+			"; packet capture is not supported on Windows yet"
+	}
+	return "needs root", "; run as root"
+}
+
 // startLearners opens the captures the targets to probe at addrs need, one
 // for SYN/ACKs, one for UDP packets and one for the TCP packets of the DPI
 // checks, when there is any target to probe, and sets p's learners and
@@ -533,8 +550,9 @@ func startLearners(
 			stderr,
 			"probe: warning: packet capture unavailable (%v); learned hop counts, "+
 				"the silent DPI position, and the fake and server checks are "+
-				"skipped; run as root\n",
+				"skipped%s\n",
 			err,
+			noCaptureHint,
 		)
 		return closeAll
 	}
@@ -560,7 +578,7 @@ func openFakesOnce(
 		// stack's own capture did not.
 		reason, hint := "fake packets unavailable", ""
 		if errors.Is(err, errFakeCapture) {
-			reason, hint = "needs root", "; run as root"
+			reason, hint = noCaptureReason, noCaptureHint
 		}
 		if ctx.Err() == nil {
 			_, _ = fmt.Fprintf(
@@ -759,7 +777,7 @@ func (p *Prober) measureDPI(
 // none.
 func (p *Prober) fakeStack() (fakeStack, string) {
 	if p.fakes == nil {
-		return nil, "needs root"
+		return nil, noCaptureReason
 	}
 	return p.fakes()
 }

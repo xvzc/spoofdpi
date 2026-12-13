@@ -482,7 +482,7 @@ func TestFakeAttempt_Unavailable(t *testing.T) {
 	p := attemptProber()
 	a := attempt{step: stepFake, ttl: 7, wait: time.Second}
 	o := p.dpiAttempts(server, "a.test")(context.Background(), a)
-	assert.Equal(t, localAnswer("needs root"), o, "without a fake stack")
+	assert.Equal(t, localAnswer(noCaptureReason), o, "without a fake stack")
 
 	p.fakes = func() (fakeStack, string) { return nil, "fake packets unavailable" }
 	o = p.dpiAttempts(server, "a.test")(context.Background(), a)
@@ -490,7 +490,7 @@ func TestFakeAttempt_Unavailable(t *testing.T) {
 
 	p.fakes = func() (fakeStack, string) { return &scriptedFakes{}, "" }
 	o = p.dpiAttempts(server, "a.test")(context.Background(), a)
-	assert.Equal(t, localAnswer("needs root"), o, "without the flow capture")
+	assert.Equal(t, localAnswer(noCaptureReason), o, "without the flow capture")
 }
 
 func TestHelloStart(t *testing.T) {

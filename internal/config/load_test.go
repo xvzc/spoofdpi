@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,6 +91,7 @@ func TestLoad_configNotFoundWarning(t *testing.T) {
 	// and prefers SUDO_USER's; nobody's home has no spoofdpi config.
 	t.Setenv("SUDO_USER", "nobody")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
 
 	run := func(t *testing.T, args ...string) []string {
 		t.Helper()
@@ -115,6 +117,34 @@ func TestLoad_configNotFoundWarning(t *testing.T) {
 	t.Run("--clean does not search and does not warn", func(t *testing.T) {
 		assert.NotContains(t, run(t, "--clean"), configNotFoundMsg)
 	})
+}
+
+func TestDefaultConfigPaths(t *testing.T) {
+	t.Run("windows searches %APPDATA% alone", func(t *testing.T) {
+		appData := t.TempDir()
+		t.Setenv("APPDATA", appData)
+		assert.Equal(t,
+			[]string{filepath.Join(appData, "spoofdpi", "spoofdpi.toml")},
+			defaultConfigPaths("windows"))
+	})
+
+	t.Run("windows without %APPDATA% searches nothing", func(t *testing.T) {
+		t.Setenv("APPDATA", "")
+		assert.Empty(t, defaultConfigPaths("windows"))
+	})
+
+	for _, goos := range []string{"darwin", "freebsd", "linux"} {
+		t.Run(goos+" searches /etc, then the XDG and home configs", func(t *testing.T) {
+			xdg := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", xdg)
+			t.Setenv("APPDATA", t.TempDir())
+			assert.Equal(t, []string{
+				path.Join(string(os.PathSeparator), "etc", "spoofdpi.toml"),
+				path.Join(xdg, "spoofdpi", "spoofdpi.toml"),
+				path.Join(determineRealHome(), ".config", "spoofdpi", "spoofdpi.toml"),
+			}, defaultConfigPaths(goos))
+		})
+	}
 }
 
 func TestResolveRuleSets_inheritsFromBase(t *testing.T) {

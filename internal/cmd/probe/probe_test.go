@@ -153,9 +153,33 @@ func testOptions(targets ...string) Options {
 	}
 }
 
-const captureWarning = "probe: warning: packet capture unavailable (permission denied); " +
+var captureWarning = "probe: warning: packet capture unavailable (permission denied); " +
 	"learned hop counts, the silent DPI position, and the fake and server checks " +
-	"are skipped; run as root"
+	"are skipped" + noCaptureHint
+
+func TestNoCaptureAdvice(t *testing.T) {
+	tcs := []struct {
+		goos       string
+		wantReason string
+		wantHint   string
+	}{
+		{"darwin", "needs root", "; run as root"},
+		{"freebsd", "needs root", "; run as root"},
+		{"linux", "needs root", "; run as root"},
+		{
+			"windows",
+			"not supported on Windows yet",
+			"; packet capture is not supported on Windows yet",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.goos, func(t *testing.T) {
+			reason, hint := noCaptureAdvice(tc.goos)
+			assert.Equal(t, tc.wantReason, reason)
+			assert.Equal(t, tc.wantHint, hint)
+		})
+	}
+}
 
 func TestRun(t *testing.T) {
 	d := testDeps(
@@ -174,7 +198,7 @@ func TestRun(t *testing.T) {
 			"  https\n" +
 			"    status      clear\n" +
 			"    hops(tcp)   6 actual / -\n" +
-			"    server      unknown (needs root)\n" +
+			"    server      unknown (" + noCaptureReason + ")\n" +
 			"  quic\n" +
 			"    status      clear\n" +
 			"    hops(udp)   0 actual / - (not learned)\n" +
@@ -537,7 +561,7 @@ func TestRun_Interrupted(t *testing.T) {
 		"  https\n"+
 		"    status      clear\n"+
 		"    hops(tcp)   0 actual / -\n"+
-		"    server      unknown (needs root)\n"+
+		"    server      unknown ("+noCaptureReason+")\n"+
 		"  quic\n"+
 		"    status      clear\n"+
 		"    hops(udp)   0 actual / - (not learned)\n"+
@@ -1160,8 +1184,8 @@ func TestRun_FakesUnavailable(t *testing.T) {
 		{
 			name:   "no capture",
 			err:    fmt.Errorf("%w: %w", errFakeCapture, errors.New("permission denied")),
-			reason: "needs root",
-			hint:   "; run as root",
+			reason: noCaptureReason,
+			hint:   noCaptureHint,
 		},
 	}
 	for _, tc := range tcs {
@@ -1204,7 +1228,7 @@ func TestRun_NoCaptureSkipsFakeStack(t *testing.T) {
 	require.NoError(t, run(context.Background(), opts, d, &stdout, &stderr))
 	assert.Equal(t, 1, strings.Count(stderr.String(), "warning"),
 		"the capture warning covers the fake checks")
-	assert.Contains(t, stdout.String(), "    server      unknown (needs root)\n")
+	assert.Contains(t, stdout.String(), "    server      unknown ("+noCaptureReason+")\n")
 }
 
 func TestRun_ResidualFromServerCheck(t *testing.T) {
@@ -2645,7 +2669,7 @@ func TestRun_Schemes(t *testing.T) {
 		"  https\n"+
 		"    status      clear\n"+
 		"    hops(tcp)   6 actual / -\n"+
-		"    server      unknown (needs root)\n"+
+		"    server      unknown ("+noCaptureReason+")\n"+
 		"  quic\n"+
 		"    status      clear\n"+
 		"    hops(udp)   0 actual / - (not learned)\n"+
@@ -2655,7 +2679,7 @@ func TestRun_Schemes(t *testing.T) {
 		"  https\n"+
 		"    status      clear\n"+
 		"    hops(tcp)   6 actual / -\n"+
-		"    server      unknown (needs root)\n"+
+		"    server      unknown ("+noCaptureReason+")\n"+
 		"  quic\n"+
 		"    hops(udp)   0 actual / - (not learned)\n"+
 		"\n"+
@@ -2680,7 +2704,7 @@ func TestRun_SchemesMerge(t *testing.T) {
 		"  https\n"+
 		"    status      clear\n"+
 		"    hops(tcp)   6 actual / -\n"+
-		"    server      unknown (needs root)\n"+
+		"    server      unknown ("+noCaptureReason+")\n"+
 		"  quic\n"+
 		"    status      clear\n"+
 		"    hops(udp)   0 actual / - (not learned)\n"+

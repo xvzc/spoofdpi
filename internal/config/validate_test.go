@@ -262,6 +262,34 @@ func TestCheckLogLevel(t *testing.T) {
 	}
 }
 
+func TestCheckTUNSupported(t *testing.T) {
+	tcs := []struct {
+		name    string
+		goos    string
+		mode    AppModeType
+		wantErr bool
+	}{
+		{"tun mode on Windows", "windows", AppModeTUN, true},
+		{"http mode on Windows", "windows", AppModeHTTP, false},
+		{"socks5 mode on Windows", "windows", AppModeSOCKS5, false},
+		{"tun mode on Linux", "linux", AppModeTUN, false},
+		{"tun mode on macOS", "darwin", AppModeTUN, false},
+		{"tun mode on FreeBSD", "freebsd", AppModeTUN, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkTUNSupported(tc.goos, AppOptions{Mode: tc.mode})
+			if !tc.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err,
+				"tun mode is not supported on Windows yet: "+
+					"use http or socks5 mode (--app-mode, or 'mode' in [app])")
+		})
+	}
+}
+
 func TestCheckFreeBSDFIBSet(t *testing.T) {
 	tcs := []struct {
 		name    string

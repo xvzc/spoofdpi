@@ -17,3 +17,13 @@ func spoofdpiProcAttr() *syscall.SysProcAttr {
 func interrupt(p *os.Process) error {
 	return p.Signal(syscall.SIGINT)
 }
+
+// fakePacketsWarning returns the warning run prints when spoofdpi may not
+// send fake packets, as livetest, and so spoofdpi, does not run as root,
+// or "" when it runs as root.
+func fakePacketsWarning() string {
+	if os.Geteuid() == 0 {
+		return ""
+	}
+	return "livetest: warning: not running as root; spoofdpi may not send fake packets"
+}

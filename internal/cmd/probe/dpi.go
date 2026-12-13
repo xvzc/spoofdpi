@@ -190,7 +190,7 @@ func censored(b BlockResult) bool {
 // can.
 func (r *dpiRunner) fakesUsable() string {
 	if r.fakesReady == nil {
-		return "needs root"
+		return noCaptureReason
 	}
 	return r.fakesReady()
 }
@@ -391,7 +391,7 @@ func (r *dpiRunner) position(
 	// watching on without a FlowWatch; measure guards a nil watch on its
 	// own.
 	if c.Block.Kind == measure.TLSSilent && !r.canWatch {
-		return PositionResult{State: StepDone, Reason: "needs root"}, false
+		return PositionResult{State: StepDone, Reason: noCaptureReason}, false
 	}
 	loc, ok := r.locate(ctx, r.cfg, r.addr, r.host, c, r.hops, r.flows)
 	switch {

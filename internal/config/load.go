@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -114,9 +115,14 @@ func loadTOML(cmd *cli.Command, cfg *Config) (string, map[string]any, error) {
 	}
 	if configPath == "" {
 		AddWarnMsg(configNotFoundMsg)
-		AddWarnMsg(
-			" please try 'sudo -E spoofdpi' if you expect a configuration to be loaded",
-		)
+		// Under sudo, the default locations are root's unless -E keeps the
+		// user's environment. Windows has no sudo, and a process that UAC
+		// elevates keeps the user's %APPDATA%.
+		if runtime.GOOS != "windows" {
+			AddWarnMsg(
+				" please try 'sudo -E spoofdpi' if you expect a configuration to be loaded",
+			)
+		}
 		return "", nil, nil
 	}
 
@@ -132,14 +138,27 @@ func loadTOML(cmd *cli.Command, cfg *Config) (string, map[string]any, error) {
 // does not exist), otherwise the first default TOML config location that
 // exists, or "" if there is none.
 func findConfigFile(explicitPath string) (string, error) {
+	return searchTomlFile(explicitPath, defaultConfigPaths(runtime.GOOS))
+}
+
+// defaultConfigPaths returns the default TOML config locations on goos, in
+// the order they are searched. On Windows it is spoofdpi\spoofdpi.toml in
+// %APPDATA%, the directory os.UserConfigDir returns there, or none when
+// %APPDATA% is not set.
+func defaultConfigPaths(goos string) []string {
 	const configFilename = "spoofdpi.toml"
-	configDirs := []string{
+	if goos == "windows" {
+		appData := os.Getenv("APPDATA")
+		if appData == "" {
+			return nil
+		}
+		return []string{filepath.Join(appData, "spoofdpi", configFilename)}
+	}
+	return []string{
 		path.Join(string(os.PathSeparator), "etc", configFilename),
 		path.Join(os.Getenv("XDG_CONFIG_HOME"), "spoofdpi", configFilename),
 		path.Join(determineRealHome(), ".config", "spoofdpi", configFilename),
 	}
-
-	return searchTomlFile(explicitPath, configDirs)
 }
 
 // kindRulesFromMap extracts the raw entries of each rule array, such as

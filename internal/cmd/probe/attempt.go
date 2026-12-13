@@ -93,7 +93,7 @@ func (p *Prober) fakeAttempt(
 		return localAnswer(reason)
 	}
 	if p.flows == nil {
-		return localAnswer("needs root")
+		return localAnswer(noCaptureReason)
 	}
 	var o measure.TLSAnswer
 	for range fakeTries {

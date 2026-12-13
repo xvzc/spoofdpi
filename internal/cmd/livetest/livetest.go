@@ -158,9 +158,8 @@ func run(
 	quicUnknown []site,
 	stdout, stderr io.Writer,
 ) error {
-	if os.Geteuid() != 0 {
-		_, _ = fmt.Fprintln(stderr,
-			"livetest: warning: not running as root; spoofdpi may not send fake packets")
+	if warning := fakePacketsWarning(); warning != "" {
+		_, _ = fmt.Fprintln(stderr, warning)
 	}
 	if opts.OutDir != "" {
 		if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {

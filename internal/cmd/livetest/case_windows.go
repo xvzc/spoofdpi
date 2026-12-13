@@ -23,3 +23,10 @@ func spoofdpiProcAttr() *syscall.SysProcAttr {
 func interrupt(p *os.Process) error {
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(p.Pid))
 }
+
+// fakePacketsWarning returns the warning run prints: spoofdpi cannot send
+// fake packets on Windows yet, elevated or not.
+func fakePacketsWarning() string {
+	return "livetest: warning: fake packets are not supported on Windows yet; " +
+		"spoofdpi does not send them"
+}
