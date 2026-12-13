@@ -1,21 +1,13 @@
 # Build and Run
 
-This project uses cgo for low-level networking, so it needs a C toolchain and a few libraries to build.
-
 ## Prerequisites
 
 * **Go Version:** Go **1.27 or higher** is required.
-* **C Compiler:** A C compiler (GCC or Clang) must be available on your system.
-* **libpcap:** The project relies on the **libpcap** library for packet capture functionality. You must install the development headers for this library before building.
 
-### Dependency Installation Examples
+spoofdpi does not need cgo, so no C compiler or libpcap is needed.
 
-| Distribution | Command |
-| :--- | :--- |
-| **Debian/Ubuntu** | `sudo apt update && sudo apt install libpcap-dev` |
-| **Fedora/RHEL** | `sudo dnf install libpcap-devel` |
-| **macOS (Homebrew)** | `brew install libpcap` |
-| **FreeBSD** | Included in the base system |
+The end-to-end tests (`make test-e2e` and `make test-e2e-proxy`) are the exception. They
+need cgo, a C compiler, and the libpcap development headers.
 
 ## Running from Source Code
 
@@ -27,8 +19,8 @@ $ go run ./cmd/spoofdpi --desync-tls-split mode=chunk:size=1
 
 ## Building an Executable
 
-To build the executable, ensure **CGO is enabled** and build the packages under `./cmd`:
+To build the executable, build the packages under `./cmd`:
 
 ```console
-$ CGO_ENABLED=1 go build -ldflags="-w -s" ./cmd/...
+$ go build -ldflags="-w -s" ./cmd/...
 ```
