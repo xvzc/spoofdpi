@@ -19,11 +19,17 @@ Specifies the proxy mode. `(default: "http")`
 !!! warning
     **SOCKS5** and **TUN** modes are currently Experimental. You might encounter unexpected behaviors or bugs. Feedback and bug reports are highly appreciated!
 
-### IPv6 in TUN Mode
+### IP Families in TUN Mode
 
-With `ipv6` on and an IPv6 route to the internet, TUN mode also captures global IPv6 (`2000::/3`) and, on a DNS64/NAT64 network, the NAT64 prefix. Otherwise IPv6 bypasses spoofdpi. When the system has an IPv6 route to the internet, keep `ipv6` on, or disable IPv6 on the system, so that no traffic bypasses spoofdpi.
+TUN mode captures each family of the global [`ip-families`](connection.md#ip-families)
+that has a route to the internet. For IPv6, it captures global IPv6 (`2000::/3`) and, on
+a DNS64/NAT64 network, the NAT64 prefix. A family left out of `ip-families` bypasses
+spoofdpi. When the system has an IPv6 route to the internet, keep `ipv6` in
+`ip-families`, or disable IPv6 on the system, so that no traffic bypasses spoofdpi.
 
-In TUN mode, the operating system and the applications resolve names and choose the IP version, so the [`ipv6`](rules.md#ipv6) of connection rules and all [DNS settings](dns.md), global and in rules, are ignored.
+In TUN mode, the operating system and the applications resolve names and choose the IP
+version, so the [`ip-families`](rules.md#ip-families) of connection rules and all
+[DNS settings](dns.md), global and in rules, are ignored.
 
 ### TUN Mode Routing on Linux
 
@@ -35,11 +41,20 @@ To reach a link-local address, include its zone: in HTTP mode `[fe80::1%25en0]`;
 
 ### Egress Interface
 
-Fake packets and TUN mode use the system's route to the internet, over IPv4 or IPv6, and need one to start. To use another interface, change the system's routes. The route needs no gateway: a default route through a point-to-point interface, such as PPP, works.
+Fake packets and TUN mode use the system's route to the internet, over IPv4 or IPv6.
+Fake packets are sent only over a family that has such a route, and TUN mode needs one
+for a family of [`ip-families`](connection.md#ip-families). To use another interface,
+change the system's routes. The route needs no gateway: a default route through a
+point-to-point interface, such as PPP, works.
 
 ### IPv6-only Networks
 
-On an IPv6-only network, spoofdpi works in every mode; with DNS64/NAT64 it reaches IPv4-only sites through NAT64, without it they are unreachable. Keep [`ipv6`](#ipv6) on. Without NAT64 and with [`dns-mode`](dns.md#mode) `udp`, set an IPv6 DNS server, such as `--dns-addr [2001:4860:4860::8888]:53`, or use `--dns-mode system`. Restart spoofdpi after changing networks.
+On an IPv6-only network, spoofdpi works in every mode; with DNS64/NAT64 it reaches
+IPv4-only sites through NAT64, without it they are unreachable. Keep `ipv6` in
+[`ip-families`](connection.md#ip-families): a set without it does not use NAT64.
+Without NAT64 and with [`dns-mode`](dns.md#mode) `udp`, set an IPv6 DNS server, such as
+`--dns-addr [2001:4860:4860::8888]:53`, or use `--dns-mode system`. Restart spoofdpi
+after changing networks.
 
 ### Usage
 
@@ -77,39 +92,6 @@ $ spoofdpi --listen-addr "0.0.0.0:8080"
 ```toml
 [app]
 listen-addr = "0.0.0.0:8080"
-```
-
----
-
-## `ipv6`
-
-`type: boolean`
-
-### Description
-
-Uses IPv6 when the system has an IPv6 route to the internet. `(default: true)`
-
-With IPv6 on, DNS lookups ask for A and AAAA records; without it, for A records only (see [Record Types](dns.md#record-types)). Fake packets are sent to IPv6 servers too.
-
-A [`[[connection.rules]]`](rules.md#ipv6) entry can set its own `ipv6`; a rule that does not set it follows this option. TUN mode follows only this global option (see [IPv6 in TUN Mode](#ipv6-in-tun-mode)).
-
-To keep a site on IPv4, set `ipv6 = false` in its connection rule (see [IPv6](rules.md#ipv6)).
-
-If no IPv6 route to the internet is found at startup, spoofdpi uses IPv4 only.
-
-### Usage
-
-**Command-Line Flag**
-```console
-$ spoofdpi --ipv6=false
-```
-
-Write `--ipv6=false` with the `=`. Plain `--ipv6` sets it to `true`.
-
-**TOML Config**
-```toml
-[app]
-ipv6 = false
 ```
 
 ---
@@ -242,12 +224,6 @@ $ spoofdpi --clean
 
 ---
 
-## `gateway`
-
-The `gateway` option (`--gateway`, and `gateway` in `[app]`) is deprecated and ignored. spoofdpi uses the system's route to the internet (see [Egress Interface](#egress-interface)).
-
----
-
 ## `freebsd-fib`
 
 `type: integer`
@@ -258,7 +234,11 @@ Specifies the FIB (Forwarding Information Base) that spoofdpi's own traffic uses
 
 It is **required** in TUN mode on **FreeBSD**, and has no effect in other modes or on other operating systems. Valid values are 1 to `net.fibs` minus 1, and at most 15.
 
-Use a FIB that only spoofdpi uses, with no default route and no static route to the subnet of the physical interface. With [`ipv6`](#ipv6) on, the FIB must have no IPv6 default route either. IPv6 is captured only when the IPv6 default gateway is link-local, or there is none.
+Use a FIB that only spoofdpi uses, with no default route and no static route to the
+subnet of the physical interface. With `ipv6` in
+[`ip-families`](connection.md#ip-families), the FIB must have no IPv6 default route
+either. IPv6 is captured only when the IPv6 default gateway is link-local, or there is
+none.
 
 A system with one FIB (`net.fibs=1`) has none to give. Add FIBs with `sysctl net.fibs=2`, or set `net.fibs="2"` in `/boot/loader.conf` to keep them across reboots. In a VNET jail, set `net.fibs` inside the jail.
 

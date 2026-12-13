@@ -46,11 +46,11 @@ example.org (203.0.113.20)
       fake      ok
     server      ok
   recommended
-    --desync-tls-split-mode chunk:8
-    --desync-tls-split-mode chunk:11 --desync-tls-disorder
-    --desync-tls-fake-preflight 2 --desync-fake-ttl-offset=1
-    --desync-tls-fake-preflight 2 --desync-tls-fake-seq-offset=-64 --desync-fake-ttl-offset=1
-    --desync-quic-fake-preflight 2 --desync-fake-ttl-offset=1
+    match.domains=["example.org"], tls-split="mode=chunk:size=8"
+    match.domains=["example.org"], tls-split="mode=chunk:size=11", tls-split-disorder=true
+    match.domains=["example.org"], tls-fake-preflight=2, fake-ttl-offset=1
+    match.domains=["example.org"], tls-fake-preflight=2, tls-fake-seq-offset=-64, fake-ttl-offset=1
+    match.domains=["example.org"], quic-fake-preflight=2, fake-ttl-offset=1
 
 blocked.example (198.51.100.40)
   https
@@ -67,7 +67,11 @@ For its options, see [Probe Options](probe-options.md).
 
 ## What It Measures
 
-`actual` is the measured number of routers to the server. `learned` is the hop count spoofdpi would learn from the server's replies, before [`offset`, `min` and `max` of `[desync.fake-ttl]`](desync.md#fake-ttl) apply. A gap between them means spoofdpi's fake packets get a wrong TTL. A transparent or SYN proxy on the path makes both TCP values, and the DPI checks, refer to the proxy.
+`actual` is the measured number of routers to the server. `learned` is the hop count
+spoofdpi would learn from the server's replies, before [`fake-ttl-offset`,
+`fake-ttl-min` and `fake-ttl-max`](desync.md#fake-ttl-offset) apply. A gap between them
+means spoofdpi's fake packets get a wrong TTL. A transparent or SYN proxy on the path
+makes both TCP values, and the DPI checks, refer to the proxy.
 
 ## QUIC Status
 
@@ -111,8 +115,8 @@ Where the safe-sni name is itself blocked, the DPI may block the flow because of
 probe checks how a DPI on the path treats the site's TLS ClientHello on the target's TCP port. The checks run in this order, and stop when there is nothing more to learn:
 
 1. block: whether the ClientHello in one piece gets through. If it does, the site is `clear` and the other DPI checks do not run.
-2. `chunks`: the largest `split-mode = "chunk"` size that gets through.
-3. `disorder`: whether `disorder` gets through.
+2. `chunks`: the largest `tls-split = "mode=chunk"` size that gets through.
+3. `disorder`: whether `tls-split-disorder` gets through.
 4. `position`: the hop the DPI is at. For a DPI that drops silently, this needs root.
 5. `fake`: for a `censored` site, whether fakes fool the DPI and which offsets work. This needs root.
 
@@ -134,7 +138,7 @@ The `dpi` subsection is there only when the status is `censored`.
 | - | `silent` | Nothing came back within `--timeout`. |
 | - | `other (<detail>)` | Another answer, such as `TLS alert 40`, `closed` for a FIN, or `unexpected reply` for an injected page. |
 | `chunks` | `not reassembled` | 35-byte chunks already get through: the DPI looks at single segments. |
-| - | `reassembled, passes at N bytes or less` | The DPI reassembles larger chunks, but not chunks of `N` bytes. spoofdpi's `split-mode = "chunk"` with a size of `N` or less should get through. |
+| - | `reassembled, passes at N bytes or less` | The DPI reassembles larger chunks, but not chunks of `N` bytes. spoofdpi's `tls-split = "mode=chunk:size=N"`, or a smaller size, should get through. |
 | - | `reassembled` | Even 2-byte chunks are blocked. |
 | `disorder` | `ok` | The disordered chunks got through. |
 | - | `x (DPI reorders segments)` | Blocked, although the DPI also reassembles chunks sent in order: it reorders segments too. |
@@ -180,11 +184,22 @@ For a censored site this needs `bad_sni` to be `answers`; otherwise the subsecti
 
 ### Offset Search
 
-The `fake` and server checks try `fake-seq-offset` and `fake-ack-offset` at `-1`, `-2`, `-4` … `-2^31` and report where the outcome changes. The true boundary lies between the two values shown. `UNSTABLE` means the outcome flipped back.
+The `fake` and server checks try `tls-fake-seq-offset` and `tls-fake-ack-offset` at
+`-1`, `-2`, `-4` … `-2^31` and report where the outcome changes. The true boundary lies
+between the two values shown. `UNSTABLE` means the outcome flipped back.
 
-A server typically drops a fake whose `seq_offset` is at least the fake's length, 517 bytes, in magnitude, so its `seq_offset` boundary typically lies between `-512` and `-1024`.
+A server typically drops a fake whose `seq_offset` is at least the fake's length in
+magnitude. The fake is as long as the real ClientHello (see
+[Fake Packets](#fake-packets)).
 
-An offset inside both ranges, that is, one from `-1` to `-M` in the `fake` check and at `-N` or below in the server check, fools the DPI and is safe even when the fake reaches the server, for example because the hop count is wrong. In the example above, the server of `example.org` drops the `seq_offset` fakes at every offset, so any `fake-seq-offset` from `-1` to `-8192` is both. Its `ack_offset` ranges do not meet: the DPI is fooled down to `-65536`, and the server drops the fakes from `-131072` down. Whether an offset between them is both is not known, so test one there, such as `-100000`, before relying on it.
+An offset inside both ranges, that is, one from `-1` to `-M` in the `fake` check and at
+`-N` or below in the server check, fools the DPI and is safe even when the fake reaches
+the server, for example because the hop count is wrong. In the example above, the server
+of `example.org` drops the `seq_offset` fakes at every offset, so any
+`tls-fake-seq-offset` from `-1` to `-8192` is both. Its `ack_offset` ranges do not meet:
+the DPI is fooled down to `-65536`, and the server drops the fakes from `-131072` down.
+Whether an offset between them is both is not known, so test one there, such as
+`-100000`, before relying on it.
 
 ### Fake Packets
 
@@ -219,9 +234,24 @@ A hop line is `ACTUAL / LEARNED`, followed by notes in parentheses:
 
 ## Recommended Cases
 
-The `recommended` section lists, one per line, the options of the [`spoofdpi livetest`](livetest.md) cases built from the results of a site that is `censored` over TLS or QUIC: candidates to confirm with livetest, not settings known to work. The fake cases send `2` fakes, and add `--desync-fake-ttl-offset` to make up for a gap in the hop counts. The section is left out when no result suggests a setting. For how each result maps to a setting, see [Finding Settings That Work](finding-settings.md).
+The `recommended` section lists, one per line, the desync rules built from the results
+of a site that is `censored` over TLS or QUIC: candidates to confirm with
+[`spoofdpi livetest`](livetest.md), not settings known to work. Each line is a
+[`--desync-rule`](rules.md#rules-on-the-command-line) value whose `match` is the site:
+its host name, or its IPv4 address as a `/32` CIDR. The fake rules send `2` fakes, and
+add `fake-ttl-offset` to make up for a gap in the hop counts. The section is left out
+when no result suggests a setting. For how each result maps to a setting, see
+[Finding Settings That Work](finding-settings.md).
 
-With `--try-recommended`, probe runs the recommended cases with livetest itself: `default` runs against every `--host`, with its port, and each set of options runs once, only against the hosts it was recommended for. The `--dns-*` options given to probe go to livetest as [server options](livetest-options.md#server-options), and so does the safe-sni name. probe passes the hosts whose QUIC `status` is `clear` or `censored` as [`--quic-host`](livetest-options.md), so livetest skips its own QUIC check. probe runs the cases after waiting up to 60 seconds for any [residual block](#residual-block) at the censored sites to clear; a host whose block does not clear is left out.
+With `--try-recommended`, probe runs the recommended rules with livetest itself. Each
+rule is one case, once, with a `match` of every site that recommended it, and requests
+only those sites: over HTTPS for a rule of `tls-*` options, and over QUIC for a rule of
+`quic-*` options. `default` runs against every site of the cases, so sites without a
+recommended rule are not requested. The `--dns-*` options given to probe go to livetest
+as [server options](livetest-options.md#server-options), and so does the safe-sni name.
+probe runs the cases after waiting up to 60 seconds for any
+[residual block](#residual-block) at the censored sites to clear; a site whose block
+does not clear is left out.
 
 ## Root and Packet Capture
 

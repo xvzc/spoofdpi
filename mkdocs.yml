@@ -68,11 +68,7 @@ nav:
           - 'App': user-guide/app.md
           - 'Connection': user-guide/connection.md
           - 'DNS': user-guide/dns.md
-          - 'Desync':
-            - 'Overview': user-guide/desync.md
-            - 'TLS': user-guide/tls.md
-            - 'UDP': user-guide/udp.md
-            - 'QUIC': user-guide/quic.md
+          - 'Desync': user-guide/desync.md
           - 'Rules': user-guide/rules.md
         - 'Examples': user-guide/examples.md
       - 'Live Test':
@@ -94,7 +90,7 @@ markdown_extensions:
   - pymdownx.highlight:
       anchor_linenums: true
   - toc:
-      toc_depth: 2
+      toc_depth: 3
       permalink: true
   - attr_list
   - md_in_html
