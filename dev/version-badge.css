@@ -1,0 +1,125 @@
+/* Version badge in the header, right after the site or page title. */
+
+/* Material stacks the site name and page title as absolutely positioned
+   topics, so nothing can follow their text. Stack them in one grid cell
+   instead, collapse the hidden one, and put the badge in the next column:
+   the badge then sits after whichever title is shown. */
+.md-header__title > .md-header__ellipsis {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
+  justify-content: start;
+  align-items: center;
+}
+
+.md-header__ellipsis > .md-header__topic {
+  position: static;
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.md-header__ellipsis > .md-header__topic + .md-header__topic,
+.md-header__title--active .md-header__ellipsis > .md-header__topic {
+  max-width: 0;
+}
+
+.md-header__title--active .md-header__ellipsis > .md-header__topic + .md-header__topic {
+  max-width: 100%;
+}
+
+.vbadge {
+  position: relative;
+  /* Above the fixed canvas the custom home page draws over the header. */
+  z-index: 5;
+  grid-area: 1 / 2;
+  margin-left: 0.4rem;
+  /* Horizontal paddings of the button and the list entries; the list is
+     shifted by their difference so entry text starts under the label. */
+  --vbadge-button-pad-x: 0.1rem;
+  --vbadge-link-pad-x: 0.8rem;
+}
+
+.vbadge[hidden],
+.vbadge__list[hidden] {
+  display: none;
+}
+
+.vbadge__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  padding: 0.2rem var(--vbadge-button-pad-x);
+  color: var(--md-primary-bg-color);
+  font-family: inherit;
+  font-size: 0.7rem;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 125ms;
+}
+
+.vbadge__button:hover,
+.vbadge__button:focus-visible,
+.vbadge__button[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.vbadge__button:focus-visible {
+  outline: 2px solid var(--md-accent-fg-color);
+  outline-offset: 2px;
+  border-radius: 0.1rem;
+}
+
+.vbadge__caret {
+  width: 1.4em;
+  height: 1.4em;
+  fill: currentColor;
+}
+
+.vbadge__list {
+  position: absolute;
+  top: calc(100% + 0.4rem);
+  left: calc(var(--vbadge-button-pad-x) - var(--vbadge-link-pad-x));
+  min-width: 8rem;
+  max-height: 70vh;
+  margin: 0;
+  padding: 0.4rem 0;
+  overflow-y: auto;
+  list-style: none;
+  line-height: 1.4;
+  border-radius: 0.2rem;
+  background-color: var(--md-default-bg-color);
+  box-shadow: var(--md-shadow-z2);
+}
+
+.vbadge__link {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem var(--vbadge-link-pad-x);
+  color: var(--md-default-fg-color);
+  font-size: 0.7rem;
+  white-space: nowrap;
+}
+
+.vbadge__link:hover,
+.vbadge__link:focus-visible {
+  outline: none;
+  color: var(--md-accent-fg-color);
+  background-color: var(--md-default-fg-color--lightest);
+}
+
+.vbadge__link[aria-current] {
+  color: var(--md-accent-fg-color);
+  font-weight: 700;
+}
+
+.vbadge__tag {
+  margin-left: auto;
+  padding: 0 0.3rem;
+  border-radius: 0.2rem;
+  color: var(--md-default-fg-color--light);
+  background-color: var(--md-default-fg-color--lightest);
+  font-size: 0.6rem;
+  font-weight: 400;
+}
