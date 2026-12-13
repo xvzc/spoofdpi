@@ -263,12 +263,13 @@ func planStutter(n, copies int, rng *rand.Rand) (realPos []int) {
 }
 
 // sendSegments sends the pieces of the Client Hello sequentially, each one
-// that delayed marks with TTL 1; delayed is nil when none is. If cursor is
-// not nil, it is advanced by every byte written so that it always holds the
-// connection's next sequence numbers. If realPos is not nil, each piece
-// goes out with opts.TLSFakeStutter fake copies of it, sent with fakes from
-// cursor, which must then not be nil; realPos[i] is the position, among the
-// copies in send order, of piece i, not a byte position.
+// that delayed marks with TTL 1, after which the socket goes back to the
+// TTL it had before the first such piece; delayed is nil when none is. If
+// cursor is not nil, it is advanced by every byte written so that it always
+// holds the connection's next sequence numbers. If realPos is not nil, each
+// piece goes out with opts.TLSFakeStutter fake copies of it, sent with fakes
+// from cursor, which must then not be nil; realPos[i] is the position, among
+// the copies in send order, of piece i, not a byte position.
 //
 // The result lists as Delayed only the pieces written with TTL 1.
 func (d *TLSDesyncer) sendSegments(
@@ -290,16 +291,25 @@ func (d *TLSDesyncer) sendSegments(
 	// lowTTL reports whether the socket's TTL is 1: a piece written then is
 	// delayed, even after a failed restore.
 	var ttlErrored, lowTTL bool
-	setTTLWrap := func(ttl uint8) {
-		if err := netutil.SetTTL(conn, isIPv4, ttl); err != nil {
+	// setTTLWrap sets the TTL with set, which lowers it to 1 when low is
+	// true and restores it otherwise.
+	setTTLWrap := func(set func() error, low bool) {
+		if err := set(); err != nil {
 			logger.Warn().Err(err).Msg("failed to set TTL, continuing without modifying ttl")
 			ttlErrored = true
 			return
 		}
-		lowTTL = ttl == 1
+		lowTTL = low
 	}
+	lowerTTL := func() error { return netutil.SetTTL(conn, isIPv4, 1) }
 
-	defaultTTL := getDefaultTTL()
+	var restoreTTL int
+	if slices.Contains(delayed, true) {
+		restoreTTL = originalTTL(logger, conn, isIPv4)
+	}
+	restoreOriginalTTL := func() error {
+		return netutil.RestoreTTL(conn, isIPv4, restoreTTL)
+	}
 	stuttering := realPos != nil
 
 	res := TLSDesyncResult{Written: 0, Pieces: len(pieces), Delayed: nil}
@@ -335,7 +345,7 @@ func (d *TLSDesyncer) sendSegments(
 		stutter(chunk, start, pos)
 
 		if !ttlErrored && lazy {
-			setTTLWrap(1)
+			setTTLWrap(lowerTTL, true)
 		}
 
 		n, err := conn.Write(chunk)
@@ -351,7 +361,7 @@ func (d *TLSDesyncer) sendSegments(
 		}
 
 		if !ttlErrored && lazy {
-			setTTLWrap(defaultTTL)
+			setTTLWrap(restoreOriginalTTL, false)
 		}
 
 		stutter(chunk, start, int(opts.TLSFakeStutter)-pos)
@@ -568,8 +578,23 @@ func (d *TLSDesyncer) String() string {
 	return "split"
 }
 
-func getDefaultTTL() uint8 {
-	return 64
+// fallbackTTL is the TTL a delayed piece restores when the socket's own
+// TTL cannot be read.
+const fallbackTTL = 64
+
+// originalTTL returns the TTL or hop limit of conn's socket, which the
+// socket goes back to after a delayed piece, or fallbackTTL when it cannot
+// be read. It may be -1, as netutil.TTL returns it.
+func originalTTL(logger zerolog.Logger, conn net.Conn, isIPv4 bool) int {
+	ttl, err := netutil.TTL(conn, isIPv4)
+	if err != nil {
+		logger.Debug().
+			Err(err).
+			Int("fallback", fallbackTTL).
+			Msg("failed to read TTL, restoring the fallback")
+		return fallbackTTL
+	}
+	return ttl
 }
 
 // --- Helper Functions (Low-level Syscall) ---

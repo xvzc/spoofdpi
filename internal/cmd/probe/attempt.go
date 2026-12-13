@@ -286,7 +286,8 @@ func sendHello(
 	opts *config.DesyncOptions,
 ) error {
 	if opts.TLSSplitDisorder {
-		// 64 is the TTL the desyncer restores after each disordered chunk.
+		// The desyncer restores the socket's TTL after each disordered
+		// chunk; 64 keeps it the same on every OS.
 		if err := netutil.SetTTL(conn, true, 64); err != nil {
 			return errCannotSetTTL
 		}

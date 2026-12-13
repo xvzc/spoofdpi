@@ -18,8 +18,8 @@ import (
 	"github.com/google/gopacket/layers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
-	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 var testServer = netip.MustParseAddrPort("203.0.113.10:443")
@@ -74,7 +74,9 @@ func fakeTCP(minTTL int, baselineErr error) dialFunc {
 // socketTTL returns the IPv4 TTL set on conn's socket.
 func socketTTL(t *testing.T, conn syscall.Conn) int {
 	t.Helper()
-	ttl, err := testutil.IPv4TTL(conn)
+	raw, err := conn.SyscallConn()
+	require.NoError(t, err)
+	ttl, err := netutil.RawConnTTL(raw, true)
 	require.NoError(t, err)
 	return ttl
 }

@@ -29,7 +29,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/proto"
-	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 func TestCutPieces(t *testing.T) {
@@ -1061,6 +1060,24 @@ func loopbackConn(t *testing.T) *net.TCPConn {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	return dialAccepted(t, ln)
+}
+
+// loopbackConnV6 is loopbackConn on [::1]. It skips the test when the host
+// has no IPv6 loopback.
+func loopbackConnV6(t *testing.T) *net.TCPConn {
+	t.Helper()
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	return dialAccepted(t, ln)
+}
+
+// dialAccepted returns the client side of a connection to ln, whose server
+// side discards what it reads.
+func dialAccepted(t *testing.T, ln net.Listener) *net.TCPConn {
+	t.Helper()
 	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		c, err := ln.Accept()
@@ -1079,7 +1096,7 @@ func loopbackConn(t *testing.T) *net.TCPConn {
 // socketTTL returns the TTL set on conn's socket.
 func socketTTL(t *testing.T, conn *net.TCPConn) int {
 	t.Helper()
-	ttl, err := testutil.IPv4TTL(conn)
+	ttl, err := netutil.TTL(conn, true)
 	require.NoError(t, err)
 	return ttl
 }
@@ -1091,12 +1108,26 @@ type ttlRecordingConn struct {
 }
 
 func (c *ttlRecordingConn) Write(b []byte) (int, error) {
-	ttl, err := testutil.IPv4TTL(c)
+	ttl, err := netutil.TTL(c.TCPConn, true)
 	if err != nil {
 		return 0, err
 	}
 	c.ttls = append(c.ttls, ttl)
 	return c.TCPConn.Write(b)
+}
+
+func TestOriginalTTL(t *testing.T) {
+	t.Run("ttl of the socket", func(t *testing.T) {
+		conn := loopbackConn(t)
+		require.NoError(t, netutil.SetTTL(conn, true, 77))
+		assert.Equal(t, 77, originalTTL(zerolog.Nop(), conn, true))
+	})
+
+	t.Run("conn without a socket", func(t *testing.T) {
+		client, server := net.Pipe()
+		defer func() { _ = client.Close(); _ = server.Close() }()
+		assert.Equal(t, fallbackTTL, originalTTL(zerolog.Nop(), client, true))
+	})
 }
 
 func TestTLSDesyncer_Desync_Result(t *testing.T) {
@@ -1116,6 +1147,10 @@ func TestTLSDesyncer_Desync_Result(t *testing.T) {
 		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
 		d.newRand = seededRand
 		conn := &ttlRecordingConn{TCPConn: loopbackConn(t)}
+		// A TTL that is no OS default shows that the socket's own TTL, not
+		// a fixed one, is restored.
+		const ownTTL = 77
+		require.NoError(t, netutil.SetTTL(conn.TCPConn, true, ownTTL))
 		res, err := d.Desync(
 			context.Background(),
 			conn,
@@ -1130,14 +1165,35 @@ func TestTLSDesyncer_Desync_Result(t *testing.T) {
 			if ttl == 1 {
 				wantDelayed = append(wantDelayed, i)
 			} else {
-				assert.Equal(t, int(getDefaultTTL()), ttl, "piece %d", i)
+				assert.Equal(t, ownTTL, ttl, "piece %d", i)
 			}
 		}
 		require.Len(t, conn.ttls, res.Pieces)
 		assert.NotEmpty(t, wantDelayed)
 		assert.Equal(t, wantDelayed, res.Delayed)
 		assert.Equal(t, hello.Len(), res.Written)
-		assert.Equal(t, int(getDefaultTTL()), socketTTL(t, conn.TCPConn))
+		assert.Equal(t, ownTTL, socketTTL(t, conn.TCPConn))
+	})
+
+	t.Run("ipv6 socket gets its own hop limit back", func(t *testing.T) {
+		conn := loopbackConnV6(t)
+		before, err := netutil.TTL(conn, false)
+		require.NoError(t, err)
+		t.Logf("hop limit before: %d", before)
+
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		d.newRand = seededRand
+		res, err := d.Desync(
+			context.Background(),
+			conn,
+			realHello(),
+			withFakeTTL(disorderOpts(), baseFakeTTL()),
+		)
+		require.NoError(t, err)
+		require.NotEmpty(t, res.Delayed)
+		after, err := netutil.TTL(conn, false)
+		require.NoError(t, err)
+		assert.Equal(t, before, after)
 	})
 
 	t.Run("no disorder", func(t *testing.T) {
