@@ -45,8 +45,9 @@ type Path struct {
 	// and empty otherwise.
 	Zone string
 	// Src is the route's interface address on darwin and FreeBSD, or else
-	// the source of a connected UDP socket, and the kernel's preferred
-	// source address on Linux. It may be the zero Addr.
+	// the source of a connected UDP socket, the kernel's preferred source
+	// address on Linux, and the source address GetBestRoute2 picks on
+	// Windows. It may be the zero Addr.
 	Src netip.Addr
 	// Table is the Linux routing table that holds the route, and 0 on
 	// other OSes.
@@ -93,9 +94,10 @@ var interfaceByIndex = net.InterfaceByIndex
 // link-local and multicast destinations are refused: their route depends
 // on a zone or an interface that Lookup cannot express.
 //
-// Loopback lookups differ by OS: darwin and FreeBSD return the loopback
-// interface, while Linux reports a local route, which Lookup returns as
-// an error.
+// Loopback lookups differ by OS, so callers should not rely on them:
+// darwin and FreeBSD return the loopback interface, Linux reports a local
+// route, which Lookup returns as an error, and on Windows the result is
+// whatever route GetBestRoute2 picks.
 func Lookup(dst netip.Addr) (*Path, error) {
 	if !dst.IsValid() {
 		return nil, errors.New("route lookup: invalid destination")

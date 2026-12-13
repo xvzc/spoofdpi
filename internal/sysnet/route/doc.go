@@ -1,6 +1,7 @@
 // Package route asks the kernel how it routes traffic, over netlink on
-// Linux and over the routing socket on darwin and FreeBSD. It only reads
-// the routing tables; the tables package changes them.
+// Linux, over the routing socket on darwin and FreeBSD, and with
+// iphlpapi's GetBestRoute2 on Windows. It only reads the routing tables;
+// the tables package changes them.
 //
 // Its files are grouped by role:
 //   - lookup_*: the kernel's route to a destination (Lookup), and the
