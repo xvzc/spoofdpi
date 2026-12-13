@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -28,12 +29,11 @@ func setupSystemProxy(
 	if err != nil {
 		return nil, fmt.Errorf("error creating pac server: %w", err)
 	}
-	jobs, service, err := buildSysProxyJobs(logger, pacURL)
+	jobs, err := buildSysProxyJobs(logger, pacURL)
 	if err != nil {
 		_ = pac.Close()
 		return nil, err
 	}
-	setThisRunProxy(service, pacURL)
 	go func() { <-ctx.Done(); _ = pac.Close() }()
 	return jobs, nil
 }
@@ -75,15 +75,16 @@ func getNetworkServiceFromInterface(ifaceName string) (string, error) {
 	return strings.TrimSpace(match[1]), nil
 }
 
-func buildSysProxyJobs(
-	logger zerolog.Logger,
-	pacURL string,
-) ([]NetworkJob, string, error) {
+// buildSysProxyJobs returns the jobs that point the network service of the
+// default interface at the PAC file at pacURL, which carries the auto proxy
+// configuration it replaces (see autoProxyPACURL), and records them as this
+// run's.
+func buildSysProxyJobs(logger zerolog.Logger, pacURL string) ([]NetworkJob, error) {
 	// A full-tunnel VPN holds the primary default; the network service to
 	// configure is still the one of the physical interface.
 	iface, fallback, err := route.PrimaryInterface()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if fallback.DefaultsErr != nil {
 		logger.Debug().
@@ -101,14 +102,92 @@ func buildSysProxyJobs(
 
 	service, err := getNetworkServiceFromInterface(iface.Name)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to get network service: %w", err)
+		return nil, fmt.Errorf("failed to get network service: %w", err)
 	}
 	previous, err := getAutoProxy(service)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to read the auto proxy configuration: %w", err)
+		return nil, fmt.Errorf("failed to read the auto proxy configuration: %w", err)
 	}
 
-	return sysProxyJobs(service, pacURL, previous), service, nil
+	pacURL = autoProxyPACURL(logger, pacURL, previous)
+	setThisRunProxy(service, pacURL)
+	return sysProxyJobs(service, pacURL, previous), nil
+}
+
+// autoProxyPACURL returns pacURL carrying previous, the auto proxy
+// configuration it replaces, in its query (see pacURLWithPrevious), or
+// pacURL alone when previous has no URL or its URL cannot be carried.
+func autoProxyPACURL(
+	logger zerolog.Logger,
+	pacURL string,
+	previous autoProxyConfig,
+) string {
+	if !previous.hasURL() {
+		return pacURL
+	}
+	enabled := "0"
+	if previous.Enabled {
+		enabled = "1"
+	}
+	withPrevious, err := pacURLWithPrevious(
+		pacURL,
+		previous.URL,
+		url.Values{"enabled": {enabled}},
+	)
+	if err != nil {
+		logger.Debug().Err(err).
+			Msg("auto proxy URL set without the previous one in it")
+		return pacURL
+	}
+	return withPrevious
+}
+
+// previousAutoProxy returns the auto proxy configuration that pacURL, a PAC
+// URL of spoofdpi, carries. ok is false when it carries none.
+func previousAutoProxy(pacURL string) (autoProxyConfig, bool) {
+	previousURL, query, ok := previousInPACURL(pacURL)
+	if !ok {
+		return autoProxyConfig{}, false
+	}
+	switch query.Get("enabled") {
+	case "1":
+		return autoProxyConfig{URL: previousURL, Enabled: true}, true
+	case "0":
+		return autoProxyConfig{URL: previousURL}, true
+	}
+	return autoProxyConfig{}, false
+}
+
+// autoProxyToRestore returns the auto proxy configuration that restores
+// previous, one that a run replaced.
+//
+// An enabled previous URL of a spoofdpi run is restored as it is unless its
+// PAC server refuses connections, the way CleanSystemProxyLeftovers keeps
+// one that is live or whose state is unknown, such as one that is not
+// probed within pacUnwrapTimeout. Restoring the URL of a run that has ended
+// would leave the service pointing at a dead PAC server, so the
+// configuration that a dead or disabled one carries takes its place, looked
+// at the same way, and is enabled only if the URL it was carried by was.
+// Without one, or when the URL that the maxPreviousChain-th URL of spoofdpi
+// carries is one of spoofdpi too, there is no URL to restore.
+func autoProxyToRestore(previous autoProxyConfig) autoProxyConfig {
+	deadline := time.Now().Add(pacUnwrapTimeout)
+	for i := 0; spoofdpiPACURL.MatchString(previous.URL); i++ {
+		if previous.Enabled {
+			remaining := time.Until(deadline)
+			if remaining <= 0 || probePAC(previous.URL, remaining).kind != pacDead {
+				return previous
+			}
+		}
+		carried, ok := previousAutoProxy(previous.URL)
+		if !ok ||
+			(i+1 == maxPreviousChain && spoofdpiPACURL.MatchString(carried.URL)) {
+			return autoProxyConfig{}
+		}
+		carried.Enabled = carried.Enabled && previous.Enabled
+		previous = carried
+	}
+	return previous
 }
 
 // sysProxyJobs returns the jobs that point the network service named service
@@ -143,16 +222,50 @@ func (a networksetupAction) String() string {
 	return append(CommandAction{"networksetup"}, a...).String()
 }
 
+// shellCommand returns the command line for a POSIX shell, with every
+// argument quoted but the option, a[0], and the state that ends
+// -setautoproxystate.
+func (a networksetupAction) shellCommand() string {
+	words := []string{"networksetup", a[0]}
+	for i, arg := range a[1:] {
+		isState := a[0] == "-setautoproxystate" && i == len(a)-2 &&
+			(arg == "on" || arg == "off")
+		if isState {
+			words = append(words, arg)
+		} else {
+			words = append(words, shellQuote(arg))
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// setAutoProxyActions returns the networksetup commands that give the
+// network service named service the auto proxy configuration cfg.
+// networksetup cannot clear the URL, so without a URL the auto proxy is
+// only turned off. -setautoproxyurl also turns it on.
+func setAutoProxyActions(service string, cfg autoProxyConfig) []networksetupAction {
+	off := networksetupAction{"-setautoproxystate", service, "off"}
+	if !cfg.hasURL() {
+		return []networksetupAction{off}
+	}
+	set := networksetupAction{"-setautoproxyurl", service, cfg.URL}
+	if !cfg.Enabled {
+		return []networksetupAction{set, off}
+	}
+	return []networksetupAction{set}
+}
+
 // restoreAutoProxyAction is a NetworkAction that gives the network service
 // back previous, its auto proxy configuration before this run, while the
 // service still uses pacURL, the URL of this run. Otherwise it changes
 // nothing and fails: the user, or a later run, set the configuration since,
 // and it is theirs.
 //
-// A previous URL of a spoofdpi run counts as no URL unless it was enabled
-// and its PAC server is live at reset: restoring the URL of a run that has
-// ended would leave the service pointing at a dead PAC server. It is probed
-// at reset rather than at setup, as that run may end in between.
+// A previous URL of a spoofdpi run is looked through as autoProxyToRestore
+// says, at reset rather than at setup, as that run may end in between. When
+// two runs stop at the same time, the later one can still find the PAC
+// server of the earlier one live and restore its URL just before it goes
+// down; the next start then restores what that URL carries.
 type restoreAutoProxyAction struct {
 	service, pacURL string
 	previous        autoProxyConfig
@@ -163,7 +276,7 @@ func (a restoreAutoProxyAction) Run() error {
 	if err != nil {
 		return err
 	}
-	if current.URL != a.pacURL {
+	if !samePACURL(current.URL, a.pacURL) {
 		return fmt.Errorf(
 			"left as it is: the auto proxy URL of %q changed during the run to %s",
 			a.service,
@@ -177,21 +290,10 @@ func (a restoreAutoProxyAction) Run() error {
 		)
 	}
 
-	previous := a.previous
-	if spoofdpiPACURL.MatchString(previous.URL) &&
-		(!previous.Enabled || probePAC(previous.URL).kind != pacLive) {
-		previous = autoProxyConfig{}
-	}
-	// networksetup cannot clear the URL, so without a previous URL the auto
-	// proxy is only turned off. -setautoproxyurl also turns it on.
-	if previous.URL == "" || previous.URL == "(null)" {
-		return networksetupAction{"-setautoproxystate", a.service, "off"}.Run()
-	}
-	if err := (networksetupAction{"-setautoproxyurl", a.service, previous.URL}).Run(); err != nil {
-		return err
-	}
-	if !previous.Enabled {
-		return networksetupAction{"-setautoproxystate", a.service, "off"}.Run()
+	for _, action := range setAutoProxyActions(a.service, autoProxyToRestore(a.previous)) {
+		if err := action.Run(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -203,14 +305,16 @@ func (a restoreAutoProxyAction) String() string {
 	)
 }
 
-// CleanSystemProxyLeftovers turns off the auto proxy configuration that an
-// earlier run in a proxy mode left on when it ended without restoring it,
-// such as on a crash. It runs at startup in every mode and never fails the
-// start.
+// CleanSystemProxyLeftovers restores the auto proxy configuration that an
+// earlier run in a proxy mode replaced and left replaced when it ended
+// without restoring it, such as on a crash. It runs at startup in every mode
+// and never fails the start.
 //
 // Only an enabled auto proxy URL of a spoofdpi PAC server that refuses
-// connections is turned off. A live instance, another server on the port,
-// and a PAC server that does not answer in time are left as they are.
+// connections is replaced, by the configuration that it carries, looked
+// through as autoProxyToRestore says; without one, the auto proxy is turned
+// off. A live instance, another server on the port, and a PAC server that
+// does not answer in time are left as they are.
 func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 	services, err := listNetworkServices()
 	if err != nil {
@@ -231,14 +335,22 @@ func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 		if !cfg.Enabled || !spoofdpiPACURL.MatchString(cfg.URL) {
 			continue
 		}
-		switch state := probePAC(cfg.URL); state.kind {
+		switch state := probePAC(cfg.URL, pacProbeTimeout); state.kind {
 		case pacLive:
 			logger.Info().Str("service", service).Str("url", cfg.URL).
 				Msg("system proxy belongs to a running spoofdpi; leaving it")
 		case pacDead:
-			leftovers = append(leftovers, autoProxyLeftover(service, cfg.URL, ""))
+			var previous autoProxyConfig
+			if carried, ok := previousAutoProxy(cfg.URL); ok {
+				previous = autoProxyToRestore(carried)
+			}
+			leftovers = append(leftovers, autoProxyLeftover(service, cfg.URL, previous, ""))
 		default:
-			leftovers = append(leftovers, autoProxyLeftover(service, cfg.URL, state.reason))
+			carried, _ := previousAutoProxy(cfg.URL)
+			leftovers = append(
+				leftovers,
+				autoProxyLeftover(service, cfg.URL, carried, state.reason),
+			)
 		}
 	}
 	RemoveLeftovers(logger, leftovers)
@@ -262,41 +374,73 @@ func checkSystemProxyLeftoversAfterReset(logger zerolog.Logger) {
 			Msg("cannot read the auto proxy configuration after restoring it")
 		return
 	}
-	if cfg.Enabled && cfg.URL == pacURL {
+	if cfg.Enabled && samePACURL(cfg.URL, pacURL) {
+		// The manual command restores the configuration that the URL carries,
+		// as it was at setup.
+		carried, _ := previousAutoProxy(pacURL)
 		WarnLeftoversAfterReset(
 			logger,
-			[]Leftover{autoProxyLeftover(service, pacURL, "")},
+			[]Leftover{autoProxyLeftover(service, pacURL, carried, "")},
 		)
 	}
 }
 
-// autoProxyLeftover describes the enabled auto proxy URL of service. It is
-// removable only when keepReason is empty: otherwise keepReason tells why it
-// may belong to a live instance or to another tool, and it is left as it is.
-func autoProxyLeftover(service, url, keepReason string) Leftover {
-	description := fmt.Sprintf("auto proxy URL %s of network service %q", url, service)
+// autoProxyLeftover describes the enabled auto proxy URL pacURL of service,
+// which replaced previous. Removing it gives the service previous back, or
+// turns the auto proxy off when previous has no URL. It is removable only
+// when keepReason is empty: otherwise keepReason tells why it may belong to
+// a live instance or to another tool, and it is left as it is, and its
+// manual command only turns the auto proxy off, as previous may be stale.
+func autoProxyLeftover(
+	service, pacURL string,
+	previous autoProxyConfig,
+	keepReason string,
+) Leftover {
+	description := fmt.Sprintf("auto proxy URL %s of network service %q", pacURL, service)
+	if previous.hasURL() {
+		description += fmt.Sprintf(
+			" (previously %s, enabled: %t)",
+			previous.URL,
+			previous.Enabled,
+		)
+	}
 	if keepReason != "" {
 		description += ": " + keepReason
 	}
+	actions := setAutoProxyActions(service, previous)
+	if keepReason != "" {
+		actions = setAutoProxyActions(service, autoProxyConfig{})
+	}
+	manual := make([]string, len(actions))
+	for i, action := range actions {
+		manual[i] = action.shellCommand()
+	}
 	l := Leftover{
 		Description:   description,
-		ManualCommand: "networksetup -setautoproxystate " + shellQuote(service) + " off",
+		ManualCommand: strings.Join(manual, " && "),
 	}
 	if keepReason == "" {
 		l.Remove = func() error {
-			if _, err := runNetworksetupChecked(
-				"-setautoproxystate",
-				service,
-				"off",
-			); err != nil {
-				return err
+			for _, action := range actions {
+				if err := action.Run(); err != nil {
+					return err
+				}
 			}
 			cfg, err := getAutoProxy(service)
 			if err != nil {
 				return err
 			}
-			if cfg.Enabled {
+			if !previous.hasURL() && cfg.Enabled {
 				return fmt.Errorf("auto proxy of %q is still enabled", service)
+			}
+			if previous.hasURL() &&
+				(cfg.Enabled != previous.Enabled || !samePACURL(cfg.URL, previous.URL)) {
+				return fmt.Errorf(
+					"auto proxy of %q is %s (enabled: %t) after restoring it",
+					service,
+					cfg.URL,
+					cfg.Enabled,
+				)
 			}
 			return nil
 		}
@@ -311,6 +455,12 @@ func shellQuote(s string) string {
 type autoProxyConfig struct {
 	URL     string
 	Enabled bool
+}
+
+// hasURL tells whether cfg has a URL: networksetup shows a missing one as
+// "(null)".
+func (cfg autoProxyConfig) hasURL() bool {
+	return cfg.URL != "" && cfg.URL != "(null)"
 }
 
 // parseNetworkServices parses the output of networksetup

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +147,45 @@ func TestSysProxyJobs_ResetLeavesAChangedURL(t *testing.T) {
 	}
 }
 
+func TestSysProxyJobs_ResetReencodedQuery(t *testing.T) {
+	const pacURL = "http://127.0.0.1:8081/spoofdpi.pac?" +
+		"prev=http%3A%2F%2Fwpad.example%2Fa+b.pac&type=expand_sz"
+	previous := autoConfigURL{
+		Present: true, URL: "http://wpad.example/a b.pac", Type: registry.EXPAND_SZ,
+	}
+	tcs := []struct {
+		name        string
+		current     string
+		wantRestore bool
+	}{
+		{
+			name:        "same query, other encoding and order",
+			current:     "http://127.0.0.1:8081/spoofdpi.pac?type=expand_sz&prev=http%3a%2f%2fwpad.example%2fa%20b.pac",
+			wantRestore: true,
+		},
+		{
+			name:    "other query",
+			current: "http://127.0.0.1:8081/spoofdpi.pac?prev=http%3A%2F%2Fwpad.example%2Fa+b.pac",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			current := autoConfigURL{Present: true, URL: tc.current, Type: registry.SZ}
+			useScratchInternetSettings(t, current, nil)
+
+			err := restoreAutoConfigURLAction{pacURL: pacURL, previous: previous}.Run()
+
+			if tc.wantRestore {
+				require.NoError(t, err)
+				assert.Equal(t, previous, readScratchAutoConfigURL(t))
+			} else {
+				require.ErrorContains(t, err, "changed during the run")
+				assert.Equal(t, current, readScratchAutoConfigURL(t))
+			}
+		})
+	}
+}
+
 func TestSysProxyJobs_ResetSpoofdpiPrevious(t *testing.T) {
 	const pacURL = "http://127.0.0.1:8081/spoofdpi.pac"
 	live := httptest.NewServer(
@@ -162,16 +202,80 @@ func TestSysProxyJobs_ResetSpoofdpiPrevious(t *testing.T) {
 	livePrevious := autoConfigURL{
 		Present: true, URL: live.URL + "/spoofdpi.pac", Type: registry.SZ,
 	}
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		<-release
+	}))
+	defer slow.Close()
+	defer close(release)
+	slowPrevious := autoConfigURL{
+		Present: true,
+		URL:     slow.URL + "/spoofdpi.pac?prev=http%3A%2F%2Fwpad.example%2Fproxy.pac",
+		Type:    registry.SZ,
+	}
+	userPrevious := autoConfigURL{
+		Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
+	}
 	tcs := []struct {
 		name     string
 		previous autoConfigURL
 		want     autoConfigURL
+		// timedProbes are probed, and how long each takes logged, before the
+		// reset, to show the latency of a refused connection on the host.
+		timedProbes []string
 	}{
 		{
 			name:     "dead",
 			previous: autoConfigURL{Present: true, URL: deadURL, Type: registry.SZ},
 		},
 		{name: "live", previous: livePrevious, want: livePrevious},
+		{name: "unknown", previous: slowPrevious, want: slowPrevious},
+		{
+			name: "dead carrying an unknown URL",
+			previous: autoConfigURL{
+				Present: true,
+				URL:     deadURL + "?prev=" + url.QueryEscape(slowPrevious.URL),
+				Type:    registry.SZ,
+			},
+			want: slowPrevious,
+		},
+		{
+			name: "dead carrying a URL",
+			previous: autoConfigURL{
+				Present: true,
+				URL: deadURL + "?prev=" + url.QueryEscape(userPrevious.URL) +
+					"&type=expand_sz",
+				Type: registry.SZ,
+			},
+			want: userPrevious,
+		},
+		{
+			name: "dead carrying a dead URL carrying a URL",
+			previous: autoConfigURL{
+				Present: true,
+				URL: deadURL + "?prev=" + url.QueryEscape(
+					deadURL+"?prev="+url.QueryEscape(userPrevious.URL)+"&type=expand_sz",
+				),
+				Type: registry.SZ,
+			},
+			want:        userPrevious,
+			timedProbes: []string{deadURL, deadURL},
+		},
+		{
+			name: "dead carrying a live URL",
+			previous: autoConfigURL{
+				Present: true,
+				URL:     deadURL + "?prev=" + url.QueryEscape(livePrevious.URL),
+				Type:    registry.SZ,
+			},
+			want: livePrevious,
+		},
+		{
+			name: "dead carrying an invalid URL",
+			previous: autoConfigURL{
+				Present: true, URL: deadURL + "?prev=cmd.exe", Type: registry.SZ,
+			},
+		},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -179,9 +283,19 @@ func TestSysProxyJobs_ResetSpoofdpiPrevious(t *testing.T) {
 			applied, err := ApplyJobs(zerolog.Nop(), sysProxyJobs(pacURL, tc.previous))
 			require.NoError(t, err)
 
-			var logs bytes.Buffer
-			ResetJobs(zerolog.New(&logs), applied)
+			for _, u := range tc.timedProbes {
+				start := time.Now()
+				state := probePAC(u, pacProbeTimeout)
+				t.Logf("probe of %s: %v in %s", u, state.kind, time.Since(start))
+			}
 
+			var logs bytes.Buffer
+			start := time.Now()
+			ResetJobs(zerolog.New(&logs), applied)
+			t.Logf("reset took %s", time.Since(start))
+
+			// The probes of one reset take pacUnwrapTimeout at most.
+			assert.Less(t, time.Since(start), pacUnwrapTimeout+time.Second)
 			assert.Equal(t, tc.want, readScratchAutoConfigURL(t))
 			assert.NotContains(t, logs.String(), `"level":"warn"`)
 		})
@@ -204,15 +318,275 @@ func TestSetupSystemProxy(t *testing.T) {
 	pacURL := thisRunPACURL.url
 	thisRunPACURL.Unlock()
 	assert.True(t, spoofdpiPACURL.MatchString(pacURL), pacURL)
+	carried, ok := previousAutoConfigURL(pacURL)
+	assert.True(t, ok)
+	assert.Equal(t, previous, carried)
 	assert.Equal(t, sysProxyJobs(pacURL, previous), jobs)
 	// setupSystemProxy changes nothing by itself.
 	assert.Equal(t, previous, readScratchAutoConfigURL(t))
-	assert.Equal(t, pacLive, probePAC(pacURL).kind)
+	assert.Equal(t, pacLive, probePAC(pacURL, pacProbeTimeout).kind)
 
 	cancel()
 	assert.Eventually(t, func() bool {
-		return probePAC(pacURL).kind == pacDead
+		return probePAC(pacURL, pacProbeTimeout).kind == pacDead
 	}, 10*time.Second, 50*time.Millisecond)
+}
+
+func TestAutoConfigPACURL(t *testing.T) {
+	const pacURL = "http://127.0.0.1:53157/spoofdpi.pac"
+	tcs := []struct {
+		name        string
+		previous    autoConfigURL
+		wantCarried bool
+	}{
+		{
+			name: "REG_SZ",
+			previous: autoConfigURL{
+				Present: true, URL: "http://wpad.example/proxy.pac", Type: registry.SZ,
+			},
+			wantCarried: true,
+		},
+		{
+			name: "REG_EXPAND_SZ",
+			previous: autoConfigURL{
+				Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
+			},
+			wantCarried: true,
+		},
+		{
+			name: "special characters",
+			previous: autoConfigURL{
+				Present: true,
+				URL:     "https://wpad.example/a b/p.pac?x=1&type=expand_sz#f",
+				Type:    registry.SZ,
+			},
+			wantCarried: true,
+		},
+		{name: "absent"},
+		{
+			name:     "empty",
+			previous: autoConfigURL{Present: true, Type: registry.SZ},
+		},
+		{
+			name: "other scheme",
+			previous: autoConfigURL{
+				Present: true, URL: `\\server\share\proxy.pac`, Type: registry.SZ,
+			},
+		},
+		{
+			name: "too long",
+			previous: autoConfigURL{
+				Present: true,
+				URL:     "http://wpad.example/" + strings.Repeat("a", maxPACURLLength),
+				Type:    registry.SZ,
+			},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got := autoConfigPACURL(zerolog.Nop(), pacURL, tc.previous)
+
+			assert.True(t, spoofdpiPACURL.MatchString(got), got)
+			carried, ok := previousAutoConfigURL(got)
+			assert.Equal(t, tc.wantCarried, ok)
+			if tc.wantCarried {
+				assert.Equal(t, tc.previous, carried)
+			} else {
+				assert.Equal(t, pacURL, got)
+			}
+		})
+	}
+}
+
+func TestPreviousAutoConfigURL(t *testing.T) {
+	const pacURL = "http://127.0.0.1:53157/spoofdpi.pac"
+	const prev = "prev=http%3A%2F%2Fwpad.example%2Fproxy.pac"
+	tcs := []struct {
+		name   string
+		pacURL string
+		want   autoConfigURL
+		wantOK bool
+	}{
+		{
+			name:   "REG_SZ",
+			pacURL: pacURL + "?" + prev,
+			want: autoConfigURL{
+				Present: true, URL: "http://wpad.example/proxy.pac", Type: registry.SZ,
+			},
+			wantOK: true,
+		},
+		{
+			name:   "REG_EXPAND_SZ",
+			pacURL: pacURL + "?" + prev + "&type=expand_sz",
+			want: autoConfigURL{
+				Present: true, URL: "http://wpad.example/proxy.pac", Type: registry.EXPAND_SZ,
+			},
+			wantOK: true,
+		},
+		{name: "older version", pacURL: pacURL},
+		{name: "odd type", pacURL: pacURL + "?" + prev + "&type=binary"},
+		{name: "invalid URL", pacURL: pacURL + "?prev=C%3A%5Cproxy.pac"},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := previousAutoConfigURL(tc.pacURL)
+
+			assert.Equal(t, tc.wantOK, ok)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// proxyRun is a run of spoofdpi in a proxy mode on the scratch key of the
+// test: setupSystemProxy serves its PAC file, and its jobs are applied.
+type proxyRun struct {
+	cancel  context.CancelFunc
+	pacURL  string
+	applied []NetworkJob
+}
+
+func startProxyRun(t *testing.T) *proxyRun {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	t.Cleanup(func() { setThisRunPACURL("") })
+	jobs, err := setupSystemProxy(ctx, zerolog.Nop(), "PROXY 127.0.0.1:1")
+	require.NoError(t, err)
+	applied, err := ApplyJobs(zerolog.Nop(), jobs)
+	require.NoError(t, err)
+	return &proxyRun{
+		cancel:  cancel,
+		pacURL:  readScratchAutoConfigURL(t).URL,
+		applied: applied,
+	}
+}
+
+// stop ends the run the way spoofdpi exits: it restores the configuration,
+// then its PAC server stops.
+func (r *proxyRun) stop(t *testing.T) {
+	t.Helper()
+	ResetJobs(zerolog.Nop(), r.applied)
+	r.crash(t)
+}
+
+// crash ends the run without restoring the configuration, and waits until
+// its PAC server refuses connections.
+func (r *proxyRun) crash(t *testing.T) {
+	t.Helper()
+	r.cancel()
+	require.Eventually(t, func() bool {
+		return probePAC(r.pacURL, pacProbeTimeout).kind == pacDead
+	}, 15*time.Second, 50*time.Millisecond)
+}
+
+func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
+	original := autoConfigURL{
+		Present: true, URL: "http://wpad.example/wpad.dat", Type: registry.SZ,
+	}
+	cleanLeftovers := func() { CleanSystemProxyLeftovers(zerolog.Nop()) }
+	tcs := []struct {
+		name     string
+		original autoConfigURL
+		runs     func(t *testing.T)
+		want     autoConfigURL
+	}{
+		{
+			name:     "crash, then a start",
+			original: original,
+			runs: func(t *testing.T) {
+				startProxyRun(t).crash(t)
+				cleanLeftovers()
+			},
+			want: original,
+		},
+		{
+			name: "crash with a REG_EXPAND_SZ URL",
+			original: autoConfigURL{
+				Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
+			},
+			runs: func(t *testing.T) {
+				startProxyRun(t).crash(t)
+				cleanLeftovers()
+			},
+			want: autoConfigURL{
+				Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
+			},
+		},
+		{
+			name:     "overlap, A stops first",
+			original: original,
+			runs: func(t *testing.T) {
+				a := startProxyRun(t)
+				b := startProxyRun(t)
+				a.stop(t)
+				b.stop(t)
+			},
+			want: original,
+		},
+		{
+			name:     "overlap, B stops first",
+			original: original,
+			runs: func(t *testing.T) {
+				a := startProxyRun(t)
+				b := startProxyRun(t)
+				b.stop(t)
+				a.stop(t)
+			},
+			want: original,
+		},
+		{
+			name:     "overlap, both crash",
+			original: original,
+			runs: func(t *testing.T) {
+				a := startProxyRun(t)
+				b := startProxyRun(t)
+				a.crash(t)
+				b.crash(t)
+				cleanLeftovers()
+			},
+			want: original,
+		},
+		{
+			name:     "overlap, B crashes while A runs",
+			original: original,
+			runs: func(t *testing.T) {
+				a := startProxyRun(t)
+				startProxyRun(t).crash(t)
+				cleanLeftovers()
+				// A's live URL is back, so A restores the original.
+				a.stop(t)
+			},
+			want: original,
+		},
+		{
+			name: "crash without a previous URL",
+			runs: func(t *testing.T) {
+				startProxyRun(t).crash(t)
+				cleanLeftovers()
+			},
+		},
+		{
+			name: "crash with a previous URL too long to carry",
+			original: autoConfigURL{
+				Present: true,
+				URL:     "http://wpad.example/" + strings.Repeat("a", maxPACURLLength),
+				Type:    registry.SZ,
+			},
+			runs: func(t *testing.T) {
+				startProxyRun(t).crash(t)
+				cleanLeftovers()
+			},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			useScratchInternetSettings(t, tc.original, nil)
+
+			tc.runs(t)
+
+			assert.Equal(t, tc.want, readScratchAutoConfigURL(t))
+		})
+	}
 }
 
 func TestSysProxyJobs_NotifyFailureKeepsTheURL(t *testing.T) {
@@ -238,17 +612,62 @@ func TestReadAutoConfigURL_MissingKey(t *testing.T) {
 }
 
 func TestAutoConfigURLAction_String(t *testing.T) {
-	const key = `"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"`
-	assert.Equal(
-		t,
-		`reg add `+key+` /v AutoConfigURL /t REG_SZ /d "http://127.0.0.1:1/spoofdpi.pac" /f`,
-		autoConfigURLAction{value: autoConfigURL{
-			Present: true, URL: "http://127.0.0.1:1/spoofdpi.pac", Type: registry.SZ,
-		}}.String(),
-	)
-	assert.Equal(t,
-		`reg delete `+key+` /v AutoConfigURL /f`,
-		autoConfigURLAction{}.String())
+	const set = `New-ItemProperty -LiteralPath ` +
+		`'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' ` +
+		`-Name AutoConfigURL `
+	tcs := []struct {
+		name  string
+		value autoConfigURL
+		want  string
+	}{
+		{
+			name:  "absent",
+			value: autoConfigURL{},
+			want: `reg delete ` +
+				`"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"` +
+				` /v AutoConfigURL /f`,
+		},
+		{
+			name: "REG_SZ",
+			value: autoConfigURL{
+				Present: true, URL: "http://127.0.0.1:1/spoofdpi.pac", Type: registry.SZ,
+			},
+			want: set + `-PropertyType String -Value 'http://127.0.0.1:1/spoofdpi.pac' -Force`,
+		},
+		{
+			name: "REG_EXPAND_SZ keeps its variables",
+			value: autoConfigURL{
+				Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
+			},
+			want: set + `-PropertyType ExpandString ` +
+				`-Value 'file://%USERPROFILE%\proxy.pac' -Force`,
+		},
+		{
+			name: "cmd and PowerShell syntax stays literal",
+			value: autoConfigURL{
+				Present: true,
+				URL:     `http://x/" & calc & "$(calc)$env:TEMP%PATH%;a`,
+				Type:    registry.SZ,
+			},
+			want: set + `-PropertyType String ` +
+				`-Value 'http://x/" & calc & "$(calc)$env:TEMP%PATH%;a' -Force`,
+		},
+		{
+			name: "quotes are doubled",
+			value: autoConfigURL{
+				Present: true,
+				URL:     "http://x/'; calc; '\u2018\u2019\u201a\u201b",
+				Type:    registry.SZ,
+			},
+			want: set + `-PropertyType String ` +
+				"-Value 'http://x/''; calc; ''\u2018\u2018\u2019\u2019\u201a\u201a\u201b\u201b' -Force",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, autoConfigURLAction{value: tc.value}.String())
+		})
+	}
 }
 
 func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
@@ -273,14 +692,50 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 	deadAddr := l.Addr().String()
 	require.NoError(t, l.Close())
 
+	deadPAC := "http://" + deadAddr + "/spoofdpi.pac"
+	userURL := autoConfigURL{
+		Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
+	}
+	liveURL := autoConfigURL{
+		Present: true,
+		URL:     live.URL + "/spoofdpi.pac",
+		Type:    registry.SZ,
+	}
 	tcs := []struct {
 		name       string
 		url        string
 		wantRemove bool
-		wantLog    string
+		// wantRestore is what removing the URL restores; absent deletes it.
+		wantRestore autoConfigURL
+		wantLog     string
 	}{
 		{name: "dead", url: "http://" + deadAddr + "/spoofdpi.pac", wantRemove: true},
 		{name: "dead old path", url: "http://" + deadAddr + "/proxy.pac", wantRemove: true},
+		{
+			name: "dead carrying a URL",
+			url: deadPAC + "?prev=" + url.QueryEscape(
+				userURL.URL,
+			) + "&type=expand_sz",
+			wantRemove:  true,
+			wantRestore: userURL,
+		},
+		{
+			name:        "dead carrying a live URL",
+			url:         deadPAC + "?prev=" + url.QueryEscape(liveURL.URL),
+			wantRemove:  true,
+			wantRestore: liveURL,
+		},
+		{
+			name:       "dead carrying an invalid URL",
+			url:        deadPAC + "?prev=%5C%5Cserver%5Cshare",
+			wantRemove: true,
+		},
+		{
+			name: "dead carrying a URL too long",
+			url: deadPAC + "?prev=http%3A%2F%2Fa%2F" +
+				strings.Repeat("a", maxPACURLLength),
+			wantRemove: true,
+		},
 		{
 			name:    "live",
 			url:     live.URL + "/spoofdpi.pac",
@@ -308,8 +763,8 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 
 			assert.Contains(t, logs.String(), tc.wantLog)
 			if tc.wantRemove {
-				assert.Equal(t, autoConfigURL{}, readScratchAutoConfigURL(t))
-				assert.Equal(t, []autoConfigURL{{}}, *notified)
+				assert.Equal(t, tc.wantRestore, readScratchAutoConfigURL(t))
+				assert.Equal(t, []autoConfigURL{tc.wantRestore}, *notified)
 			} else {
 				assert.Equal(t, set, readScratchAutoConfigURL(t))
 				assert.Empty(t, *notified)
@@ -369,22 +824,70 @@ func TestCheckSystemProxyLeftoversAfterReset(t *testing.T) {
 	}
 }
 
+func TestCheckSystemProxyLeftoversAfterReset_ManualCommandRestoresCarried(
+	t *testing.T,
+) {
+	const pacURL = "http://127.0.0.1:9/spoofdpi.pac?" +
+		"prev=http%3A%2F%2Fwpad.example%2Fproxy.pac"
+	current := autoConfigURL{Present: true, URL: pacURL, Type: registry.SZ}
+	notified := useScratchInternetSettings(t, current, nil)
+	setThisRunPACURL(pacURL)
+	t.Cleanup(func() { setThisRunPACURL("") })
+
+	var logs bytes.Buffer
+	checkSystemProxyLeftoversAfterReset(zerolog.New(&logs))
+
+	assert.Equal(t, current, readScratchAutoConfigURL(t))
+	assert.Empty(t, *notified)
+	assert.Contains(t, logs.String(), "New-ItemProperty")
+	assert.Contains(t, logs.String(), "'http://wpad.example/proxy.pac'")
+	assert.Contains(t, logs.String(), "the manual command runs in PowerShell")
+}
+
 func TestAutoConfigURLLeftover(t *testing.T) {
-	const url = "http://127.0.0.1:1/spoofdpi.pac"
+	const pacURL = "http://127.0.0.1:1/spoofdpi.pac"
 	const manual = `reg delete ` +
 		`"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"` +
 		` /v AutoConfigURL /f`
 
-	kept := autoConfigURLLeftover(url, "kept")
+	kept := autoConfigURLLeftover(pacURL, autoConfigURL{}, "kept")
 	assert.Nil(t, kept.Remove)
 	assert.Contains(t, kept.Description, "kept")
 	assert.Equal(t, manual, kept.ManualCommand)
 
+	keptWithPrevious := autoConfigURLLeftover(pacURL, autoConfigURL{
+		Present: true, URL: "http://wpad.example/proxy.pac", Type: registry.SZ,
+	}, "kept")
+	assert.Nil(t, keptWithPrevious.Remove)
+	assert.Contains(
+		t,
+		keptWithPrevious.Description,
+		"previously http://wpad.example/proxy.pac",
+	)
+	assert.NotContains(t, keptWithPrevious.Description, "PowerShell")
+	assert.Equal(t, manual, keptWithPrevious.ManualCommand)
+
+	t.Run("restores previous", func(t *testing.T) {
+		previous := autoConfigURL{
+			Present: true, URL: "http://wpad.example/proxy.pac", Type: registry.SZ,
+		}
+		set := autoConfigURL{Present: true, URL: pacURL, Type: registry.SZ}
+		notified := useScratchInternetSettings(t, set, nil)
+
+		l := autoConfigURLLeftover(pacURL, previous, "")
+		assert.Contains(t, l.Description, "previously http://wpad.example/proxy.pac")
+		assert.Contains(t, l.Description, "the manual command runs in PowerShell")
+		assert.Equal(t, autoConfigURLAction{value: previous}.String(), l.ManualCommand)
+		require.NoError(t, l.Remove())
+		assert.Equal(t, previous, readScratchAutoConfigURL(t))
+		assert.Equal(t, []autoConfigURL{previous}, *notified)
+	})
+
 	t.Run("notify failure", func(t *testing.T) {
-		set := autoConfigURL{Present: true, URL: url, Type: registry.SZ}
+		set := autoConfigURL{Present: true, URL: pacURL, Type: registry.SZ}
 		useScratchInternetSettings(t, set, errors.New("no wininet"))
 
-		err := autoConfigURLLeftover(url, "").Remove()
+		err := autoConfigURLLeftover(pacURL, autoConfigURL{}, "").Remove()
 		require.ErrorContains(t, err, "WinINet was not notified")
 		assert.Equal(t, autoConfigURL{}, readScratchAutoConfigURL(t))
 	})

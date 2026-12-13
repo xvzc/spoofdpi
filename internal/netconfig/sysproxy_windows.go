@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,11 +58,12 @@ const pacProbeTimeout = 3 * time.Second
 
 // setupSystemProxy serves a PAC file that routes traffic through pacDirective
 // (e.g. "PROXY 127.0.0.1:8080") and returns the jobs that point the auto
-// proxy URL of the current user at it. The PAC server is closed when ctx is
+// proxy URL of the current user at it, a URL that carries the AutoConfigURL
+// it replaces (see autoConfigPACURL). The PAC server is closed when ctx is
 // done.
 func setupSystemProxy(
 	ctx context.Context,
-	_ zerolog.Logger,
+	logger zerolog.Logger,
 	pacDirective string,
 ) ([]NetworkJob, error) {
 	pacURL, pac, err := runPACServer(pacFileContent(pacDirective))
@@ -72,6 +75,7 @@ func setupSystemProxy(
 		_ = pac.Close()
 		return nil, fmt.Errorf("failed to read the auto proxy URL: %w", err)
 	}
+	pacURL = autoConfigPACURL(logger, pacURL, previous)
 	setThisRunPACURL(pacURL)
 	go func() { <-ctx.Done(); _ = pac.Close() }()
 	return sysProxyJobs(pacURL, previous), nil
@@ -125,6 +129,78 @@ func readAutoConfigURL() (autoConfigURL, error) {
 	return autoConfigURL{Present: true, URL: url, Type: valueType}, nil
 }
 
+// autoConfigPACURL returns pacURL carrying previous, the AutoConfigURL it
+// replaces, in its query (see pacURLWithPrevious), or pacURL alone when
+// previous is absent or its URL cannot be carried.
+func autoConfigPACURL(
+	logger zerolog.Logger,
+	pacURL string,
+	previous autoConfigURL,
+) string {
+	if !previous.Present {
+		return pacURL
+	}
+	var attrs url.Values
+	if previous.Type == registry.EXPAND_SZ {
+		attrs = url.Values{"type": {"expand_sz"}}
+	}
+	withPrevious, err := pacURLWithPrevious(pacURL, previous.URL, attrs)
+	if err != nil {
+		logger.Debug().Err(err).
+			Msg("auto proxy URL set without the previous one in it")
+		return pacURL
+	}
+	return withPrevious
+}
+
+// previousAutoConfigURL returns the AutoConfigURL that pacURL, a PAC URL of
+// spoofdpi, carries. ok is false when it carries none.
+func previousAutoConfigURL(pacURL string) (autoConfigURL, bool) {
+	previousURL, query, ok := previousInPACURL(pacURL)
+	if !ok {
+		return autoConfigURL{}, false
+	}
+	switch query.Get("type") {
+	case "":
+		return autoConfigURL{Present: true, URL: previousURL, Type: registry.SZ}, true
+	case "expand_sz":
+		return autoConfigURL{
+			Present: true,
+			URL:     previousURL,
+			Type:    registry.EXPAND_SZ,
+		}, true
+	}
+	return autoConfigURL{}, false
+}
+
+// autoConfigURLToRestore returns the AutoConfigURL that restores previous,
+// one that a run replaced.
+//
+// A previous URL of a spoofdpi run is restored as it is unless its PAC
+// server refuses connections, the way CleanSystemProxyLeftovers keeps one
+// that is live or whose state is unknown, such as one that is not probed
+// within pacUnwrapTimeout. Restoring the URL of a run that has ended would
+// leave the proxy settings pointing at a dead PAC server, so the
+// AutoConfigURL that a dead one carries takes its place, looked at the same
+// way. Without one, or when the URL that the maxPreviousChain-th URL of
+// spoofdpi carries is one of spoofdpi too, AutoConfigURL is to be absent.
+func autoConfigURLToRestore(previous autoConfigURL) autoConfigURL {
+	deadline := time.Now().Add(pacUnwrapTimeout)
+	for i := 0; spoofdpiPACURL.MatchString(previous.URL); i++ {
+		remaining := time.Until(deadline)
+		if remaining <= 0 || probePAC(previous.URL, remaining).kind != pacDead {
+			return previous
+		}
+		carried, ok := previousAutoConfigURL(previous.URL)
+		if !ok ||
+			(i+1 == maxPreviousChain && spoofdpiPACURL.MatchString(carried.URL)) {
+			return autoConfigURL{}
+		}
+		previous = carried
+	}
+	return previous
+}
+
 // autoConfigURLAction is a NetworkAction that writes value to AutoConfigURL,
 // or deletes AutoConfigURL when value is absent.
 type autoConfigURLAction struct {
@@ -158,19 +234,44 @@ func (a autoConfigURLAction) Run() error {
 	}
 }
 
-// String returns the reg command that makes the same change. It is for
-// display only: cmd and PowerShell expand %VAR% in it, and a quote in the
-// URL ends the argument.
+// String returns the command that makes the same change: the reg command
+// that deletes AutoConfigURL, which runs in cmd and in PowerShell, or the
+// PowerShell command that writes it. The URL is a single-quoted PowerShell
+// string, in which nothing expands, so the command writes it as it is, such
+// as the %VAR% of a REG_EXPAND_SZ value. reg would not do: cmd expands
+// %VAR% and acts on a quote or & in the URL, and PowerShell expands $ in
+// a double-quoted string.
 func (a autoConfigURLAction) String() string {
 	if !a.value.Present {
 		return autoConfigURLDeleteCommand()
 	}
-	valueType := "REG_SZ"
+	propertyType := "String"
 	if a.value.Type == registry.EXPAND_SZ {
-		valueType = "REG_EXPAND_SZ"
+		propertyType = "ExpandString"
 	}
-	return fmt.Sprintf(`reg add "HKCU\%s" /v %s /t %s /d "%s" /f`,
-		internetSettingsPath, autoConfigURLName, valueType, a.value.URL)
+	return fmt.Sprintf(
+		"New-ItemProperty -LiteralPath %s -Name %s -PropertyType %s -Value %s -Force",
+		powerShellQuote(`HKCU:\`+internetSettingsPath),
+		autoConfigURLName,
+		propertyType,
+		powerShellQuote(a.value.URL),
+	)
+}
+
+// powerShellSingleQuotes doubles the characters that end a single-quoted
+// PowerShell string: the apostrophe, and the typographic single quotes that
+// PowerShell takes for it.
+var powerShellSingleQuotes = strings.NewReplacer(
+	"'", "''",
+	"\u2018", "\u2018\u2018",
+	"\u2019", "\u2019\u2019",
+	"\u201a", "\u201a\u201a",
+	"\u201b", "\u201b\u201b",
+)
+
+// powerShellQuote returns s as a single-quoted PowerShell string.
+func powerShellQuote(s string) string {
+	return "'" + powerShellSingleQuotes.Replace(s) + "'"
 }
 
 // restoreAutoConfigURLAction is a NetworkAction that writes previous, the
@@ -178,10 +279,11 @@ func (a autoConfigURLAction) String() string {
 // the URL of this run. Otherwise it changes nothing and fails: the user, or
 // a later run, set the value since, and it is theirs.
 //
-// A previous URL of a spoofdpi run counts as absent unless its PAC server is
-// live at reset: restoring the URL of a run that has ended would leave the
-// proxy settings pointing at a dead PAC server. It is probed at reset rather
-// than at setup, as that run may end in between.
+// A previous URL of a spoofdpi run is looked through as
+// autoConfigURLToRestore says, at reset rather than at setup, as that run may
+// end in between. When two runs stop at the same time, the later one can
+// still find the PAC server of the earlier one live and restore its URL just
+// before it goes down; the next start then restores what that URL carries.
 type restoreAutoConfigURLAction struct {
 	pacURL   string
 	previous autoConfigURL
@@ -195,18 +297,13 @@ func (a restoreAutoConfigURLAction) Run() error {
 	if !current.Present {
 		return errors.New("left as it is: the auto proxy URL was deleted during the run")
 	}
-	if current.URL != a.pacURL {
+	if !samePACURL(current.URL, a.pacURL) {
 		return fmt.Errorf(
 			"left as it is: the auto proxy URL changed during the run to %s",
 			current.URL,
 		)
 	}
-	previous := a.previous
-	if spoofdpiPACURL.MatchString(previous.URL) &&
-		probePAC(previous.URL).kind != pacLive {
-		previous = autoConfigURL{}
-	}
-	return autoConfigURLAction{value: previous}.Run()
+	return autoConfigURLAction{value: autoConfigURLToRestore(a.previous)}.Run()
 }
 
 func (a restoreAutoConfigURLAction) String() string {
@@ -263,13 +360,16 @@ func sysProxyJobs(pacURL string, previous autoConfigURL) []NetworkJob {
 	}
 }
 
-// CleanSystemProxyLeftovers deletes the auto proxy URL that an earlier run
-// in a proxy mode left set when it ended without restoring it, such as on a
-// crash. It runs at startup in every mode and never fails the start.
+// CleanSystemProxyLeftovers restores the auto proxy URL that an earlier run
+// in a proxy mode replaced and left replaced when it ended without restoring
+// it, such as on a crash. It runs at startup in every mode and never fails
+// the start.
 //
 // Only an auto proxy URL of a spoofdpi PAC server that refuses connections
-// is deleted. A live instance, another server on the port, and a PAC server
-// that does not answer in time are left as they are.
+// is replaced, by the AutoConfigURL that it carries, looked through as
+// autoConfigURLToRestore says; without one, it is deleted. A live instance,
+// another server on the port, and a PAC server that does not answer in time
+// are left as they are.
 func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 	cfg, err := readAutoConfigURL()
 	if err != nil {
@@ -280,15 +380,20 @@ func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 		return
 	}
 	var leftover Leftover
-	switch state := probePAC(cfg.URL); state.kind {
+	switch state := probePAC(cfg.URL, pacProbeTimeout); state.kind {
 	case pacLive:
 		logger.Info().Str("url", cfg.URL).
 			Msg("system proxy belongs to a running spoofdpi; leaving it")
 		return
 	case pacDead:
-		leftover = autoConfigURLLeftover(cfg.URL, "")
+		var previous autoConfigURL
+		if carried, ok := previousAutoConfigURL(cfg.URL); ok {
+			previous = autoConfigURLToRestore(carried)
+		}
+		leftover = autoConfigURLLeftover(cfg.URL, previous, "")
 	default:
-		leftover = autoConfigURLLeftover(cfg.URL, state.reason)
+		carried, _ := previousAutoConfigURL(cfg.URL)
+		leftover = autoConfigURLLeftover(cfg.URL, carried, state.reason)
 	}
 	RemoveLeftovers(logger, []Leftover{leftover})
 }
@@ -310,30 +415,54 @@ func checkSystemProxyLeftoversAfterReset(logger zerolog.Logger) {
 			Msg("cannot read the auto proxy URL after restoring it")
 		return
 	}
-	if cfg.Present && cfg.URL == pacURL {
-		WarnLeftoversAfterReset(logger, []Leftover{autoConfigURLLeftover(pacURL, "")})
+	if cfg.Present && samePACURL(cfg.URL, pacURL) {
+		// The manual command restores the AutoConfigURL that the URL carries,
+		// as it was at setup.
+		carried, _ := previousAutoConfigURL(pacURL)
+		WarnLeftoversAfterReset(
+			logger,
+			[]Leftover{autoConfigURLLeftover(pacURL, carried, "")},
+		)
 	}
 }
 
-// autoConfigURLLeftover describes the auto proxy URL url. It is removable
-// only when keepReason is empty: otherwise keepReason tells why it may
-// belong to a live instance or to another tool, and it is left as it is.
-func autoConfigURLLeftover(url, keepReason string) Leftover {
-	description := "auto proxy URL " + url
+// autoConfigURLLeftover describes the auto proxy URL pacURL, which replaced
+// previous. Removing it writes previous back, or deletes AutoConfigURL when
+// previous is absent. It is removable only when keepReason is empty:
+// otherwise keepReason tells why it may belong to a live instance or to
+// another tool, and it is left as it is, and its manual command only
+// deletes AutoConfigURL, as previous may be stale.
+func autoConfigURLLeftover(
+	pacURL string,
+	previous autoConfigURL,
+	keepReason string,
+) Leftover {
+	restore := autoConfigURLAction{value: previous}
+	manual := restore
+	if keepReason != "" {
+		manual = autoConfigURLAction{}
+	}
+	description := "auto proxy URL " + pacURL
+	if previous.Present {
+		description += " (previously " + previous.URL + ")"
+	}
+	if manual.value.Present {
+		description += "; the manual command runs in PowerShell"
+	}
 	if keepReason != "" {
 		description += ": " + keepReason
 	}
 	l := Leftover{
 		Description:   description,
-		ManualCommand: autoConfigURLDeleteCommand(),
+		ManualCommand: manual.String(),
 	}
 	if keepReason == "" {
 		l.Remove = func() error {
-			if err := (autoConfigURLAction{}).Run(); err != nil {
+			if err := restore.Run(); err != nil {
 				return err
 			}
 			if err := notifyProxySettingsChanged(); err != nil {
-				return fmt.Errorf("deleted, but WinINet was not notified: %w", err)
+				return fmt.Errorf("changed, but WinINet was not notified: %w", err)
 			}
 			return nil
 		}
