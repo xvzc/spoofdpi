@@ -6,29 +6,37 @@
 package e2e
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
-	"github.com/google/gopacket/pcap"
 )
 
-const buildHint = "build it first: go build -o out/e2e/spoofdpi ./cmd/spoofdpi"
+// defaultBin is the spoofdpi binary that the tests run without -bin,
+// relative to the repository root.
+var defaultBin = filepath.Join("out", "e2e", "spoofdpi"+exeSuffix())
+
+// exeSuffix is the file name suffix of an executable on this OS.
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
+}
+
+var buildHint = "build it first: go build -o " + defaultBin + " ./cmd/spoofdpi"
 
 // urlList is a repeatable flag that also accepts comma-separated values.
 type urlList []string
@@ -48,9 +56,8 @@ var (
 	binFlag = flag.String(
 		"bin",
 		"",
-		"spoofdpi binary (default out/e2e/spoofdpi)",
+		"spoofdpi binary (default "+defaultBin+")",
 	)
-	portFlag           = flag.Int("port", 18089, "proxy listen port")
 	proxyModesPortFlag = flag.Int(
 		"proxy-modes-port", 18090,
 		"proxy listen port of the proxy mode test; it differs from -port because "+
@@ -101,7 +108,7 @@ func TestMain(m *testing.M) {
 	// The tests never build spoofdpi: under sudo, root has no Go toolchain.
 	bin := *binFlag
 	if bin == "" {
-		bin = filepath.Join(repoRoot, "out", "e2e", "spoofdpi")
+		bin = filepath.Join(repoRoot, defaultBin)
 	}
 	if abs, err := filepath.Abs(bin); err == nil {
 		if st, err := os.Stat(abs); err == nil && !st.IsDir() {
@@ -121,32 +128,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// chownToSudoUser gives the artifacts dir, and the parents root created, back
-// to the user who ran sudo.
-func chownToSudoUser() {
-	uid, errU := strconv.Atoi(os.Getenv("SUDO_UID"))
-	gid, errG := strconv.Atoi(os.Getenv("SUDO_GID"))
-	if errU != nil || errG != nil || os.Geteuid() != 0 {
-		return
-	}
-	if _, err := os.Stat(outDir); err != nil {
-		return
-	}
-	_ = filepath.WalkDir(outDir, func(p string, _ os.DirEntry, err error) error {
-		if err == nil {
-			_ = os.Lchown(p, uid, gid)
-		}
-		return nil
-	})
-	for d := filepath.Dir(outDir); d != filepath.Dir(d); d = filepath.Dir(d) {
-		st, err := os.Stat(d)
-		if err != nil || st.Sys().(*syscall.Stat_t).Uid != 0 {
-			return
-		}
-		_ = os.Lchown(d, uid, gid)
-	}
-}
-
 // requireBin fails t when no spoofdpi binary was found.
 func requireBin(t *testing.T) string {
 	t.Helper()
@@ -164,14 +145,6 @@ func artifactDir(t *testing.T, name string) string {
 		t.Fatalf("create artifacts dir: %v", err)
 	}
 	return dir
-}
-
-// output runs a command and returns its combined output. The OS commands that
-// build snapshots may fail on a bare system; the snapshot then holds the error
-// text, the same before and after.
-func output(name string, args ...string) string {
-	out, _ := exec.Command(name, args...).CombinedOutput()
-	return string(out)
 }
 
 // spoofdpiProc is a running spoofdpi child.
@@ -194,8 +167,7 @@ func startSpoofdpi(t *testing.T, logPath string, args ...string) *spoofdpiProc {
 	cmd := exec.Command(requireBin(t), args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	setParentDeathSignal(cmd)
-	if err := cmd.Start(); err != nil {
+	if err := startChild(cmd); err != nil {
 		t.Fatalf("start spoofdpi: %v", err)
 	}
 	p := &spoofdpiProc{cmd: cmd, done: make(chan struct{})}
@@ -224,31 +196,36 @@ func (p *spoofdpiProc) kill() {
 	}
 }
 
-// stop sends SIGINT, which makes spoofdpi reset the network, and waits up to
-// timeout. It reports false when spoofdpi had to be killed.
-func (p *spoofdpiProc) stop(timeout time.Duration) bool {
+// stop interrupts spoofdpi (see interrupt), which makes it reset the network,
+// and waits up to timeout. It fails when spoofdpi had to be killed: at once
+// when the interrupt cannot be sent, or after timeout.
+func (p *spoofdpiProc) stop(timeout time.Duration) error {
 	if p.exited() {
-		return true
+		return nil
 	}
-	_ = p.cmd.Process.Signal(os.Interrupt)
+	if err := interrupt(p.cmd.Process); err != nil {
+		// A process that exited since needs no interrupt.
+		if errors.Is(err, os.ErrProcessDone) {
+			<-p.done
+			return nil
+		}
+		p.kill()
+		return fmt.Errorf("interrupt failed, killed: %w", err)
+	}
 	select {
 	case <-p.done:
-		return true
+		return nil
 	case <-time.After(timeout):
 		p.kill()
-		return false
+		return fmt.Errorf("no exit within %s after the interrupt; killed", timeout)
 	}
 }
 
 func (p *spoofdpiProc) exitCode() int { return p.cmd.ProcessState.ExitCode() }
 
-// capture counts the low-TTL packets (the fakes) seen on one interface, IPv4
+// fakeTally counts the low-TTL packets (the fakes) that a capture saw, IPv4
 // and IPv6 apart. For IPv6 the TTL is the hop limit.
-type capture struct {
-	iface  string
-	cancel context.CancelFunc
-	done   chan struct{}
-
+type fakeTally struct {
 	mu       sync.Mutex
 	fakes4   int
 	fakes6   int
@@ -256,63 +233,7 @@ type capture struct {
 	ttlsSeen map[uint8]bool
 }
 
-// startCapture opens iface with pcap directly rather than through spoofdpi's
-// own capture code, so that the check does not depend on the code it checks.
-func startCapture(t *testing.T, iface string) *capture {
-	t.Helper()
-	inactive, err := pcap.NewInactiveHandle(iface)
-	if err != nil {
-		t.Fatalf("capture %s: %v", iface, err)
-	}
-	defer inactive.CleanUp()
-	for _, err := range []error{
-		inactive.SetSnapLen(65535),
-		inactive.SetPromisc(false),
-		inactive.SetTimeout(50 * time.Millisecond),
-		inactive.SetImmediateMode(true),
-	} {
-		if err != nil {
-			t.Fatalf("capture %s: %v", iface, err)
-		}
-	}
-	handle, err := inactive.Activate()
-	if err != nil {
-		t.Fatalf("capture %s: %v", iface, err)
-	}
-	if err := handle.SetBPFFilter(fakeFilter); err != nil {
-		handle.Close()
-		t.Fatalf("capture %s: %v", iface, err)
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	c := &capture{
-		iface:    iface,
-		cancel:   cancel,
-		done:     make(chan struct{}),
-		ttlsSeen: map[uint8]bool{},
-	}
-	go c.run(ctx, handle)
-	t.Cleanup(c.stop)
-	return c
-}
-
-func (c *capture) run(ctx context.Context, handle *pcap.Handle) {
-	defer close(c.done)
-	defer handle.Close()
-	linkType := handle.LinkType() // DLT_NULL/LOOP on utun, Ethernet elsewhere
-	for ctx.Err() == nil {
-		data, _, err := handle.ReadPacketData()
-		if errors.Is(err, pcap.NextErrorTimeoutExpired) {
-			continue
-		}
-		if err != nil {
-			return
-		}
-		c.record(gopacket.NewPacket(data, linkType, gopacket.Default))
-	}
-}
-
-func (c *capture) record(packet gopacket.Packet) {
+func (c *fakeTally) record(packet gopacket.Packet) {
 	var ttl uint8
 	var src, dst net.IP
 	var fakes *int
@@ -337,14 +258,7 @@ func (c *capture) record(packet gopacket.Packet) {
 	}
 }
 
-// stop ends the capture and waits for the reader to finish. It can be called
-// more than once.
-func (c *capture) stop() {
-	c.cancel()
-	<-c.done
-}
-
-func (c *capture) ttls() []int {
+func (c *fakeTally) ttls() []int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var ttls []int
@@ -353,14 +267,6 @@ func (c *capture) ttls() []int {
 	}
 	return ttls
 }
-
-// fakeFilter selects the packets to a server on port 443 whose TTL or hop
-// limit is below 64, the default of macOS, Linux, and FreeBSD. spoofdpi
-// sends its fakes with the learned hop count minus one, so a fake to a
-// server 17 or more hops away is still below it, while the host's other
-// packets to the server leave with 64. Packets from the server are left
-// out, as their TTL is lowered by the path.
-const fakeFilter = "tcp dst port 443 and (ip[8] < 64 or ip6[7] < 64)"
 
 // lowTTLs returns the TTLs of ttls that expire at the first hop, or before.
 func lowTTLs(ttls []int) []int {
@@ -373,14 +279,14 @@ func lowTTLs(ttls []int) []int {
 	return low
 }
 
-func (c *capture) counts() (fakes, badSums int) {
+func (c *fakeTally) counts() (fakes, badSums int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fakes4 + c.fakes6, c.badSums
 }
 
 // familyCounts returns the number of IPv4 and of IPv6 fakes.
-func (c *capture) familyCounts() (fakes4, fakes6 int) {
+func (c *fakeTally) familyCounts() (fakes4, fakes6 int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.fakes4, c.fakes6
@@ -416,27 +322,6 @@ func tcpChecksumValid(src, dst net.IP, header, payload []byte) bool {
 	return sum == 0xffff
 }
 
-// fetchStatus fetches rawURL without following redirects, through proxyURL
-// when it is not empty, and returns the status code.
-func fetchStatus(rawURL, proxyURL string) (int, error) {
-	transport := &http.Transport{DisableKeepAlives: true}
-	if proxyURL != "" {
-		u, err := url.Parse(proxyURL)
-		if err != nil {
-			return 0, err
-		}
-		transport.Proxy = http.ProxyURL(u)
-	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   15 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	return getStatus(client, rawURL)
-}
-
 // browserUserAgent is the User-Agent of every fetch. Some sites answer the
 // Go default with 403, which looks like a failed fetch.
 const browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
@@ -456,4 +341,20 @@ func getStatus(client *http.Client, rawURL string) (int, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return resp.StatusCode, nil
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return string(b)
 }

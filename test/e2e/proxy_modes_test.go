@@ -66,7 +66,8 @@ tcp-timeout = 10000
 `
 )
 
-// stopTimeout is how long a run waits for spoofdpi to exit after SIGINT.
+// stopTimeout is how long a run waits for spoofdpi to exit after the
+// interrupt (see interrupt): SIGINT, or CTRL_BREAK_EVENT on Windows.
 const stopTimeout = 15 * time.Second
 
 // TestProxyModes_NonRoot runs spoofdpi in HTTP and SOCKS5 mode, without fake
@@ -330,17 +331,17 @@ func runProxyMode(t *testing.T, r proxyRun, configPath string) {
 		})
 	}
 
-	// graceful-exit passes when spoofdpi exits 0 within stopTimeout of
-	// SIGINT.
-	graceful := spoofdpi.stop(stopTimeout)
+	// graceful-exit passes when spoofdpi exits 0 within stopTimeout of the
+	// interrupt.
+	stopErr := spoofdpi.stop(stopTimeout)
 	t.Run("graceful-exit", func(t *testing.T) {
-		if !graceful {
-			t.Fatalf("no exit within %s after SIGINT; killed", stopTimeout)
+		if stopErr != nil {
+			t.Fatal(stopErr)
 		}
 		if code := spoofdpi.exitCode(); code != 0 {
 			t.Fatalf("exit=%d", code)
 		}
-		t.Log("exit=0 after SIGINT")
+		t.Log("exit=0 after the interrupt")
 	})
 
 	for _, check := range proxyLogChecks(r, info, logLines(readFile(t, logPath)), ran) {
@@ -473,12 +474,12 @@ func checkUDPDNS(t *testing.T, info startupInfo, c proxyCase) caseResult {
 		return res
 	}
 
-	switch {
-	case info.kind == kindIPv6Only:
+	switch info.kind {
+	case kindIPv6Only:
 		if !from.Is6() || info.inNAT64(from) {
 			t.Errorf("reply from %s, want a native IPv6 address", from)
 		}
-	case info.kind == kindDualStack:
+	case kindDualStack:
 		// Either family: the order of RFC 6724 follows the host's sources.
 		// log/udp-dns-name/remote checks that it is the address dialed.
 	default:

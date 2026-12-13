@@ -51,9 +51,9 @@ $ go test -v -run TestCreateCommand_Flags ./internal/config/
 | Root-privileged tests | `network` tests whose name ends in `RequireRoot` | no (they skip) |
 | End-to-end tests | `test/e2e/`, tagged `e2e`; they run the built binary | no |
 
-Root-privileged and end-to-end tests cover what the others cannot: fake packets sent from raw sockets, the interface they leave through, TUN routes, and the reset after shutdown. They need root and real network access, so they run by hand. Run them after a change to fake packet sending, capture, route lookup, or TUN setup, on every OS the change touches (macOS, Linux, and FreeBSD).
+Root-privileged and end-to-end tests cover what the others cannot: fake packets sent from raw sockets, the interface they leave through, TUN routes, and the reset after shutdown. They need root and real network access, so they run by hand. Run them after a change to fake packet sending, capture, route lookup, or TUN setup, on every OS the change touches (macOS, Linux, and FreeBSD), and run the end-to-end tests on Windows too after a change to the HTTP or SOCKS5 mode or to startup and shutdown.
 
-A test that needs root calls `testutil.RequireRoot(t)` and ends its name in `RequireRoot`. Without root it skips; `-run RequireRoot` selects it.
+A test that needs root calls `testutil.RequireRoot(t)` and ends its name in `RequireRoot`. Without root it skips; `-run RequireRoot` selects it. On Windows, root means an elevated Administrator shell, and the end-to-end tests have no root tests there.
 
 ## Root-Privileged Tests
 
@@ -104,9 +104,9 @@ Options, passed after `-args`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-bin` | `out/e2e/spoofdpi` | The spoofdpi binary to run. |
+| `-bin` | `out/e2e/spoofdpi`, `out\e2e\spoofdpi.exe` on Windows | The spoofdpi binary to run. |
 | `-url` | `https://www.youtube.com/`, `https://discord.com/`, `https://www.pornhub.com/` | Sites to fetch; repeatable or comma-separated. |
-| `-port` | `18089` | The proxy port in HTTP proxy mode. |
+| `-port` | `18089` | The proxy port in HTTP proxy mode. Not on Windows. |
 | `-proxy-modes-port` | `18090` | The proxy port of the proxy mode test; keep it different from `-port`. |
 | `-start-timeout` | `20s` | How long to wait for spoofdpi to start. |
 | `-out` | `out/e2e/fake-egress-<time>` | Where the artifacts of all tests go. |
@@ -122,3 +122,15 @@ Some failures come from the network, not from spoofdpi:
 
 - `reset-diff` fails when a VPN, DHCP, or another tool changes routes during the run. Read `reset.diff`, and rerun once if the change is unrelated.
 - `fetch/<host>` can fail when a fake reaches the server, for example when the learned hop count is off by one. Check the TTLs in the log, and rerun once. To find the connection that taught a hop count, search `spoofdpi.log` for the SYN/ACK's `dst=<ip>:<port>` in a `ttl(tcp)` line, then for `local=<ip>:<port>` in a `new remote conn` line.
+
+### On Windows
+
+On Windows, only the proxy mode test and the tests of the harness itself run: fake packets and TUN mode are not supported there yet, so their tests are left out. Run them from PowerShell in a console window, without elevation; the tests stop spoofdpi with a `CTRL_BREAK_EVENT`, which reaches it only through the console it shares with them. `make` is not needed:
+
+```powershell
+New-Item -ItemType Directory -Force out\e2e
+go build -o out\e2e\spoofdpi.exe .\cmd\spoofdpi
+go test -tags e2e -count=1 -timeout 30m -v -run NonRoot ./test/e2e/ -args -bin "$PWD\out\e2e\spoofdpi.exe"
+```
+
+Each spoofdpi that the tests start ends with the test binary, also when the run is interrupted. After an interrupted run, check that none is left with `Get-Process spoofdpi`, and stop one with `Stop-Process -Name spoofdpi`.

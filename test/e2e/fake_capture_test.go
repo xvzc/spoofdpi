@@ -97,7 +97,7 @@ func TestCaptureRecord_NonRoot(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &capture{ttlsSeen: map[uint8]bool{}}
+			c := &fakeTally{ttlsSeen: map[uint8]bool{}}
 			c.record(tcpPacket(t, tc.v6, tc.ttl, tc.corrupt, tc.zero))
 			fakes, bad := c.counts()
 			if fakes != 1 || bad != tc.wantBad {
@@ -121,7 +121,7 @@ func TestCaptureRecord_NonRoot(t *testing.T) {
 }
 
 func TestCaptureRecord_NonRoot_IgnoresNonIP(t *testing.T) {
-	c := &capture{ttlsSeen: map[uint8]bool{}}
+	c := &fakeTally{ttlsSeen: map[uint8]bool{}}
 	c.record(
 		gopacket.NewPacket([]byte{1, 2, 3}, layers.LayerTypeEthernet, gopacket.Default),
 	)

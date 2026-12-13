@@ -1,12 +1,14 @@
-//go:build e2e
+//go:build e2e && unix
 
 package e2e
 
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -17,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/pcap"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
@@ -77,6 +81,8 @@ func TestFakeEgress_NonRoot(t *testing.T) {
 		}
 	}
 }
+
+var portFlag = flag.Int("port", 18089, "proxy listen port")
 
 func listenAddr() string { return fmt.Sprintf("127.0.0.1:%d", *portFlag) }
 
@@ -234,7 +240,7 @@ func runFakeEgress(t *testing.T, tun bool) {
 	for _, c := range captures {
 		c.stop()
 	}
-	graceful := spoofdpi.stop(15 * time.Second)
+	stopErr := spoofdpi.stop(15 * time.Second)
 	// no-state-file-after-exit: see no-state-file.
 	t.Run("no-state-file-after-exit", func(t *testing.T) {
 		checkNoStateFile(t, snapshotTime)
@@ -326,8 +332,8 @@ func runFakeEgress(t *testing.T, tun bool) {
 
 	// graceful-exit passes when spoofdpi exits 0 within 15 s of SIGINT.
 	t.Run("graceful-exit", func(t *testing.T) {
-		if !graceful {
-			t.Fatal("no exit within 15s after SIGINT; killed")
+		if stopErr != nil {
+			t.Fatal(stopErr)
 		}
 		code := spoofdpi.exitCode()
 		if code != 0 {
@@ -437,18 +443,110 @@ func findStateFile(since time.Time) string {
 	return ""
 }
 
-func writeFile(t *testing.T, path, content string) {
+// output runs a command and returns its combined output. The OS commands that
+// build snapshots may fail on a bare system; the snapshot then holds the error
+// text, the same before and after.
+func output(name string, args ...string) string {
+	out, _ := exec.Command(name, args...).CombinedOutput()
+	return string(out)
+}
+
+// fetchStatus fetches rawURL without following redirects, through proxyURL
+// when it is not empty, and returns the status code.
+func fetchStatus(rawURL, proxyURL string) (int, error) {
+	transport := &http.Transport{DisableKeepAlives: true}
+	if proxyURL != "" {
+		u, err := url.Parse(proxyURL)
+		if err != nil {
+			return 0, err
+		}
+		transport.Proxy = http.ProxyURL(u)
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return getStatus(client, rawURL)
+}
+
+// capture tallies the fakes seen on one interface.
+type capture struct {
+	fakeTally
+	iface  string
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// startCapture opens iface with pcap directly rather than through spoofdpi's
+// own capture code, so that the check does not depend on the code it checks.
+func startCapture(t *testing.T, iface string) *capture {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
+	inactive, err := pcap.NewInactiveHandle(iface)
+	if err != nil {
+		t.Fatalf("capture %s: %v", iface, err)
+	}
+	defer inactive.CleanUp()
+	for _, err := range []error{
+		inactive.SetSnapLen(65535),
+		inactive.SetPromisc(false),
+		inactive.SetTimeout(50 * time.Millisecond),
+		inactive.SetImmediateMode(true),
+	} {
+		if err != nil {
+			t.Fatalf("capture %s: %v", iface, err)
+		}
+	}
+	handle, err := inactive.Activate()
+	if err != nil {
+		t.Fatalf("capture %s: %v", iface, err)
+	}
+	if err := handle.SetBPFFilter(fakeFilter); err != nil {
+		handle.Close()
+		t.Fatalf("capture %s: %v", iface, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &capture{
+		fakeTally: fakeTally{ttlsSeen: map[uint8]bool{}},
+		iface:     iface,
+		cancel:    cancel,
+		done:      make(chan struct{}),
+	}
+	go c.run(ctx, handle)
+	t.Cleanup(c.stop)
+	return c
+}
+
+func (c *capture) run(ctx context.Context, handle *pcap.Handle) {
+	defer close(c.done)
+	defer handle.Close()
+	linkType := handle.LinkType() // DLT_NULL/LOOP on utun, Ethernet elsewhere
+	for ctx.Err() == nil {
+		data, _, err := handle.ReadPacketData()
+		if errors.Is(err, pcap.NextErrorTimeoutExpired) {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		c.record(gopacket.NewPacket(data, linkType, gopacket.Default))
 	}
 }
 
-func readFile(t *testing.T, path string) string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	return string(b)
+// stop ends the capture and waits for the reader to finish. It can be called
+// more than once.
+func (c *capture) stop() {
+	c.cancel()
+	<-c.done
 }
+
+// fakeFilter selects the packets to a server on port 443 whose TTL or hop
+// limit is below 64, the default of macOS, Linux, and FreeBSD. spoofdpi
+// sends its fakes with the learned hop count minus one, so a fake to a
+// server 17 or more hops away is still below it, while the host's other
+// packets to the server leave with 64. Packets from the server are left
+// out, as their TTL is lowered by the path.
+const fakeFilter = "tcp dst port 443 and (ip[8] < 64 or ip6[7] < 64)"

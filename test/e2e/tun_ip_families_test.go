@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && unix
 
 package e2e
 
@@ -101,7 +101,7 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 	during := snapshot()
 	writeFile(t, filepath.Join(dir, "during.txt"), during)
 
-	graceful := spoofdpi.stop(15 * time.Second)
+	stopErr := spoofdpi.stop(15 * time.Second)
 	time.Sleep(time.Second)
 	after := snapshot()
 	writeFile(t, filepath.Join(dir, "after.txt"), after)
@@ -151,8 +151,8 @@ func runTUNIPFamilies(t *testing.T, family, excluded string, phys physicalIfaces
 
 	// graceful-exit passes when spoofdpi exits 0 within 15 s of SIGINT.
 	t.Run("graceful-exit", func(t *testing.T) {
-		if !graceful {
-			t.Fatal("no exit within 15s after SIGINT; killed")
+		if stopErr != nil {
+			t.Fatal(stopErr)
 		}
 		if code := spoofdpi.exitCode(); code != 0 {
 			t.Fatalf("exit=%d", code)

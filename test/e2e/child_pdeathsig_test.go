@@ -7,10 +7,11 @@ import (
 	"syscall"
 )
 
-// setParentDeathSignal makes the kernel send SIGINT to the child when the
-// test binary dies without its cleanups, such as at the panic of go test's
-// -timeout, so that spoofdpi stops and resets the network instead of
+// startChild starts cmd, spoofdpi, and makes the kernel send it SIGINT when
+// the test binary dies without its cleanups, such as at the panic of go
+// test's -timeout, so that spoofdpi stops and resets the network instead of
 // keeping the port and the routes.
-func setParentDeathSignal(cmd *exec.Cmd) {
+func startChild(cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGINT}
+	return cmd.Start()
 }
