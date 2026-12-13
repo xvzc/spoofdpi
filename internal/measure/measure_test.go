@@ -301,7 +301,8 @@ func TestCloseReset(t *testing.T) {
 	closeReset(conn)
 	require.NoError(t, server.SetReadDeadline(time.Now().Add(5*time.Second)))
 	_, err = server.Read(make([]byte, 1))
-	assert.ErrorIs(t, err, syscall.ECONNRESET, "the server gets an RST, not a FIN")
+	assert.True(t, netutil.IsErrno(err, syscall.ECONNRESET),
+		"the server gets an RST, not a FIN: %v", err)
 }
 
 func TestPositionWait(t *testing.T) {

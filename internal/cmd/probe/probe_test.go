@@ -1730,8 +1730,16 @@ func TestImportIsolation(t *testing.T) {
 var localIP = net.IPv4(192, 0, 2, 1)
 
 // errReadTimeout is the error a capture handle's read returns when its
-// read timeout expires.
-var errReadTimeout error = syscall.EAGAIN
+// read timeout expires. Where spoofdpi cannot capture, as on Windows,
+// capture.IsReadTimeout matches no error, so it is nil there: the read
+// then returns no data, which the learner skips as a packet it cannot
+// parse.
+var errReadTimeout = func() error {
+	if capture.IsReadTimeout(syscall.EAGAIN) {
+		return syscall.EAGAIN
+	}
+	return nil
+}()
 
 // fakeSource is a packet source fed through frames. A read with nothing to
 // return fails with errReadTimeout after a short wait, as a capture handle

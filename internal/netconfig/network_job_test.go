@@ -3,6 +3,10 @@ package netconfig
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
 	"testing"
 	"time"
 
@@ -247,14 +251,76 @@ func TestResetJobs_NothingApplied(t *testing.T) {
 	assert.Empty(t, logs.String())
 }
 
-func TestCommandAction_Run(t *testing.T) {
-	require.NoError(t, CommandAction{"true"}.Run())
+// helperCommandEnv, when set, makes the test binary run as the helper
+// command that its arguments name, instead of running its tests.
+const helperCommandEnv = "NETCONFIG_HELPER_COMMAND"
 
-	err := CommandAction{"false"}.Run()
+func TestMain(m *testing.M) {
+	if os.Getenv(helperCommandEnv) != "" {
+		runHelperCommand(os.Args[1:])
+	}
+	os.Exit(m.Run())
+}
+
+// childStarted is what the spawn-sleep helper command prints once its
+// child has started.
+const childStarted = "child started"
+
+// runHelperCommand runs as the helper command args names, then exits:
+//
+//   - exit CODE [TEXT]: prints TEXT, if given, and exits with CODE.
+//   - sleep: sleeps for 10 seconds.
+//   - spawn-sleep: starts "sleep" as a child that shares its output,
+//     prints childStarted, and waits for the child.
+//
+// It exits with 2 on arguments that name no helper command.
+func runHelperCommand(args []string) {
+	switch {
+	case len(args) >= 2 && args[0] == "exit":
+		code, err := strconv.Atoi(args[1])
+		if err != nil {
+			break
+		}
+		if len(args) > 2 {
+			fmt.Println(args[2])
+		}
+		os.Exit(code)
+	case len(args) == 1 && args[0] == "sleep":
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	case len(args) == 1 && args[0] == "spawn-sleep":
+		child := exec.Command(os.Args[0], "sleep")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println(childStarted)
+		_ = child.Wait()
+		os.Exit(0)
+	}
+	fmt.Fprintf(os.Stderr, "unknown helper command %q\n", args)
+	os.Exit(2)
+}
+
+// helperCommand returns the argv of the helper command args names, which
+// is this test binary.
+func helperCommand(t *testing.T, args ...string) CommandAction {
+	t.Helper()
+	t.Setenv(helperCommandEnv, "1")
+	bin, err := os.Executable()
+	require.NoError(t, err)
+	return append(CommandAction{bin}, args...)
+}
+
+func TestCommandAction_Run(t *testing.T) {
+	require.NoError(t, helperCommand(t, "exit", "0").Run())
+
+	err := helperCommand(t, "exit", "1").Run()
 	require.EqualError(t, err, "exit status 1")
 
 	// The argument reaches the command as is: no shell splits or expands it.
-	err = CommandAction{"sh", "-c", `echo "$1"; exit 3`, "sh", "a  b; echo $HOME"}.Run()
+	err = helperCommand(t, "exit", "3", "a  b; echo $HOME").Run()
 	require.EqualError(t, err, "exit status 3: a  b; echo $HOME")
 
 	require.Error(t, CommandAction{}.Run())
@@ -262,19 +328,38 @@ func TestCommandAction_Run(t *testing.T) {
 
 func TestRunCommand_KillsAHungCommand(t *testing.T) {
 	prev := commandTimeout
-	commandTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { commandTimeout = prev })
 
-	for _, args := range [][]string{
-		{"sleep", "10"},
-		// The shell is killed, but the sleep it started keeps the output
-		// pipe open.
-		{"sh", "-c", "sleep 10 & wait"},
-	} {
-		start := time.Now()
-		_, err := runCommand(args[0], args[1:]...)
-		require.ErrorContains(t, err, "timed out after 100ms", args)
-		assert.Less(t, time.Since(start), 5*time.Second, args)
+	tcs := []struct {
+		name    string
+		args    CommandAction
+		timeout time.Duration
+		wantOut string
+	}{
+		{
+			name:    "a hung command",
+			args:    helperCommand(t, "sleep"),
+			timeout: 100 * time.Millisecond,
+		},
+		{
+			// The command is killed, but the sleep it started keeps the
+			// output pipe open. The timeout leaves the command time to
+			// start the sleep.
+			name:    "a child keeps the output open",
+			args:    helperCommand(t, "spawn-sleep"),
+			timeout: 2 * time.Second,
+			wantOut: childStarted,
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			commandTimeout = tc.timeout
+			start := time.Now()
+			out, err := runCommand(tc.args[0], tc.args[1:]...)
+			require.ErrorContains(t, err, fmt.Sprintf("timed out after %s", tc.timeout))
+			assert.Contains(t, out, tc.wantOut)
+			assert.Less(t, time.Since(start), tc.timeout+4*time.Second)
+		})
 	}
 }
 

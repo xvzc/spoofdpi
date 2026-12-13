@@ -505,7 +505,7 @@ tls-split-disorder = true
 			name: "file lists are expanded",
 			toml: `
 [[desync.rules]]
-match = { domains = ["file:` + domainsFile + `"], cidrs = ["file:` + cidrsFile + `"] }
+match = { domains = ['file:` + domainsFile + `'], cidrs = ['file:` + cidrsFile + `'] }
 udp-skip = true
 `,
 			assert: func(t *testing.T, cfg *Config) {
@@ -521,7 +521,7 @@ udp-skip = true
 [[conn.rules]]
 match = { domains = ["a.example"] }
 [[conn.rules]]
-match = { domains = ["file:` + dir + `"] }
+match = { domains = ['file:` + dir + `'] }
 `,
 			wantErr: "conn.rules[1]: match.domains: failed to load",
 		},
@@ -686,7 +686,7 @@ ip-families = ["ipv4"]
 			name: "a file read error names the flag",
 			args: []string{
 				"--conn-rule",
-				`match.domains=["file:` + dir + `"], tcp-timeout=5`,
+				`match.domains=['file:` + dir + `'], tcp-timeout=5`,
 			},
 			wantErr: "--conn-rule[0]: match.domains: failed to load",
 		},
@@ -694,7 +694,7 @@ ip-families = ["ipv4"]
 			name: "an error of the file's rules comes before one of the flags'",
 			toml: `
 [[desync.rules]]
-match = { domains = ["file:` + dir + `"] }
+match = { domains = ['file:` + dir + `'] }
 udp-skip = true
 `,
 			args:    []string{"--dns-rule", `match.domains=["a.example"`},

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -577,7 +578,10 @@ func TestConnectAttempt(t *testing.T) {
 	server := testutil.FakeTLSServer(t, stayQuiet)
 	o := connectAttempt(context.Background(), helloConfig(), server)
 	assert.Equal(t, TLSAnswer{Kind: TLSPass}, o.answer)
-	assert.Positive(t, o.rtt)
+	// Windows' clock can measure a loopback connect as 0.
+	if runtime.GOOS != "windows" {
+		assert.Positive(t, o.rtt)
+	}
 
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
