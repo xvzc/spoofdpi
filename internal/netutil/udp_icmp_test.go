@@ -5,8 +5,10 @@ import (
 	"net"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // scriptedConn returns the queued errors from Read and Write in order,
@@ -37,6 +39,24 @@ func TestIsICMPError(t *testing.T) {
 	assert.False(t, isICMPError(opErr(syscall.ECONNRESET)))
 	assert.False(t, isICMPError(net.ErrClosed))
 	assert.False(t, isICMPError(nil))
+}
+
+func TestReportPortUnreachable(t *testing.T) {
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	closed := pc.LocalAddr().String()
+	require.NoError(t, pc.Close())
+
+	conn, err := net.Dial("udp4", closed)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	require.NoError(t, ReportPortUnreachable(conn.(*net.UDPConn)))
+
+	_, err = conn.Write([]byte("x"))
+	require.NoError(t, err)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	assert.True(t, IsPortUnreachable(err), "got %v", err)
 }
 
 func TestICMPTolerantConn(t *testing.T) {

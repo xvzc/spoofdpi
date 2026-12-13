@@ -19,3 +19,10 @@ func SocketErrno(err error) (syscall.Errno, bool) {
 	ok := errors.As(err, &errno)
 	return errno, ok
 }
+
+// IsPortUnreachable reports whether err is, or wraps, the error a connected
+// UDP socket fails with after an ICMP port unreachable came back for a
+// datagram it sent.
+func IsPortUnreachable(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED)
+}

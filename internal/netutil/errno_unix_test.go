@@ -42,3 +42,10 @@ func TestSocketErrno(t *testing.T) {
 	_, ok = SocketErrno(errors.New("other"))
 	assert.False(t, ok)
 }
+
+func TestIsPortUnreachable(t *testing.T) {
+	assert.True(t, IsPortUnreachable(opErr(syscall.ECONNREFUSED)))
+	assert.False(t, IsPortUnreachable(opErr(syscall.ECONNRESET)))
+	assert.False(t, IsPortUnreachable(errors.New("other")))
+	assert.False(t, IsPortUnreachable(nil))
+}

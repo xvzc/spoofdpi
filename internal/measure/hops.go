@@ -297,7 +297,7 @@ func udpFailure(err error) udpAttemptResult {
 		return udpAttemptResult{outcome: udpLocalError, localErr: errno}
 	}
 	switch {
-	case netutil.IsErrno(err, syscall.ECONNREFUSED):
+	case netutil.IsPortUnreachable(err):
 		return udpAttemptResult{outcome: udpPortUnreachable}
 	case netutil.IsErrno(err, syscall.EHOSTUNREACH),
 		netutil.IsErrno(err, syscall.ENETUNREACH):

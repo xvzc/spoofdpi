@@ -18,6 +18,25 @@ func isICMPError(err error) bool {
 		IsErrno(err, syscall.ENETUNREACH)
 }
 
+// ReportPortUnreachable makes conn, a connected UDP socket, fail a read or
+// write with an error for which IsPortUnreachable is true after an ICMP
+// port unreachable came back for a datagram it sent. Unix systems do that
+// by default; Go turns it off on Windows when it connects the socket, so
+// a net.Dialer's Control cannot turn it back on.
+func ReportPortUnreachable(conn *net.UDPConn) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var sockErr error
+	if err := raw.Control(func(fd uintptr) {
+		sockErr = enableUDPConnReset(fd)
+	}); err != nil {
+		return err
+	}
+	return sockErr
+}
+
 // ICMPTolerantConn wraps a connected UDP socket and skips the errors it
 // reports for ICMP messages.
 //

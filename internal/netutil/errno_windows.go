@@ -64,3 +64,13 @@ func SocketErrno(err error) (syscall.Errno, bool) {
 	}
 	return errno, true
 }
+
+// IsPortUnreachable reports whether err is, or wraps, the error a connected
+// UDP socket fails with after an ICMP port unreachable came back for a
+// datagram it sent: WSAECONNRESET, once ReportPortUnreachable has set the
+// socket up. It also matches syscall.ECONNREFUSED for portable callers and
+// tests: on Windows that is a value Go invents, which no system call
+// returns.
+func IsPortUnreachable(err error) bool {
+	return errors.Is(err, windows.WSAECONNRESET) || errors.Is(err, syscall.ECONNREFUSED)
+}

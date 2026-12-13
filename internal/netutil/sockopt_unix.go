@@ -31,3 +31,9 @@ func getsockoptTTL(fd uintptr, isIPv4 bool) (int, error) {
 func getsockoptMSS(fd uintptr) (int, error) {
 	return syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_MAXSEG)
 }
+
+// enableUDPConnReset does nothing: unix systems report an ICMP port
+// unreachable to a connected UDP socket by default.
+func enableUDPConnReset(_ uintptr) error {
+	return nil
+}

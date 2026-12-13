@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
@@ -417,6 +418,9 @@ func quicAnswers(ctx context.Context, addr string, timeout time.Duration) bool {
 		return false
 	}
 	defer func() { _ = conn.Close() }()
+	// A closed port then ends the read at once instead of at the timeout;
+	// without it, the check only takes longer, so a failure is ignored.
+	_ = netutil.ReportPortUnreachable(conn.(*net.UDPConn))
 	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer stop()
 

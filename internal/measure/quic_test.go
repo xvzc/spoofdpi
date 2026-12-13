@@ -856,10 +856,13 @@ func TestScanQUICSupport(t *testing.T) {
 	}
 
 	t.Run("nothing listens", func(t *testing.T) {
+		start := time.Now()
 		assert.False(
 			t,
 			ScanQUICSupport(context.Background(), closedUDPPort(t), time.Second),
 		)
+		assert.Less(t, time.Since(start), 500*time.Millisecond,
+			"the port unreachable ends each try before its timeout")
 	})
 
 	t.Run("cancelled", func(t *testing.T) {

@@ -80,14 +80,26 @@ func (cfg Config) waiting(start time.Time, limit time.Duration) {
 	}
 }
 
-// dialer returns a dialFunc for network, "tcp4" or "udp4".
+// dialer returns a dialFunc for network, "tcp4" or "udp4". A UDP socket
+// reports an ICMP port unreachable, which the UDP scans read as an answer
+// of the server's host.
 func dialer(network string) dialFunc {
 	return func(ctx context.Context, ttl int, addr netip.AddrPort) (net.Conn, error) {
 		d := net.Dialer{}
 		if ttl > 0 {
 			d.Control = ttlControl(ttl)
 		}
-		return d.DialContext(ctx, network, addr.String())
+		conn, err := d.DialContext(ctx, network, addr.String())
+		if err != nil {
+			return nil, err
+		}
+		if udpConn, isUDP := conn.(*net.UDPConn); isUDP {
+			if err := netutil.ReportPortUnreachable(udpConn); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+		}
+		return conn, nil
 	}
 }
 
