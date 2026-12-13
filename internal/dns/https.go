@@ -203,6 +203,6 @@ func (hr *httpsResolver) exchange(
 func isRetryableError(err error) bool {
 	return errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.EPIPE)
+		netutil.IsErrno(err, syscall.ECONNRESET) ||
+		netutil.IsErrno(err, syscall.EPIPE)
 }

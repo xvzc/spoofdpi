@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/xvzc/spoofdpi/internal/measure"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // measureTCP measures the actual TCP hop count to addr, and the hop count
@@ -127,14 +128,7 @@ func setSocketTTL(conn net.Conn, ttl int) error {
 	if err != nil {
 		return err
 	}
-	var sockErr error
-	err = raw.Control(func(fd uintptr) {
-		sockErr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL, ttl)
-	})
-	if err != nil {
-		return err
-	}
-	return sockErr
+	return netutil.SetRawConnTTL(raw, true, ttl)
 }
 
 // defaultStagger is the delay between the starts of two attempts of a scan

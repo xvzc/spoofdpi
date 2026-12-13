@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 // dialLoopbackUDP returns a UDP socket connected to a local listener.
@@ -921,14 +922,8 @@ type wrappedConn struct{ *net.TCPConn }
 func TestSetTTL(t *testing.T) {
 	ttlOf := func(t *testing.T, conn syscall.Conn) int {
 		t.Helper()
-		raw, err := conn.SyscallConn()
+		ttl, err := testutil.IPv4TTL(conn)
 		require.NoError(t, err)
-		var ttl int
-		var optErr error
-		require.NoError(t, raw.Control(func(fd uintptr) {
-			ttl, optErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL)
-		}))
-		require.NoError(t, optErr)
 		return ttl
 	}
 
@@ -949,4 +944,21 @@ func TestSetTTL(t *testing.T) {
 		defer func() { _ = client.Close(); _ = server.Close() }()
 		assert.Error(t, SetTTL(client, true, 7))
 	})
+}
+
+func TestSetRawConnTTL(t *testing.T) {
+	conn, err := net.DialUDP(
+		"udp4",
+		nil,
+		&net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9},
+	)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	raw, err := conn.SyscallConn()
+	require.NoError(t, err)
+
+	require.NoError(t, SetRawConnTTL(raw, true, 5))
+	ttl, err := testutil.IPv4TTL(conn)
+	require.NoError(t, err)
+	assert.Equal(t, 5, ttl)
 }

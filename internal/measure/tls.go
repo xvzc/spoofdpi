@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
@@ -382,8 +383,9 @@ func errAnswer(err error) TLSAnswer {
 		return localAnswer("local error " + LocalErrorName(errno.Error()))
 	}
 	switch {
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNREFUSED),
-		errors.Is(err, syscall.EPIPE):
+	case netutil.IsErrno(err, syscall.ECONNRESET),
+		netutil.IsErrno(err, syscall.ECONNREFUSED),
+		netutil.IsErrno(err, syscall.EPIPE):
 		return TLSAnswer{Kind: TLSReset}
 	case errors.Is(err, context.DeadlineExceeded),
 		errors.As(err, &netErr) && netErr.Timeout():

@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"syscall"
+
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // outcome is the result of one request.
@@ -156,7 +158,7 @@ func requestErrorCode(err error) string {
 		errors.As(err, &recordErr), errors.Is(err, http.ErrSchemeMismatch):
 		return codeBRK
 	// A write after a reset fails with EPIPE.
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE):
+	case netutil.IsErrno(err, syscall.ECONNRESET), netutil.IsErrno(err, syscall.EPIPE):
 		return codeRST
 	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return codeEOF

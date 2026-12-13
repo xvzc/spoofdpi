@@ -104,9 +104,9 @@ func dialFailureLevel(ctx context.Context, err error) zerolog.Level {
 	switch {
 	case ctx.Err() != nil:
 		return zerolog.DebugLevel
-	case errors.Is(err, syscall.ECONNREFUSED),
-		errors.Is(err, syscall.EHOSTUNREACH),
-		errors.Is(err, syscall.ENETUNREACH),
+	case netutil.IsErrno(err, syscall.ECONNREFUSED),
+		netutil.IsErrno(err, syscall.EHOSTUNREACH),
+		netutil.IsErrno(err, syscall.ENETUNREACH),
 		errors.As(err, &netErr) && netErr.Timeout():
 		return zerolog.WarnLevel
 	default:

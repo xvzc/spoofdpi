@@ -11,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // hopTries is the most attempts at the default TTL, and the most rounds of
@@ -128,9 +130,11 @@ func tcpFailure(err error) string {
 		return localErrorReason(errno)
 	}
 	switch {
-	case errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET):
+	case netutil.IsErrno(err, syscall.ECONNREFUSED),
+		netutil.IsErrno(err, syscall.ECONNRESET):
 		return "reset"
-	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+	case netutil.IsErrno(err, syscall.EHOSTUNREACH),
+		netutil.IsErrno(err, syscall.ENETUNREACH):
 		return "unreachable"
 	case errors.Is(err, context.DeadlineExceeded),
 		errors.As(err, &netErr) && netErr.Timeout():
@@ -293,9 +297,10 @@ func udpFailure(err error) udpAttemptResult {
 		return udpAttemptResult{outcome: udpLocalError, localErr: errno}
 	}
 	switch {
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case netutil.IsErrno(err, syscall.ECONNREFUSED):
 		return udpAttemptResult{outcome: udpPortUnreachable}
-	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+	case netutil.IsErrno(err, syscall.EHOSTUNREACH),
+		netutil.IsErrno(err, syscall.ENETUNREACH):
 		return udpAttemptResult{outcome: udpUnreachable}
 	}
 	return udpAttemptResult{outcome: udpNoReply}

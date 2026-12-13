@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // Packet is one IP packet to send. The sender builds the IP header.
@@ -103,8 +104,8 @@ func (e *SendError) Unwrap() error { return e.Err }
 
 // kindOf returns the Kind of the errno that err wraps.
 func kindOf(err error) Kind {
-	var errno syscall.Errno
-	if !errors.As(err, &errno) {
+	errno, ok := netutil.SocketErrno(err)
+	if !ok {
 		return KindOther
 	}
 	switch errno {

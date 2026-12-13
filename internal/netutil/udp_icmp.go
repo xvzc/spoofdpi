@@ -1,7 +1,6 @@
 package netutil
 
 import (
-	"errors"
 	"net"
 	"syscall"
 )
@@ -14,9 +13,9 @@ const maxICMPErrors = 64
 // isICMPError reports whether err is an error a connected UDP socket
 // reports after receiving an ICMP message for an earlier datagram.
 func isICMPError(err error) bool {
-	return errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.EHOSTUNREACH) ||
-		errors.Is(err, syscall.ENETUNREACH)
+	return IsErrno(err, syscall.ECONNREFUSED) ||
+		IsErrno(err, syscall.EHOSTUNREACH) ||
+		IsErrno(err, syscall.ENETUNREACH)
 }
 
 // ICMPTolerantConn wraps a connected UDP socket and skips the errors it

@@ -151,7 +151,7 @@ func relayOneWay(
 	// Filter benign errors.
 	// os.IsTimeout is checked to handle UDP idle timeouts gracefully.
 	if err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.EOF) &&
-		!errors.Is(err, syscall.EPIPE) && !os.IsTimeout(err) {
+		!IsErrno(err, syscall.EPIPE) && !os.IsTimeout(err) {
 		resCh <- relayResult{Written: n, Dir: dir, Err: err}
 		return
 	}
@@ -409,26 +409,20 @@ func SetTTL(conn net.Conn, isIPv4 bool, ttl uint8) error {
 		}
 	}
 
-	var level, opt int
-	if actualIPv4 {
-		level = syscall.IPPROTO_IP
-		opt = syscall.IP_TTL
-	} else {
-		level = syscall.IPPROTO_IPV6
-		opt = syscall.IPV6_UNICAST_HOPS
-	}
+	return SetRawConnTTL(rawConn, actualIPv4, int(ttl))
+}
 
-	var sysErr error
-
-	// Invoke Control to manipulate file descriptor directly.
-	err = rawConn.Control(func(fd uintptr) {
-		sysErr = syscall.SetsockoptInt(int(fd), level, opt, int(ttl))
+// SetRawConnTTL sets the IPv4 TTL, or the IPv6 hop limit when isIPv4 is
+// false, of the packets the socket of c sends from now on.
+func SetRawConnTTL(c syscall.RawConn, isIPv4 bool, ttl int) error {
+	var sockErr error
+	err := c.Control(func(fd uintptr) {
+		sockErr = setsockoptTTL(fd, isIPv4, ttl)
 	})
 	if err != nil {
 		return err
 	}
-
-	return sysErr
+	return sockErr
 }
 
 // MSS returns the maximum segment size the kernel uses for conn: the
@@ -447,11 +441,7 @@ func MSS(conn net.Conn) (int, error) {
 	var mss int
 	var sysErr error
 	err = rawConn.Control(func(fd uintptr) {
-		mss, sysErr = syscall.GetsockoptInt(
-			int(fd),
-			syscall.IPPROTO_TCP,
-			syscall.TCP_MAXSEG,
-		)
+		mss, sysErr = getsockoptMSS(fd)
 	})
 	if err != nil {
 		return 0, err

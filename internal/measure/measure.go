@@ -10,12 +10,13 @@ package measure
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/netip"
 	"slices"
 	"syscall"
 	"time"
+
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // BenignSNI is the server name of the benign ClientHellos and Initials:
@@ -95,14 +96,7 @@ func dialer(network string) dialFunc {
 // TCP SYN too.
 func ttlControl(ttl int) func(network, address string, c syscall.RawConn) error {
 	return func(network, address string, c syscall.RawConn) error {
-		var sockErr error
-		err := c.Control(func(fd uintptr) {
-			sockErr = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL, ttl)
-		})
-		if err != nil {
-			return err
-		}
-		return sockErr
+		return netutil.SetRawConnTTL(c, true, ttl)
 	}
 }
 
@@ -167,8 +161,8 @@ var localErrnoNames = map[syscall.Errno]string{
 // localError returns the local error err is, if it is one. An attempt
 // that fails with it says nothing about the path to the server.
 func localError(err error) (syscall.Errno, bool) {
-	var errno syscall.Errno
-	if !errors.As(err, &errno) {
+	errno, ok := netutil.SocketErrno(err)
+	if !ok {
 		return 0, false
 	}
 	return errno, slices.Contains(localErrnos, errno)

@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -30,6 +29,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/proto"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 func TestCutPieces(t *testing.T) {
@@ -1079,14 +1079,8 @@ func loopbackConn(t *testing.T) *net.TCPConn {
 // socketTTL returns the TTL set on conn's socket.
 func socketTTL(t *testing.T, conn *net.TCPConn) int {
 	t.Helper()
-	raw, err := conn.SyscallConn()
+	ttl, err := testutil.IPv4TTL(conn)
 	require.NoError(t, err)
-	var ttl int
-	var optErr error
-	require.NoError(t, raw.Control(func(fd uintptr) {
-		ttl, optErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL)
-	}))
-	require.NoError(t, optErr)
 	return ttl
 }
 
@@ -1097,19 +1091,9 @@ type ttlRecordingConn struct {
 }
 
 func (c *ttlRecordingConn) Write(b []byte) (int, error) {
-	raw, err := c.SyscallConn()
+	ttl, err := testutil.IPv4TTL(c)
 	if err != nil {
 		return 0, err
-	}
-	var ttl int
-	var optErr error
-	if err := raw.Control(func(fd uintptr) {
-		ttl, optErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL)
-	}); err != nil {
-		return 0, err
-	}
-	if optErr != nil {
-		return 0, optErr
 	}
 	c.ttls = append(c.ttls, ttl)
 	return c.TCPConn.Write(b)

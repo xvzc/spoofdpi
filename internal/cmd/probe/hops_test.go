@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/testutil"
 )
 
 // fakeConn is a connection that only has a local address.
@@ -326,14 +327,8 @@ func TestMeasureUDP_LearnedPortUnreachable(t *testing.T) {
 // socketTTL returns the IPv4 TTL set on conn's socket.
 func socketTTL(t *testing.T, conn syscall.Conn) int {
 	t.Helper()
-	raw, err := conn.SyscallConn()
+	ttl, err := testutil.IPv4TTL(conn)
 	require.NoError(t, err)
-	var ttl int
-	var sockErr error
-	require.NoError(t, raw.Control(func(fd uintptr) {
-		ttl, sockErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL)
-	}))
-	require.NoError(t, sockErr)
 	return ttl
 }
 
