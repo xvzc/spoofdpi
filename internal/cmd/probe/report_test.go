@@ -13,7 +13,7 @@ import (
 
 func target(t *testing.T, in string) Target {
 	t.Helper()
-	tg, err := ParseTarget(in)
+	tg, _, err := ParseTarget(in)
 	require.NoError(t, err)
 	return tg
 }

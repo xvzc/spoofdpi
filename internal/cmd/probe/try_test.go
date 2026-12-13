@@ -186,6 +186,21 @@ func TestProber_ClearedHosts(t *testing.T) {
 		assert.Empty(t, stderr.String())
 	})
 
+	t.Run("QUIC checks only", func(t *testing.T) {
+		benign = map[netip.AddrPort]int{}
+		quicBenign = map[netip.AddrPort]int{}
+		quicOnly := Result{
+			Target: target(t, "quic://c.test"),
+			Addr:   addr1,
+			QUIC: QUICResult{
+				Status: QUICCensored, DPI: QUICDPIResult{Fake: passedFake},
+			},
+		}
+		p.clearedResults(context.Background(), []Result{quicOnly}, &bytes.Buffer{})
+		assert.Empty(t, benign, "no wait over TLS, whose checks did not run")
+		assert.Equal(t, map[netip.AddrPort]int{server1: 1}, quicBenign)
+	})
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	assert.Nil(t, p.clearedResults(ctx, results, &bytes.Buffer{}), "ctx ended")

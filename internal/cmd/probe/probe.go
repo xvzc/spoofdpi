@@ -20,19 +20,21 @@
 //     UDP reply to the probe at the default TTL, with the same capture and
 //     estimate as spoofdpi's UDP sniffer.
 //
-// It then runs the QUIC check of its quic section (see QUICResult):
-// whether the server answers a QUIC v1 Initial for the site, compared with
-// one for a benign name. For a censored site, the fake check of the quic
-// dpi subsection sends a fake Initial for another name, with a TTL that
-// dies before the server, before the site's Initial, to see whether it
-// fools the DPI. For a clear or censored site, the quic server check sends
-// the fake so that it reaches the server, to see whether the server still
-// answers the Initial after it. Then it runs the DPI checks of its dpi
-// subsection (see DPIResult): how a ClientHello is blocked, whether it
-// gets through in small chunks, with spoofdpi's disorder or after
-// spoofdpi's fake packets, and the hop the DPI is at. The server check of
-// its server subsection (see ServerResult) then sends the fake packets so
-// that they reach the server, to see whether it drops them.
+// It then runs the QUIC check of its quic section (see QUICResult), unless
+// the target was given as https://: whether the server answers a QUIC v1
+// Initial for the site, compared with one for a benign name. For a censored
+// site, the fake check of the quic dpi subsection sends a fake Initial for
+// another name, with a TTL that dies before the server, before the site's
+// Initial, to see whether it fools the DPI. For a clear or censored site,
+// the quic server check sends the fake so that it reaches the server, to
+// see whether the server still answers the Initial after it. Then, unless
+// the target was given as quic://, it runs the DPI checks of the dpi
+// subsection of its https section (see DPIResult): how a ClientHello is
+// blocked, whether it gets through in small chunks, with spoofdpi's
+// disorder or after spoofdpi's fake packets, and the hop the DPI is at.
+// The server check of its server subsection (see ServerResult) then sends
+// the fake packets so that they reach the server, to see whether it drops
+// them.
 //
 // The learned hop counts, the hop of a DPI that blocks silently, and the
 // fake and server checks of the https section need packet capture, usually
@@ -71,11 +73,9 @@ import (
 
 // Options configures a probe run.
 type Options struct {
-	// Hosts are the targets, as ParseTarget accepts them.
+	// Hosts are the targets, as ParseTarget accepts them. An https:// and
+	// a quic:// value of one target make one target with both checks.
 	Hosts []string
-	// QUICHosts are the targets of Hosts whose QUIC checks run, as
-	// ParseTarget accepts them; nil means every target.
-	QUICHosts []string
 	Config
 	// DNS are the options host names are resolved with.
 	DNS config.DNSOptions
@@ -132,12 +132,12 @@ type deps struct {
 // to stderr, and, when stderr is a terminal, a status line rewritten in
 // place that shows the progress. Up to maxConcurrentTargets targets run at a
 // time, except that targets at the same address run one after another: first
-// the hop counts of all of them, then, per target, its QUIC checks, unless
-// opts.QUICHosts leaves it out, and its DPI checks. It returns an error when
-// the probe cannot run, for example because opts is invalid; the
-// measurements do not change it. SIGINT, SIGTERM and SIGHUP, or cancelling
-// ctx, stop the probe; Run then reports the targets that finished and
-// returns an *InterruptedError.
+// the hop counts of all of them, then, per target, its QUIC checks and its
+// DPI checks, each unless the scheme of the target leaves it out. It
+// returns an error when the probe cannot run, for example because opts is
+// invalid; the measurements do not change it. SIGINT, SIGTERM and SIGHUP,
+// or cancelling ctx, stop the probe; Run then reports the targets that
+// finished and returns an *InterruptedError.
 //
 // With opts.TryRecommended, after the report, Run waits for the residual
 // blocks at the targets to clear, drops the targets where one does not,
@@ -172,10 +172,6 @@ func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 
 func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) error {
 	targets, err := opts.targets()
-	if err != nil {
-		return err
-	}
-	checkQUIC, err := opts.quicTargets(targets)
 	if err != nil {
 		return err
 	}
@@ -290,7 +286,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 			if !acquire() {
 				return
 			}
-			if checkQUIC[i] {
+			if t.QUIC {
 				results[i].QUIC = p.measureQUIC(
 					ctx, t, addrs[i], results[i].UDP, prevQUIC, progress(i))
 			}
@@ -298,8 +294,10 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 				<-slots
 				return
 			}
-			results[i].DPI, results[i].Server = p.measureDPI(
-				ctx, t, addrs[i], results[i].TCP, prevTLS, progress(i))
+			if t.HTTPS {
+				results[i].DPI, results[i].Server = p.measureDPI(
+					ctx, t, addrs[i], results[i].TCP, prevTLS, progress(i))
+			}
 			<-slots
 			if ctx.Err() != nil {
 				return
@@ -424,8 +422,10 @@ func interruptedError(ctx context.Context) error {
 	return &InterruptedError{}
 }
 
-// targets validates opts and returns the parsed targets. It rejects a
-// target given twice.
+// targets validates opts and returns the parsed targets, in order. An
+// https:// and a quic:// value of one target make one target, in the place
+// of the first. It rejects a target given twice with the same scheme, or
+// both with and without one.
 func (opts Options) targets() ([]Target, error) {
 	switch {
 	case len(opts.Hosts) == 0:
@@ -437,50 +437,33 @@ func (opts Options) targets() ([]Target, error) {
 	case opts.TryRecommended && opts.Livetest == nil:
 		return nil, errors.New("--try-recommended: no livetest to run")
 	}
-	targets := make([]Target, len(opts.Hosts))
-	for i, h := range opts.Hosts {
-		t, err := ParseTarget(h)
+	var targets []Target
+	// given maps the host and port of each target to its values by
+	// scheme, and index to its place in targets.
+	given := map[string]livetest.HostSchemes{}
+	index := map[string]int{}
+	for _, h := range opts.Hosts {
+		t, scheme, err := ParseTarget(h)
 		if err != nil {
 			return nil, fmt.Errorf("--host: %w", err)
 		}
-		if slices.ContainsFunc(targets[:i], func(o Target) bool {
-			return o.Host == t.Host && o.Port == t.Port
-		}) {
-			return nil, fmt.Errorf("--host: %q is given twice", h)
+		key := livetest.JoinHost(t.Host, t.Port)
+		i, ok := index[key]
+		if !ok {
+			given[key] = livetest.HostSchemes{}
 		}
-		targets[i] = t
+		if err := given[key].Add(scheme, h); err != nil {
+			return nil, fmt.Errorf("--host: %w", err)
+		}
+		if !ok {
+			index[key] = len(targets)
+			targets = append(targets, t)
+			continue
+		}
+		targets[i].HTTPS = targets[i].HTTPS || t.HTTPS
+		targets[i].QUIC = targets[i].QUIC || t.QUIC
 	}
 	return targets, nil
-}
-
-// quicTargets validates opts.QUICHosts, each one of targets, and reports,
-// for each of targets, whether its QUIC checks run: for every one when
-// opts.QUICHosts is nil.
-func (opts Options) quicTargets(targets []Target) ([]bool, error) {
-	checked := make([]bool, len(targets))
-	if opts.QUICHosts == nil {
-		for i := range checked {
-			checked[i] = true
-		}
-		return checked, nil
-	}
-	for _, h := range opts.QUICHosts {
-		t, err := ParseTarget(h)
-		if err != nil {
-			return nil, fmt.Errorf("--quic-host: %w", err)
-		}
-		i := slices.IndexFunc(targets, func(o Target) bool {
-			return o.Host == t.Host && o.Port == t.Port
-		})
-		switch {
-		case i < 0:
-			return nil, fmt.Errorf("--quic-host: %q is not a --host", h)
-		case checked[i]:
-			return nil, fmt.Errorf("--quic-host: %q is given twice", h)
-		}
-		checked[i] = true
-	}
-	return checked, nil
 }
 
 // validAddrs returns the valid addresses of addrs, those of the targets

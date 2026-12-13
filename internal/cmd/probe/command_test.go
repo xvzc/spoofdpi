@@ -46,6 +46,8 @@ func TestCommand_Help(t *testing.T) {
 		assert.Contains(t, out, "  "+flag+" ")
 	}
 	assert.NotContains(t, out, "--url")
+	assert.NotContains(t, out, "--quic-host")
+	assert.Contains(t, out, "[https://|quic://]host[:port]")
 	assert.NotContains(t, out, "--config")
 	assert.NotContains(t, out, "--clean")
 	assert.NotContains(t, out, "--dns-qtype")
@@ -70,9 +72,9 @@ func TestCommand_UsageErrors(t *testing.T) {
 			wantErr: `unexpected arguments: ["b.test"]`,
 		},
 		{
-			name:    "scheme",
-			args:    []string{"--host", "https://a.test"},
-			wantErr: `invalid value "https://a.test" for flag -host: "https://a.test": give host[:port], without a scheme`,
+			name:    "other scheme",
+			args:    []string{"--host", "http://a.test"},
+			wantErr: `invalid value "http://a.test" for flag -host: "http://a.test": the scheme must be https:// or quic://`,
 		},
 		{
 			name:    "bad port",
@@ -85,38 +87,25 @@ func TestCommand_UsageErrors(t *testing.T) {
 			wantErr: `--host: "a.test:443" is given twice`,
 		},
 		{
-			name:    "bad quic host",
-			args:    []string{"--host", "a.test", "--quic-host", "a.test:0"},
-			wantErr: `invalid value "a.test:0" for flag -quic-host: "a.test:0": the port must be from 1 to 65535`,
+			name:    "same scheme twice",
+			args:    []string{"--host", "quic://a.test", "--host", "QUIC://A.test:443"},
+			wantErr: `--host: "QUIC://A.test:443" is given twice`,
 		},
 		{
-			name: "quic hosts in one value",
-			args: []string{
-				"--host",
-				"a.test",
-				"--host",
-				"b.test",
-				"--quic-host",
-				"a.test,b.test",
-			},
-			wantErr: `invalid value "a.test,b.test" for flag -quic-host: "a.test,b.test": give one host per flag`,
+			name: "bare and scheme of one target",
+			args: []string{"--host", "a.test", "--host", "https://a.test"},
+			wantErr: `--host: "a.test" and "https://a.test" name the same site: ` +
+				`give it once without a scheme, or as https:// and quic:// values`,
 		},
 		{
-			name:    "quic host not a host",
-			args:    []string{"--host", "a.test", "--quic-host", "a.test:8443"},
-			wantErr: `--quic-host: "a.test:8443" is not a --host`,
+			name:    "scheme and bare of one target",
+			args:    []string{"--host", "quic://a.test:8443", "--host", "a.test:8443"},
+			wantErr: `--host: "quic://a.test:8443" and "a.test:8443" name the same site`,
 		},
 		{
-			name: "quic host twice",
-			args: []string{
-				"--host",
-				"a.test",
-				"--quic-host",
-				"A.test",
-				"--quic-host",
-				"a.test:443",
-			},
-			wantErr: `--quic-host: "a.test:443" is given twice`,
+			name:    "quic-host is not a probe flag",
+			args:    []string{"--host", "a.test", "--quic-host", "a.test"},
+			wantErr: "flag provided but not defined: -quic-host",
 		},
 		{
 			name:    "url is not a probe flag",
@@ -226,22 +215,32 @@ func TestCommand_CommaInHost(t *testing.T) {
 
 func TestParseTarget(t *testing.T) {
 	for _, tc := range []struct {
-		in, input string
-		port      int
+		in, input   string
+		port        int
+		scheme      string
+		https, quic bool
 	}{
-		{"a.test", "a.test", 443},
-		{"example.com", "example.com", 443},
-		{"x", "x", 443},
-		{"1.2.3.4", "1.2.3.4", 443},
-		{"192.0.2.1", "192.0.2.1", 443},
-		{"a.test:8443", "a.test", 8443},
-		{"a.test:443", "a.test", 443},
-		{"192.0.2.1:80", "192.0.2.1", 80},
+		{"a.test", "a.test", 443, "", true, true},
+		{"example.com", "example.com", 443, "", true, true},
+		{"x", "x", 443, "", true, true},
+		{"1.2.3.4", "1.2.3.4", 443, "", true, true},
+		{"192.0.2.1", "192.0.2.1", 443, "", true, true},
+		{"a.test:8443", "a.test", 8443, "", true, true},
+		{"a.test:443", "a.test", 443, "", true, true},
+		{"192.0.2.1:80", "192.0.2.1", 80, "", true, true},
+		{"https://a.test", "a.test", 443, "https", true, false},
+		{"quic://a.test", "a.test", 443, "quic", false, true},
+		{"HTTPS://a.test:8443", "a.test", 8443, "https", true, false},
+		{"Quic://192.0.2.1:8443", "192.0.2.1", 8443, "quic", false, true},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
-			got, err := ParseTarget(tc.in)
+			got, scheme, err := ParseTarget(tc.in)
 			require.NoError(t, err)
-			assert.Equal(t, Target{Input: tc.input, Host: tc.input, Port: tc.port}, got)
+			assert.Equal(t, Target{
+				Input: tc.input, Host: tc.input, Port: tc.port,
+				HTTPS: tc.https, QUIC: tc.quic,
+			}, got)
+			assert.Equal(t, tc.scheme, scheme)
 		})
 	}
 }
@@ -259,9 +258,10 @@ func TestParseTarget_Normalized(t *testing.T) {
 		{"Bücher.example", "Bücher.example", "xn--bcher-kva.example"},
 		{"例え.テスト", "例え.テスト", "xn--r8jz45g.xn--zckzah"},
 		{"Bücher.example:8443", "Bücher.example", "xn--bcher-kva.example"},
+		{"quic://WWW.Example.COM", "WWW.Example.COM", "www.example.com"},
 	} {
 		t.Run(tc.in, func(t *testing.T) {
-			got, err := ParseTarget(tc.in)
+			got, _, err := ParseTarget(tc.in)
 			require.NoError(t, err)
 			assert.Equal(t, tc.input, got.Input, "the input is kept for the report")
 			assert.Equal(t, tc.host, got.Host)
@@ -276,13 +276,43 @@ func TestParseTarget_Rejected(t *testing.T) {
 	}{
 		{in: "", wantError: `host is missing`},
 		{
-			in:        "https://a.test",
-			wantError: `"https://a.test": give host[:port], without a scheme`,
+			in:        "http://a.test",
+			wantError: `"http://a.test": the scheme must be https:// or quic://`,
 		},
 		{
-			in:        "quic://a.test:443",
-			wantError: `"quic://a.test:443": give host[:port], without a scheme`,
+			in:        "ftp://a.test:443",
+			wantError: `"ftp://a.test:443": the scheme must be https:// or quic://`,
 		},
+		{in: "https://", wantError: `"https://": host is missing`},
+		{
+			in:        "https://a.test/",
+			wantError: `"https://a.test/": "a.test/": give host[:port], without a path or query`,
+		},
+		{
+			in:        "quic://a.test?q=1",
+			wantError: `"quic://a.test?q=1": "a.test?q=1": give host[:port], without a path or query`,
+		},
+		{
+			in:        "https://u@a.test",
+			wantError: `"https://u@a.test": "u@a.test": give host[:port], without user info`,
+		},
+		{
+			in:        "quic://a.test:0",
+			wantError: `"quic://a.test:0": "a.test:0": the port must be from 1 to 65535`,
+		},
+		{
+			in:        "https://https://a.test",
+			wantError: `"https://https://a.test": "https://a.test": give host[:port], without a scheme`,
+		},
+		{
+			in:        "quic://[2001:db8::1]",
+			wantError: `"quic://[2001:db8::1]": only host names and IPv4 addresses are probed`,
+		},
+		{
+			in:        "https://2001:db8::1",
+			wantError: `"https://2001:db8::1": only host names and IPv4 addresses are probed`,
+		},
+		{in: "quic://1.2.3", wantError: `"quic://1.2.3": not an IPv4 address`},
 		{in: "a.test/", wantError: `"a.test/": give host[:port], without a path or query`},
 		{
 			in:        "a.test?q=1",
@@ -333,7 +363,7 @@ func TestParseTarget_Rejected(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.in, func(t *testing.T) {
-			_, err := ParseTarget(tc.in)
+			_, _, err := ParseTarget(tc.in)
 			require.Error(t, err)
 			assert.True(t, strings.HasPrefix(err.Error(), tc.wantError), err.Error())
 		})
@@ -341,9 +371,9 @@ func TestParseTarget_Rejected(t *testing.T) {
 }
 
 func TestCheckTargets(t *testing.T) {
-	assert.NoError(t, checkTargets([]string{"a.test", "b.test"}))
-	assert.EqualError(t, checkTargets([]string{"a.test", "https://b.test"}),
-		`"https://b.test": give host[:port], without a scheme`)
+	assert.NoError(t, checkTargets([]string{"a.test", "https://b.test", "quic://b.test"}))
+	assert.EqualError(t, checkTargets([]string{"a.test", "http://b.test"}),
+		`"http://b.test": the scheme must be https:// or quic://`)
 }
 
 func TestDNSOptions_DefaultsWithFlagOverrides(t *testing.T) {
@@ -396,10 +426,14 @@ func TestCommand_Options(t *testing.T) {
 	assert.Equal(t, []string{"a.test"}, opts.Hosts)
 	assert.Equal(t, Config{MaxTTL: 8, Timeout: 3 * time.Second}, opts.Config)
 	assert.Equal(t, config.DNSModeHTTPS, opts.DNS.Mode)
-	assert.Nil(t, opts.QUICHosts, "without --quic-host, every target's QUIC is checked")
 
-	opts = parsedOptions(t, "--host", "b.test:8443", "--quic-host", "b.test:8443")
-	assert.Equal(t, []string{"b.test:8443"}, opts.QUICHosts)
+	opts = parsedOptions(t, "--host", "https://b.test:8443", "--host", "QUIC://c.test")
+	assert.Equal(
+		t,
+		[]string{"a.test", "https://b.test:8443", "QUIC://c.test"},
+		opts.Hosts,
+		"the values are passed on as given",
+	)
 }
 
 func TestCommand_SafeSNI(t *testing.T) {

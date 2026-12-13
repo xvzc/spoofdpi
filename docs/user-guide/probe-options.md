@@ -2,8 +2,7 @@
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
-| `--host` | - | Site to probe, as `host` or `host:port`: a host name or IPv4 address, with port `443` by default. Repeatable; at least one is required. |
-| `--quic-host` | - | `--host` whose QUIC is checked, as `host` or `host:port`. When given, only these targets get the checks of the `quic` section; the others show only `hops(udp)` there. Repeatable. |
+| `--host` | - | Site to probe, as `[https://\|quic://]host[:port]`: a host name or IPv4 address, with port `443` by default. See [Targets](#targets). Repeatable; at least one is required. |
 | `--max-ttl` | `32` | Highest TTL to try, from 1 to 255. |
 | `--timeout` | `2s` | Timeout of each connection attempt, each wait for a UDP answer, and each wait for an answer in the DPI checks. |
 | `--safe-sni` | picked at start | A server name that is not blocked, carried by the fake QUIC Initials and fake ClientHellos. Without it, probe picks one as [spoofdpi does](desync.md#safe-sni) and prints it after the `dns` line. |
@@ -16,6 +15,16 @@
 ## Targets
 
 `--host` is a host name or IPv4 address, with an optional port, such as `example.org:8443`. The port is `443` by default, and every check of the target uses it, over TCP and UDP. Only IPv4 is probed. Targets are probed in parallel, except those that share an address.
+
+A scheme chooses which checks a target gets. Both hop counts are measured for every target.
+
+| `--host` | Checks |
+| :--- | :--- |
+| `HOST[:PORT]` | The TLS checks of the `https` section and the QUIC checks of the `quic` section. |
+| `https://HOST[:PORT]` | The TLS checks only. The `quic` section shows only `hops(udp)`. |
+| `quic://HOST[:PORT]` | The QUIC checks only. The `https` section shows only `hops(tcp)`. |
+
+Giving a site as both `https://HOST` and `quic://HOST` makes one target with both, as `HOST` does.
 
 ## DNS
 

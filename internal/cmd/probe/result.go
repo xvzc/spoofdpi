@@ -39,7 +39,7 @@ type QUICStatus int
 
 const (
 	// QUICNotRun: the check did not run, because the probe was
-	// interrupted or --quic-host left the target out.
+	// interrupted or the target was given as https://.
 	QUICNotRun QUICStatus = iota
 	// QUICClear: the server answered the Initial for the target's host.
 	QUICClear

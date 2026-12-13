@@ -128,11 +128,11 @@ type target struct {
 	https, quic bool
 }
 
-// The schemes of a --host value; schemeNone is a value without one.
+// The schemes of a --host value; SchemeNone is a value without one.
 const (
-	schemeNone  = ""
-	schemeHTTPS = "https"
-	schemeQUIC  = "quic"
+	SchemeNone  = ""
+	SchemeHTTPS = "https"
+	SchemeQUIC  = "quic"
 )
 
 // parseHosts parses the --host values, in order, into the targets that
@@ -143,7 +143,7 @@ const (
 // with both, in the place of the first.
 func parseHosts(values []string) (targets []target, bare []site, err error) {
 	// given maps the key of each site to its values by scheme.
-	given := map[string]map[string]string{}
+	given := map[string]HostSchemes{}
 	index := map[string]int{}
 	for _, v := range values {
 		scheme, s, err := parseHost(v)
@@ -153,21 +153,12 @@ func parseHosts(values []string) (targets []target, bare []site, err error) {
 		key := s.key()
 		schemes := given[key]
 		if schemes == nil {
-			schemes = map[string]string{}
+			schemes = HostSchemes{}
 			given[key] = schemes
 		}
-		if _, ok := schemes[scheme]; ok {
-			return nil, nil, fmt.Errorf("--host: %q is given twice", v)
+		if err := schemes.Add(scheme, v); err != nil {
+			return nil, nil, fmt.Errorf("--host: %w", err)
 		}
-		for _, other := range []string{schemeNone, schemeHTTPS, schemeQUIC} {
-			otherValue, ok := schemes[other]
-			if ok && (other == schemeNone) != (scheme == schemeNone) {
-				return nil, nil, fmt.Errorf("--host: %q and %q name the same site: "+
-					"give it once without a scheme, or as https:// and quic:// values",
-					otherValue, v)
-			}
-		}
-		schemes[scheme] = v
 
 		i, ok := index[key]
 		if !ok {
@@ -176,32 +167,69 @@ func parseHosts(values []string) (targets []target, bare []site, err error) {
 			targets = append(targets, target{site: s})
 		}
 		switch scheme {
-		case schemeNone:
+		case SchemeNone:
 			targets[i].https = true
 			bare = append(bare, s)
-		case schemeHTTPS:
+		case SchemeHTTPS:
 			targets[i].https = true
-		case schemeQUIC:
+		case SchemeQUIC:
 			targets[i].quic = true
 		}
 	}
 	return targets, bare, nil
 }
 
+// HostSchemes maps the schemes of the --host values given for one site
+// to those values.
+type HostSchemes map[string]string
+
+// Add records v, a --host value of the site with scheme. It fails when
+// the site already has a value with that scheme, or when one of v and a
+// value the site already has has a scheme and the other has none. Its
+// errors do not name the flag: the caller adds it.
+func (s HostSchemes) Add(scheme, v string) error {
+	if _, ok := s[scheme]; ok {
+		return fmt.Errorf("%q is given twice", v)
+	}
+	for _, other := range []string{SchemeNone, SchemeHTTPS, SchemeQUIC} {
+		otherValue, ok := s[other]
+		if ok && (other == SchemeNone) != (scheme == SchemeNone) {
+			return fmt.Errorf("%q and %q name the same site: "+
+				"give it once without a scheme, or as https:// and quic:// values",
+				otherValue, v)
+		}
+	}
+	s[scheme] = v
+	return nil
+}
+
+// CutScheme splits a --host value, [scheme://]rest, into its scheme, in
+// lower case and SchemeNone when it has none, and the rest. The scheme,
+// in any case, must be https or quic. Its errors do not name the flag:
+// the caller adds it.
+func CutScheme(v string) (scheme, rest string, err error) {
+	before, after, ok := strings.Cut(v, "://")
+	if !ok {
+		return SchemeNone, v, nil
+	}
+	scheme = strings.ToLower(before)
+	if scheme != SchemeHTTPS && scheme != SchemeQUIC {
+		return "", "", fmt.Errorf("%q: the scheme must be https:// or quic://", v)
+	}
+	return scheme, after, nil
+}
+
 // parseHost parses a --host value, [scheme://]host[:port], whose scheme,
 // in any case, is https or quic, and returns the scheme in lower case.
 // Its errors do not name the flag: the caller adds it.
 func parseHost(v string) (scheme string, s site, err error) {
-	rest := v
-	if before, after, ok := strings.Cut(v, "://"); ok {
-		scheme, rest = strings.ToLower(before), after
-		if scheme != schemeHTTPS && scheme != schemeQUIC {
-			return "", site{}, fmt.Errorf("%q: the scheme must be https:// or quic://", v)
-		}
+	scheme, rest, err := CutScheme(v)
+	if err != nil {
+		return "", site{}, err
 	}
 	host, port, err := SplitHost(rest)
 	switch {
-	case err != nil && scheme != schemeNone:
+	case err != nil && scheme != SchemeNone:
 		return "", site{}, fmt.Errorf("%q: %w", v, err)
 	case err != nil:
 		return "", site{}, err

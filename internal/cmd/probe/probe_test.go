@@ -576,13 +576,35 @@ func TestOptions_Targets(t *testing.T) {
 		},
 		{
 			name:    "bad host",
-			modify:  func(o *Options) { o.Hosts = []string{"https://a.test"} },
-			wantErr: `--host: "https://a.test": give host[:port], without a scheme`,
+			modify:  func(o *Options) { o.Hosts = []string{"http://a.test"} },
+			wantErr: `--host: "http://a.test": the scheme must be https:// or quic://`,
 		},
 		{
 			name:    "same host twice",
 			modify:  func(o *Options) { o.Hosts = []string{"a.test", "B.test", "A.test:443"} },
 			wantErr: `--host: "A.test:443" is given twice`,
+		},
+		{
+			name: "same scheme twice",
+			modify: func(o *Options) {
+				o.Hosts = []string{"https://a.test", "quic://a.test", "HTTPS://A.test:443"}
+			},
+			wantErr: `--host: "HTTPS://A.test:443" is given twice`,
+		},
+		{
+			name:   "bare and scheme of one target",
+			modify: func(o *Options) { o.Hosts = []string{"a.test", "quic://a.test"} },
+			wantErr: `--host: "a.test" and "quic://a.test" name the same site: ` +
+				`give it once without a scheme, or as https:// and quic:// values`,
+		},
+		{
+			name: "scheme and bare of one target, by its punycode",
+			modify: func(o *Options) {
+				o.Hosts = []string{"https://Bücher.example", "xn--bcher-kva.example"}
+			},
+			wantErr: `--host: "https://Bücher.example" and "xn--bcher-kva.example" ` +
+				`name the same site: ` +
+				`give it once without a scheme, or as https:// and quic:// values`,
 		},
 		{
 			name:    "try-recommended without livetest",
@@ -605,6 +627,56 @@ func TestOptions_Targets(t *testing.T) {
 	opts.MaxTTL = 255
 	_, err := opts.targets()
 	assert.NoError(t, err)
+}
+
+func TestOptions_Targets_Schemes(t *testing.T) {
+	tcs := []struct {
+		name  string
+		hosts []string
+		want  []Target
+	}{
+		{
+			name:  "bare host runs both",
+			hosts: []string{"a.test"},
+			want: []Target{
+				{Input: "a.test", Host: "a.test", Port: 443, HTTPS: true, QUIC: true},
+			},
+		},
+		{
+			name:  "https only",
+			hosts: []string{"https://a.test:8443"},
+			want:  []Target{{Input: "a.test", Host: "a.test", Port: 8443, HTTPS: true}},
+		},
+		{
+			name:  "quic only",
+			hosts: []string{"QUIC://192.0.2.1"},
+			want:  []Target{{Input: "192.0.2.1", Host: "192.0.2.1", Port: 443, QUIC: true}},
+		},
+		{
+			name:  "https and quic of one target merge in the place of the first",
+			hosts: []string{"quic://A.test", "b.test", "https://a.test:443"},
+			want: []Target{
+				{Input: "A.test", Host: "a.test", Port: 443, HTTPS: true, QUIC: true},
+				{Input: "b.test", Host: "b.test", Port: 443, HTTPS: true, QUIC: true},
+			},
+		},
+		{
+			name:  "other ports are other targets",
+			hosts: []string{"https://a.test", "quic://a.test:8443", "a.test:80"},
+			want: []Target{
+				{Input: "a.test", Host: "a.test", Port: 443, HTTPS: true},
+				{Input: "a.test", Host: "a.test", Port: 8443, QUIC: true},
+				{Input: "a.test", Host: "a.test", Port: 80, HTTPS: true, QUIC: true},
+			},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := testOptions(tc.hosts...).targets()
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 // timeline records the order of the hop measurements of addresses, and of
@@ -1251,9 +1323,9 @@ func TestRun_QUICResidual(t *testing.T) {
 	}
 }
 
-// TestRun_QUICResidualPastUncheckedTarget checks that a target whose QUIC
-// --quic-host leaves out does not clear the residual block of the target
-// before it at the same address for the target after it.
+// TestRun_QUICResidualPastUncheckedTarget checks that a target given as
+// https://, whose QUIC is not checked, does not clear the residual block of
+// the target before it at the same address for the target after it.
 func TestRun_QUICResidualPastUncheckedTarget(t *testing.T) {
 	d := testDeps(hosts(map[string]string{
 		"a.test": "203.0.113.1", "b.test": "203.0.113.1", "c.test": "203.0.113.1",
@@ -1273,8 +1345,7 @@ func TestRun_QUICResidualPastUncheckedTarget(t *testing.T) {
 		}
 		return measure.QUICCensorship{Verdict: measure.QUICClear, Waited: cfg.Recheck}, true
 	}
-	opts := testOptions("a.test", "b.test", "c.test")
-	opts.QUICHosts = []string{"a.test", "c.test"}
+	opts := testOptions("a.test", "https://b.test", "c.test")
 	opts.MaxTTL = 2
 
 	var stdout bytes.Buffer
@@ -1286,6 +1357,43 @@ func TestRun_QUICResidualPastUncheckedTarget(t *testing.T) {
 		"  quic\n"+
 		"    status      clear\n"+
 		"    note        waited 0s for residual block from a.test\n")
+}
+
+// TestRun_TLSResidualPastUncheckedTarget checks that a target given as
+// quic://, whose TLS is not checked, does not clear the residual block of
+// the target before it at the same address for the target after it.
+func TestRun_TLSResidualPastUncheckedTarget(t *testing.T) {
+	d := testDeps(hosts(map[string]string{
+		"a.test": "203.0.113.1", "b.test": "203.0.113.1", "c.test": "203.0.113.1",
+	}), fakeTCP(1, nil), nil)
+	useDPI(&d, func(host string) *fakeDPI {
+		if host == "a.test" {
+			// The ClientHello for a.test is blocked.
+			return &fakeDPI{blocked: measure.TLSReset, hop: 1, passChunk: 35}
+		}
+		return &fakeDPI{}
+	})
+	var mu sync.Mutex
+	var scans []string
+	scanTLS := d.scanTLS
+	d.scanTLS = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.TLSCensorship, bool) {
+		mu.Lock()
+		scans = append(scans, fmt.Sprintf("%s %t", host, residual))
+		mu.Unlock()
+		return scanTLS(ctx, cfg, server, host, residual)
+	}
+	opts := testOptions("a.test", "quic://b.test", "c.test")
+	opts.MaxTTL = 2
+
+	require.NoError(
+		t,
+		run(context.Background(), opts, d, &bytes.Buffer{}, &bytes.Buffer{}),
+	)
+	assert.Equal(t, []string{"a.test false", "c.test true"}, scans,
+		"b.test's TLS is not checked, and c.test waits for the residual block")
 }
 
 func TestRun_QUICServerResidual(t *testing.T) {
@@ -2483,33 +2591,90 @@ func TestRun_TargetPort(t *testing.T) {
 	}
 }
 
-func TestRun_QUICHosts(t *testing.T) {
+func TestRun_Schemes(t *testing.T) {
 	d := testDeps(
-		hosts(map[string]string{"a.test": "203.0.113.1", "b.test": "203.0.113.2"}),
-		fakeTCP(3, nil),
+		hosts(map[string]string{
+			"a.test": "203.0.113.1", "b.test": "203.0.113.2", "c.test": "203.0.113.3",
+		}),
+		fakeTCP(7, nil),
 		refusedUDP,
 	)
 	var mu sync.Mutex
-	var checked []netip.AddrPort
-	d.quicAttempts = func(server netip.AddrPort) quicAttemptFunc {
+	var tlsChecked, quicChecked []string
+	scanTLS, scanQUIC := d.scanTLS, d.scanQUIC
+	d.scanTLS = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.TLSCensorship, bool) {
 		mu.Lock()
-		defer mu.Unlock()
-		checked = append(checked, server)
-		return clearQUIC(server)
+		tlsChecked = append(tlsChecked, host)
+		mu.Unlock()
+		return scanTLS(ctx, cfg, server, host, residual)
 	}
-	opts := testOptions("a.test", "b.test")
-	opts.QUICHosts = []string{"B.test:443"}
+	d.scanQUIC = func(
+		ctx context.Context, cfg measure.Config, server netip.AddrPort, host string,
+		residual bool,
+	) (measure.QUICCensorship, bool) {
+		mu.Lock()
+		quicChecked = append(quicChecked, host)
+		mu.Unlock()
+		return scanQUIC(ctx, cfg, server, host, residual)
+	}
 
 	var stdout bytes.Buffer
-	require.NoError(t, run(context.Background(), opts, d, &stdout, &bytes.Buffer{}))
-	assert.Equal(t, []netip.AddrPort{netip.MustParseAddrPort("203.0.113.2:443")}, checked,
-		"only the QUIC of the listed target is checked")
-	blocks := strings.Split(stdout.String(), "\n\n")
-	require.Len(t, blocks, 2, stdout.String())
-	_, quicA, _ := strings.Cut(blocks[0], "  quic\n")
-	assert.NotContains(t, quicA, "status", "a.test has no QUIC verdict")
-	assert.Contains(t, quicA, "hops(udp)", "the UDP hop counts are still measured")
-	assert.Contains(t, blocks[1], "  quic\n    status      clear\n")
+	require.NoError(t, run(context.Background(),
+		testOptions("a.test", "https://b.test", "QUIC://c.test"),
+		d, &stdout, &bytes.Buffer{}))
+	assert.ElementsMatch(t, []string{"a.test", "b.test"}, tlsChecked,
+		"the TLS checks run for the bare and the https:// target")
+	assert.ElementsMatch(t, []string{"a.test", "c.test"}, quicChecked,
+		"the QUIC checks run for the bare and the quic:// target")
+	assert.Equal(t, ""+
+		"a.test (203.0.113.1)\n"+
+		"  https\n"+
+		"    status      clear\n"+
+		"    hops(tcp)   6 actual / -\n"+
+		"    server      unknown (needs root)\n"+
+		"  quic\n"+
+		"    status      clear\n"+
+		"    hops(udp)   0 actual / - (not learned)\n"+
+		"    server      ok\n"+
+		"\n"+
+		"b.test (203.0.113.2)\n"+
+		"  https\n"+
+		"    status      clear\n"+
+		"    hops(tcp)   6 actual / -\n"+
+		"    server      unknown (needs root)\n"+
+		"  quic\n"+
+		"    hops(udp)   0 actual / - (not learned)\n"+
+		"\n"+
+		"c.test (203.0.113.3)\n"+
+		"  https\n"+
+		"    hops(tcp)   6 actual / -\n"+
+		"  quic\n"+
+		"    status      clear\n"+
+		"    hops(udp)   0 actual / - (not learned)\n"+
+		"    server      ok\n",
+		stdout.String(), "both hop counts are measured for every target")
+}
+
+func TestRun_SchemesMerge(t *testing.T) {
+	d := testDeps(hosts(map[string]string{"a.test": "203.0.113.1"}), fakeTCP(7, nil), nil)
+	var stdout bytes.Buffer
+	require.NoError(t, run(context.Background(),
+		testOptions("quic://a.test", "https://a.test:443"),
+		d, &stdout, &bytes.Buffer{}))
+	assert.Equal(t, ""+
+		"a.test (203.0.113.1)\n"+
+		"  https\n"+
+		"    status      clear\n"+
+		"    hops(tcp)   6 actual / -\n"+
+		"    server      unknown (needs root)\n"+
+		"  quic\n"+
+		"    status      clear\n"+
+		"    hops(udp)   0 actual / - (not learned)\n"+
+		"    server      ok\n",
+		stdout.String(), "one target with both checks")
 }
 
 func TestDPIHops(t *testing.T) {

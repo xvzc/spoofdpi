@@ -215,7 +215,7 @@ The fake is spoofdpi's default fake ClientHello: one for the safe-sni name, padd
 
 ## Report
 
-One block per `--host`, headed by the host, with its port when that is not `443`, and its address, with an `https` and a `quic` section, and a [`recommended`](#recommended-cases) section for a censored site.
+One block per target, headed by the host, with its port when that is not `443`, and its address, with an `https` and a `quic` section, and a [`recommended`](#recommended-cases) section for a censored site. For a target given as `https://` or `quic://`, the section of the checks it does not get shows only its hop counts (see [Targets](probe-options.md#targets)).
 
 A hop line is `ACTUAL / LEARNED`, followed by notes in parentheses:
 

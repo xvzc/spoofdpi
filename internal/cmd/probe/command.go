@@ -60,8 +60,10 @@ func newCommand(
 		Description: `Measures, for each --host, the hop count over TCP and UDP, how a DPI
   blocks the site over TLS and QUIC and which desync methods get past it,
   and how the server handles fake packets, all on the host's port over TCP
-  and UDP. Host names are resolved with the --dns-* options. Some checks
-  need packet capture, usually root. A blocked site can take minutes.`,
+  and UDP. An https:// host gets only the TLS checks, and a quic:// host
+  only the QUIC checks. Host names are resolved with the --dns-* options.
+  Some checks need packet capture, usually root. A blocked site can take
+  minutes.`,
 		CustomRootCommandHelpTemplate: helpTemplate,
 		HideHelpCommand:               true,
 		ErrWriter:                     io.Discard,
@@ -74,14 +76,9 @@ func newCommand(
 		Flags: append([]cli.Flag{
 			&cli.StringSliceFlag{
 				Name: "host",
-				Usage: "site to probe, as host[:port]: a host name or IPv4 address, " +
-					"port 443 by default (repeatable, at least one)",
-				Validator: checkTargets,
-			},
-			&cli.StringSliceFlag{
-				Name: "quic-host",
-				Usage: "--host whose QUIC checks run, as host[:port]; when given, " +
-					"only these targets' QUIC is checked (repeatable)",
+				Usage: "site to probe, as [https://|quic://]host[:port]: a host name or " +
+					"IPv4 address, port 443 by default; https:// runs only the TLS " +
+					"checks and quic:// only the QUIC checks (repeatable, at least one)",
 				Validator: checkTargets,
 			},
 			&cli.IntFlag{
@@ -115,13 +112,8 @@ func newCommand(
 			if cmd.Args().Present() {
 				return fmt.Errorf("unexpected arguments: %q", cmd.Args().Slice())
 			}
-			var quicHosts []string
-			if cmd.IsSet("quic-host") {
-				quicHosts = cmd.StringSlice("quic-host")
-			}
 			opts := Options{
-				Hosts:     cmd.StringSlice("host"),
-				QUICHosts: quicHosts,
+				Hosts: cmd.StringSlice("host"),
 				Config: Config{
 					MaxTTL:  cmd.Int("max-ttl"),
 					Timeout: cmd.Duration("timeout"),
@@ -147,6 +139,9 @@ type Target struct {
 	// Port is the port every check of the target goes to, over TCP and
 	// over UDP.
 	Port int
+	// HTTPS is set when the target's TLS checks run, and QUIC when its
+	// QUIC checks run.
+	HTTPS, QUIC bool
 }
 
 // addrPort returns the address of t's server at addr, an address of
@@ -159,39 +154,64 @@ func (t Target) addrPort(addr netip.Addr) netip.AddrPort {
 // with the port when it is not 443.
 func (t Target) String() string { return livetest.JoinHost(t.Input, t.Port) }
 
-// ParseTarget parses a --host value, host[:port]: a host name or an IPv4
-// literal, with port 443 when none is given. Every target measures TCP
-// and UDP, the DPI checks of its https section and, unless --quic-host
-// leaves it out, the QUIC check of its quic section, on its port. The
-// host is lowercased, and an internationalized name converted to
-// punycode, as a browser sends it in the SNI.
-func ParseTarget(s string) (Target, error) {
-	if isIPv6(s) {
-		return Target{}, fmt.Errorf("%q: only host names and IPv4 addresses are probed", s)
-	}
-	input, port, err := livetest.SplitHost(s)
+// ParseTarget parses a --host value, [scheme://]host[:port]: a host name
+// or an IPv4 literal, with port 443 when none is given, and returns its
+// scheme as livetest.CutScheme does. Every target measures TCP and UDP on
+// its port. A value without a scheme runs the DPI checks of its https
+// section and the QUIC check of its quic section, an https:// one only
+// the former, and a quic:// one only the latter. The host is lowercased,
+// and an internationalized name converted to punycode, as a browser sends
+// it in the SNI. Its errors do not name the flag: the caller adds it.
+func ParseTarget(s string) (t Target, scheme string, err error) {
+	scheme, rest, err := livetest.CutScheme(s)
 	if err != nil {
-		return Target{}, err
+		return Target{}, "", err
 	}
+	switch scheme {
+	case livetest.SchemeNone:
+		t.HTTPS, t.QUIC = true, true
+	case livetest.SchemeHTTPS:
+		t.HTTPS = true
+	case livetest.SchemeQUIC:
+		t.QUIC = true
+	}
+	if isIPv6(rest) {
+		return Target{}, "", fmt.Errorf(
+			"%q: only host names and IPv4 addresses are probed",
+			s,
+		)
+	}
+	input, port, err := livetest.SplitHost(rest)
+	switch {
+	case err != nil && scheme != livetest.SchemeNone:
+		return Target{}, "", fmt.Errorf("%q: %w", s, err)
+	case err != nil:
+		return Target{}, "", err
+	}
+	t.Input, t.Port = input, port
 	switch {
 	case strings.Contains(input, ":"):
-		return Target{}, fmt.Errorf("%q: only host names and IPv4 addresses are probed", s)
+		return Target{}, "", fmt.Errorf(
+			"%q: only host names and IPv4 addresses are probed",
+			s,
+		)
 	case isDottedNumbers(input):
 		// A resolver would take such a name for an address too.
 		if a, err := netip.ParseAddr(input); err != nil || !a.Is4() {
-			return Target{}, fmt.Errorf("%q: not an IPv4 address", s)
+			return Target{}, "", fmt.Errorf("%q: not an IPv4 address", s)
 		}
-		return Target{Input: input, Host: input, Port: port}, nil
+		t.Host = input
+		return t, scheme, nil
 	}
-	host := strings.ToLower(input)
-	if !isASCII(host) {
-		ascii, err := idna.Lookup.ToASCII(host)
+	t.Host = strings.ToLower(input)
+	if !isASCII(t.Host) {
+		ascii, err := idna.Lookup.ToASCII(t.Host)
 		if err != nil {
-			return Target{}, fmt.Errorf("%q: not a valid host name: %w", s, err)
+			return Target{}, "", fmt.Errorf("%q: not a valid host name: %w", s, err)
 		}
-		host = ascii
+		t.Host = ascii
 	}
-	return Target{Input: input, Host: host, Port: port}, nil
+	return t, scheme, nil
 }
 
 // isDottedNumbers reports whether s is made of digits and dots only.
@@ -215,7 +235,7 @@ func isIPv6(s string) bool {
 // the flag parser adds it.
 func checkTargets(values []string) error {
 	for _, v := range values {
-		if _, err := ParseTarget(v); err != nil {
+		if _, _, err := ParseTarget(v); err != nil {
 			return err
 		}
 	}

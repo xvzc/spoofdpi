@@ -464,6 +464,7 @@ func TestProbeHelp(t *testing.T) {
 	assert.Contains(t, out, "USAGE:\n  spoofdpi probe [options]\n")
 	assert.Contains(t, out, "--host ")
 	assert.NotContains(t, out, "--url ")
+	assert.NotContains(t, out, "--quic-host")
 	assert.Contains(t, out, "--dns-mode ")
 	assert.NotContains(t, out, "--desync-tls-fake-stutter")
 }

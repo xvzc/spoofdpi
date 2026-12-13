@@ -267,3 +267,61 @@ func TestParseHosts_Errors(t *testing.T) {
 		})
 	}
 }
+
+func TestCutScheme(t *testing.T) {
+	tcs := []struct {
+		name   string
+		in     string
+		scheme string
+		rest   string
+	}{
+		{name: "no scheme", in: "a.test:8443", scheme: SchemeNone, rest: "a.test:8443"},
+		{name: "https", in: "https://a.test", scheme: SchemeHTTPS, rest: "a.test"},
+		{name: "upper-case quic", in: "QUIC://a.test", scheme: SchemeQUIC, rest: "a.test"},
+		{
+			name:   "rest unchecked",
+			in:     "https://a.test/x",
+			scheme: SchemeHTTPS,
+			rest:   "a.test/x",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			scheme, rest, err := CutScheme(tc.in)
+			require.NoError(t, err)
+			assert.Equal(t, tc.scheme, scheme)
+			assert.Equal(t, tc.rest, rest)
+		})
+	}
+
+	_, _, err := CutScheme("http://a.test")
+	assert.EqualError(t, err, `"http://a.test": the scheme must be https:// or quic://`)
+}
+
+func TestHostSchemes_Add(t *testing.T) {
+	s := HostSchemes{}
+	require.NoError(t, s.Add(SchemeQUIC, "quic://a.test"))
+	require.NoError(t, s.Add(SchemeHTTPS, "https://a.test"))
+	assert.Equal(
+		t,
+		HostSchemes{SchemeQUIC: "quic://a.test", SchemeHTTPS: "https://a.test"},
+		s,
+	)
+
+	assert.EqualError(t, s.Add(SchemeHTTPS, "HTTPS://a.test"),
+		`"HTTPS://a.test" is given twice`)
+	assert.EqualError(t, s.Add(SchemeNone, "a.test"),
+		`"https://a.test" and "a.test" name the same site: `+
+			`give it once without a scheme, or as https:// and quic:// values`,
+		"the first value with a scheme, https before quic, is named")
+
+	bare := HostSchemes{}
+	require.NoError(t, bare.Add(SchemeNone, "a.test"))
+	assert.EqualError(
+		t,
+		bare.Add(SchemeNone, "a.test:443"),
+		`"a.test:443" is given twice`,
+	)
+	assert.ErrorContains(t, bare.Add(SchemeQUIC, "quic://a.test"),
+		`"a.test" and "quic://a.test" name the same site`)
+}
