@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>spoofdpi</title>
+  <script>
+    // GitHub Pages serves this page for every missing path. The docs live in
+    // one directory per version (see versions.json), so a path outside them
+    // is a link from before versioning: send it to the same page of the
+    // latest version. A missing page inside a version goes to that version's
+    // home page.
+    (function () {
+      var path = location.pathname.replace(/^\/+/, "");
+      var first = path.split("/")[0];
+      var tail = location.search + location.hash;
+
+      function go(url) {
+        location.replace(url);
+      }
+
+      function exists(url) {
+        return fetch(url, { method: "HEAD" })
+          .then(function (res) { return res.ok; })
+          .catch(function () { return false; });
+      }
+
+      fetch("/versions.json")
+        .then(function (res) { return res.ok ? res.json() : Promise.reject(); })
+        .then(function (versions) {
+          var known = {};
+          versions.forEach(function (v) {
+            known[v.version] = true;
+            (v.aliases || []).forEach(function (a) { known[a] = true; });
+          });
+          if (known[first]) {
+            // Already at the version's home page: stop rather than loop.
+            if (path.replace(/\/+$/, "") !== first) go("/" + first + "/");
+            return;
+          }
+          var target = "/latest/" + path;
+          exists(target).then(function (ok) {
+            go(ok ? target + tail : "/latest/");
+          });
+        })
+        .catch(function () { go("/"); });
+    })();
+  </script>
+</head>
+<body>
+  <p>This page has moved. If you are not redirected, see the
+    <a href="/latest/">latest documentation</a>.</p>
+</body>
+</html>
