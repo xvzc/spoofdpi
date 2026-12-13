@@ -69,14 +69,14 @@ nav:
           - 'Connection': user-guide/connection.md
           - 'DNS': user-guide/dns.md
           - 'Desync': user-guide/desync.md
-          - 'Rules': user-guide/rules.md
-        - 'Examples': user-guide/examples.md
       - 'Live Test':
         - 'Overview': user-guide/livetest.md
         - 'Options': user-guide/livetest-options.md
       - 'Probe':
         - 'Overview': user-guide/probe.md
         - 'Options': user-guide/probe-options.md
+    - 'Per-Site Rules': user-guide/rules.md
+    - 'Configuration Examples': user-guide/examples.md
   - 'Developer Guide':
     - 'Build and Run': developer-guide/build-and-run.md
     - 'Running Tests': developer-guide/running-tests.md

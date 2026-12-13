@@ -1,4 +1,4 @@
-# Rules
+# Per-Site Rules
 
 Rules give specific domains or IP ranges their own DNS, connection and desync settings.
 Each of these sections has its own rule array, whose rules override the section's

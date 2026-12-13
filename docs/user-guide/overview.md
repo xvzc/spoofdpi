@@ -19,7 +19,7 @@ commands, and `spoofdpi <command> --help` shows the options of a command.
 Command-line flags override the config file, for example
 `--listen-addr 127.0.0.1:9090` overrides `listen-addr` in the file. Rules given with
 `--desync-rule`, `--dns-rule` and `--conn-rule` are added after the rules of the file
-(see [Rules](rules.md)).
+(see [Per-Site Rules](rules.md)).
 
 ## Config File Path
 
@@ -40,7 +40,7 @@ Options by section:
 | **[Connection](connection.md)** | Timeouts and IP families (`[conn]`). |
 | **[DNS](dns.md)** | DNS resolution options (`[dns]`). |
 | **[Desync](desync.md)** | TLS, QUIC and UDP packet manipulation, fake TTL and `safe-sni` (`[desync]`). |
-| **[Rules](rules.md)** | Per-domain and per-IP-range settings (`[[dns.rules]]`, `[[conn.rules]]`, `[[desync.rules]]`). |
+| **[Per-Site Rules](rules.md)** | Per-domain and per-IP-range settings (`[[dns.rules]]`, `[[conn.rules]]`, `[[desync.rules]]`). |
 
 ## Example
 

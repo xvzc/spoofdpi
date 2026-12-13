@@ -12,8 +12,8 @@ Its options are set in the config file or with command-line flags; see [Overview
 - [Connection](connection.md): timeouts and IP families.
 - [DNS](dns.md): how names are resolved.
 - [Desync](desync.md): how TLS, QUIC and UDP traffic is changed to get past a DPI.
-- [Rules](rules.md): settings for specific domains and addresses.
+- [Per-Site Rules](rules.md): settings for specific domains and addresses.
 
-For sample config files, see [Examples](examples.md).
+For sample config files, see [Configuration Examples](examples.md).
 
 `spoofdpi serve --help` lists every option.
