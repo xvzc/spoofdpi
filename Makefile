@@ -17,6 +17,12 @@ APP_ARGS ?=
 # SUDO="sudo -A" with SUDO_ASKPASS set.
 SUDO ?= sudo
 
+# Sets the shell's arguments to the go test flags that the -race runs need.
+# On FreeBSD, while ASLR is enabled, a -race test binary built as PIE exits
+# at start without running a test, and go test reports ok; proccontrol
+# disables ASLR for each test binary alone.
+RACE_EXEC = if [ "$$(uname)" = FreeBSD ]; then set -- -exec "proccontrol -m aslr -s disable"; else set --; fi
+
 build:
 	go build ./cmd/...
 
@@ -25,11 +31,11 @@ test: test-network
 
 # Tests without a build tag.
 test-unit:
-	go test $(ARGS) -race ./... -v
+	$(RACE_EXEC); go test $(ARGS) -race "$$@" ./... -v
 
 # Unit tests plus the tests tagged network, which read the host's routes.
 test-network:
-	go test $(ARGS) -race -tags network ./... -v
+	$(RACE_EXEC); go test $(ARGS) -race "$$@" -tags network ./... -v
 
 # Tests named ...RequireRoot. Go builds them as the current user and runs
 # only the test binaries through sudo. -p 1 runs one package at a time:
