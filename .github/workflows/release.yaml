@@ -34,6 +34,45 @@ jobs:
           config-file: .github/release-please-config.json
           manifest-file: .manifest.json
 
+  docs:
+    needs: release-please
+    # Only releases made by release-please: older tags lack the docs scripts
+    # and the version badge.
+    if: github.event_name == 'push' && needs.release-please.outputs.release_created == 'true'
+    name: docs
+    runs-on: ubuntu-latest
+    # Release deploys run one at a time, without cancelling each other. The
+    # dev deploy can push to gh-pages at the same time; docs-publish.sh
+    # retries on a race.
+    concurrency:
+      group: gh-pages-release
+      cancel-in-progress: false
+    env:
+      RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Configure Git Credentials
+        run: |
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: 3.x
+
+      - name: Install MkDocs and mike
+        run: pip install mkdocs-material==9.7.7 mike==2.2.0
+
+      - name: Deploy Docs
+        run: .github/scripts/docs-release.sh "$RELEASE_TAG"
+
+      - name: Prune Old Docs
+        run: .github/scripts/docs-prune.sh 10
+
   build-and-publish:
     needs: release-please
     if: |

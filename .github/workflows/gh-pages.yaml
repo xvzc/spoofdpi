@@ -9,6 +9,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+# A newer push supersedes a dev deploy still running. The release docs job
+# can push to gh-pages at the same time; docs-publish.sh retries on a race.
+concurrency:
+  group: gh-pages-dev
+  cancel-in-progress: true
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -28,6 +33,6 @@ jobs:
           path: ~/.cache 
           restore-keys: |
             mkdocs-material-
-      - run: pip install mkdocs-material 
-      - run: mkdocs gh-deploy --force
+      - run: pip install mkdocs-material==9.7.7 mike==2.2.0
+      - run: .github/scripts/docs-publish.sh mike deploy --title dev dev
 

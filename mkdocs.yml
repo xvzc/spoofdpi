@@ -9,6 +9,10 @@ copyright: Copyright © 2025 xvzc. All rights reserved.
 
 extra_css:
  - style.css
+ - version-badge.css
+
+extra_javascript:
+ - version-badge.js
 
 # Theme configuration
 theme:
