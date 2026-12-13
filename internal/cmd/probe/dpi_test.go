@@ -99,7 +99,7 @@ func TestDPI_RSTSite(t *testing.T) {
 		},
 		Disorder: DisorderResult{State: StepDone, Pass: true, Size: 11},
 		Position: PositionResult{State: StepDone, Hop: 7},
-		Fake:     FakeResult{State: StepDone, Reason: "needs root"},
+		Fake:     FakeResult{State: StepDone, Reason: noCaptureReason},
 	}, got)
 
 	var sizes []int
@@ -124,8 +124,8 @@ func TestDPI_SilentSite(t *testing.T) {
 		Block:    BlockResult{State: StepDone, Kind: BlockSilent},
 		Chunks:   ChunksResult{State: StepDone, Reassembled: true, SmallestBlocked: 2},
 		Disorder: DisorderResult{State: StepDone, Size: 2},
-		Position: PositionResult{State: StepDone, Reason: "needs root"},
-		Fake:     FakeResult{State: StepDone, Reason: "needs root"},
+		Position: PositionResult{State: StepDone, Reason: noCaptureReason},
+		Fake:     FakeResult{State: StepDone, Reason: noCaptureReason},
 	}, got, "without capture")
 	assert.Empty(t, f.located)
 

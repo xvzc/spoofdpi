@@ -388,7 +388,7 @@ func TestServer_NeedsRoot(t *testing.T) {
 	assert.Equal(
 		t,
 		ServerResult{
-			Measured: true, State: StepDone, BadSNI: "answers", Reason: "needs root",
+			Measured: true, State: StepDone, BadSNI: "answers", Reason: noCaptureReason,
 		},
 		got,
 	)
