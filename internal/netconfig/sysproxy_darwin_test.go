@@ -8,29 +8,27 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 func TestSysProxyJobs_ServiceNameIsOneArgument(t *testing.T) {
 	const pacURL = "http://127.0.0.1:8081/spoofdpi.pac"
 	for _, service := range []string{"USB 10/100/1000 LAN", "Bob's Wi-Fi"} {
 		t.Run(service, func(t *testing.T) {
-			jobs := sysProxyJobs(service, pacURL)
+			previous := autoProxyConfig{URL: "(null)"}
+			jobs := sysProxyJobs(service, pacURL, previous)
 
 			// No WPAD (-setproxyautodiscovery) job.
 			assert.Equal(t, []NetworkJob{{
 				Description: "set auto proxy URL",
-				Apply: CommandAction{
-					"networksetup", "-setautoproxyurl", service, pacURL,
-				},
-				Reset: CommandAction{
-					"networksetup", "-setautoproxystate", service, "off",
+				Apply:       networksetupAction{"-setautoproxyurl", service, pacURL},
+				Reset: restoreAutoProxyAction{
+					service: service, pacURL: pacURL, previous: previous,
 				},
 			}}, jobs)
 		})
@@ -60,134 +58,11 @@ func TestParseAutoProxy(t *testing.T) {
 	}
 }
 
-func TestSpoofdpiPACURL(t *testing.T) {
-	match := []string{
-		"http://127.0.0.1:8080/spoofdpi.pac",
-		"http://127.0.0.1:64136/proxy.pac",
-	}
-	noMatch := []string{
-		"(null)",
-		"http://127.0.0.1/spoofdpi.pac",
-		"http://127.0.0.1:8080/other.pac",
-		"http://127.0.0.1:8080/spoofdpi.pac?x",
-		"http://127.0.0.1:8080/x/proxy.pac",
-		"https://127.0.0.1:8080/proxy.pac",
-		"http://localhost:8080/proxy.pac",
-		"http://10.0.0.1:8080/proxy.pac",
-		"http://127.0.0.1.evil.com:8080/proxy.pac",
-	}
-	for _, u := range match {
-		assert.True(t, spoofdpiPACURL.MatchString(u), u)
-	}
-	for _, u := range noMatch {
-		assert.False(t, spoofdpiPACURL.MatchString(u), u)
-	}
-}
-
-func TestProbePAC(t *testing.T) {
-	t.Run("live spoofdpi by header", func(t *testing.T) {
-		srv := httptest.NewServer(
-			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set(pacMarkerHeader, pacMarkerValue)
-			}),
-		)
-		defer srv.Close()
-		assert.Equal(t, pacLive, probePAC(srv.URL+"/spoofdpi.pac").kind)
-	})
-
-	t.Run("live spoofdpi by comment", func(t *testing.T) {
-		srv := httptest.NewServer(
-			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(pacMarkerComment + "\nfunction FindProxyForURL(){}"))
-			}),
-		)
-		defer srv.Close()
-		assert.Equal(t, pacLive, probePAC(srv.URL+"/proxy.pac").kind)
-	})
-
-	t.Run("another server", func(t *testing.T) {
-		srv := httptest.NewServer(
-			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte("hello"))
-			}),
-		)
-		defer srv.Close()
-		assert.Equal(t, pacUnknown, probePAC(srv.URL+"/proxy.pac").kind)
-	})
-
-	t.Run("redirect is not followed", func(t *testing.T) {
-		live := httptest.NewServer(
-			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set(pacMarkerHeader, pacMarkerValue)
-			}),
-		)
-		defer live.Close()
-		srv := httptest.NewServer(http.RedirectHandler(live.URL, http.StatusFound))
-		defer srv.Close()
-		assert.Equal(t, pacUnknown, probePAC(srv.URL+"/proxy.pac").kind)
-	})
-
-	t.Run("connection refused", func(t *testing.T) {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		url := "http://" + l.Addr().String() + "/spoofdpi.pac"
-		require.NoError(t, l.Close())
-		assert.Equal(t, pacDead, probePAC(url).kind)
-	})
-
-	t.Run("timeout", func(t *testing.T) {
-		release := make(chan struct{})
-		srv := httptest.NewServer(
-			http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-				<-release
-			}),
-		)
-		defer srv.Close()
-		defer close(release)
-		start := time.Now()
-		assert.Equal(t, pacUnknown, probePAC(srv.URL+"/spoofdpi.pac").kind)
-		assert.Less(t, time.Since(start), 3*time.Second)
-	})
-}
-
-func TestPACServer_OnlyServesPACPaths(t *testing.T) {
-	url, pac, err := runPACServer("body")
-	require.NoError(t, err)
-	defer func() { _ = pac.Close() }()
-	base := strings.TrimSuffix(url, "/spoofdpi.pac")
-
-	for path, want := range map[string]int{
-		"/spoofdpi.pac": http.StatusOK,
-		"/proxy.pac":    http.StatusOK,
-		"/":             http.StatusNotFound,
-		"/other.pac":    http.StatusNotFound,
-	} {
-		resp, err := http.Get(base + path)
-		require.NoError(t, err)
-		_ = resp.Body.Close()
-		assert.Equal(t, want, resp.StatusCode, path)
-	}
-}
-
-func TestPACServer_ServesMarkedPACAtSpoofdpiPath(t *testing.T) {
-	url, pac, err := runPACServer(pacMarkerComment + "\nbody")
-	require.NoError(t, err)
-	defer func() { _ = pac.Close() }()
-
-	assert.True(t, strings.HasSuffix(url, "/spoofdpi.pac"))
-	resp, err := http.Get(url)
-	require.NoError(t, err)
-	defer func() { _ = resp.Body.Close() }()
-	assert.Equal(t, "application/x-ns-proxy-autoconfig", resp.Header.Get("Content-Type"))
-	assert.Equal(t, pacMarkerValue, resp.Header.Get(pacMarkerHeader))
-	assert.Equal(t, pacLive, probePAC(url).kind)
-}
-
 // fakeNetworksetup replaces runNetworksetup with a fake over the given
 // services (name to getautoproxyurl output) and records the commands that
 // change state. A service whose output is "error" fails to be read, one whose
-// output starts with "** Error" fails with exit status 0, and turning a
-// service off rewrites its output to Enabled: No.
+// output starts with "** Error" fails with exit status 0, and setting a
+// service's URL or state rewrites its output the way networksetup would.
 func fakeNetworksetup(t *testing.T, services map[string]string) *[][]string {
 	t.Helper()
 	var changes [][]string
@@ -209,13 +84,214 @@ func fakeNetworksetup(t *testing.T, services map[string]string) *[][]string {
 			return out, nil
 		}
 		changes = append(changes, args)
-		if args[0] == "-setautoproxystate" {
-			services[args[1]] = strings.Replace(
-				services[args[1]], "Enabled: Yes", "Enabled: No", 1)
+		cfg := parseAutoProxy(services[args[1]])
+		switch args[0] {
+		case "-setautoproxyurl":
+			cfg = autoProxyConfig{URL: args[2], Enabled: true}
+		case "-setautoproxystate":
+			cfg.Enabled = args[2] == "on"
 		}
+		services[args[1]] = fakeAutoProxyOutput(cfg)
 		return "", nil
 	}
 	return &changes
+}
+
+// fakeAutoProxyOutput returns the networksetup -getautoproxyurl output of
+// cfg.
+func fakeAutoProxyOutput(cfg autoProxyConfig) string {
+	enabled := "No"
+	if cfg.Enabled {
+		enabled = "Yes"
+	}
+	return "URL: " + cfg.URL + "\nEnabled: " + enabled + "\n"
+}
+
+func TestRestoreAutoProxyAction(t *testing.T) {
+	const pacURL = "http://127.0.0.1:8081/spoofdpi.pac"
+	const userURL = "http://wpad.example/proxy.pac"
+	ours := autoProxyConfig{URL: pacURL, Enabled: true}
+	live := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set(pacMarkerHeader, pacMarkerValue)
+		}),
+	)
+	defer live.Close()
+	liveURL := live.URL + "/spoofdpi.pac"
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadURL := "http://" + l.Addr().String() + "/spoofdpi.pac"
+	require.NoError(t, l.Close())
+	turnOff := [][]string{{"-setautoproxystate", "Wi-Fi", "off"}}
+	tcs := []struct {
+		name        string
+		previous    autoProxyConfig
+		current     autoProxyConfig
+		want        autoProxyConfig
+		wantChanges [][]string
+		wantErr     string
+	}{
+		{
+			name:        "no previous URL",
+			previous:    autoProxyConfig{URL: "(null)"},
+			current:     ours,
+			want:        autoProxyConfig{URL: pacURL},
+			wantChanges: turnOff,
+		},
+		{
+			name:        "previous URL on",
+			previous:    autoProxyConfig{URL: userURL, Enabled: true},
+			current:     ours,
+			want:        autoProxyConfig{URL: userURL, Enabled: true},
+			wantChanges: [][]string{{"-setautoproxyurl", "Wi-Fi", userURL}},
+		},
+		{
+			name:     "previous URL off",
+			previous: autoProxyConfig{URL: userURL},
+			current:  ours,
+			want:     autoProxyConfig{URL: userURL},
+			wantChanges: [][]string{
+				{"-setautoproxyurl", "Wi-Fi", userURL},
+				{"-setautoproxystate", "Wi-Fi", "off"},
+			},
+		},
+		{
+			name:        "old disabled spoofdpi URL",
+			previous:    autoProxyConfig{URL: liveURL},
+			current:     ours,
+			want:        autoProxyConfig{URL: pacURL},
+			wantChanges: turnOff,
+		},
+		{
+			name:        "dead spoofdpi URL on",
+			previous:    autoProxyConfig{URL: deadURL, Enabled: true},
+			current:     ours,
+			want:        autoProxyConfig{URL: pacURL},
+			wantChanges: turnOff,
+		},
+		{
+			name:        "live spoofdpi URL on",
+			previous:    autoProxyConfig{URL: liveURL, Enabled: true},
+			current:     ours,
+			want:        autoProxyConfig{URL: liveURL, Enabled: true},
+			wantChanges: [][]string{{"-setautoproxyurl", "Wi-Fi", liveURL}},
+		},
+		{
+			name:     "URL changed during the run",
+			previous: autoProxyConfig{URL: userURL, Enabled: true},
+			current: autoProxyConfig{
+				URL: "http://127.0.0.1:8082/spoofdpi.pac", Enabled: true,
+			},
+			want: autoProxyConfig{
+				URL: "http://127.0.0.1:8082/spoofdpi.pac", Enabled: true,
+			},
+			wantErr: "changed during the run to http://127.0.0.1:8082/spoofdpi.pac",
+		},
+		{
+			name:     "turned off during the run",
+			previous: autoProxyConfig{URL: userURL, Enabled: true},
+			current:  autoProxyConfig{URL: pacURL},
+			want:     autoProxyConfig{URL: pacURL},
+			wantErr:  "turned off during the run",
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			services := map[string]string{"Wi-Fi": fakeAutoProxyOutput(tc.current)}
+			changes := fakeNetworksetup(t, services)
+			action := sysProxyJobs("Wi-Fi", pacURL, tc.previous)[0].Reset
+
+			err := action.Run()
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantChanges, *changes)
+			assert.Equal(t, tc.want, parseAutoProxy(services["Wi-Fi"]))
+		})
+	}
+}
+
+func TestRestoreAutoProxyAction_SecondCommandFails(t *testing.T) {
+	const pacURL = "http://127.0.0.1:8081/spoofdpi.pac"
+	const userURL = "http://wpad.example/proxy.pac"
+	services := map[string]string{
+		"Wi-Fi": fakeAutoProxyOutput(autoProxyConfig{URL: pacURL, Enabled: true}),
+	}
+	fakeNetworksetup(t, services)
+	fake := runNetworksetup
+	runNetworksetup = func(args ...string) (string, error) {
+		if args[0] == "-setautoproxystate" {
+			return "** Error: Admin authorization required.\n", nil
+		}
+		return fake(args...)
+	}
+
+	err := sysProxyJobs("Wi-Fi", pacURL, autoProxyConfig{URL: userURL})[0].Reset.Run()
+
+	require.ErrorContains(t, err, "Admin authorization required")
+	// The previous URL is back, but left on.
+	assert.Equal(t,
+		autoProxyConfig{URL: userURL, Enabled: true},
+		parseAutoProxy(services["Wi-Fi"]))
+}
+
+func TestRestoreAutoProxyAction_String(t *testing.T) {
+	a := restoreAutoProxyAction{
+		service:  "Wi-Fi",
+		pacURL:   "http://127.0.0.1:8081/spoofdpi.pac",
+		previous: autoProxyConfig{URL: "http://wpad.example/proxy.pac"},
+	}
+	assert.Equal(t,
+		`restore auto proxy URL http://wpad.example/proxy.pac (enabled: false) `+
+			`of "Wi-Fi" if it is still http://127.0.0.1:8081/spoofdpi.pac`,
+		a.String())
+}
+
+func TestNetworksetupAction(t *testing.T) {
+	a := networksetupAction{
+		"-setautoproxyurl",
+		"Wi-Fi",
+		"http://127.0.0.1:1/spoofdpi.pac",
+	}
+	assert.Equal(t,
+		"networksetup -setautoproxyurl Wi-Fi http://127.0.0.1:1/spoofdpi.pac",
+		a.String())
+
+	orig := runNetworksetup
+	t.Cleanup(func() { runNetworksetup = orig })
+	var ran []string
+	runNetworksetup = func(args ...string) (string, error) {
+		ran = args
+		return "** Error: The parameters were not valid.\n", nil
+	}
+	require.ErrorContains(t, a.Run(), "The parameters were not valid")
+	assert.Equal(t, []string(a), ran)
+}
+
+func TestBuildSysProxyJobs_PreviousUnreadable(t *testing.T) {
+	iface, _, err := route.PrimaryInterface()
+	if err != nil {
+		t.Skipf("no primary interface: %v", err)
+	}
+	orig := runNetworksetup
+	t.Cleanup(func() { runNetworksetup = orig })
+	runNetworksetup = func(args ...string) (string, error) {
+		switch args[0] {
+		case "-listnetworkserviceorder":
+			return "(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: " + iface.Name + ")\n", nil
+		case "-getautoproxyurl":
+			return "** Error: Unable to read.\n", nil
+		}
+		t.Errorf("unexpected networksetup %q", args)
+		return "", nil
+	}
+
+	_, _, err = buildSysProxyJobs(zerolog.Nop(), "http://127.0.0.1:1/spoofdpi.pac")
+
+	require.ErrorContains(t, err, "failed to read the auto proxy configuration")
 }
 
 func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {

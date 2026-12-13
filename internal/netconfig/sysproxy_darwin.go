@@ -6,13 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -28,11 +24,7 @@ func setupSystemProxy(
 	logger zerolog.Logger,
 	pacDirective string,
 ) ([]NetworkJob, error) {
-	pacContent := fmt.Sprintf(
-		pacMarkerComment+"\nfunction FindProxyForURL(url, host) {\n    return \"%s; DIRECT\";\n}",
-		pacDirective,
-	)
-	pacURL, pac, err := runPACServer(pacContent)
+	pacURL, pac, err := runPACServer(pacFileContent(pacDirective))
 	if err != nil {
 		return nil, fmt.Errorf("error creating pac server: %w", err)
 	}
@@ -45,47 +37,6 @@ func setupSystemProxy(
 	go func() { <-ctx.Done(); _ = pac.Close() }()
 	return jobs, nil
 }
-
-func runPACServer(content string) (string, *http.Server, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", nil, err
-	}
-
-	mux := http.NewServeMux()
-	servePAC := func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig")
-		w.Header().Set(pacMarkerHeader, pacMarkerValue)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(content))
-	}
-	mux.HandleFunc("/spoofdpi.pac", servePAC)
-	// Older versions served /proxy.pac, which a crashed old run may still
-	// point at.
-	mux.HandleFunc("/proxy.pac", servePAC)
-
-	server := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-
-	go func() {
-		_ = server.Serve(listener)
-	}()
-
-	addr := listener.Addr().(*net.TCPAddr)
-	url := fmt.Sprintf("http://127.0.0.1:%d/spoofdpi.pac", addr.Port)
-
-	return url, server, nil
-}
-
-// The PAC server marks its responses so that a later run can tell a live
-// spoofdpi instance from another server on the same port.
-const (
-	pacMarkerHeader  = "X-Spoofdpi"
-	pacMarkerValue   = "pac"
-	pacMarkerComment = "// spoofdpi"
-)
 
 // runNetworksetup runs networksetup with args, without a shell, and returns
 // its combined output. Tests replace it.
@@ -152,18 +103,104 @@ func buildSysProxyJobs(
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get network service: %w", err)
 	}
+	previous, err := getAutoProxy(service)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read the auto proxy configuration: %w", err)
+	}
 
-	return sysProxyJobs(service, pacURL), service, nil
+	return sysProxyJobs(service, pacURL, previous), service, nil
 }
 
 // sysProxyJobs returns the jobs that point the network service named service
-// at the PAC file at pacURL.
-func sysProxyJobs(service, pacURL string) []NetworkJob {
+// at the PAC file at pacURL, and restore previous, the auto proxy
+// configuration they replace, on reset if the service still uses pacURL
+// then.
+func sysProxyJobs(service, pacURL string, previous autoProxyConfig) []NetworkJob {
 	return []NetworkJob{{
 		Description: "set auto proxy URL",
-		Apply:       CommandAction{"networksetup", "-setautoproxyurl", service, pacURL},
-		Reset:       CommandAction{"networksetup", "-setautoproxystate", service, "off"},
+		Apply:       networksetupAction{"-setautoproxyurl", service, pacURL},
+		Reset: restoreAutoProxyAction{
+			service:  service,
+			pacURL:   pacURL,
+			previous: previous,
+		},
 	}}
+}
+
+// networksetupAction is a NetworkAction that runs networksetup with its
+// arguments, failing on the errors that networksetup reports with an exit
+// status of 0 too.
+type networksetupAction []string
+
+func (a networksetupAction) Run() error {
+	_, err := runNetworksetupChecked(a...)
+	return err
+}
+
+// String returns the command line. Like CommandAction.String, it is for
+// display only.
+func (a networksetupAction) String() string {
+	return append(CommandAction{"networksetup"}, a...).String()
+}
+
+// restoreAutoProxyAction is a NetworkAction that gives the network service
+// back previous, its auto proxy configuration before this run, while the
+// service still uses pacURL, the URL of this run. Otherwise it changes
+// nothing and fails: the user, or a later run, set the configuration since,
+// and it is theirs.
+//
+// A previous URL of a spoofdpi run counts as no URL unless it was enabled
+// and its PAC server is live at reset: restoring the URL of a run that has
+// ended would leave the service pointing at a dead PAC server. It is probed
+// at reset rather than at setup, as that run may end in between.
+type restoreAutoProxyAction struct {
+	service, pacURL string
+	previous        autoProxyConfig
+}
+
+func (a restoreAutoProxyAction) Run() error {
+	current, err := getAutoProxy(a.service)
+	if err != nil {
+		return err
+	}
+	if current.URL != a.pacURL {
+		return fmt.Errorf(
+			"left as it is: the auto proxy URL of %q changed during the run to %s",
+			a.service,
+			current.URL,
+		)
+	}
+	if !current.Enabled {
+		return fmt.Errorf(
+			"left as it is: the auto proxy of %q was turned off during the run",
+			a.service,
+		)
+	}
+
+	previous := a.previous
+	if spoofdpiPACURL.MatchString(previous.URL) &&
+		(!previous.Enabled || probePAC(previous.URL).kind != pacLive) {
+		previous = autoProxyConfig{}
+	}
+	// networksetup cannot clear the URL, so without a previous URL the auto
+	// proxy is only turned off. -setautoproxyurl also turns it on.
+	if previous.URL == "" || previous.URL == "(null)" {
+		return networksetupAction{"-setautoproxystate", a.service, "off"}.Run()
+	}
+	if err := (networksetupAction{"-setautoproxyurl", a.service, previous.URL}).Run(); err != nil {
+		return err
+	}
+	if !previous.Enabled {
+		return networksetupAction{"-setautoproxystate", a.service, "off"}.Run()
+	}
+	return nil
+}
+
+func (a restoreAutoProxyAction) String() string {
+	return fmt.Sprintf(
+		"restore auto proxy URL %s (enabled: %t) of %q if it is still %s",
+		a.previous.URL, a.previous.Enabled, a.service, a.pacURL,
+	)
 }
 
 // CleanSystemProxyLeftovers turns off the auto proxy configuration that an
@@ -271,12 +308,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// spoofdpiPACURL matches the PAC URL of a spoofdpi run. The older
-// /proxy.pac path is still recognized.
-var spoofdpiPACURL = regexp.MustCompile(
-	`^http://127\.0\.0\.1:\d+/(spoofdpi|proxy)\.pac$`,
-)
-
 type autoProxyConfig struct {
 	URL     string
 	Enabled bool
@@ -349,76 +380,5 @@ func getAutoProxy(service string) (autoProxyConfig, error) {
 	return parseAutoProxy(out), nil
 }
 
-type pacKind int
-
-const (
-	// pacDead: the connection was refused, so no server listens there.
-	pacDead pacKind = iota
-	// pacLive: a spoofdpi PAC server answered.
-	pacLive
-	// pacUnknown: something else answered, or the state is unclear.
-	pacUnknown
-)
-
-type pacState struct {
-	kind pacKind
-	// reason tells why the state is pacUnknown.
-	reason string
-}
-
-const (
-	pacProbeTimeout   = time.Second
-	pacProbeBodyLimit = 512
-)
-
-// probePAC asks the PAC server at url whether it is a live spoofdpi. Only a
-// refused connection counts as dead; a timeout or any other error leaves the
-// state unknown.
-func probePAC(url string) pacState {
-	client := &http.Client{
-		Timeout: pacProbeTimeout,
-		// The proxy settings of the environment must not route the probe, and
-		// the connection is not reused.
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Get(url)
-	if err != nil {
-		if errors.Is(err, syscall.ECONNREFUSED) {
-			return pacState{kind: pacDead}
-		}
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
-			return pacState{
-				kind:   pacUnknown,
-				reason: fmt.Sprintf("PAC server did not answer within %s", pacProbeTimeout),
-			}
-		}
-		return pacState{
-			kind:   pacUnknown,
-			reason: "PAC server not reachable: " + err.Error(),
-		}
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return pacState{
-			kind:   pacUnknown,
-			reason: "port answered by a non-spoofdpi server: " + resp.Status,
-		}
-	}
-	if resp.Header.Get(pacMarkerHeader) == pacMarkerValue {
-		return pacState{kind: pacLive}
-	}
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, pacProbeBodyLimit))
-	if strings.HasPrefix(string(body), pacMarkerComment) {
-		return pacState{kind: pacLive}
-	}
-	return pacState{
-		kind: pacUnknown,
-		reason: "answered without the spoofdpi marker " +
-			"(possibly an older spoofdpi still running)",
-	}
-}
+// pacProbeTimeout bounds how long probePAC waits for a PAC server.
+const pacProbeTimeout = time.Second

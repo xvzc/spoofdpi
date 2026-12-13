@@ -257,10 +257,10 @@ type appProxy interface {
 type networkConfigurator interface {
 	// BuildJobs builds the jobs that configure the network for the proxy,
 	// for ApplyJobs. It works only after the proxy's Start. The HTTP and
-	// SOCKS5 proxies have jobs only on darwin, where it also starts the PAC
-	// server the system proxy points at, which shuts down when ctx is
-	// cancelled; elsewhere it returns none. The TUN server has jobs on
-	// every platform.
+	// SOCKS5 proxies have jobs only on darwin and Windows, where it also
+	// starts the PAC server the system proxy points at, which shuts down
+	// when ctx is cancelled; elsewhere it returns none. The TUN server has
+	// jobs on every platform.
 	BuildJobs(ctx context.Context) ([]netconfig.NetworkJob, error)
 
 	// CheckLeftoversAfterReset warns about the network configuration of

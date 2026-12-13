@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -262,8 +263,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// childStarted is what the spawn-sleep helper command prints once its
-// child has started.
+// childStarted is what the spawn-sleep helper command prints, followed by
+// the pid of its child, once its child has started.
 const childStarted = "child started"
 
 // runHelperCommand runs as the helper command args names, then exits:
@@ -271,7 +272,8 @@ const childStarted = "child started"
 //   - exit CODE [TEXT]: prints TEXT, if given, and exits with CODE.
 //   - sleep: sleeps for 10 seconds.
 //   - spawn-sleep: starts "sleep" as a child that shares its output,
-//     prints childStarted, and waits for the child.
+//     prints childStarted and the pid of the child, and waits for the
+//     child.
 //
 // It exits with 2 on arguments that name no helper command.
 func runHelperCommand(args []string) {
@@ -295,7 +297,7 @@ func runHelperCommand(args []string) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		fmt.Println(childStarted)
+		fmt.Println(childStarted, child.Process.Pid)
 		_ = child.Wait()
 		os.Exit(0)
 	}
@@ -356,6 +358,21 @@ func TestRunCommand_KillsAHungCommand(t *testing.T) {
 			commandTimeout = tc.timeout
 			start := time.Now()
 			out, err := runCommand(tc.args[0], tc.args[1:]...)
+			// The sleep that spawn-sleep started outlives the kill. It must
+			// not outlive the test: on Windows it keeps the test binary from
+			// being deleted.
+			if _, rest, ok := strings.Cut(out, childStarted+" "); ok {
+				fields := strings.Fields(rest)
+				require.NotEmpty(t, fields, "no pid after %q", childStarted)
+				pid, err := strconv.Atoi(fields[0])
+				require.NoError(t, err)
+				// On unix systems, Wait fails at once, as the sleep is not
+				// a child of the test.
+				if child, err := os.FindProcess(pid); err == nil {
+					_ = child.Kill()
+					_, _ = child.Wait()
+				}
+			}
 			require.ErrorContains(t, err, fmt.Sprintf("timed out after %s", tc.timeout))
 			assert.Contains(t, out, tc.wantOut)
 			assert.Less(t, time.Since(start), tc.timeout+4*time.Second)

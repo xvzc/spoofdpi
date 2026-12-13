@@ -31,9 +31,9 @@ func NewSystemProxy(
 }
 
 // BuildJobs builds the jobs that point the system proxy at the proxy, for
-// ApplyJobs. There are jobs only on darwin, where it also starts the PAC
-// server the system proxy points at, which shuts down when ctx is
-// cancelled; elsewhere it returns none.
+// ApplyJobs. There are jobs only on darwin and Windows, where it also
+// starts the PAC server the system proxy points at, which shuts down when
+// ctx is cancelled; elsewhere it returns none.
 func (p *SystemProxy) BuildJobs(ctx context.Context) ([]NetworkJob, error) {
 	return setupSystemProxy(ctx, p.logger, p.pacTarget)
 }
