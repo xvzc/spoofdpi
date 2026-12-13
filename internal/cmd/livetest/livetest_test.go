@@ -10,12 +10,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -84,24 +86,79 @@ func TestOptionsParse(t *testing.T) {
 	}
 }
 
-// fakeSpoofdpi writes a script that stands in for spoofdpi: it logs its
+// fakeEnv, when set, makes the test binary run as the fake spoofdpi of
+// fakes that it names, instead of running its tests.
+const fakeEnv = "LIVETEST_FAKE_SPOOFDPI"
+
+func TestMain(m *testing.M) {
+	if name := os.Getenv(fakeEnv); name != "" {
+		fake, ok := fakes[name]
+		if !ok {
+			fmt.Fprintf(os.Stderr, "unknown fake spoofdpi %q\n", name)
+			os.Exit(2)
+		}
+		fake()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// fakes are the programs that stand in for spoofdpi, by name. An
+// interrupt ends each one that does not say otherwise.
+var fakes = map[string]func(){
+	// serve logs its arguments and that its server started, then waits to
+	// be stopped.
+	"serve": func() {
+		// livetest may stop spoofdpi as soon as it reads the started line,
+		// so an interrupt ends the run only after both lines are written.
+		interrupt := make(chan os.Signal, 1)
+		signal.Notify(interrupt, os.Interrupt)
+		fmt.Println("args: " + strings.Join(os.Args[1:], " "))
+		fmt.Println("WRN warmup")
+		fmt.Print("INF server started on test\nWRN after start\n")
+		select {
+		case <-interrupt:
+		case <-time.After(30 * time.Second):
+		}
+	},
+	// starting logs that it is starting, but never that its server started.
+	"starting": func() {
+		fmt.Println("INF starting")
+		time.Sleep(30 * time.Second)
+	},
+	// silent logs nothing.
+	"silent": func() { time.Sleep(30 * time.Second) },
+	// deaf logs that its server started, and ignores interrupts. It takes
+	// them without reading them: on Windows, signal.Ignore leaves a
+	// CTRL_BREAK_EVENT to the default handler, which ends the process.
+	"deaf": func() {
+		signal.Notify(make(chan os.Signal, 1), os.Interrupt)
+		fmt.Println("INF server started")
+		time.Sleep(30 * time.Second)
+	},
+	// bad-flag fails at once, as on a flag it does not know.
+	"bad-flag": func() {
+		fmt.Println("FTL bad flag")
+		os.Exit(1)
+	},
+}
+
+// fakeProgram returns the path of a program that stands in for spoofdpi
+// as the fake of fakes named name does: this test binary, set up to run as
+// that fake.
+func fakeProgram(t *testing.T, name string) string {
+	t.Helper()
+	t.Setenv(fakeEnv, name)
+	bin, err := os.Executable()
+	require.NoError(t, err)
+	return bin
+}
+
+// fakeSpoofdpi returns a program that stands in for spoofdpi: it logs its
 // arguments and that its server started, then waits to be stopped.
 func fakeSpoofdpi(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "spoofdpi")
-	script := "#!/bin/sh\n" +
-		"echo \"args: $*\"\n" +
-		"echo 'WRN warmup'\n" +
-		// livetest may stop spoofdpi as soon as it reads the started line,
-		// and the shell may write the two lines apart, so a SIGINT only
-		// marks the stop until both are written.
-		"trap 'stop=1' INT\n" +
-		"printf 'INF server started on test\\nWRN after start\\n'\n" +
-		"trap - INT\n" +
-		"[ -n \"$stop\" ] && exit 0\n" +
-		"exec sleep 30\n"
-	require.NoError(t, os.WriteFile(bin, []byte(script), 0o755))
-	return bin
+	return fakeProgram(t, "serve")
 }
 
 // fakeProxy answers every request itself, failing those for fail.test. It
@@ -213,7 +270,7 @@ func testOptions(bin, listen string) Options {
 }
 
 // TestRun runs the whole flow without a network: the "spoofdpi" binary is
-// a script that only logs that it started, and the address it would listen
+// a fake that only logs that it started, and the address it would listen
 // on is a local SOCKS5 proxy that answers every request itself.
 func TestRun(t *testing.T) {
 	bin := fakeSpoofdpi(t)
@@ -633,11 +690,7 @@ func TestRun_NoOutWritesNoLogs(t *testing.T) {
 }
 
 func TestRun_SpoofdpiExitsEarly(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "spoofdpi")
-	require.NoError(
-		t,
-		os.WriteFile(bin, []byte("#!/bin/sh\necho 'FTL bad flag'\nexit 1\n"), 0o755),
-	)
+	bin := fakeProgram(t, "bad-flag")
 
 	var stdout, stderr bytes.Buffer
 	err := Run(context.Background(), testOptions(bin, "127.0.0.1:1"), &stdout, &stderr)
@@ -730,14 +783,6 @@ func TestImportIsolation(t *testing.T) {
 		}
 	}
 	assert.Contains(t, deps, "github.com/xvzc/spoofdpi/internal/cmd/livetest")
-}
-
-// writeScript writes a shell script that stands in for spoofdpi.
-func writeScript(t *testing.T, body string) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "spoofdpi")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+body), 0o755))
-	return bin
 }
 
 // newProxy stands in for spoofdpi's SOCKS5 proxy until the test ends: it
@@ -836,7 +881,7 @@ func socks5Connect(conn net.Conn, br *bufio.Reader, refuse bool) bool {
 }
 
 func TestRun_StartTimeout(t *testing.T) {
-	bin := writeScript(t, "echo 'INF starting'\nexec sleep 30\n")
+	bin := fakeProgram(t, "starting")
 	opts := testOptions(bin, "127.0.0.1:1")
 	opts.startTimeout = 200 * time.Millisecond
 
@@ -849,8 +894,7 @@ func TestRun_StartTimeout(t *testing.T) {
 }
 
 func TestRun_KillsAfterGracePeriod(t *testing.T) {
-	// The script, and the sleep it becomes, ignore SIGINT.
-	bin := writeScript(t, "trap '' INT\necho 'INF server started'\nexec sleep 30\n")
+	bin := fakeProgram(t, "deaf")
 	opts := testOptions(bin, fakeProxy(t, DefaultUserAgent))
 	opts.stopGrace = 200 * time.Millisecond
 
@@ -906,7 +950,7 @@ func TestRun_CancelMidCase(t *testing.T) {
 }
 
 func TestRun_CancelBeforeStart(t *testing.T) {
-	bin := writeScript(t, "exec sleep 30\n")
+	bin := fakeProgram(t, "silent")
 	opts := testOptions(bin, "127.0.0.1:1")
 
 	ctx, cancel := context.WithCancel(context.Background())

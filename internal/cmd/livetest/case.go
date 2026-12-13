@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -133,6 +132,7 @@ func runCase(ctx context.Context, opts Options, c testCase) ([]result, error) {
 	}
 
 	cmd := exec.Command(opts.Bin, spoofdpiArgs(opts, c)...)
+	cmd.SysProcAttr = spoofdpiProcAttr()
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -155,13 +155,32 @@ func runCase(ctx context.Context, opts Options, c testCase) ([]result, error) {
 
 	results, err := requestAll(ctx, opts, c, started, scanDone)
 
-	// Interrupt spoofdpi and wait for it to exit. The log is read to the
-	// end before Wait, which closes the pipe.
+	// Interrupt spoofdpi and wait for it to exit, killing it after grace,
+	// or at once when it cannot be interrupted. The log is read to the end
+	// before Wait, which closes the pipe.
 	grace := opts.stopGrace
 	if grace == 0 {
 		grace = defaultStopGrace
 	}
-	_ = cmd.Process.Signal(syscall.SIGINT)
+	var interruptErr error
+	select {
+	case <-scanDone:
+		// The output ends when spoofdpi exits, so it is not interrupted:
+		// on Windows, the CTRL_BREAK_EVENT of a group that is gone may
+		// reach the whole console, livetest included. The kill does
+		// nothing to a process that has exited, and ends one that closed
+		// its output but runs on.
+		_ = cmd.Process.Kill()
+	default:
+		interruptErr = interrupt(cmd.Process)
+		// A process that has exited since needs no interrupt and no kill.
+		if errors.Is(interruptErr, os.ErrProcessDone) {
+			interruptErr = nil
+		}
+		if interruptErr != nil {
+			_ = cmd.Process.Kill()
+		}
+	}
 	select {
 	case <-scanDone:
 	case <-time.After(grace):
@@ -169,6 +188,10 @@ func runCase(ctx context.Context, opts Options, c testCase) ([]result, error) {
 		<-scanDone
 	}
 	_ = cmd.Wait()
+	if interruptErr != nil {
+		_, _ = fmt.Fprintf(logOut, "livetest: interrupt failed, killed spoofdpi: %v\n",
+			interruptErr)
+	}
 
 	switch {
 	case errors.Is(err, errExitedEarly):

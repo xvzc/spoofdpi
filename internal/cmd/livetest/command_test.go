@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -247,8 +246,7 @@ func TestCommand_UserAgent(t *testing.T) {
 }
 
 func TestCommand_FailedCaseExitsZero(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "spoofdpi")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	bin := fakeProgram(t, "bad-flag")
 
 	stdout, _, err := runCommand(t, binary(bin),
 		"--host", "https://ok.test", "--desync-rule", testRule)
