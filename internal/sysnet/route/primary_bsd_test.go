@@ -12,6 +12,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock/rtsocktest"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif/ifinfo"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route/routetest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -172,7 +173,7 @@ func TestResolveLinks(t *testing.T) {
 }
 
 func TestPrimaryInterface_MatchesRouteCommand(t *testing.T) {
-	want, ok := routeGet(t, "default")
+	want, ok := routetest.Get(t, "default")
 	got, fallback, err := PrimaryInterface()
 	if !ok {
 		require.ErrorIs(t, err, ErrNoIPv4)
@@ -184,14 +185,14 @@ func TestPrimaryInterface_MatchesRouteCommand(t *testing.T) {
 		// A VPN holds the primary default; route reports its interface.
 		t.Logf(
 			"route: iface=%s; PrimaryInterface: %s, skipped %s",
-			want.iface, got.Name, describeLink(*skipped),
+			want.Iface, got.Name, describeLink(*skipped),
 		)
-		assert.Equal(t, want.iface, skipped.Name)
-		assert.NotEqual(t, want.iface, got.Name)
+		assert.Equal(t, want.Iface, skipped.Name)
+		assert.NotEqual(t, want.Iface, got.Name)
 		return
 	}
-	t.Logf("route: iface=%s; PrimaryInterface: %s", want.iface, got.Name)
-	assert.Equal(t, want.iface, got.Name)
+	t.Logf("route: iface=%s; PrimaryInterface: %s", want.Iface, got.Name)
+	assert.Equal(t, want.Iface, got.Name)
 }
 
 // TestDefaultLinks_Live reads the real routing table, which needs no

@@ -5,9 +5,7 @@ package route
 import (
 	"net"
 	"net/netip"
-	"os/exec"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,6 +14,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock/rtsocktest"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif/ifinfo"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route/routetest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -219,56 +218,6 @@ func TestConnectSource(t *testing.T) {
 	}
 }
 
-// routeGetResult is what `route -n get` prints for one destination.
-type routeGetResult struct {
-	iface string
-	// gateway is the zero Addr when route prints no IP gateway or the
-	// route lacks the GATEWAY flag.
-	gateway netip.Addr
-}
-
-// routeGet runs `route -n get` with args. ok is false when route reports
-// no route. It skips the test when the tool is missing or fails.
-func routeGet(t *testing.T, args ...string) (res routeGetResult, ok bool) {
-	t.Helper()
-	bin, err := exec.LookPath("route")
-	if err != nil {
-		t.Skip("route not found")
-	}
-	out, err := exec.Command(bin, append([]string{"-n", "get"}, args...)...).
-		CombinedOutput()
-	if err != nil {
-		t.Skipf("route -n get %s: %v: %s", strings.Join(args, " "), err, out)
-	}
-
-	// route exits with 0 even when the kernel has no route.
-	if strings.Contains(string(out), "not in table") {
-		return routeGetResult{}, false
-	}
-
-	var gateway string
-	var hasGatewayFlag bool
-	for line := range strings.Lines(string(out)) {
-		key, value, found := strings.Cut(strings.TrimSpace(line), ":")
-		if !found {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		switch key {
-		case "interface":
-			res.iface = value
-		case "gateway":
-			gateway = value
-		case "flags":
-			hasGatewayFlag = strings.Contains(value, "GATEWAY")
-		}
-	}
-	if addr, err := netip.ParseAddr(gateway); err == nil && hasGatewayFlag {
-		res.gateway = addr.WithZone("")
-	}
-	return res, res.iface != ""
-}
-
 func TestLookup_MatchesRouteCommand(t *testing.T) {
 	tcs := []struct {
 		name string
@@ -289,7 +238,7 @@ func TestLookup_MatchesRouteCommand(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			want, ok := routeGet(t, tc.args...)
+			want, ok := routetest.Get(t, tc.args...)
 			got, err := Lookup(probeDst(tc.fam))
 			if !ok {
 				noRoute := ErrNoIPv4
@@ -302,10 +251,10 @@ func TestLookup_MatchesRouteCommand(t *testing.T) {
 			require.NoError(t, err)
 			t.Logf(
 				"route: iface=%s gateway=%s; Lookup: iface=%s gateway=%s src=%s",
-				want.iface, want.gateway, got.Iface.Name, got.Gateway, got.Src,
+				want.Iface, want.Gateway, got.Iface.Name, got.Gateway, got.Src,
 			)
-			assert.Equal(t, want.iface, got.Iface.Name)
-			assert.Equal(t, want.gateway, got.Gateway)
+			assert.Equal(t, want.Iface, got.Iface.Name)
+			assert.Equal(t, want.Gateway, got.Gateway)
 
 			// The probe has no route of its own, so the kernel used a
 			// default route, whose link defaultLinks must list.
@@ -476,54 +425,6 @@ func TestPrefixFromReply_Errors(t *testing.T) {
 	}
 }
 
-// routeGetPrefix runs `route -n get` for dst and returns the prefix of the
-// route it reports: its destination and mask, "default" for 0.0.0.0/0, and
-// the destination alone for a host route, which has no mask. ok is false
-// when route reports no route. It skips the test when the tool is missing
-// or fails.
-func routeGetPrefix(t *testing.T, dst netip.Addr) (_ netip.Prefix, ok bool) {
-	t.Helper()
-	bin, err := exec.LookPath("route")
-	if err != nil {
-		t.Skip("route not found")
-	}
-	out, err := exec.Command(bin, "-n", "get", dst.String()).CombinedOutput()
-	if err != nil {
-		t.Skipf("route -n get %s: %v: %s", dst, err, out)
-	}
-	// route exits with 0 even when the kernel has no route.
-	if strings.Contains(string(out), "not in table") {
-		return netip.Prefix{}, false
-	}
-
-	var destination, mask string
-	for line := range strings.Lines(string(out)) {
-		key, value, found := strings.Cut(strings.TrimSpace(line), ":")
-		if !found {
-			continue
-		}
-		value = strings.TrimSpace(value)
-		if value == "default" {
-			value = "0.0.0.0"
-		}
-		switch key {
-		case "destination":
-			destination = value
-		case "mask":
-			mask = value
-		}
-	}
-	addr, err := netip.ParseAddr(destination)
-	require.NoError(t, err, "destination in %s", out)
-	if mask == "" {
-		return netip.PrefixFrom(addr, addr.BitLen()), true
-	}
-	m, err := netip.ParseAddr(mask)
-	require.NoError(t, err, "mask in %s", out)
-	ones, _ := net.IPMask(m.AsSlice()).Size()
-	return netip.PrefixFrom(addr, ones), true
-}
-
 func TestPrefixTo_MatchesRouteCommand(t *testing.T) {
 	dsts := []netip.Addr{
 		probeDstV4,
@@ -557,7 +458,7 @@ func TestPrefixTo_MatchesRouteCommand(t *testing.T) {
 
 	for _, dst := range dsts {
 		t.Run(dst.String(), func(t *testing.T) {
-			want, ok := routeGetPrefix(t, dst)
+			want, ok := routetest.GetPrefix(t, dst)
 			got, err := PrefixTo(dst)
 			if !ok {
 				require.ErrorIs(t, err, ErrNoIPv4)
