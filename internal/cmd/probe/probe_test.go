@@ -23,6 +23,7 @@ import (
 	"github.com/google/gopacket/layers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/cmd/interrupt"
 	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/measure"
@@ -293,7 +294,7 @@ func TestRun_SafeSNIInterrupted(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	err := run(ctx, testOptions("a.test"), d, &stdout, &stderr)
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	require.ErrorAs(t, err, &interrupted)
 	assert.Empty(t, stdout.String(), "nothing probed")
 	assert.NotContains(t, stderr.String(), "safe-sni")
@@ -553,7 +554,7 @@ func TestRun_Interrupted(t *testing.T) {
 	err := run(ctx, opts, d, &stdout, &stderr)
 	assert.Less(t, time.Since(start), 5*time.Second)
 
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	require.ErrorAs(t, err, &interrupted)
 	assert.Nil(t, interrupted.Signal)
 	assert.Equal(t, ""+
@@ -867,7 +868,7 @@ func TestRun_InterruptedDuringDPI(t *testing.T) {
 		&stderr,
 	)
 	assert.Less(t, time.Since(start), 5*time.Second)
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	require.ErrorAs(t, err, &interrupted)
 	assert.Contains(t, stdout.String(), "fast.test")
 	assert.NotContains(
@@ -912,7 +913,7 @@ func TestRun_InterruptedDuringQUIC(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	err := run(ctx, testOptions("fast.test", "slow.test"), d, &stdout, &stderr)
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	require.ErrorAs(t, err, &interrupted)
 	assert.Contains(t, stdout.String(), "fast.test")
 	assert.NotContains(
@@ -1719,7 +1720,7 @@ func TestRun_TryRecommendedInterrupted(t *testing.T) {
 			err := run(ctx, opts, d, &stdout,
 				&cancelOnWrite{w: &stderr, text: tc.at, cancel: cancel})
 			assert.Less(t, time.Since(start), 10*time.Second)
-			var interrupted *InterruptedError
+			var interrupted *interrupt.Error
 			require.ErrorAs(t, err, &interrupted, stderr.String())
 			assert.Contains(t, stderr.String(), tc.at)
 			assert.Zero(t, lt.calls)
@@ -2712,34 +2713,4 @@ func TestDPIHops(t *testing.T) {
 	assert.Equal(t, 11, dpiHops(TCPResult{Status: TCPMeasured, Hops: 11}, 32))
 	assert.Equal(t, 32, dpiHops(TCPResult{Status: TCPAboveMax, Hops: 31}, 32))
 	assert.Equal(t, 32, dpiHops(TCPResult{Status: TCPNoHandshake}, 32))
-}
-
-func TestInterruptedError_ExitStatus(t *testing.T) {
-	for sig, want := range map[os.Signal]int{
-		syscall.SIGINT:  130,
-		syscall.SIGTERM: 143,
-		syscall.SIGHUP:  129,
-		nil:             130,
-	} {
-		assert.Equal(t, want, (&InterruptedError{Signal: sig}).ExitStatus(), sig)
-	}
-}
-
-func TestInterruptedError_Message(t *testing.T) {
-	assert.Equal(
-		t,
-		"interrupted by SIGINT",
-		(&InterruptedError{Signal: syscall.SIGINT}).Error(),
-	)
-	assert.Equal(
-		t,
-		"interrupted by SIGTERM",
-		(&InterruptedError{Signal: syscall.SIGTERM}).Error(),
-	)
-	assert.Equal(
-		t,
-		"interrupted by SIGHUP",
-		(&InterruptedError{Signal: syscall.SIGHUP}).Error(),
-	)
-	assert.Equal(t, "interrupted", (&InterruptedError{}).Error())
 }

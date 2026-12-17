@@ -16,11 +16,11 @@ func spoofdpiProcAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
 }
 
-// interrupt asks spoofdpi, started as p, to stop, with a CTRL_BREAK_EVENT
+// interruptProcess asks spoofdpi, started as p, to stop, with a CTRL_BREAK_EVENT
 // to its process group, which Go delivers to it as os.Interrupt. Windows
 // has no signals to send. The event reaches spoofdpi only through a
 // console that livetest shares with it.
-func interrupt(p *os.Process) error {
+func interruptProcess(p *os.Process) error {
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(p.Pid))
 }
 

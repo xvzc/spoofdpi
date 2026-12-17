@@ -56,15 +56,13 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"os"
-	"os/signal"
 	"runtime"
 	"slices"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/cmd/interrupt"
 	"github.com/xvzc/spoofdpi/internal/cmd/livetest"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/dns"
@@ -138,7 +136,7 @@ type deps struct {
 // returns an error when the probe cannot run, for example because opts is
 // invalid; the measurements do not change it. SIGINT, SIGTERM and SIGHUP,
 // or cancelling ctx, stop the probe; Run then reports the targets that
-// finished and returns an *InterruptedError.
+// finished and returns an *interrupt.Error.
 //
 // With opts.TryRecommended, after the report, Run waits for the residual
 // blocks at the targets to clear, drops the targets where one does not,
@@ -195,7 +193,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	// livetest handles the signals itself, so it runs on the context given
 	// to run.
 	livetestCtx := ctx
-	ctx, stop := stopOnSignal(ctx)
+	ctx, stop := interrupt.OnSignal(ctx)
 	defer stop()
 	progress := func(i int) targetProgress {
 		return targetProgress{report: reportProgress, target: i}
@@ -208,7 +206,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	}
 	safeSNI := chooseSafeSNI(ctx, opts.SafeSNI, d.findSafeSNI, stderr)
 	if ctx.Err() != nil {
-		return interruptedError(ctx)
+		return interrupt.Cause(ctx)
 	}
 
 	results := make([]Result, len(targets))
@@ -349,7 +347,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 		return err
 	}
 	if ctx.Err() != nil {
-		return interruptedError(ctx)
+		return interrupt.Cause(ctx)
 	}
 	if !opts.TryRecommended {
 		return nil
@@ -361,7 +359,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	}
 	kept := p.clearedResults(ctx, report, stderr)
 	if ctx.Err() != nil {
-		return interruptedError(ctx)
+		return interrupt.Cause(ctx)
 	}
 	if len(kept) == 0 {
 		_, _ = fmt.Fprintln(stderr, "probe: note: no hosts left to try")
@@ -377,7 +375,7 @@ func run(ctx context.Context, opts Options, d deps, stdout, stderr io.Writer) er
 	// From here, livetest handles the signals. One that came before probe
 	// stopped handling them still stops the run.
 	stop()
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	if errors.As(context.Cause(ctx), &interrupted) {
 		return interrupted
 	}
@@ -411,16 +409,6 @@ func chooseSafeSNI(
 	}
 	_, _ = fmt.Fprintf(stderr, "probe: safe-sni: %s\n", name)
 	return name
-}
-
-// interruptedError returns the *InterruptedError that ended ctx, the
-// context of stopOnSignal.
-func interruptedError(ctx context.Context) error {
-	var interrupted *InterruptedError
-	if errors.As(context.Cause(ctx), &interrupted) {
-		return interrupted
-	}
-	return &InterruptedError{}
 }
 
 // targets validates opts and returns the parsed targets, in order. An
@@ -834,74 +822,4 @@ func groupByAddr(addrs []netip.Addr) [][]int {
 		groups[g] = append(groups[g], i)
 	}
 	return groups
-}
-
-// InterruptedError reports that a probe was stopped before it finished.
-type InterruptedError struct {
-	// Signal is the signal that stopped the probe, or nil if its context
-	// was cancelled.
-	Signal os.Signal
-}
-
-func (e *InterruptedError) Error() string {
-	if e.Signal == nil {
-		return "interrupted"
-	}
-	return "interrupted by " + signalName(e.Signal)
-}
-
-// signalName returns the conventional name of sig, such as "SIGINT", or
-// its description for a signal without one.
-func signalName(sig os.Signal) string {
-	switch sig {
-	case syscall.SIGINT:
-		return "SIGINT"
-	case syscall.SIGTERM:
-		return "SIGTERM"
-	case syscall.SIGHUP:
-		return "SIGHUP"
-	}
-	return sig.String()
-}
-
-// ExitStatus is the conventional exit status of a program stopped by
-// e.Signal: 128 plus the signal number, or 130, as for SIGINT, if there
-// is no signal.
-func (e *InterruptedError) ExitStatus() int {
-	if sig, ok := e.Signal.(syscall.Signal); ok {
-		return 128 + int(sig)
-	}
-	return 128 + int(syscall.SIGINT)
-}
-
-// notifySignals returns the signals that stop the run: SIGINT, SIGTERM
-// and, unless the process ignores it, SIGHUP. Asking to be notified of an
-// ignored signal would stop ignoring it.
-func notifySignals() []os.Signal {
-	signals := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
-	if !signal.Ignored(syscall.SIGHUP) {
-		signals = append(signals, syscall.SIGHUP)
-	}
-	return signals
-}
-
-// stopOnSignal returns a context that is cancelled, with an
-// *InterruptedError as its cause, when the process gets SIGINT, SIGTERM or
-// SIGHUP. SIGHUP is left alone when the process ignores it, as under
-// nohup.
-func stopOnSignal(ctx context.Context) (context.Context, func()) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, notifySignals()...)
-	go func() {
-		select {
-		case sig := <-signals:
-			cancel(&InterruptedError{Signal: sig})
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, func() {
-		signal.Stop(signals)
-		cancel(nil)
-	}
 }

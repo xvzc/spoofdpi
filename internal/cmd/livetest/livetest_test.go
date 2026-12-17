@@ -25,12 +25,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/cmd/interrupt"
 	"github.com/xvzc/spoofdpi/internal/proto"
 )
 
@@ -643,7 +643,7 @@ func TestRun_CancelMidQUIC(t *testing.T) {
 	err := Run(ctx, opts, &stdout, &stderr)
 	assert.Less(t, time.Since(start), opts.Timeout, "the try in progress stops at once")
 
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	require.ErrorAs(t, err, &interrupted)
 	assert.Regexp(
 		t,
@@ -665,7 +665,7 @@ func TestRun_CancelDuringQUICSupportCheck(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	err := Run(ctx, opts, &stdout, &stderr)
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	require.ErrorAs(t, err, &interrupted)
 	assert.NotContains(t, stderr.String(), "livetest: case", "no case runs")
 	assert.NotContains(t, stderr.String(), "servers that speak QUIC:")
@@ -932,7 +932,7 @@ func TestRun_CancelMidCase(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	err := Run(ctx, opts, &stdout, &stderr)
 
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	require.ErrorAs(t, err, &interrupted)
 	assert.Equal(t, 130, interrupted.ExitStatus())
 
@@ -960,39 +960,9 @@ func TestRun_CancelBeforeStart(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	err := Run(ctx, opts, &stdout, &stderr)
 
-	var interrupted *InterruptedError
+	var interrupted *interrupt.Error
 	require.ErrorAs(t, err, &interrupted)
 	assert.Empty(t, stdout.String(), "a case cut off before it started has no block")
-}
-
-func TestInterruptedError_ExitStatus(t *testing.T) {
-	for sig, want := range map[os.Signal]int{
-		syscall.SIGINT:  130,
-		syscall.SIGTERM: 143,
-		syscall.SIGHUP:  129,
-		nil:             130,
-	} {
-		assert.Equal(t, want, (&InterruptedError{Signal: sig}).ExitStatus(), sig)
-	}
-}
-
-func TestInterruptedError_Message(t *testing.T) {
-	assert.Equal(
-		t,
-		"interrupted by SIGINT",
-		(&InterruptedError{Signal: syscall.SIGINT}).Error(),
-	)
-	assert.Equal(
-		t,
-		"interrupted by SIGTERM",
-		(&InterruptedError{Signal: syscall.SIGTERM}).Error(),
-	)
-	assert.Equal(
-		t,
-		"interrupted by SIGHUP",
-		(&InterruptedError{Signal: syscall.SIGHUP}).Error(),
-	)
-	assert.Equal(t, "interrupted", (&InterruptedError{}).Error())
 }
 
 // fakeSOCKS5 stands in for spoofdpi in socks5 mode. It answers CONNECT

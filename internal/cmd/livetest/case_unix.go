@@ -13,8 +13,8 @@ func spoofdpiProcAttr() *syscall.SysProcAttr {
 	return nil
 }
 
-// interrupt asks spoofdpi, started as p, to stop, with SIGINT.
-func interrupt(p *os.Process) error {
+// interruptProcess asks spoofdpi, started as p, to stop, with SIGINT.
+func interruptProcess(p *os.Process) error {
 	return p.Signal(syscall.SIGINT)
 }
 

@@ -1,6 +1,6 @@
 //go:build unix
 
-package probe
+package interrupt
 
 import (
 	"context"
@@ -15,13 +15,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStopOnSignal(t *testing.T) {
+func TestOnSignal(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
 			if signal.Ignored(sig) {
 				t.Skip("the test process ignores the signal")
 			}
-			ctx, stop := stopOnSignal(context.Background())
+			ctx, stop := OnSignal(context.Background())
 			defer stop()
 
 			require.NoError(t, syscall.Kill(os.Getpid(), sig))
@@ -30,14 +30,14 @@ func TestStopOnSignal(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the context was not cancelled")
 			}
-			var interrupted *InterruptedError
+			var interrupted *Error
 			require.True(t, errors.As(context.Cause(ctx), &interrupted))
 			assert.Equal(t, sig, interrupted.Signal)
 		})
 	}
 }
 
-func TestStopOnSignal_IgnoredSIGHUP(t *testing.T) {
+func TestOnSignal_IgnoredSIGHUP(t *testing.T) {
 	if signal.Ignored(syscall.SIGHUP) {
 		t.Skip("the test process already ignores SIGHUP")
 	}
@@ -51,7 +51,7 @@ func TestStopOnSignal_IgnoredSIGHUP(t *testing.T) {
 	})
 	require.True(t, signal.Ignored(syscall.SIGHUP))
 
-	ctx, stop := stopOnSignal(context.Background())
+	ctx, stop := OnSignal(context.Background())
 	defer stop()
 
 	assert.True(t, signal.Ignored(syscall.SIGHUP), "SIGHUP is still ignored")

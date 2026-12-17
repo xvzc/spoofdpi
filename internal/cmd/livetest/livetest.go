@@ -16,12 +16,12 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/xvzc/spoofdpi/internal/cmd/interrupt"
 )
 
 // Options configures a livetest run.
@@ -71,45 +71,6 @@ const (
 	defaultStopGrace    = 5 * time.Second
 )
 
-// InterruptedError reports that a livetest run was stopped before it
-// finished.
-type InterruptedError struct {
-	// Signal is the signal that stopped the test, or nil if its context
-	// was cancelled.
-	Signal os.Signal
-}
-
-func (e *InterruptedError) Error() string {
-	if e.Signal == nil {
-		return "interrupted"
-	}
-	return "interrupted by " + signalName(e.Signal)
-}
-
-// signalName returns the conventional name of sig, such as "SIGINT", or
-// its description for a signal without one.
-func signalName(sig os.Signal) string {
-	switch sig {
-	case syscall.SIGINT:
-		return "SIGINT"
-	case syscall.SIGTERM:
-		return "SIGTERM"
-	case syscall.SIGHUP:
-		return "SIGHUP"
-	}
-	return sig.String()
-}
-
-// ExitStatus is the conventional exit status of a program stopped by
-// e.Signal: 128 plus the signal number, or 130, as for SIGINT, if there
-// is no signal.
-func (e *InterruptedError) ExitStatus() int {
-	if sig, ok := e.Signal.(syscall.Signal); ok {
-		return 128 + int(sig)
-	}
-	return 128 + int(syscall.SIGINT)
-}
-
 // DefaultUserAgent is the User-Agent of a desktop Chrome. Some sites answer
 // Go's default User-Agent with an error page.
 const DefaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
@@ -125,7 +86,7 @@ const DefaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 // It returns an error when the test cannot run, for example because opts is
 // invalid; the results of the cases do not change it. SIGINT, SIGTERM and
 // SIGHUP, or cancelling ctx, stop the running case; Run then reports the
-// results so far and returns an *InterruptedError.
+// results so far and returns an *interrupt.Error.
 func Run(ctx context.Context, opts Options, stdout, stderr io.Writer) error {
 	targets, bare, err := opts.parse()
 	if err != nil {
@@ -177,7 +138,7 @@ func run(
 		opts.listen = listen
 	}
 
-	ctx, stop := stopOnSignal(ctx)
+	ctx, stop := interrupt.OnSignal(ctx)
 	defer stop()
 
 	if len(opts.CommonArgs) > 0 {
@@ -224,11 +185,7 @@ func run(
 		return err
 	}
 	if ctx.Err() != nil {
-		var interrupted *InterruptedError
-		if errors.As(context.Cause(ctx), &interrupted) {
-			return interrupted
-		}
-		return &InterruptedError{}
+		return interrupt.Cause(ctx)
 	}
 	return nil
 }
@@ -278,38 +235,6 @@ func freeListenAddr() (string, error) {
 		return "", err
 	}
 	return addr, nil
-}
-
-// notifySignals returns the signals that stop the run: SIGINT, SIGTERM
-// and, unless the process ignores it, SIGHUP. Asking to be notified of an
-// ignored signal would stop ignoring it.
-func notifySignals() []os.Signal {
-	signals := []os.Signal{syscall.SIGINT, syscall.SIGTERM}
-	if !signal.Ignored(syscall.SIGHUP) {
-		signals = append(signals, syscall.SIGHUP)
-	}
-	return signals
-}
-
-// stopOnSignal returns a context that is cancelled, with an
-// *InterruptedError as its cause, when the process gets SIGINT, SIGTERM or
-// SIGHUP. SIGHUP is left alone when the process ignores it, as under
-// nohup.
-func stopOnSignal(ctx context.Context) (context.Context, func()) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, notifySignals()...)
-	go func() {
-		select {
-		case sig := <-signals:
-			cancel(&InterruptedError{Signal: sig})
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, func() {
-		signal.Stop(signals)
-		cancel(nil)
-	}
 }
 
 // parse validates opts and returns the targets of the hosts, which every

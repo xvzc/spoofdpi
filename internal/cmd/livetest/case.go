@@ -172,7 +172,7 @@ func runCase(ctx context.Context, opts Options, c testCase) ([]result, error) {
 		// its output but runs on.
 		_ = cmd.Process.Kill()
 	default:
-		interruptErr = interrupt(cmd.Process)
+		interruptErr = interruptProcess(cmd.Process)
 		// A process that has exited since needs no interrupt and no kill.
 		if errors.Is(interruptErr, os.ErrProcessDone) {
 			interruptErr = nil
