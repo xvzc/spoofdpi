@@ -112,13 +112,7 @@ func ipRouteGetPrefix(t *testing.T, dst netip.Addr) (_ netip.Prefix, ok bool) {
 }
 
 func TestPrefixTo_MatchesIPRouteGet(t *testing.T) {
-	dsts := []netip.Addr{testDstV4}
-	for _, r := range tunCandidateRanges {
-		local := r.Addr().Next()
-		dsts = append(dsts, local, local.Next())
-	}
-
-	for _, dst := range dsts {
+	for _, dst := range liveDstsV4 {
 		t.Run(dst.String(), func(t *testing.T) {
 			want, ok := ipRouteGetPrefix(t, dst)
 			got, err := PrefixTo(dst)

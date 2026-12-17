@@ -18,7 +18,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
 
@@ -175,7 +174,7 @@ func collectIPv4Info(netConfig *TUN) (ipv4Info, error) {
 		)
 	}
 
-	cidr, err := route.FindSafeCIDR()
+	cidr, err := findSafeCIDR()
 	if err != nil {
 		return ipv4Info{}, fmt.Errorf("failed to find safe subnet: %w", err)
 	}
@@ -226,7 +225,7 @@ func checkIPv6OnlyRoutable(hasIPv6Egress, tunIPv6Disabled bool) error {
 
 // addrInCIDR returns the nth address of cidr.
 func addrInCIDR(cidr string, n int) (netip.Addr, error) {
-	s, err := route.AddrInCIDR(cidr, n)
+	s, err := nthAddrInCIDR(cidr, n)
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("failed to get %dth ip in %s: %w", n, cidr, err)
 	}

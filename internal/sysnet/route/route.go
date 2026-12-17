@@ -9,7 +9,6 @@
 //     darwin and FreeBSD (LookupDefaultV4). lookup_netlink.go holds the
 //     conversion from the messages of the netlink package; it builds on
 //     every OS, so that it is tested everywhere.
-//   - cidr.go: the choice of a free TUN subnet (FindSafeCIDR, AddrInCIDR).
 //   - route.go: the errors of a missing route (ErrNoIPv4, ErrNoIPv6).
 //
 // The netlink package speaks Linux rtnetlink, and the internal rtsock

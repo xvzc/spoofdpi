@@ -20,7 +20,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.org/x/sys/unix"
@@ -913,7 +912,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
-	cidr, err := route.FindSafeCIDR()
+	cidr, err := findSafeCIDR()
 	require.NoError(t, err)
 	tunSubnet := netip.MustParsePrefix(cidr).Masked()
 

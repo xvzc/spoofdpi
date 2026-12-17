@@ -300,14 +300,9 @@ func TestPrefixFromRow(t *testing.T) {
 }
 
 func TestPrefixTo_MatchesForwardTable(t *testing.T) {
-	dsts := []netip.Addr{testDstV4}
-	for _, r := range tunCandidateRanges {
-		local := r.Addr().Next()
-		dsts = append(dsts, local, local.Next())
-	}
 	rows := forwardRows(t, netutil.FamilyV4)
 
-	for _, dst := range dsts {
+	for _, dst := range liveDstsV4 {
 		t.Run(dst.String(), func(t *testing.T) {
 			got, err := PrefixTo(dst)
 			if err != nil {

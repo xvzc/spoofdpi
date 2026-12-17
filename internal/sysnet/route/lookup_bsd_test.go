@@ -427,24 +427,28 @@ func TestPrefixTo_MatchesRouteCommand(t *testing.T) {
 			dsts = append(dsts, a)
 		}
 	}
-	for _, r := range tunCandidateRanges {
-		local := r.Addr().Next()
-		add(local)
-		add(local.Next())
-	}
-	if cidr, err := FindSafeCIDR(); err == nil {
-		local := netip.MustParsePrefix(cidr).Addr().Next()
-		add(local)
-		add(local.Next())
+	for _, dst := range liveDstsV4 {
+		add(dst)
 	}
 	// The neighbors of the interface addresses take the routes of their
-	// networks, such as a LAN's or a VPN's.
+	// networks, such as a LAN's or a VPN's. A mask that is not an IPv4
+	// prefix counts as the address alone.
 	addrs, err := net.InterfaceAddrs()
 	require.NoError(t, err)
-	for _, n := range interfaceNetsV4(addrs) {
-		if !n.Addr().IsLoopback() {
-			add(n.Addr().Next())
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			continue
 		}
+		ip, ok := netip.AddrFromSlice(n.IP.To4())
+		if !ok || ip.IsLoopback() {
+			continue
+		}
+		ones, bits := n.Mask.Size()
+		if bits != ip.BitLen() {
+			ones = ip.BitLen()
+		}
+		add(netip.PrefixFrom(ip, ones).Masked().Addr().Next())
 	}
 
 	for _, dst := range dsts {

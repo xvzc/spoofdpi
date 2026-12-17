@@ -13,7 +13,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 	"golang.org/x/sys/unix"
 )
@@ -123,7 +122,7 @@ type ipv4InfoDarwin struct {
 func collectIPv4InfoDarwin(
 	netConfig *TUN,
 ) (ipv4InfoDarwin, error) {
-	cidr, err := route.FindSafeCIDR()
+	cidr, err := findSafeCIDR()
 	if err != nil {
 		return ipv4InfoDarwin{}, fmt.Errorf("failed to find safe subnet: %w", err)
 	}

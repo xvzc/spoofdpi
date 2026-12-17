@@ -14,6 +14,21 @@ var (
 	testDstV6 = netip.MustParseAddr("2001:4860:4860::8888")
 )
 
+// liveDstsV4 are IPv4 destinations whose route prefix the tests compare
+// with the OS's tools: testDstV4, and the first two hosts of the ranges
+// that tunroute picks the TUN's subnet from.
+var liveDstsV4 = []netip.Addr{
+	testDstV4,
+	netip.MustParseAddr("10.0.0.1"),
+	netip.MustParseAddr("10.0.0.2"),
+	netip.MustParseAddr("172.16.0.1"),
+	netip.MustParseAddr("172.16.0.2"),
+	netip.MustParseAddr("192.168.0.1"),
+	netip.MustParseAddr("192.168.0.2"),
+	netip.MustParseAddr("198.18.0.1"),
+	netip.MustParseAddr("198.18.0.2"),
+}
+
 // testDst returns the test destination of fam.
 func testDst(fam netutil.Family) netip.Addr {
 	if fam == netutil.FamilyV6 {

@@ -1,4 +1,4 @@
-package route
+package tunroute
 
 import (
 	"errors"
@@ -9,7 +9,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
+
+// noRoute returns the error of a route prefix lookup of dst, an IPv4
+// address, that finds no route.
+func noRoute(dst netip.Addr) error {
+	return fmt.Errorf("route lookup %s: %w", dst, route.ErrNoIPv4)
+}
 
 // fakeRoute is a route of a fake routing table: a prefix, and the error a
 // lookup that matches it returns, such as no route for a blackhole the way
@@ -35,7 +44,7 @@ func fakePrefixOf(routes ...fakeRoute) func(netip.Addr) (netip.Prefix, error) {
 			}
 		}
 		if bestRoute.reject {
-			return netip.Prefix{}, &RejectError{Prefix: best, Err: errNoRoute(dst)}
+			return netip.Prefix{}, &route.RejectError{Prefix: best, Err: noRoute(dst)}
 		}
 		if bestRoute.err != nil {
 			return netip.Prefix{}, bestRoute.err
@@ -68,8 +77,8 @@ func countLookups(
 	}, n
 }
 
-func TestFindSafeCIDR(t *testing.T) {
-	blackhole := errNoRoute(netip.MustParseAddr("10.0.0.1"))
+func TestSafeCIDRFrom(t *testing.T) {
+	blackhole := noRoute(netip.MustParseAddr("10.0.0.1"))
 
 	tcs := []struct {
 		name     string
@@ -191,7 +200,7 @@ func TestFindSafeCIDR(t *testing.T) {
 			name:  "probe /32 checks interface addresses only",
 			addrs: cidrTestAddrs("10.0.0.1/30"),
 			prefixOf: func(dst netip.Addr) (netip.Prefix, error) {
-				if dst == probeDstV4 {
+				if dst == egress.ProbeDst(netutil.FamilyV4) {
 					return netip.PrefixFrom(dst, 32), nil
 				}
 				return netip.Prefix{}, errors.New("candidate looked up")
@@ -202,8 +211,8 @@ func TestFindSafeCIDR(t *testing.T) {
 			name:  "probe without a route checks interface addresses only",
 			addrs: cidrTestAddrs("10.0.0.1/30"),
 			prefixOf: func(dst netip.Addr) (netip.Prefix, error) {
-				if dst == probeDstV4 {
-					return netip.Prefix{}, errNoRoute(dst)
+				if dst == egress.ProbeDst(netutil.FamilyV4) {
+					return netip.Prefix{}, noRoute(dst)
 				}
 				return netip.Prefix{}, errors.New("candidate looked up")
 			},
@@ -215,7 +224,7 @@ func TestFindSafeCIDR(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			prefixOf, lookups := countLookups(tc.prefixOf)
-			got, err := findSafeCIDR(tc.addrs, prefixOf)
+			got, err := safeCIDRFrom(tc.addrs, prefixOf)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			if tc.wantLookups != 0 {
@@ -225,7 +234,7 @@ func TestFindSafeCIDR(t *testing.T) {
 	}
 }
 
-func TestFindSafeCIDR_Errors(t *testing.T) {
+func TestSafeCIDRFrom_Errors(t *testing.T) {
 	lookupErr := errors.New("netlink: no reply")
 
 	tcs := []struct {
@@ -273,7 +282,7 @@ func TestFindSafeCIDR_Errors(t *testing.T) {
 				fakeRoute{prefix: "172.16.0.0/12"},
 				fakeRoute{
 					prefix: "198.18.0.0/15",
-					err:    errNoRoute(netip.MustParseAddr("198.18.0.1")),
+					err:    noRoute(netip.MustParseAddr("198.18.0.1")),
 				},
 			),
 			wantMsg: "no free /30 for the TUN interface in 10.0.0.0/8, " +
@@ -285,7 +294,7 @@ func TestFindSafeCIDR_Errors(t *testing.T) {
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := findSafeCIDR(tc.addrs, tc.prefixOf)
+			_, err := safeCIDRFrom(tc.addrs, tc.prefixOf)
 			require.Error(t, err)
 			if tc.wantErr != nil {
 				assert.ErrorIs(t, err, tc.wantErr)
@@ -295,23 +304,23 @@ func TestFindSafeCIDR_Errors(t *testing.T) {
 	}
 }
 
-// TestFindSafeCIDR_Seam checks that FindSafeCIDR looks routes up through
-// osRoutePrefix and checks the host's interface addresses.
+// TestFindSafeCIDR_Seam checks that findSafeCIDR looks routes up through
+// routePrefixOf and checks the host's interface addresses.
 func TestFindSafeCIDR_Seam(t *testing.T) {
-	orig := osRoutePrefix
-	t.Cleanup(func() { osRoutePrefix = orig })
+	orig := routePrefixOf
+	t.Cleanup(func() { routePrefixOf = orig })
 	var lookups []netip.Addr
-	osRoutePrefix = func(dst netip.Addr) (netip.Prefix, error) {
+	routePrefixOf = func(dst netip.Addr) (netip.Prefix, error) {
 		lookups = append(lookups, dst)
 		return netip.MustParsePrefix("0.0.0.0/0"), nil
 	}
 
-	got, err := FindSafeCIDR()
+	got, err := findSafeCIDR()
 	require.NoError(t, err)
 	subnet := netip.MustParsePrefix(got)
 	assert.Equal(t, tunSubnetBits, subnet.Bits())
 	require.NotEmpty(t, lookups)
-	assert.Equal(t, probeDstV4, lookups[0])
+	assert.Equal(t, egress.ProbeDst(netutil.FamilyV4), lookups[0])
 
 	addrs, err := net.InterfaceAddrs()
 	require.NoError(t, err)
@@ -339,7 +348,7 @@ func TestLastAddrV4(t *testing.T) {
 	}
 }
 
-func TestAddrInCIDR(t *testing.T) {
+func TestNthAddrInCIDR(t *testing.T) {
 	tcs := []struct {
 		name    string
 		cidr    string
@@ -364,7 +373,7 @@ func TestAddrInCIDR(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := AddrInCIDR(tc.cidr, tc.n)
+			got, err := nthAddrInCIDR(tc.cidr, tc.n)
 			if tc.wantErr {
 				require.Error(t, err)
 				return

@@ -16,7 +16,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 	"golang.org/x/sys/unix"
 )
@@ -153,7 +152,7 @@ func checkIPv6OnlyRoutable(ipv6Routable bool, fibDefault6Err error) error {
 // tunAddress4 returns the TUN's IPv4 address, the first of a /30 that
 // FindSafeCIDR chooses, with the prefix length of that subnet.
 func tunAddress4() (netip.Prefix, error) {
-	cidr, err := route.FindSafeCIDR()
+	cidr, err := findSafeCIDR()
 	if err != nil {
 		return netip.Prefix{}, fmt.Errorf("failed to find safe subnet: %w", err)
 	}
@@ -161,7 +160,7 @@ func tunAddress4() (netip.Prefix, error) {
 	if err != nil {
 		return netip.Prefix{}, fmt.Errorf("failed to parse safe subnet %s: %w", cidr, err)
 	}
-	tunLocalIP, err := route.AddrInCIDR(cidr, 1)
+	tunLocalIP, err := nthAddrInCIDR(cidr, 1)
 	if err != nil {
 		return netip.Prefix{}, fmt.Errorf("failed to get %dth ip in %s: %w", 1, cidr, err)
 	}

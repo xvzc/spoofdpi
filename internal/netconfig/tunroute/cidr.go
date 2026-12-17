@@ -1,4 +1,4 @@
-package route
+package tunroute
 
 import (
 	"encoding/binary"
@@ -7,13 +7,13 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+
+	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
-// probeDstV4 stands for "the internet" in the route lookups of
-// FindSafeCIDR, as egress.ProbeDst does for IPv4.
-var probeDstV4 = netip.MustParseAddr("192.0.2.1")
-
-// tunCandidateRanges are the ranges, in order, that FindSafeCIDR walks in
+// tunCandidateRanges are the ranges, in order, that findSafeCIDR walks in
 // /30 steps from their start for the TUN's subnet.
 var tunCandidateRanges = []netip.Prefix{
 	netip.MustParsePrefix("10.0.0.0/8"),
@@ -27,30 +27,30 @@ var tunCandidateRanges = []netip.Prefix{
 const tunSubnetBits = 30
 
 // tunMaxNoRouteRun is how many candidates in a row of one range may have
-// no route before FindSafeCIDR gives up on the range. Linux answers a
+// no route before findSafeCIDR gives up on the range. Linux answers a
 // lookup that hits a blackhole, unreachable or prohibit route with an
 // errno alone, without the route's prefix, so the walk cannot jump past
 // it. Hosts that blackhole a whole range, such as 10.0.0.0/8 against
 // RFC 1918 leaks, would otherwise cost a lookup per /30: 2^22 in 10/8.
 const tunMaxNoRouteRun = 256
 
-// osRoutePrefix asks the kernel for the prefix of the route it matches for
-// dst, as PrefixTo does. Tests replace it.
-var osRoutePrefix = PrefixTo
+// routePrefixOf asks the kernel for the prefix of the route it matches for
+// dst, as route.PrefixTo does. Tests replace it.
+var routePrefixOf = route.PrefixTo
 
-// FindSafeCIDR returns a /30 for the TUN interface from tunCandidateRanges
+// findSafeCIDR returns a /30 for the TUN interface from tunCandidateRanges
 // whose two host addresses are on no interface's network and are not
 // routed by a route more specific than the one to the probe destination,
 // such as a VPN's or a LAN's route.
-func FindSafeCIDR() (string, error) {
+func findSafeCIDR() (string, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return "", err
 	}
-	return findSafeCIDR(addrs, osRoutePrefix)
+	return safeCIDRFrom(addrs, routePrefixOf)
 }
 
-// findSafeCIDR is FindSafeCIDR for the interface addresses addrs, with
+// safeCIDRFrom is findSafeCIDR for the interface addresses addrs, with
 // prefixOf looking up the prefix of the route to an address.
 //
 // A candidate whose host addresses take the default route, or another
@@ -59,17 +59,18 @@ func FindSafeCIDR() (string, error) {
 // before 4.13 reports it because it ignores RTM_F_FIB_MATCH, no route can
 // be more specific, so only interface addresses are checked. So are they
 // when the probe has no route: no route can then be compared.
-func findSafeCIDR(
+func safeCIDRFrom(
 	addrs []net.Addr,
 	prefixOf func(netip.Addr) (netip.Prefix, error),
 ) (string, error) {
-	probe, err := prefixOf(probeDstV4)
+	probeDst := egress.ProbeDst(netutil.FamilyV4)
+	probe, err := prefixOf(probeDst)
 	switch {
-	case errors.Is(err, ErrNoIPv4):
+	case errors.Is(err, route.ErrNoIPv4):
 		prefixOf = nil
 	case err != nil:
 		return "", err
-	case probe.Bits() == probeDstV4.BitLen():
+	case probe.Bits() == probeDst.BitLen():
 		prefixOf = nil
 	}
 	ifaceNets := interfaceNetsV4(addrs)
@@ -151,14 +152,14 @@ func tunSubnetConflict(
 	}
 	for _, h := range hosts {
 		p, err := prefixOf(h)
-		var reject *RejectError
+		var reject *route.RejectError
 		if errors.As(err, &reject) {
 			return tunConflict{
 				taken:  widest(subnet, reject.Prefix),
 				reason: fmt.Sprintf("%s: %v", subnet, err),
 			}, nil
 		}
-		if errors.Is(err, ErrNoIPv4) {
+		if errors.Is(err, route.ErrNoIPv4) {
 			return tunConflict{
 				taken:   subnet,
 				reason:  fmt.Sprintf("%s: %v", subnet, err),
@@ -218,7 +219,7 @@ func interfaceNetsV4(addrs []net.Addr) []netip.Prefix {
 	return nets
 }
 
-func AddrInCIDR(cidr string, n int) (string, error) {
+func nthAddrInCIDR(cidr string, n int) (string, error) {
 	ip, ipnet, err := net.ParseCIDR(cidr)
 	if err != nil {
 		return "", err

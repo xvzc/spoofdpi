@@ -22,7 +22,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.org/x/sys/unix"
@@ -506,7 +505,7 @@ func testNetworkInfo(t *testing.T) (*tunNetworkInfoDarwin, tun.Device) {
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
 
-	cidr, err := route.FindSafeCIDR()
+	cidr, err := findSafeCIDR()
 	require.NoError(t, err)
 	tunCIDR := netip.MustParsePrefix(cidr).Masked()
 
