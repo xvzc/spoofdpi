@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock/rtsocktest"
-	"github.com/xvzc/spoofdpi/internal/sysnet/link"
+	"github.com/xvzc/spoofdpi/internal/sysnet/netif/ifinfo"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -68,56 +68,56 @@ func TestDefaultRouteIndexes(t *testing.T) {
 }
 
 func TestChoosePrimaryLink(t *testing.T) {
-	en0 := link.Info{Index: 4, Name: "en0", Kind: link.Physical}
-	en1 := link.Info{Index: 5, Name: "en1", Kind: link.Physical}
-	utun := link.Info{Index: 20, Name: "utun4", Kind: link.Other}
-	ppp := link.Info{Index: 9, Name: "ppp0", Kind: link.Other}
-	unknown := link.Info{Index: 30, Name: "x0", Kind: link.Other}
+	en0 := ifinfo.Interface{Index: 4, Name: "en0", Kind: ifinfo.Physical}
+	en1 := ifinfo.Interface{Index: 5, Name: "en1", Kind: ifinfo.Physical}
+	utun := ifinfo.Interface{Index: 20, Name: "utun4", Kind: ifinfo.Other}
+	ppp := ifinfo.Interface{Index: 9, Name: "ppp0", Kind: ifinfo.Other}
+	unknown := ifinfo.Interface{Index: 30, Name: "x0", Kind: ifinfo.Other}
 
 	tcs := []struct {
 		name         string
-		primary      link.Info
-		defaults     []link.Info
-		want         link.Info
+		primary      ifinfo.Interface
+		defaults     []ifinfo.Interface
+		want         ifinfo.Interface
 		wantFellBack bool
 	}{
 		{
 			name:     "physical primary",
 			primary:  en0,
-			defaults: []link.Info{utun, en1},
+			defaults: []ifinfo.Interface{utun, en1},
 			want:     en0,
 		},
 		{
 			name:         "vpn primary falls back to the scoped physical default",
 			primary:      utun,
-			defaults:     []link.Info{utun, en0, en1},
+			defaults:     []ifinfo.Interface{utun, en0, en1},
 			want:         en0,
 			wantFellBack: true,
 		},
 		{
 			name:         "ppp primary next to a physical default",
 			primary:      ppp,
-			defaults:     []link.Info{ppp, en1},
+			defaults:     []ifinfo.Interface{ppp, en1},
 			want:         en1,
 			wantFellBack: true,
 		},
 		{
 			name:         "unknown primary next to a physical default",
 			primary:      unknown,
-			defaults:     []link.Info{en0},
+			defaults:     []ifinfo.Interface{en0},
 			want:         en0,
 			wantFellBack: true,
 		},
 		{
 			name:     "vpn primary without a physical default",
 			primary:  utun,
-			defaults: []link.Info{utun},
+			defaults: []ifinfo.Interface{utun},
 			want:     utun,
 		},
 		{
 			name:     "ppp uplink alone",
 			primary:  ppp,
-			defaults: []link.Info{ppp},
+			defaults: []ifinfo.Interface{ppp},
 			want:     ppp,
 		},
 	}
@@ -125,7 +125,7 @@ func TestChoosePrimaryLink(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			listed := false
-			defaults := func(fam netutil.Family) ([]link.Info, error) {
+			defaults := func(fam netutil.Family) ([]ifinfo.Interface, error) {
 				assert.Equal(t, netutil.FamilyV4, fam)
 				listed = true
 				return tc.defaults, nil
@@ -134,14 +134,14 @@ func TestChoosePrimaryLink(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, tc.wantFellBack, fellBack)
-			assert.Equal(t, tc.primary.Kind != link.Physical, listed,
+			assert.Equal(t, tc.primary.Kind != ifinfo.Physical, listed,
 				"the defaults are listed only for a primary that is not physical")
 		})
 	}
 
 	t.Run("defaults fail", func(t *testing.T) {
 		boom := errors.New("IPv4 default routes: boom")
-		failing := func(netutil.Family) ([]link.Info, error) { return nil, boom }
+		failing := func(netutil.Family) ([]ifinfo.Interface, error) { return nil, boom }
 		got, fellBack, err := choosePrimaryLink(utun, failing)
 		assert.Equal(t, utun, got)
 		assert.False(t, fellBack)
@@ -150,24 +150,24 @@ func TestChoosePrimaryLink(t *testing.T) {
 }
 
 func TestResolveLinks(t *testing.T) {
-	lookup := func(index int) (link.Info, error) {
+	lookup := func(index int) (ifinfo.Interface, error) {
 		if index == 20 {
-			return link.Info{}, fmt.Errorf("link %d: no such interface", index)
+			return ifinfo.Interface{}, fmt.Errorf("link %d: no such interface", index)
 		}
-		return link.Info{Index: index, Kind: link.Physical}, nil
+		return ifinfo.Interface{Index: index, Kind: ifinfo.Physical}, nil
 	}
 
 	got := resolveLinks([]int{4, 20, 5}, lookup)
-	assert.Equal(t, []link.Info{
-		{Index: 4, Kind: link.Physical},
-		{Index: 5, Kind: link.Physical},
+	assert.Equal(t, []ifinfo.Interface{
+		{Index: 4, Kind: ifinfo.Physical},
+		{Index: 5, Kind: ifinfo.Physical},
 	}, got)
 
 	none := resolveLinks([]int{20}, lookup)
 	assert.Empty(t, none)
 	assert.NotNil(t, none)
 
-	failAll := func(int) (link.Info, error) { return link.Info{}, errors.New("boom") }
+	failAll := func(int) (ifinfo.Interface, error) { return ifinfo.Interface{}, errors.New("boom") }
 	assert.Empty(t, resolveLinks([]int{1, 2}, failAll))
 }
 

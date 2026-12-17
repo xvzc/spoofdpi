@@ -1,6 +1,6 @@
 //go:build darwin || freebsd
 
-package link
+package ifinfo
 
 import (
 	"syscall"
@@ -12,12 +12,12 @@ import (
 
 func TestBSDLinkInfo(t *testing.T) {
 	en0 := bsdLinkInfo(4, "en0", unix.IFF_UP|unix.IFF_BROADCAST, syscall.IFT_ETHER)
-	assert.Equal(t, Info{
+	assert.Equal(t, Interface{
 		Index: 4, Name: "en0", Kind: Physical, Detail: "IFT_ETHER",
 	}, en0)
 
 	ppp := bsdLinkInfo(9, "ppp0", unix.IFF_UP|unix.IFF_POINTOPOINT, syscall.IFT_PPP)
-	assert.Equal(t, Info{
+	assert.Equal(t, Interface{
 		Index: 9, Name: "ppp0", Kind: Other, Detail: "IFT_PPP p2p",
 	}, ppp)
 

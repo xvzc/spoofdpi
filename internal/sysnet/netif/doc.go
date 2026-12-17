@@ -13,5 +13,6 @@
 // interface on darwin and FreeBSD and unix.ENODEV for a missing link on
 // Linux. IPv6 addresses need a 64-bit FreeBSD; on 32-bit FreeBSD
 // AddAddress and DeleteAddress fail for them with errors.ErrUnsupported.
-// On other systems the package is empty.
+// On other systems the package is empty. The ifinfo subpackage tells what
+// kind of link an interface is on.
 package netif

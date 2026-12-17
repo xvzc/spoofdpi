@@ -1,11 +1,12 @@
-// Package link tells what kind of link an interface is: physical, loopback
-// or other. Lookup reads it from the interface list of the routing sysctl on
-// darwin and FreeBSD and with RTM_GETLINK on Linux; on other systems it
-// reports every link as other.
-package link
+// Package ifinfo describes a network interface by its index: its name and
+// what kind of link it is on, physical, loopback or other. Lookup reads it
+// from the interface list of the routing sysctl on darwin and FreeBSD and
+// with RTM_GETLINK on Linux; on other systems it reports every link as
+// other.
+package ifinfo
 
 // Kind is what kind of link an interface is. Callers decide only on
-// physical and loopback links; Info.Detail tells the others apart for
+// physical and loopback links; Interface.Detail tells the others apart for
 // logs.
 type Kind uint8
 
@@ -30,8 +31,9 @@ func (k Kind) String() string {
 	}
 }
 
-// Info describes the link of one interface.
-type Info struct {
+// Interface describes one interface: its index, its name, and what kind of
+// link it is on.
+type Interface struct {
 	Index int
 	Name  string
 	Kind  Kind

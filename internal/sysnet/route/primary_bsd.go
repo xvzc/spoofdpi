@@ -11,7 +11,7 @@ import (
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock"
-	"github.com/xvzc/spoofdpi/internal/sysnet/link"
+	"github.com/xvzc/spoofdpi/internal/sysnet/netif/ifinfo"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -21,7 +21,7 @@ import (
 type PrimaryFallback struct {
 	// Skipped is that primary link when a physical default was chosen
 	// instead; nil otherwise.
-	Skipped *link.Info
+	Skipped *ifinfo.Interface
 	// DefaultsErr is why the default routes could not be read, in which
 	// case the primary interface was kept; nil otherwise.
 	DefaultsErr error
@@ -41,7 +41,7 @@ func PrimaryInterface() (iface *net.Interface, fallback PrimaryFallback, err err
 	if err != nil {
 		return nil, PrimaryFallback{}, fmt.Errorf("primary interface: %w", err)
 	}
-	primary, err := link.Lookup(index)
+	primary, err := ifinfo.Lookup(index)
 	if err != nil {
 		return nil, PrimaryFallback{}, fmt.Errorf("primary interface: %w", err)
 	}
@@ -88,10 +88,10 @@ func primaryDefaultIndex() (int, error) {
 // defaults lists, with fellBack set. Without one it returns primary, and
 // when defaults fails, primary and the error of defaults.
 func choosePrimaryLink(
-	primary link.Info,
-	defaults func(netutil.Family) ([]link.Info, error),
-) (_ link.Info, fellBack bool, defaultsErr error) {
-	if primary.Kind == link.Physical {
+	primary ifinfo.Interface,
+	defaults func(netutil.Family) ([]ifinfo.Interface, error),
+) (_ ifinfo.Interface, fellBack bool, defaultsErr error) {
+	if primary.Kind == ifinfo.Physical {
 		return primary, false, nil
 	}
 	links, err := defaults(netutil.FamilyV4)
@@ -107,22 +107,22 @@ func choosePrimaryLink(
 // otherPhysical returns the first physical link among others that is not
 // info itself.
 func otherPhysical(
-	info link.Info,
-	others []link.Info,
-) (link.Info, bool) {
+	info ifinfo.Interface,
+	others []ifinfo.Interface,
+) (ifinfo.Interface, bool) {
 	for _, o := range others {
-		if o.Kind == link.Physical && o.Index != info.Index {
+		if o.Kind == ifinfo.Physical && o.Index != info.Index {
 			return o, true
 		}
 	}
-	return link.Info{}, false
+	return ifinfo.Interface{}, false
 }
 
 // defaultLinks returns the links of the default routes of fam, in table
 // order and without duplicates. Scoped defaults (RTF_IFSCOPE) are
 // included: a darwin VPN demotes the physical default to one. A default
 // whose link cannot be read is left out.
-func defaultLinks(fam netutil.Family) ([]link.Info, error) {
+func defaultLinks(fam netutil.Family) ([]ifinfo.Interface, error) {
 	rib, err := xroute.FetchRIB(rtsock.AddressFamily(fam), xroute.RIBTypeRoute, 0)
 	if err != nil {
 		return nil, fmt.Errorf("%s default routes: %w", fam, err)
@@ -132,7 +132,7 @@ func defaultLinks(fam netutil.Family) ([]link.Info, error) {
 		return nil, fmt.Errorf("%s default routes: parse: %w", fam, err)
 	}
 
-	return resolveLinks(defaultRouteIndexes(msgs, fam), link.Lookup), nil
+	return resolveLinks(defaultRouteIndexes(msgs, fam), ifinfo.Lookup), nil
 }
 
 // defaultRouteIndexes returns the interface indexes of the default routes
@@ -173,9 +173,9 @@ func isDefaultRouteMessage(m *xroute.RouteMessage, fam netutil.Family) bool {
 // interface does when it disconnects.
 func resolveLinks(
 	indexes []int,
-	lookup func(int) (link.Info, error),
-) []link.Info {
-	links := make([]link.Info, 0, len(indexes))
+	lookup func(int) (ifinfo.Interface, error),
+) []ifinfo.Interface {
+	links := make([]ifinfo.Interface, 0, len(indexes))
 	for _, index := range indexes {
 		info, err := lookup(index)
 		if err != nil {

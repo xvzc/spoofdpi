@@ -17,5 +17,5 @@
 // The netlink package speaks Linux rtnetlink, and the internal rtsock
 // package holds the routing socket plumbing that lookups and table writes
 // share on darwin and FreeBSD. The kind of an interface's link, which
-// egress discovery and PrimaryInterface go by, comes from link.Lookup.
+// egress discovery and PrimaryInterface go by, comes from ifinfo.Lookup.
 package route

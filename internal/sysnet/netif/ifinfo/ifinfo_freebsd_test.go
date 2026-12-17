@@ -1,4 +1,4 @@
-package link
+package ifinfo
 
 import (
 	"syscall"

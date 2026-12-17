@@ -1,6 +1,6 @@
 //go:build !darwin && !freebsd && !linux
 
-package link
+package ifinfo
 
 import (
 	"testing"

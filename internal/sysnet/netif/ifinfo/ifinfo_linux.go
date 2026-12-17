@@ -1,4 +1,4 @@
-package link
+package ifinfo
 
 import (
 	"fmt"
@@ -8,10 +8,10 @@ import (
 
 // Lookup returns the link of the interface with index, read with
 // RTM_GETLINK.
-func Lookup(index int) (Info, error) {
+func Lookup(index int) (Interface, error) {
 	l, err := netlink.GetLink(index)
 	if err != nil {
-		return Info{}, fmt.Errorf("link %d: %w", index, err)
+		return Interface{}, fmt.Errorf("link %d: %w", index, err)
 	}
 	return linuxLinkInfo(l), nil
 }

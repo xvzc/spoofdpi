@@ -1,4 +1,4 @@
-package link
+package ifinfo
 
 import (
 	"net"
@@ -18,7 +18,7 @@ func TestLookup_Loopback(t *testing.T) {
 
 	link, err := Lookup(lo.Index)
 	require.NoError(t, err)
-	assert.Equal(t, Info{
+	assert.Equal(t, Interface{
 		Index: lo.Index, Name: "lo", Kind: Loopback, Detail: "ARPHRD_LOOPBACK",
 	}, link)
 

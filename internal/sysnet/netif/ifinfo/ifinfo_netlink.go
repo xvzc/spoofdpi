@@ -1,4 +1,4 @@
-package link
+package ifinfo
 
 import (
 	"slices"
@@ -14,7 +14,7 @@ var (
 	}
 )
 
-// linuxLinkInfo returns the Info of l. A link without a kind is
+// linuxLinkInfo returns the Interface of l. A link without a kind is
 // physical, unless it is PPP or loopback.
 //
 // The tun driver serves both TUN and TAP links under the kind "tun"; a TAP
@@ -22,7 +22,7 @@ var (
 // TAP that carries the default route is almost always an L2 VPN (OpenVPN in
 // TAP mode, ZeroTier, tinc), while a VM's TAP sits in a bridge. The detail
 // says "tap" so that a misclassification is visible in the logs.
-func linuxLinkInfo(l netlink.LinkMessage) Info {
+func linuxLinkInfo(l netlink.LinkMessage) Interface {
 	detail := "kind=" + l.Kind
 	if l.Kind == "" {
 		detail = netlink.LinkTypeName(l.Type)
@@ -33,7 +33,7 @@ func linuxLinkInfo(l netlink.LinkMessage) Info {
 	if l.Flags&netlink.LinkFlagPointToPoint != 0 {
 		detail += " p2p"
 	}
-	return Info{
+	return Interface{
 		Index:  l.Index,
 		Name:   l.Name,
 		Kind:   linuxLinkKind(l),
