@@ -1,8 +1,8 @@
-// Package egress pins spoofdpi's own sockets in TUN mode to the physical
+// Package sockpin pins spoofdpi's own sockets in TUN mode to the physical
 // egress, so they do not loop back into the TUN device: the connections it
 // dials, through Binder, and the raw sockets of fake packets, through
 // Control. It does nothing on systems without TUN mode.
-package egress
+package sockpin
 
 // Fwmark marks every socket TUN mode sends through the physical
 // interface, so the capture rule, which matches only unmarked packets, passes

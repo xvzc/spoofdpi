@@ -1,6 +1,6 @@
 //go:build darwin || linux || freebsd
 
-package egress
+package sockpin
 
 import (
 	"fmt"

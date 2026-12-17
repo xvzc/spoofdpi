@@ -11,7 +11,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
-	"github.com/xvzc/spoofdpi/internal/netconfig/egress"
+	"github.com/xvzc/spoofdpi/internal/netconfig/sockpin"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
@@ -233,7 +233,7 @@ func isLegacyCapture(r tables.Rule) bool {
 		if r.HasFwmask {
 			mask = r.Fwmask
 		}
-		return ruleMarkOf(r) == egress.Fwmark && mask == allMarksMask
+		return ruleMarkOf(r) == sockpin.Fwmark && mask == allMarksMask
 	}
 	return isCaptureShape(r)
 }

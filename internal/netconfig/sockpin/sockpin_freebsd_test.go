@@ -1,6 +1,6 @@
 //go:build freebsd
 
-package egress
+package sockpin
 
 import (
 	"context"

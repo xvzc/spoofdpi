@@ -473,7 +473,7 @@ func kernelRelease() string {
 // more specific routes in main, such as the local subnets, still win.
 // The capture rule matches only packets whose mark is 0, so packets that
 // carry any mark skip it and follow the system's other rules. That covers
-// sockets marked with egress.Fwmark, which leave by the main table's routes,
+// sockets marked with sockpin.Fwmark, which leave by the main table's routes,
 // and the tunnel packets of a VPN such as wg-quick, which marks its own.
 //
 // The capture rule, the anchor of the leftover search, goes first: while
