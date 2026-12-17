@@ -2,13 +2,7 @@
 
 package netconfig
 
-import (
-	"net"
-	"syscall"
-
-	"github.com/rs/zerolog"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
-)
+import "github.com/rs/zerolog"
 
 // TUNName is the name the TUN device would be created with. TUN mode is not
 // supported here, so no device is created.
@@ -34,29 +28,4 @@ func NewTUN(
 	opts TUNOptions,
 ) (*TUN, error) {
 	return &TUN{dev: dev}, nil
-}
-
-// EgressBinder binds nothing: TUN mode is not supported here.
-type EgressBinder struct{}
-
-// NewEgressBinder returns an EgressBinder that binds nothing.
-func NewEgressBinder(egress4, egress6 *route.Egress, fibID int) *EgressBinder {
-	return &EgressBinder{}
-}
-
-// BindDialer does nothing: TUN mode is not supported here.
-func (b *EgressBinder) BindDialer(
-	dialer *net.Dialer,
-	network string,
-	targetIP net.IP,
-) error {
-	return nil
-}
-
-// EgressControl returns nil: TUN mode is not supported here.
-func EgressControl(
-	*route.Egress,
-	int,
-) func(network, address string, c syscall.RawConn) error {
-	return nil
 }

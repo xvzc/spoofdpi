@@ -1,6 +1,6 @@
 //go:build darwin || linux || freebsd
 
-package netconfig
+package egress
 
 import (
 	"fmt"

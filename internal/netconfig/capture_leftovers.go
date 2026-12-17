@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/netconfig/egress"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
@@ -231,7 +232,7 @@ func isLegacyCapture(r tables.Rule) bool {
 		if r.HasFwmask {
 			mask = r.Fwmask
 		}
-		return ruleMarkOf(r) == egressFwmark && mask == allMarksMask
+		return ruleMarkOf(r) == egress.Fwmark && mask == allMarksMask
 	}
 	return isCaptureShape(r)
 }

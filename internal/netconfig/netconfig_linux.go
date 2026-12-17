@@ -472,7 +472,7 @@ func kernelRelease() string {
 // more specific routes in main, such as the local subnets, still win.
 // The capture rule matches only packets whose mark is 0, so packets that
 // carry any mark skip it and follow the system's other rules. That covers
-// sockets marked with egressFwmark, which leave by the main table's routes,
+// sockets marked with egress.Fwmark, which leave by the main table's routes,
 // and the tunnel packets of a VPN such as wg-quick, which marks its own.
 //
 // The capture rule, the anchor of the leftover search, goes first: while
@@ -783,84 +783,6 @@ func NewTUN(
 		opts:   opts,
 		ipv6:   ipv6Switch{dev: dev},
 	}, nil
-}
-
-// EgressBinder pins the connections that TUN mode dials to the physical
-// egress of their family, so they do not loop back into the TUN.
-type EgressBinder struct {
-	egress4 *route.Egress
-	// egress6 is nil when IPv6 is off.
-	egress6 *route.Egress
-}
-
-// NewEgressBinder returns the EgressBinder for the IPv4 and IPv6 egresses.
-// fibID is ignored on Linux (FreeBSD-specific).
-func NewEgressBinder(egress4, egress6 *route.Egress, fibID int) *EgressBinder {
-	return &EgressBinder{egress4: egress4, egress6: egress6}
-}
-
-// EgressControl returns the socket control that binds a socket to the
-// physical interface of rt with SO_BINDTODEVICE and marks it with
-// egressFwmark through SO_MARK, as TUN mode needs: its capture rule would
-// otherwise carry the traffic into the TUN, and any mark lets the socket
-// pass that rule. Both options are socket-level, so the control is the
-// same for IPv4 and IPv6 sockets. fibID is not used on Linux. It returns nil when
-// rt has no interface. BindDialer pins the dialed connections with it, and
-// TUN mode pins the raw sockets of fake packets with it too, so the two
-// cannot diverge.
-func EgressControl(
-	rt *route.Egress,
-	fibID int,
-) func(network, address string, c syscall.RawConn) error {
-	if rt == nil || rt.Iface.Name == "" {
-		return nil
-	}
-	name := rt.Iface.Name
-	return func(_, _ string, c syscall.RawConn) error {
-		var bindErr, markErr error
-		err := c.Control(func(fd uintptr) {
-			bindErr = syscall.SetsockoptString(
-				int(fd),
-				syscall.SOL_SOCKET,
-				syscall.SO_BINDTODEVICE,
-				name,
-			)
-			if bindErr != nil {
-				return
-			}
-			markErr = syscall.SetsockoptInt(
-				int(fd),
-				syscall.SOL_SOCKET,
-				syscall.SO_MARK,
-				egressFwmark,
-			)
-		})
-		if err != nil {
-			return fmt.Errorf("failed to control socket: %w", err)
-		}
-		if bindErr != nil {
-			return fmt.Errorf("failed to set SO_BINDTODEVICE: %w", bindErr)
-		}
-		if markErr != nil {
-			return fmt.Errorf("failed to set SO_MARK: %w", markErr)
-		}
-		return nil
-	}
-}
-
-// BindDialer pins dialer, which dials targetIP over network, to the egress
-// of targetIP's family with EgressControl. It fails when that family has
-// no egress.
-func (b *EgressBinder) BindDialer(
-	dialer *net.Dialer,
-	network string,
-	targetIP net.IP,
-) error {
-	rt, err := egressFor(b.egress4, b.egress6, targetIP)
-	if err != nil {
-		return err
-	}
-	return bindEgress(dialer, network, targetIP, rt, EgressControl(rt, 0))
 }
 
 // ipv6Disabled reports whether the disable_ipv6 sysctl file at path reads 1.

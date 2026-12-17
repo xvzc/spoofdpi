@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netconfig/egress"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
@@ -759,7 +760,7 @@ func TestCleanCaptureLeftovers_LegacyLookalikes(t *testing.T) {
 		r.Protocol = 0
 		return r
 	}
-	notMarked := untagged(markRule(32765, egressFwmark, 0xffffffff, 201))
+	notMarked := untagged(markRule(32765, egress.Fwmark, 0xffffffff, 201))
 	notMarked.Invert = true
 	markZero := untagged(captureRule(netutil.FamilyV4, 32760, 200))
 

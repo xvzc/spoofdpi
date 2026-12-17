@@ -19,6 +19,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
+	"github.com/xvzc/spoofdpi/internal/netconfig/egress"
 	"github.com/xvzc/spoofdpi/internal/netconfig/sysproxy"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/proxy/http"
@@ -455,7 +456,7 @@ func createProxy(
 		logTUNNotes(logger, startup, osRouteFinder.hasIPv6Egress(), cfg)
 		// The TUN server comes first: the network config drives its IPv6
 		// forwarding and builds its jobs from the name of its device.
-		binder := netconfig.NewEgressBinder(startup.V4, startup.V6, cfg.App.FreebsdFIB)
+		binder := egress.NewBinder(startup.V4, startup.V6, cfg.App.FreebsdFIB)
 		p := tun.NewProxy(
 			logger,
 			netconfig.TUNName,
