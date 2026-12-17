@@ -7,58 +7,34 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-)
 
-// Linux link constants (<linux/rtnetlink.h>, <linux/if_link.h>,
-// <linux/if.h>, <linux/if_arp.h>); see netlink.go for why they are kept
-// here.
-const (
-	rtmNewLink   = 16
-	rtmGetLink   = 18
-	ifinfomsgLen = 16
-
-	iflaIfname   = 3
-	iflaLinkinfo = 18
-	iflaInfoKind = 1
-
-	iffLoopback    = 0x8
-	iffPointopoint = 0x10
-
-	arphrdEther    = 1
-	arphrdPPP      = 512
-	arphrdRawIP    = 519
-	arphrdTunnel   = 768
-	arphrdTunnel6  = 769
-	arphrdLoopback = 772
-	arphrdSit      = 776
-	arphrdIPGRE    = 778
-	arphrdNone     = 0xfffe
+	"golang.org/x/sys/unix"
 )
 
 // Link types (ifi_type, ARPHRD_*).
 const (
-	LinkTypeEthernet = arphrdEther
-	LinkTypePPP      = arphrdPPP
-	LinkTypeLoopback = arphrdLoopback
+	LinkTypeEthernet = unix.ARPHRD_ETHER
+	LinkTypePPP      = unix.ARPHRD_PPP
+	LinkTypeLoopback = unix.ARPHRD_LOOPBACK
 )
 
 // Link flags (ifi_flags, IFF_*).
 const (
-	LinkFlagLoopback     = iffLoopback
-	LinkFlagPointToPoint = iffPointopoint
+	LinkFlagLoopback     = unix.IFF_LOOPBACK
+	LinkFlagPointToPoint = unix.IFF_POINTOPOINT
 )
 
 // linkTypeNames names the link types for logs.
 var linkTypeNames = map[uint16]string{
-	arphrdEther:    "ARPHRD_ETHER",
-	arphrdPPP:      "ARPHRD_PPP",
-	arphrdRawIP:    "ARPHRD_RAWIP",
-	arphrdTunnel:   "ARPHRD_TUNNEL",
-	arphrdTunnel6:  "ARPHRD_TUNNEL6",
-	arphrdLoopback: "ARPHRD_LOOPBACK",
-	arphrdSit:      "ARPHRD_SIT",
-	arphrdIPGRE:    "ARPHRD_IPGRE",
-	arphrdNone:     "ARPHRD_NONE",
+	unix.ARPHRD_ETHER:    "ARPHRD_ETHER",
+	unix.ARPHRD_PPP:      "ARPHRD_PPP",
+	unix.ARPHRD_RAWIP:    "ARPHRD_RAWIP",
+	unix.ARPHRD_TUNNEL:   "ARPHRD_TUNNEL",
+	unix.ARPHRD_TUNNEL6:  "ARPHRD_TUNNEL6",
+	unix.ARPHRD_LOOPBACK: "ARPHRD_LOOPBACK",
+	unix.ARPHRD_SIT:      "ARPHRD_SIT",
+	unix.ARPHRD_IPGRE:    "ARPHRD_IPGRE",
+	unix.ARPHRD_NONE:     "ARPHRD_NONE",
 }
 
 // LinkTypeName returns the name of the link type t for logs.
@@ -84,7 +60,13 @@ type LinkMessage struct {
 
 // encodeLinkGet returns an RTM_GETLINK request for the link with index.
 func encodeLinkGet(seq uint32, index int) []byte {
-	b := appendHeader(nil, ifinfomsgLen, rtmGetLink, nlmFRequest, seq)
+	b := appendHeader(
+		nil,
+		unix.SizeofIfInfomsg,
+		unix.RTM_GETLINK,
+		unix.NLM_F_REQUEST,
+		seq,
+	)
 	b = append(b, 0, 0, 0, 0) // ifi_family, pad, ifi_type
 	b = binary.NativeEndian.AppendUint32(b, uint32(int32(index)))
 	return append(b, make([]byte, 8)...) // ifi_flags, ifi_change
@@ -92,7 +74,7 @@ func encodeLinkGet(seq uint32, index int) []byte {
 
 // parseLink decodes data, the payload of an RTM_NEWLINK message.
 func parseLink(data []byte) (LinkMessage, error) {
-	if len(data) < ifinfomsgLen {
+	if len(data) < unix.SizeofIfInfomsg {
 		return LinkMessage{}, errors.New("netlink: short link message")
 	}
 	l := LinkMessage{
@@ -101,13 +83,13 @@ func parseLink(data []byte) (LinkMessage, error) {
 		Flags: binary.NativeEndian.Uint32(data[8:12]),
 	}
 	var nestedErr error
-	err := walkAttrs(data[ifinfomsgLen:], func(typ uint16, val []byte) {
+	err := walkAttrs(data[unix.SizeofIfInfomsg:], func(typ uint16, val []byte) {
 		switch typ {
-		case iflaIfname:
+		case unix.IFLA_IFNAME:
 			l.Name = parseString(val)
-		case iflaLinkinfo:
+		case unix.IFLA_LINKINFO:
 			nestedErr = walkAttrs(val, func(typ uint16, val []byte) {
-				if typ == iflaInfoKind {
+				if typ == unix.IFLA_INFO_KIND {
 					l.Kind = parseString(val)
 				}
 			})
@@ -124,7 +106,7 @@ func parseString(b []byte) string {
 // linkFromReply decodes the link with index from reply, the answer to
 // encodeLinkGet.
 func linkFromReply(reply []message, index int) (LinkMessage, error) {
-	if len(reply) != 1 || reply[0].typ != rtmNewLink {
+	if len(reply) != 1 || reply[0].typ != unix.RTM_NEWLINK {
 		return LinkMessage{}, errors.New("no link in the reply")
 	}
 	l, err := parseLink(reply[0].data)

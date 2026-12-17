@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 )
 
 // nlLink encodes an ifinfomsg of arphrd, index and flags, with the name
@@ -18,10 +19,10 @@ func nlLink(arphrd uint16, index int, flags uint32, name, kind string) []byte {
 	b = binary.NativeEndian.AppendUint32(b, uint32(int32(index)))
 	b = binary.NativeEndian.AppendUint32(b, flags)
 	b = binary.NativeEndian.AppendUint32(b, 0)
-	b = append(b, nlAttr(iflaIfname, append([]byte(name), 0))...)
+	b = append(b, nlAttr(unix.IFLA_IFNAME, append([]byte(name), 0))...)
 	if kind != "" {
-		info := nlAttr(iflaInfoKind, append([]byte(kind), 0))
-		b = append(b, nlAttr(iflaLinkinfo|0x8000, info)...)
+		info := nlAttr(unix.IFLA_INFO_KIND, append([]byte(kind), 0))
+		b = append(b, nlAttr(unix.IFLA_LINKINFO|0x8000, info)...)
 	}
 	return b
 }
@@ -31,10 +32,10 @@ func TestEncodeLinkGet(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
 	m := msgs[0]
-	assert.Equal(t, uint16(rtmGetLink), m.typ)
-	assert.Equal(t, uint16(nlmFRequest), m.flags)
+	assert.Equal(t, uint16(unix.RTM_GETLINK), m.typ)
+	assert.Equal(t, uint16(unix.NLM_F_REQUEST), m.flags)
 	assert.Equal(t, uint32(3), m.seq)
-	require.Len(t, m.data, ifinfomsgLen)
+	require.Len(t, m.data, unix.SizeofIfInfomsg)
 	assert.Equal(t, uint32(7), binary.NativeEndian.Uint32(m.data[4:8]))
 }
 
@@ -47,32 +48,32 @@ func TestLinkFromReply(t *testing.T) {
 	}{
 		{
 			name:    "ethernet without kind",
-			payload: nlLink(arphrdEther, 2, up, "eth0", ""),
-			want:    LinkMessage{Index: 2, Name: "eth0", Type: arphrdEther, Flags: up},
+			payload: nlLink(unix.ARPHRD_ETHER, 2, up, "eth0", ""),
+			want:    LinkMessage{Index: 2, Name: "eth0", Type: unix.ARPHRD_ETHER, Flags: up},
 		},
 		{
 			name:    "wireguard kind in IFLA_LINKINFO",
-			payload: nlLink(arphrdNone, 7, up|iffPointopoint, "wg0", "wireguard"),
+			payload: nlLink(unix.ARPHRD_NONE, 7, up|unix.IFF_POINTOPOINT, "wg0", "wireguard"),
 			want: LinkMessage{
 				Index: 7,
 				Name:  "wg0",
-				Type:  arphrdNone,
-				Flags: up | iffPointopoint,
+				Type:  unix.ARPHRD_NONE,
+				Flags: up | unix.IFF_POINTOPOINT,
 				Kind:  "wireguard",
 			},
 		},
 		{
 			name:    "loopback",
-			payload: nlLink(arphrdLoopback, 1, up|iffLoopback, "lo", ""),
+			payload: nlLink(unix.ARPHRD_LOOPBACK, 1, up|unix.IFF_LOOPBACK, "lo", ""),
 			want: LinkMessage{
-				Index: 1, Name: "lo", Type: arphrdLoopback, Flags: up | iffLoopback,
+				Index: 1, Name: "lo", Type: unix.ARPHRD_LOOPBACK, Flags: up | unix.IFF_LOOPBACK,
 			},
 		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			reply := []message{{typ: rtmNewLink, data: tc.payload}}
+			reply := []message{{typ: unix.RTM_NEWLINK, data: tc.payload}}
 			got, err := linkFromReply(reply, tc.want.Index)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
@@ -81,7 +82,7 @@ func TestLinkFromReply(t *testing.T) {
 }
 
 func TestLinkFromReply_Errors(t *testing.T) {
-	eth0 := nlLink(arphrdEther, 2, 0, "eth0", "")
+	eth0 := nlLink(unix.ARPHRD_ETHER, 2, 0, "eth0", "")
 	tcs := []struct {
 		name    string
 		reply   []message
@@ -90,26 +91,26 @@ func TestLinkFromReply_Errors(t *testing.T) {
 		{name: "no message", wantMsg: "no link in the reply"},
 		{
 			name:    "not a link message",
-			reply:   []message{{typ: rtmNewRoute, data: eth0}},
+			reply:   []message{{typ: unix.RTM_NEWROUTE, data: eth0}},
 			wantMsg: "no link in the reply",
 		},
 		{
 			name: "other link",
 			reply: []message{
-				{typ: rtmNewLink, data: nlLink(arphrdEther, 3, 0, "eth1", "")},
+				{typ: unix.RTM_NEWLINK, data: nlLink(unix.ARPHRD_ETHER, 3, 0, "eth1", "")},
 			},
 			wantMsg: "reply for link 3",
 		},
 		{
 			name:    "short message",
-			reply:   []message{{typ: rtmNewLink, data: eth0[:8]}},
+			reply:   []message{{typ: unix.RTM_NEWLINK, data: eth0[:8]}},
 			wantMsg: "short link message",
 		},
 		{
 			name: "bad nested attribute",
-			reply: []message{{typ: rtmNewLink, data: append(
-				nlLink(arphrdEther, 2, 0, "eth0", ""),
-				nlAttr(iflaLinkinfo, []byte{0xff, 0, 1, 0})...,
+			reply: []message{{typ: unix.RTM_NEWLINK, data: append(
+				nlLink(unix.ARPHRD_ETHER, 2, 0, "eth0", ""),
+				nlAttr(unix.IFLA_LINKINFO, []byte{0xff, 0, 1, 0})...,
 			)}},
 			wantMsg: "bad attribute",
 		},
@@ -125,7 +126,7 @@ func TestLinkFromReply_Errors(t *testing.T) {
 }
 
 func TestLinkTypeName(t *testing.T) {
-	assert.Equal(t, "ARPHRD_ETHER", LinkTypeName(arphrdEther))
-	assert.Equal(t, "ARPHRD_NONE", LinkTypeName(arphrdNone))
+	assert.Equal(t, "ARPHRD_ETHER", LinkTypeName(unix.ARPHRD_ETHER))
+	assert.Equal(t, "ARPHRD_NONE", LinkTypeName(unix.ARPHRD_NONE))
 	assert.Equal(t, "ARPHRD_32", LinkTypeName(32))
 }

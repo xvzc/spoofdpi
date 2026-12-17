@@ -8,35 +8,21 @@ import (
 	"net/netip"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"golang.org/x/sys/unix"
 )
 
-// Linux policy routing rule constants (<linux/rtnetlink.h>,
-// <linux/fib_rules.h>); see netlink.go for why they are kept here.
-const (
-	rtmNewRule    = 32
-	rtmDelRule    = 33
-	rtmGetRule    = 34
-	fibRuleHdrLen = 12
+// fibRuleHdrLen is the size of fib_rule_hdr of <linux/fib_rules.h>, which
+// x/sys/unix lacks: family, dst_len, src_len, tos, table, res1, res2, action
+// and a u32 of flags.
+const fibRuleHdrLen = 12
 
-	fraSrc               = 2
-	fraPriority          = 6
-	fraFwmark            = 10
-	fraSuppressPrefixlen = 14
-	fraTable             = 15
-	fraFwmask            = 16
-	fraProtocol          = 21
-
-	frActToTbl    = 1
-	fibRuleInvert = 0x2
-
-	// suppressPrefixlenUnset is the FRA_SUPPRESS_PREFIXLEN the kernel
-	// dumps for a rule without suppress_prefixlength: -1 as a u32.
-	suppressPrefixlenUnset = 0xffffffff
-)
+// suppressPrefixlenUnset is the FRA_SUPPRESS_PREFIXLEN the kernel dumps for
+// a rule without suppress_prefixlength: -1 as a u32.
+const suppressPrefixlenUnset = 0xffffffff
 
 // RuleActionToTable is the action of a rule that looks up a table
 // (FR_ACT_TO_TBL).
-const RuleActionToTable = frActToTbl
+const RuleActionToTable = unix.FR_ACT_TO_TBL
 
 // RuleMessage is a policy routing rule, as RTM_NEWRULE carries it. The Has
 // fields report whether the attribute is there: a dump sets them, and a
@@ -82,37 +68,37 @@ func encodeRuleModify(seq uint32, r RuleMessage, add bool) []byte {
 	u32 := func(v uint32) []byte { return binary.NativeEndian.AppendUint32(nil, v) }
 
 	var attrs []byte
-	attrs = appendAttr(attrs, fraPriority, u32(r.Priority))
-	attrs = appendAttr(attrs, fraTable, u32(r.Table))
+	attrs = appendAttr(attrs, unix.FRA_PRIORITY, u32(r.Priority))
+	attrs = appendAttr(attrs, unix.FRA_TABLE, u32(r.Table))
 	var srcLen uint8
 	if r.Source.IsValid() {
 		srcLen = uint8(r.Source.Bits())
-		attrs = appendAttr(attrs, fraSrc, r.Source.Addr().AsSlice())
+		attrs = appendAttr(attrs, unix.FRA_SRC, r.Source.Addr().AsSlice())
 	}
 	if r.HasFirewallMark {
-		attrs = appendAttr(attrs, fraFwmark, u32(r.FirewallMark))
+		attrs = appendAttr(attrs, unix.FRA_FWMARK, u32(r.FirewallMark))
 	}
 	if r.HasFirewallMask {
-		attrs = appendAttr(attrs, fraFwmask, u32(r.FirewallMask))
+		attrs = appendAttr(attrs, unix.FRA_FWMASK, u32(r.FirewallMask))
 	}
 	if r.HasSuppressPrefixLength {
-		attrs = appendAttr(attrs, fraSuppressPrefixlen, u32(r.SuppressPrefixLength))
+		attrs = appendAttr(attrs, unix.FRA_SUPPRESS_PREFIXLEN, u32(r.SuppressPrefixLength))
 	}
 	if r.HasProtocol {
-		attrs = appendAttr(attrs, fraProtocol, []byte{r.Protocol})
+		attrs = appendAttr(attrs, unix.FRA_PROTOCOL, []byte{r.Protocol})
 	}
 
-	typ := uint16(rtmDelRule)
+	typ := uint16(unix.RTM_DELRULE)
 	action := r.Action
 	if add {
-		typ = rtmNewRule
+		typ = unix.RTM_NEWRULE
 		if action == 0 {
-			action = frActToTbl
+			action = unix.FR_ACT_TO_TBL
 		}
 	}
 	var flags uint32
 	if r.Invert {
-		flags = fibRuleInvert
+		flags = unix.FIB_RULE_INVERT
 	}
 	b := appendModifyHeader(nil, fibRuleHdrLen+len(attrs), typ, seq, add)
 	b = append(b,
@@ -131,7 +117,13 @@ func encodeRuleModify(seq uint32, r RuleMessage, add bool) []byte {
 // encodeRuleDump returns an RTM_GETRULE request that dumps the rules of
 // fam.
 func encodeRuleDump(seq uint32, fam netutil.Family) []byte {
-	b := appendHeader(nil, fibRuleHdrLen, rtmGetRule, nlmFRequest|nlmFDump, seq)
+	b := appendHeader(
+		nil,
+		fibRuleHdrLen,
+		unix.RTM_GETRULE,
+		unix.NLM_F_REQUEST|unix.NLM_F_DUMP,
+		seq,
+	)
 	b = append(b, AddressFamily(fam))
 	return append(b, make([]byte, fibRuleHdrLen-1)...)
 }
@@ -147,7 +139,7 @@ func parseRule(data []byte, fam netutil.Family) (RuleMessage, error) {
 		TOS:    data[3],
 		Table:  uint32(data[4]),
 		Action: data[7],
-		Invert: binary.NativeEndian.Uint32(data[8:12])&fibRuleInvert != 0,
+		Invert: binary.NativeEndian.Uint32(data[8:12])&unix.FIB_RULE_INVERT != 0,
 	}
 	srcLen := int(data[2])
 	u32 := func(val []byte) (uint32, bool) {
@@ -159,29 +151,29 @@ func parseRule(data []byte, fam netutil.Family) (RuleMessage, error) {
 	var srcErr error
 	err := walkAttrs(data[fibRuleHdrLen:], func(typ uint16, val []byte) {
 		switch typ {
-		case fraPriority:
+		case unix.FRA_PRIORITY:
 			r.Priority, _ = u32(val)
-		case fraTable:
+		case unix.FRA_TABLE:
 			if v, ok := u32(val); ok {
 				r.Table = v
 			}
-		case fraSrc:
+		case unix.FRA_SRC:
 			addr, ok := netip.AddrFromSlice(val)
 			if !ok || netutil.FamilyOf(addr) != fam || srcLen > addr.BitLen() {
 				srcErr = errors.New("netlink: rule with a bad source")
 				return
 			}
 			r.Source = netip.PrefixFrom(addr, srcLen)
-		case fraFwmark:
+		case unix.FRA_FWMARK:
 			r.FirewallMark, r.HasFirewallMark = u32(val)
-		case fraFwmask:
+		case unix.FRA_FWMASK:
 			r.FirewallMask, r.HasFirewallMask = u32(val)
-		case fraSuppressPrefixlen:
+		case unix.FRA_SUPPRESS_PREFIXLEN:
 			v, ok := u32(val)
 			if ok && v != suppressPrefixlenUnset {
 				r.SuppressPrefixLength, r.HasSuppressPrefixLength = v, true
 			}
-		case fraProtocol:
+		case unix.FRA_PROTOCOL:
 			if len(val) >= 1 {
 				r.Protocol, r.HasProtocol = val[0], true
 			}
@@ -197,7 +189,8 @@ func parseRule(data []byte, fam netutil.Family) (RuleMessage, error) {
 func rulesFromDump(reply []message, fam netutil.Family) ([]RuleMessage, error) {
 	var rules []RuleMessage
 	for _, m := range reply {
-		if m.typ != rtmNewRule || len(m.data) == 0 || m.data[0] != AddressFamily(fam) {
+		if m.typ != unix.RTM_NEWRULE || len(m.data) == 0 ||
+			m.data[0] != AddressFamily(fam) {
 			continue
 		}
 		r, err := parseRule(m.data, fam)

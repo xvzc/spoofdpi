@@ -7,34 +7,12 @@ import (
 	"net/netip"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"golang.org/x/sys/unix"
 )
 
-// Linux constants of the requests that change addresses, links, routes and
-// rules (<linux/netlink.h>, <linux/rtnetlink.h>, <linux/if_addr.h>,
-// <linux/if.h>); see netlink.go for why they are kept here.
-const (
-	nlmFAck    = 0x4
-	nlmFExcl   = 0x200
-	nlmFCreate = 0x400
-
-	rtmNewAddr  = 20
-	rtmDelAddr  = 21
-	rtmDelRoute = 25
-
-	ifaddrmsgLen = 8
-	ifaAddress   = 1
-	ifaLocal     = 2
-
-	iffUp = 0x1
-
-	// IFLA_AF_SPEC and its IFLA_INET6_ADDR_GEN_MODE (<linux/if_link.h>);
-	// IN6_ADDR_GEN_MODE_NONE is 1 in <linux/if_link.h>, and x/sys/unix has
-	// no constant for it.
-	nlaFNested           = 0x8000
-	iflaAfSpec           = 26
-	iflaInet6AddrGenMode = 8
-	in6AddrGenModeNone   = 1
-)
+// in6AddrGenModeNone is IN6_ADDR_GEN_MODE_NONE of <linux/if_link.h>, which
+// x/sys/unix lacks.
+const in6AddrGenModeNone = 1
 
 // AddressMessage is an address of a link, as RTM_NEWADDR and RTM_DELADDR
 // carry it.
@@ -62,9 +40,9 @@ func appendModifyHeader(
 	seq uint32,
 	create bool,
 ) []byte {
-	flags := uint16(nlmFRequest | nlmFAck)
+	flags := uint16(unix.NLM_F_REQUEST | unix.NLM_F_ACK)
 	if create {
-		flags |= nlmFCreate | nlmFExcl
+		flags |= unix.NLM_F_CREATE | unix.NLM_F_EXCL
 	}
 	return appendHeader(b, payloadLen, typ, flags, seq)
 }
@@ -77,14 +55,14 @@ func encodeAddressModify(seq uint32, a AddressMessage, add bool) []byte {
 	if !peer.IsValid() {
 		peer = a.Local
 	}
-	attrs := appendAttr(nil, ifaLocal, a.Local.AsSlice())
-	attrs = appendAttr(attrs, ifaAddress, peer.AsSlice())
+	attrs := appendAttr(nil, unix.IFA_LOCAL, a.Local.AsSlice())
+	attrs = appendAttr(attrs, unix.IFA_ADDRESS, peer.AsSlice())
 
-	typ := uint16(rtmDelAddr)
+	typ := uint16(unix.RTM_DELADDR)
 	if add {
-		typ = rtmNewAddr
+		typ = unix.RTM_NEWADDR
 	}
-	b := appendModifyHeader(nil, ifaddrmsgLen+len(attrs), typ, seq, add)
+	b := appendModifyHeader(nil, unix.SizeofIfAddrmsg+len(attrs), typ, seq, add)
 	b = append(b,
 		AddressFamily(netutil.FamilyOf(a.Local)), // ifa_family
 		uint8(a.PrefixLength),                    // ifa_prefixlen
@@ -99,24 +77,30 @@ func encodeAddressModify(seq uint32, a AddressMessage, add bool) []byte {
 func encodeLinkSetUp(seq uint32, index int, up bool) []byte {
 	var flags uint32
 	if up {
-		flags = iffUp
+		flags = unix.IFF_UP
 	}
-	b := appendModifyHeader(nil, ifinfomsgLen, rtmNewLink, seq, false)
+	b := appendModifyHeader(nil, unix.SizeofIfInfomsg, unix.RTM_NEWLINK, seq, false)
 	b = append(b, 0, 0, 0, 0) // ifi_family, pad, ifi_type
 	b = binary.NativeEndian.AppendUint32(b, uint32(int32(index)))
 	b = binary.NativeEndian.AppendUint32(b, flags)
-	return binary.NativeEndian.AppendUint32(b, iffUp) // ifi_change
+	return binary.NativeEndian.AppendUint32(b, unix.IFF_UP) // ifi_change
 }
 
 // encodeLinkAddrGenModeNone returns an RTM_NEWLINK request that sets the
 // IPv6 address generation mode of the link with index to none, as
 // IFLA_AF_SPEC { AF_INET6 { IFLA_INET6_ADDR_GEN_MODE } } does.
 func encodeLinkAddrGenModeNone(seq uint32, index int) []byte {
-	inet6 := appendAttr(nil, iflaInet6AddrGenMode, []byte{in6AddrGenModeNone})
-	afSpec := appendAttr(nil, linuxAFInet6|nlaFNested, inet6)
-	attrs := appendAttr(nil, iflaAfSpec|nlaFNested, afSpec)
+	inet6 := appendAttr(nil, unix.IFLA_INET6_ADDR_GEN_MODE, []byte{in6AddrGenModeNone})
+	afSpec := appendAttr(nil, unix.AF_INET6|unix.NLA_F_NESTED, inet6)
+	attrs := appendAttr(nil, unix.IFLA_AF_SPEC|unix.NLA_F_NESTED, afSpec)
 
-	b := appendModifyHeader(nil, ifinfomsgLen+len(attrs), rtmNewLink, seq, false)
+	b := appendModifyHeader(
+		nil,
+		unix.SizeofIfInfomsg+len(attrs),
+		unix.RTM_NEWLINK,
+		seq,
+		false,
+	)
 	b = append(b, 0, 0, 0, 0) // ifi_family, pad, ifi_type
 	b = binary.NativeEndian.AppendUint32(b, uint32(int32(index)))
 	b = binary.NativeEndian.AppendUint32(b, 0) // ifi_flags

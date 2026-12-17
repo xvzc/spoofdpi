@@ -11,61 +11,25 @@ import (
 	"syscall"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"golang.org/x/sys/unix"
 )
 
-// Linux netlink and rtnetlink constants (<linux/netlink.h>,
-// <linux/rtnetlink.h>, <asm-generic/errno.h>). They are defined here
-// rather than taken from x/sys/unix, which lacks some of them, such as
-// fib_rule_hdr and RTA_NH_ID; the tests check the others against unix.
-const (
-	nlmsgHdrLen  = 16
-	nlmsgError   = 0x2
-	nlmsgDone    = 0x3
-	nlmFRequest  = 0x1
-	nlmFDump     = 0x300
-	nlmFDumpIntr = 0x10
-	nlaTypeMask  = 0x3fff
-
-	rtmNewRoute     = 24
-	rtmGetRoute     = 26
-	rtmsgLen        = 12
-	rtmFLookupTable = 0x1000
-
-	rtaDst       = 1
-	rtaOif       = 4
-	rtaGateway   = 5
-	rtaPrefsrc   = 7
-	rtaMultipath = 9
-	rtaTable     = 15
-	rtaVia       = 18
-
-	rtnUnicast     = 1
-	rtnBlackhole   = 6
-	rtnUnreachable = 7
-	rtnProhibit    = 8
-	rtnThrow       = 9
-
-	linuxAFInet  = 2
-	linuxAFInet6 = 10
-
-	linuxEACCES       = 13
-	linuxEINVAL       = 22
-	linuxENETUNREACH  = 101
-	linuxEHOSTUNREACH = 113
-)
+// nlaTypeMask selects the attribute type of nla_type, without NLA_F_NESTED
+// and NLA_F_NET_BYTEORDER.
+const nlaTypeMask = ^(unix.NLA_F_NESTED | unix.NLA_F_NET_BYTEORDER) & 0xffff
 
 // Route types (rtm_type).
 const (
-	RouteTypeUnicast     = rtnUnicast
-	RouteTypeBlackhole   = rtnBlackhole
-	RouteTypeUnreachable = rtnUnreachable
-	RouteTypeProhibit    = rtnProhibit
-	RouteTypeThrow       = rtnThrow
+	RouteTypeUnicast     = unix.RTN_UNICAST
+	RouteTypeBlackhole   = unix.RTN_BLACKHOLE
+	RouteTypeUnreachable = unix.RTN_UNREACHABLE
+	RouteTypeProhibit    = unix.RTN_PROHIBIT
+	RouteTypeThrow       = unix.RTN_THROW
 )
 
 // RouteAttributeMultipath is the type of the RTA_MULTIPATH attribute,
 // which holds the next hops of a multipath route.
-const RouteAttributeMultipath = rtaMultipath
+const RouteAttributeMultipath = unix.RTA_MULTIPATH
 
 // message is one netlink message: its header fields and payload.
 type message struct {
@@ -87,7 +51,7 @@ func appendHeader(
 	typ, flags uint16,
 	seq uint32,
 ) []byte {
-	b = binary.NativeEndian.AppendUint32(b, uint32(nlmsgHdrLen+payloadLen))
+	b = binary.NativeEndian.AppendUint32(b, uint32(unix.SizeofNlMsghdr+payloadLen))
 	b = binary.NativeEndian.AppendUint16(b, typ)
 	b = binary.NativeEndian.AppendUint16(b, flags)
 	b = binary.NativeEndian.AppendUint32(b, seq)
@@ -107,25 +71,31 @@ func appendAttr(b []byte, typ uint16, val []byte) []byte {
 // fam.
 func AddressFamily(fam netutil.Family) uint8 {
 	if fam == netutil.FamilyV6 {
-		return linuxAFInet6
+		return unix.AF_INET6
 	}
-	return linuxAFInet
+	return unix.AF_INET
 }
 
 // encodeRouteGet returns an RTM_GETROUTE request for the route to dst,
 // resolved the way a socket connected to dst would be (no dump), with the
 // table of the matching route reported (RTM_F_LOOKUP_TABLE).
 func encodeRouteGet(seq uint32, dst netip.Addr) []byte {
-	return encodeRouteGetFlags(seq, dst, rtmFLookupTable)
+	return encodeRouteGetFlags(seq, dst, unix.RTM_F_LOOKUP_TABLE)
 }
 
 // encodeRouteGetFlags returns an RTM_GETROUTE request for the route to
 // dst with the rtm_flags flags (no dump).
 func encodeRouteGetFlags(seq uint32, dst netip.Addr, flags uint32) []byte {
 	addr := dst.AsSlice()
-	attrs := appendAttr(nil, rtaDst, addr)
+	attrs := appendAttr(nil, unix.RTA_DST, addr)
 
-	b := appendHeader(nil, rtmsgLen+len(attrs), rtmGetRoute, nlmFRequest, seq)
+	b := appendHeader(
+		nil,
+		unix.SizeofRtMsg+len(attrs),
+		unix.RTM_GETROUTE,
+		unix.NLM_F_REQUEST,
+		seq,
+	)
 	b = append(b,
 		AddressFamily(netutil.FamilyOf(dst)), // rtm_family
 		uint8(len(addr)*8),                   // rtm_dst_len
@@ -138,18 +108,24 @@ func encodeRouteGetFlags(seq uint32, dst netip.Addr, flags uint32) []byte {
 // encodeRouteDump returns an RTM_GETROUTE request that dumps the routes of
 // fam in every table.
 func encodeRouteDump(seq uint32, fam netutil.Family) []byte {
-	b := appendHeader(nil, rtmsgLen, rtmGetRoute, nlmFRequest|nlmFDump, seq)
+	b := appendHeader(
+		nil,
+		unix.SizeofRtMsg,
+		unix.RTM_GETROUTE,
+		unix.NLM_F_REQUEST|unix.NLM_F_DUMP,
+		seq,
+	)
 	b = append(b, AddressFamily(fam))
-	return append(b, make([]byte, rtmsgLen-1)...)
+	return append(b, make([]byte, unix.SizeofRtMsg-1)...)
 }
 
 // parseMessages splits b, the bytes of one netlink receive, into messages.
 // The payloads alias b.
 func parseMessages(b []byte) ([]message, error) {
 	var msgs []message
-	for len(b) >= nlmsgHdrLen {
+	for len(b) >= unix.SizeofNlMsghdr {
 		l := int(binary.NativeEndian.Uint32(b[0:4]))
-		if l < nlmsgHdrLen || l > len(b) {
+		if l < unix.SizeofNlMsghdr || l > len(b) {
 			return nil, fmt.Errorf("netlink: bad message length %d of %d", l, len(b))
 		}
 		msgs = append(msgs, message{
@@ -157,7 +133,7 @@ func parseMessages(b []byte) ([]message, error) {
 			flags: binary.NativeEndian.Uint16(b[6:8]),
 			seq:   binary.NativeEndian.Uint32(b[8:12]),
 			pid:   binary.NativeEndian.Uint32(b[12:16]),
-			data:  b[nlmsgHdrLen:l],
+			data:  b[unix.SizeofNlMsghdr:l],
 		})
 		b = b[min(align(l), len(b)):]
 	}
@@ -207,9 +183,9 @@ func IsNoRoute(err error, dst netip.Addr) bool {
 		return false
 	}
 	switch errno {
-	case linuxENETUNREACH, linuxEHOSTUNREACH, linuxEACCES:
+	case unix.ENETUNREACH, unix.EHOSTUNREACH, unix.EACCES:
 		return true
-	case linuxEINVAL:
+	case unix.EINVAL:
 		return dst.Is4()
 	default:
 		return false
@@ -231,13 +207,13 @@ func collectReply(
 		if m.seq != seq || m.pid != pid {
 			continue
 		}
-		if dump && m.flags&nlmFDumpIntr != 0 {
+		if dump && m.flags&unix.NLM_F_DUMP_INTR != 0 {
 			return reply, true, errDumpInterrupted
 		}
 		switch m.typ {
-		case nlmsgError:
+		case unix.NLMSG_ERROR:
 			return reply, true, messageError(m)
-		case nlmsgDone:
+		case unix.NLMSG_DONE:
 			return reply, true, doneError(m)
 		}
 		m.data = slices.Clone(m.data)
@@ -303,7 +279,7 @@ type RouteMessage struct {
 // parseRoute decodes data, the payload of an RTM_NEWROUTE message.
 // RTA_TABLE, when present, overrides the 8-bit rtm_table.
 func parseRoute(data []byte) (RouteMessage, error) {
-	if len(data) < rtmsgLen {
+	if len(data) < unix.SizeofRtMsg {
 		return RouteMessage{}, errors.New("netlink: short route message")
 	}
 	r := RouteMessage{
@@ -315,28 +291,28 @@ func parseRoute(data []byte) (RouteMessage, error) {
 		Scope:             data[6],
 		Type:              data[7],
 	}
-	err := walkAttrs(data[rtmsgLen:], func(typ uint16, val []byte) {
+	err := walkAttrs(data[unix.SizeofRtMsg:], func(typ uint16, val []byte) {
 		switch typ {
-		case rtaDst:
+		case unix.RTA_DST:
 			r.Destination, _ = netip.AddrFromSlice(val)
-		case rtaOif:
+		case unix.RTA_OIF:
 			if len(val) >= 4 {
 				r.OutputInterface = int(binary.NativeEndian.Uint32(val))
 			}
-		case rtaGateway:
+		case unix.RTA_GATEWAY:
 			r.Gateway, _ = netip.AddrFromSlice(val)
-		case rtaTable:
+		case unix.RTA_TABLE:
 			if len(val) >= 4 {
 				r.Table = binary.NativeEndian.Uint32(val)
 			}
-		case rtaPriority:
+		case unix.RTA_PRIORITY:
 			if len(val) >= 4 {
 				r.Metric = binary.NativeEndian.Uint32(val)
 			}
-		case rtaPrefsrc:
+		case unix.RTA_PREFSRC:
 			r.PreferredSource, _ = netip.AddrFromSlice(val)
 			r.OtherAttributes = append(r.OtherAttributes, typ)
-		case rtaVia:
+		case unix.RTA_VIA:
 			r.Via = true
 			r.OtherAttributes = append(r.OtherAttributes, typ)
 		default:
@@ -349,21 +325,18 @@ func parseRoute(data []byte) (RouteMessage, error) {
 // routeFromReply decodes the route of reply, the answer to a lookup
 // (encodeRouteGet or encodeRouteFIBMatch).
 func routeFromReply(reply []message) (RouteMessage, error) {
-	if len(reply) != 1 || reply[0].typ != rtmNewRoute {
+	if len(reply) != 1 || reply[0].typ != unix.RTM_NEWROUTE {
 		return RouteMessage{}, errors.New("no route in the reply")
 	}
 	return parseRoute(reply[0].data)
 }
 
-// rtmFFibMatch is RTM_F_FIB_MATCH (Linux 4.13+): a lookup with it reports
-// the routing table entry that matched, with its prefix length in
-// rtm_dst_len, instead of the route resolved for the destination. Older
-// kernels ignore it and report a dst_len of the full address length.
-const rtmFFibMatch = 0x2000
-
 // encodeRouteFIBMatch returns an RTM_GETROUTE request for the routing
-// table entry that the kernel matches for dst (RTM_F_FIB_MATCH), resolved
-// the way a socket connected to dst would be (no dump).
+// table entry that the kernel matches for dst (RTM_F_FIB_MATCH, Linux
+// 4.13+), resolved the way a socket connected to dst would be (no dump). The
+// reply carries the matched entry's prefix length in rtm_dst_len, instead of
+// the route resolved for dst. Older kernels ignore the flag and report a
+// dst_len of the full address length.
 func encodeRouteFIBMatch(seq uint32, dst netip.Addr) []byte {
-	return encodeRouteGetFlags(seq, dst, rtmFFibMatch)
+	return encodeRouteGetFlags(seq, dst, unix.RTM_F_FIB_MATCH)
 }

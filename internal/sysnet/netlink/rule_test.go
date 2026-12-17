@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"golang.org/x/sys/unix"
 )
 
 // nlRuleHdr encodes a fib_rule_hdr followed by attrs.
@@ -74,55 +75,55 @@ func TestEncodeRuleModify(t *testing.T) {
 			name:      "add P3 sends the mask of a zero mark",
 			rule:      ruleP3,
 			add:       true,
-			wantTyp:   rtmNewRule,
+			wantTyp:   unix.RTM_NEWRULE,
 			wantFlags: addFlags,
-			wantHdr:   nlRuleHdr(linuxAFInet, 0, 0, frActToTbl, 0),
+			wantHdr:   nlRuleHdr(unix.AF_INET, 0, 0, unix.FR_ACT_TO_TBL, 0),
 			wantAttrs: [][]byte{
-				nlAttr(fraPriority, nlU32(32765)),
-				nlAttr(fraTable, nlU32(0x53504401)),
-				nlAttr(fraFwmask, nlU32(0xffffffff)),
-				nlU8Attr(fraProtocol, 213),
+				nlAttr(unix.FRA_PRIORITY, nlU32(32765)),
+				nlAttr(unix.FRA_TABLE, nlU32(0x53504401)),
+				nlAttr(unix.FRA_FWMASK, nlU32(0xffffffff)),
+				nlU8Attr(unix.FRA_PROTOCOL, 213),
 			},
 		},
 		{
 			name:      "delete P3 carries pref, table, mask and protocol",
 			rule:      ruleP3,
-			wantTyp:   rtmDelRule,
+			wantTyp:   unix.RTM_DELRULE,
 			wantFlags: delFlags,
-			wantHdr:   nlRuleHdr(linuxAFInet, 0, 0, frActToTbl, 0),
+			wantHdr:   nlRuleHdr(unix.AF_INET, 0, 0, unix.FR_ACT_TO_TBL, 0),
 			wantAttrs: [][]byte{
-				nlAttr(fraPriority, nlU32(32765)),
-				nlAttr(fraTable, nlU32(0x53504401)),
-				nlAttr(fraFwmask, nlU32(0xffffffff)),
-				nlU8Attr(fraProtocol, 213),
+				nlAttr(unix.FRA_PRIORITY, nlU32(32765)),
+				nlAttr(unix.FRA_TABLE, nlU32(0x53504401)),
+				nlAttr(unix.FRA_FWMASK, nlU32(0xffffffff)),
+				nlU8Attr(unix.FRA_PROTOCOL, 213),
 			},
 		},
 		{
 			name:      "add P1 with suppress_prefixlength 0",
 			rule:      ruleP1,
 			add:       true,
-			wantTyp:   rtmNewRule,
+			wantTyp:   unix.RTM_NEWRULE,
 			wantFlags: addFlags,
-			wantHdr:   nlRuleHdr(linuxAFInet, 0, 0, frActToTbl, 0),
+			wantHdr:   nlRuleHdr(unix.AF_INET, 0, 0, unix.FR_ACT_TO_TBL, 0),
 			wantAttrs: [][]byte{
-				nlAttr(fraPriority, nlU32(32763)),
-				nlAttr(fraTable, nlU32(254)),
-				nlAttr(fraSuppressPrefixlen, nlU32(0)),
-				nlU8Attr(fraProtocol, 213),
+				nlAttr(unix.FRA_PRIORITY, nlU32(32763)),
+				nlAttr(unix.FRA_TABLE, nlU32(254)),
+				nlAttr(unix.FRA_SUPPRESS_PREFIXLEN, nlU32(0)),
+				nlU8Attr(unix.FRA_PROTOCOL, 213),
 			},
 		},
 		{
 			name:      "add P2 with a source",
 			rule:      ruleP2,
 			add:       true,
-			wantTyp:   rtmNewRule,
+			wantTyp:   unix.RTM_NEWRULE,
 			wantFlags: addFlags,
-			wantHdr:   nlRuleHdr(linuxAFInet, 32, 0, frActToTbl, 0),
+			wantHdr:   nlRuleHdr(unix.AF_INET, 32, 0, unix.FR_ACT_TO_TBL, 0),
 			wantAttrs: [][]byte{
-				nlAttr(fraPriority, nlU32(32764)),
-				nlAttr(fraTable, nlU32(254)),
-				nlAttr(fraSrc, nlAddr("192.168.1.10")),
-				nlU8Attr(fraProtocol, 213),
+				nlAttr(unix.FRA_PRIORITY, nlU32(32764)),
+				nlAttr(unix.FRA_TABLE, nlU32(254)),
+				nlAttr(unix.FRA_SRC, nlAddr("192.168.1.10")),
+				nlU8Attr(unix.FRA_PROTOCOL, 213),
 			},
 		},
 		{
@@ -136,24 +137,30 @@ func TestEncodeRuleModify(t *testing.T) {
 				HasFirewallMark: true,
 			},
 			add:       true,
-			wantTyp:   rtmNewRule,
+			wantTyp:   unix.RTM_NEWRULE,
 			wantFlags: addFlags,
-			wantHdr:   nlRuleHdr(linuxAFInet6, 0, 0, frActToTbl, fibRuleInvert),
+			wantHdr: nlRuleHdr(
+				unix.AF_INET6,
+				0,
+				0,
+				unix.FR_ACT_TO_TBL,
+				unix.FIB_RULE_INVERT,
+			),
 			wantAttrs: [][]byte{
-				nlAttr(fraPriority, nlU32(100)),
-				nlAttr(fraTable, nlU32(51820)),
-				nlAttr(fraFwmark, nlU32(0xca6c)),
+				nlAttr(unix.FRA_PRIORITY, nlU32(100)),
+				nlAttr(unix.FRA_TABLE, nlU32(51820)),
+				nlAttr(unix.FRA_FWMARK, nlU32(0xca6c)),
 			},
 		},
 		{
 			name:      "delete keeps a zero action",
 			rule:      RuleMessage{Family: netutil.FamilyV6, Priority: 100},
-			wantTyp:   rtmDelRule,
+			wantTyp:   unix.RTM_DELRULE,
 			wantFlags: delFlags,
-			wantHdr:   nlRuleHdr(linuxAFInet6, 0, 0, 0, 0),
+			wantHdr:   nlRuleHdr(unix.AF_INET6, 0, 0, 0, 0),
 			wantAttrs: [][]byte{
-				nlAttr(fraPriority, nlU32(100)),
-				nlAttr(fraTable, nlU32(0)),
+				nlAttr(unix.FRA_PRIORITY, nlU32(100)),
+				nlAttr(unix.FRA_TABLE, nlU32(0)),
 			},
 		},
 	}
@@ -177,17 +184,17 @@ func TestEncodeRuleModify(t *testing.T) {
 
 func TestEncodeRuleDump(t *testing.T) {
 	m := parseOneRequest(t, encodeRuleDump(3, netutil.FamilyV6))
-	assert.Equal(t, uint16(rtmGetRule), m.typ)
-	assert.Equal(t, uint16(nlmFRequest|nlmFDump), m.flags)
+	assert.Equal(t, uint16(unix.RTM_GETRULE), m.typ)
+	assert.Equal(t, uint16(unix.NLM_F_REQUEST|unix.NLM_F_DUMP), m.flags)
 	assert.Equal(t, uint32(3), m.seq)
-	assert.Equal(t, nlRuleHdr(linuxAFInet6, 0, 0, 0, 0), m.data)
+	assert.Equal(t, nlRuleHdr(unix.AF_INET6, 0, 0, 0, 0), m.data)
 }
 
 func TestRulesFromDump(t *testing.T) {
 	msg := func(payload []byte) message {
-		return message{typ: rtmNewRule, data: payload}
+		return message{typ: unix.RTM_NEWRULE, data: payload}
 	}
-	unsetSuppress := nlAttr(fraSuppressPrefixlen, nlU32(suppressPrefixlenUnset))
+	unsetSuppress := nlAttr(unix.FRA_SUPPRESS_PREFIXLEN, nlU32(suppressPrefixlenUnset))
 
 	tcs := []struct {
 		name  string
@@ -200,35 +207,35 @@ func TestRulesFromDump(t *testing.T) {
 			fam:  netutil.FamilyV4,
 			reply: []message{
 				// 0: from all lookup local; pref 0 has no FRA_PRIORITY.
-				msg(nlRuleHdr(linuxAFInet, 0, 255, frActToTbl, 0,
-					nlAttr(fraTable, nlU32(255)),
+				msg(nlRuleHdr(unix.AF_INET, 0, 255, unix.FR_ACT_TO_TBL, 0,
+					nlAttr(unix.FRA_TABLE, nlU32(255)),
 					unsetSuppress,
-					nlU8Attr(fraProtocol, 2),
+					nlU8Attr(unix.FRA_PROTOCOL, 2),
 				)),
-				msg(nlRuleHdr(linuxAFInet, 0, 254, frActToTbl, 0,
-					nlAttr(fraTable, nlU32(254)),
-					nlAttr(fraSuppressPrefixlen, nlU32(0)),
-					nlU8Attr(fraProtocol, 213),
-					nlAttr(fraPriority, nlU32(32763)),
+				msg(nlRuleHdr(unix.AF_INET, 0, 254, unix.FR_ACT_TO_TBL, 0,
+					nlAttr(unix.FRA_TABLE, nlU32(254)),
+					nlAttr(unix.FRA_SUPPRESS_PREFIXLEN, nlU32(0)),
+					nlU8Attr(unix.FRA_PROTOCOL, 213),
+					nlAttr(unix.FRA_PRIORITY, nlU32(32763)),
 				)),
-				msg(nlRuleHdr(linuxAFInet, 32, 254, frActToTbl, 0,
-					nlAttr(fraTable, nlU32(254)),
+				msg(nlRuleHdr(unix.AF_INET, 32, 254, unix.FR_ACT_TO_TBL, 0,
+					nlAttr(unix.FRA_TABLE, nlU32(254)),
 					unsetSuppress,
-					nlU8Attr(fraProtocol, 213),
-					nlAttr(fraPriority, nlU32(32764)),
-					nlAttr(fraSrc, nlAddr("192.168.1.10")),
+					nlU8Attr(unix.FRA_PROTOCOL, 213),
+					nlAttr(unix.FRA_PRIORITY, nlU32(32764)),
+					nlAttr(unix.FRA_SRC, nlAddr("192.168.1.10")),
 				)),
 				// The kernel dumps the mask of a zero mark, not the mark.
-				msg(nlRuleHdr(linuxAFInet, 0, 252, frActToTbl, 0,
-					nlAttr(fraTable, nlU32(0x53504401)),
+				msg(nlRuleHdr(unix.AF_INET, 0, 252, unix.FR_ACT_TO_TBL, 0,
+					nlAttr(unix.FRA_TABLE, nlU32(0x53504401)),
 					unsetSuppress,
-					nlU8Attr(fraProtocol, 213),
-					nlAttr(fraPriority, nlU32(32765)),
-					nlAttr(fraFwmask, nlU32(0xffffffff)),
+					nlU8Attr(unix.FRA_PROTOCOL, 213),
+					nlAttr(unix.FRA_PRIORITY, nlU32(32765)),
+					nlAttr(unix.FRA_FWMASK, nlU32(0xffffffff)),
 				)),
 				// Another family and other message types are skipped.
-				msg(nlRuleHdr(linuxAFInet6, 0, 254, frActToTbl, 0)),
-				{typ: rtmNewRoute, data: nlRuleHdr(linuxAFInet, 0, 1, 0, 0)},
+				msg(nlRuleHdr(unix.AF_INET6, 0, 254, unix.FR_ACT_TO_TBL, 0)),
+				{typ: unix.RTM_NEWROUTE, data: nlRuleHdr(unix.AF_INET, 0, 1, 0, 0)},
 			},
 			want: []RuleMessage{
 				{
@@ -247,10 +254,10 @@ func TestRulesFromDump(t *testing.T) {
 			name: "pre-4.17 kernel without FRA_PROTOCOL",
 			fam:  netutil.FamilyV4,
 			reply: []message{
-				msg(nlRuleHdr(linuxAFInet, 0, 254, frActToTbl, 0,
-					nlAttr(fraTable, nlU32(254)),
+				msg(nlRuleHdr(unix.AF_INET, 0, 254, unix.FR_ACT_TO_TBL, 0,
+					nlAttr(unix.FRA_TABLE, nlU32(254)),
 					unsetSuppress,
-					nlAttr(fraPriority, nlU32(32766)),
+					nlAttr(unix.FRA_PRIORITY, nlU32(32766)),
 				)),
 			},
 			want: []RuleMessage{{
@@ -264,18 +271,18 @@ func TestRulesFromDump(t *testing.T) {
 			name: "wg-quick rules: inverted mark without mask, and a nonzero mask",
 			fam:  netutil.FamilyV6,
 			reply: []message{
-				msg(nlRuleHdr(linuxAFInet6, 0, 252, frActToTbl, fibRuleInvert,
-					nlAttr(fraTable, nlU32(51820)),
+				msg(nlRuleHdr(unix.AF_INET6, 0, 252, unix.FR_ACT_TO_TBL, unix.FIB_RULE_INVERT,
+					nlAttr(unix.FRA_TABLE, nlU32(51820)),
 					unsetSuppress,
-					nlU8Attr(fraProtocol, 4),
-					nlAttr(fraPriority, nlU32(32765)),
-					nlAttr(fraFwmark, nlU32(0xca6c)),
-					nlAttr(fraFwmask, nlU32(0xffffffff)),
+					nlU8Attr(unix.FRA_PROTOCOL, 4),
+					nlAttr(unix.FRA_PRIORITY, nlU32(32765)),
+					nlAttr(unix.FRA_FWMARK, nlU32(0xca6c)),
+					nlAttr(unix.FRA_FWMASK, nlU32(0xffffffff)),
 				)),
-				msg(nlRuleHdr(linuxAFInet6, 0, 0, frActToTbl, 0,
-					nlAttr(fraPriority, nlU32(100)),
-					nlAttr(fraFwmark, nlU32(0x1)),
-					nlAttr(fraFwmask, nlU32(0xff)),
+				msg(nlRuleHdr(unix.AF_INET6, 0, 0, unix.FR_ACT_TO_TBL, 0,
+					nlAttr(unix.FRA_PRIORITY, nlU32(100)),
+					nlAttr(unix.FRA_FWMARK, nlU32(0x1)),
+					nlAttr(unix.FRA_FWMASK, nlU32(0xff)),
 				)),
 			},
 			want: []RuleMessage{
@@ -307,13 +314,13 @@ func TestRulesFromDump(t *testing.T) {
 			name: "ipv6 source and other selectors",
 			fam:  netutil.FamilyV6,
 			reply: []message{
-				msg(nlRuleHdr(linuxAFInet6, 64, 254, frActToTbl, 0,
-					nlAttr(fraPriority, nlU32(200)),
-					nlAttr(fraSrc, nlAddr("2001:db8::")),
+				msg(nlRuleHdr(unix.AF_INET6, 64, 254, unix.FR_ACT_TO_TBL, 0,
+					nlAttr(unix.FRA_PRIORITY, nlU32(200)),
+					nlAttr(unix.FRA_SRC, nlAddr("2001:db8::")),
 					nlAttr(3, []byte("eth0\x00")), // FRA_IIFNAME
 					nlAttr(20, make([]byte, 8)),   // FRA_UID_RANGE
 					unsetSuppress,
-					nlU8Attr(fraProtocol, 0),
+					nlU8Attr(unix.FRA_PROTOCOL, 0),
 				)),
 			},
 			want: []RuleMessage{{
@@ -337,19 +344,25 @@ func TestRulesFromDump(t *testing.T) {
 	}
 
 	t.Run("short message", func(t *testing.T) {
-		_, err := rulesFromDump([]message{msg([]byte{linuxAFInet, 0})},
+		_, err := rulesFromDump([]message{msg([]byte{unix.AF_INET, 0})},
 			netutil.FamilyV4)
 		assert.Error(t, err)
 	})
 	t.Run("source of another family", func(t *testing.T) {
-		_, err := rulesFromDump([]message{msg(nlRuleHdr(linuxAFInet, 32, 254,
-			frActToTbl, 0, nlAttr(fraSrc, nlAddr("2001:db8::1"))))}, netutil.FamilyV4)
+		_, err := rulesFromDump([]message{msg(nlRuleHdr(
+			unix.AF_INET,
+			32,
+			254,
+			unix.FR_ACT_TO_TBL,
+			0,
+			nlAttr(unix.FRA_SRC, nlAddr("2001:db8::1")),
+		))}, netutil.FamilyV4)
 		assert.Error(t, err)
 	})
 	t.Run("encoded adds parse back", func(t *testing.T) {
 		for _, want := range []RuleMessage{ruleP1, ruleP2, ruleP3} {
 			m := parseOneRequest(t, encodeRuleModify(1, want, true))
-			m.typ = rtmNewRule
+			m.typ = unix.RTM_NEWRULE
 			got, err := rulesFromDump([]message{m}, netutil.FamilyV4)
 			require.NoError(t, err)
 			assert.Equal(t, []RuleMessage{want}, got)

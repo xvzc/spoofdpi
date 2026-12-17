@@ -6,15 +6,11 @@ import (
 	"encoding/binary"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"golang.org/x/sys/unix"
 )
 
-// Linux route constants (<linux/rtnetlink.h>); see netlink.go for why
-// they are kept here.
-const (
-	rtaPriority    = 6
-	rtaNhID        = 30
-	rtScopeNowhere = 255
-)
+// rtaNhID is RTA_NH_ID of <linux/rtnetlink.h>, which x/sys/unix lacks.
+const rtaNhID = 30
 
 // RouteAttributeNexthopID is the type of the RTA_NH_ID attribute, which
 // names the nexthop object of a route instead of its next hops.
@@ -22,43 +18,47 @@ const RouteAttributeNexthopID = rtaNhID
 
 // RouteScopeNowhere is RT_SCOPE_NOWHERE, the rtm_scope that a delete
 // request sends to match a route of any scope.
-const RouteScopeNowhere = rtScopeNowhere
+const RouteScopeNowhere = unix.RT_SCOPE_NOWHERE
 
 // encodeRouteModify returns an RTM_NEWROUTE (add) or RTM_DELROUTE request
 // for r. The table goes in RTA_TABLE, so that tables above 255 work.
 func encodeRouteModify(seq uint32, r RouteMessage, add bool) []byte {
 	var attrs []byte
-	attrs = appendAttr(attrs, rtaTable, binary.NativeEndian.AppendUint32(nil, r.Table))
+	attrs = appendAttr(
+		attrs,
+		unix.RTA_TABLE,
+		binary.NativeEndian.AppendUint32(nil, r.Table),
+	)
 	if r.DestinationLength > 0 {
-		attrs = appendAttr(attrs, rtaDst, r.Destination.AsSlice())
+		attrs = appendAttr(attrs, unix.RTA_DST, r.Destination.AsSlice())
 	}
 	if r.OutputInterface != 0 {
 		attrs = appendAttr(
 			attrs,
-			rtaOif,
+			unix.RTA_OIF,
 			binary.NativeEndian.AppendUint32(nil, uint32(int32(r.OutputInterface))),
 		)
 	}
 	if r.Gateway.IsValid() {
-		attrs = appendAttr(attrs, rtaGateway, r.Gateway.AsSlice())
+		attrs = appendAttr(attrs, unix.RTA_GATEWAY, r.Gateway.AsSlice())
 	}
 	if r.Metric != 0 {
 		attrs = appendAttr(
 			attrs,
-			rtaPriority,
+			unix.RTA_PRIORITY,
 			binary.NativeEndian.AppendUint32(nil, r.Metric),
 		)
 	}
 
-	typ := uint16(rtmDelRoute)
+	typ := uint16(unix.RTM_DELROUTE)
 	routeType := r.Type
 	if add {
-		typ = rtmNewRoute
+		typ = unix.RTM_NEWROUTE
 		if routeType == 0 {
-			routeType = rtnUnicast
+			routeType = unix.RTN_UNICAST
 		}
 	}
-	b := appendModifyHeader(nil, rtmsgLen+len(attrs), typ, seq, add)
+	b := appendModifyHeader(nil, unix.SizeofRtMsg+len(attrs), typ, seq, add)
 	b = append(b,
 		r.Family,
 		r.DestinationLength,
@@ -78,7 +78,7 @@ func encodeRouteModify(seq uint32, r RouteMessage, add bool) []byte {
 func routesFromDump(reply []message, fam netutil.Family) ([]RouteMessage, error) {
 	var routes []RouteMessage
 	for _, m := range reply {
-		if m.typ != rtmNewRoute {
+		if m.typ != unix.RTM_NEWROUTE {
 			continue
 		}
 		r, err := parseRoute(m.data)
