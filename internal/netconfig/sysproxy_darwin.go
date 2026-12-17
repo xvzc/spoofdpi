@@ -117,11 +117,21 @@ func buildSysProxyJobs(logger zerolog.Logger, pacURL string) ([]NetworkJob, erro
 // autoProxyPACURL returns pacURL carrying previous, the auto proxy
 // configuration it replaces, in its query (see pacURLWithPrevious), or
 // pacURL alone when previous has no URL or its URL cannot be carried.
+//
+// A turned-off previous URL of spoofdpi carries in its place the
+// configuration that autoProxyToRestore gives for it, which it finds
+// without probing, as a turned-off URL is in use by no run: a reset that
+// has no URL to restore only turns the auto proxy off and leaves the URL of
+// its run, so carrying that URL would nest one more URL of spoofdpi every
+// run. A reset restores the same configuration either way.
 func autoProxyPACURL(
 	logger zerolog.Logger,
 	pacURL string,
 	previous autoProxyConfig,
 ) string {
+	if !previous.Enabled && spoofdpiPACURL.MatchString(previous.URL) {
+		previous = autoProxyToRestore(previous)
+	}
 	if !previous.hasURL() {
 		return pacURL
 	}

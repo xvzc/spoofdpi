@@ -454,10 +454,15 @@ func TestBuildSysProxyJobs_CarriesPrevious(t *testing.T) {
 
 func TestAutoProxyPACURL(t *testing.T) {
 	const pacURL = "http://127.0.0.1:53157/spoofdpi.pac"
+	const userURL = "http://wpad.example/proxy.pac"
+	const carriesUser = "http://127.0.0.1:1/spoofdpi.pac?enabled=1&prev=http%3A%2F%2Fwpad.example%2Fproxy.pac"
 	tcs := []struct {
 		name        string
 		previous    autoProxyConfig
 		wantCarried bool
+		// wantUnwrapped is the configuration carried in place of previous,
+		// when it has a URL.
+		wantUnwrapped autoProxyConfig
 	}{
 		{
 			name:        "enabled",
@@ -484,6 +489,29 @@ func TestAutoProxyPACURL(t *testing.T) {
 			},
 			wantCarried: true,
 		},
+		{
+			name:          "disabled spoofdpi URL carrying an enabled user URL",
+			previous:      autoProxyConfig{URL: carriesUser},
+			wantCarried:   true,
+			wantUnwrapped: autoProxyConfig{URL: userURL},
+		},
+		{
+			name: "disabled spoofdpi URL carrying a disabled one carrying a user URL",
+			previous: autoProxyConfig{
+				URL: "http://127.0.0.1:2/spoofdpi.pac?enabled=0&prev=" +
+					url.QueryEscape(carriesUser),
+			},
+			wantCarried:   true,
+			wantUnwrapped: autoProxyConfig{URL: userURL},
+		},
+		{
+			name:     "disabled spoofdpi URL carrying none",
+			previous: autoProxyConfig{URL: "http://127.0.0.1:1/spoofdpi.pac"},
+		},
+		{
+			name:     "disabled older spoofdpi URL",
+			previous: autoProxyConfig{URL: "http://127.0.0.1:1/proxy.pac"},
+		},
 		{name: "no URL", previous: autoProxyConfig{URL: "(null)"}},
 		{name: "empty URL", previous: autoProxyConfig{}},
 		{
@@ -505,9 +533,12 @@ func TestAutoProxyPACURL(t *testing.T) {
 			assert.True(t, spoofdpiPACURL.MatchString(got), got)
 			carried, ok := previousAutoProxy(got)
 			assert.Equal(t, tc.wantCarried, ok)
-			if tc.wantCarried {
+			switch {
+			case tc.wantUnwrapped.hasURL():
+				assert.Equal(t, tc.wantUnwrapped, carried)
+			case tc.wantCarried:
 				assert.Equal(t, tc.previous, carried)
-			} else {
+			default:
 				assert.Equal(t, pacURL, got)
 			}
 		})
@@ -744,6 +775,83 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 				// As before, without a previous URL to restore the auto proxy
 				// is turned off, as networksetup cannot clear the URL.
 				assert.False(t, got.Enabled, got.URL)
+			}
+		})
+	}
+}
+
+func TestAutoProxyPACURL_RepeatedRunsDoNotNest(t *testing.T) {
+	const userURL = "http://wpad.example/proxy.pac"
+	nested := "http://127.0.0.1:63120/spoofdpi.pac?enabled=0&prev=" + url.QueryEscape(
+		"http://127.0.0.1:63105/spoofdpi.pac?enabled=0&prev="+
+			url.QueryEscape("http://127.0.0.1:51302/spoofdpi.pac"),
+	)
+	tcs := []struct {
+		name     string
+		original autoProxyConfig
+		// before runs before the repeated runs, from original.
+		before func(t *testing.T)
+		// want is what each run carries and what is left after it; without a
+		// URL, a run carries nothing and the auto proxy is left off.
+		want autoProxyConfig
+	}{
+		{
+			name:     "turned-off spoofdpi URL carrying none",
+			original: autoProxyConfig{URL: "http://127.0.0.1:63120/spoofdpi.pac"},
+		},
+		{
+			name:     "turned-off nested spoofdpi URL",
+			original: autoProxyConfig{URL: nested},
+		},
+		{
+			name:     "turned-off user URL",
+			original: autoProxyConfig{URL: userURL},
+			want:     autoProxyConfig{URL: userURL},
+		},
+		{
+			name:     "spoofdpi URL turned off during a run that replaced a user URL",
+			original: autoProxyConfig{URL: userURL, Enabled: true},
+			before: func(t *testing.T) {
+				r := startFakeProxyRun(t)
+				_, err := runNetworksetup("-setautoproxystate", "Wi-Fi", "off")
+				require.NoError(t, err)
+				r.stop()
+			},
+			want: autoProxyConfig{URL: userURL},
+		},
+		{
+			name:     "crash cleaned up without a previous URL",
+			original: autoProxyConfig{URL: "(null)"},
+			before: func(t *testing.T) {
+				startFakeProxyRun(t).crash()
+				CleanSystemProxyLeftovers(zerolog.Nop())
+			},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			services := map[string]string{"Wi-Fi": fakeAutoProxyOutput(tc.original)}
+			fakeNetworksetup(t, services)
+			if tc.before != nil {
+				tc.before(t)
+			}
+
+			for i := range 3 {
+				r := startFakeProxyRun(t)
+				pacURL := r.applied[0].Apply.(networksetupAction)[2]
+				carried, ok := previousAutoProxy(pacURL)
+				assert.Equal(t, tc.want.hasURL(), ok, "run %d: %s", i, pacURL)
+				if tc.want.hasURL() {
+					assert.Equal(t, tc.want, carried, "run %d", i)
+				}
+				r.stop()
+
+				got := parseAutoProxy(services["Wi-Fi"])
+				if tc.want.hasURL() {
+					assert.Equal(t, tc.want, got, "after run %d", i)
+				} else {
+					assert.False(t, got.Enabled, "after run %d: %s", i, got.URL)
+				}
 			}
 		})
 	}
