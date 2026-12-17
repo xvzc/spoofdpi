@@ -3,6 +3,7 @@
 package tunroute
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"testing"
@@ -93,4 +94,40 @@ func TestOptions_CheckCapture(t *testing.T) {
 		assert.Same(t, errNoCapture, err)
 		assert.Nil(t, n)
 	})
+}
+
+// BuildJobs asks the TUN server for its device name first, and returns its
+// error as it is, as before the server's Start.
+func TestTUN_BuildJobsDeviceNameError(t *testing.T) {
+	errNoDevice := errors.New("tun device not created")
+	dev := &fakeTUNDevice{nameErr: errNoDevice}
+	n := &TUN{dev: dev, ipv6: ipv6Switch{dev: dev}}
+
+	jobs, err := n.BuildJobs(context.Background())
+
+	assert.Same(t, errNoDevice, err)
+	assert.Nil(t, jobs)
+	assert.Empty(t, dev.forwarding)
+}
+
+// The IPv6 forward job of the TUN network config turns forwarding of its
+// TUN server on, and its reset turns it off again.
+func TestNew_IPv6ForwardingOfDevice(t *testing.T) {
+	dev := &fakeTUNDevice{}
+	n, err := New(
+		zerolog.Nop(),
+		dev,
+		Options{Egress4: &route.Egress{}, FreeBSDFIB: 1},
+	)
+	if err != nil {
+		// FreeBSD checks that the kernel has FIB 1.
+		t.Skipf("New: %v", err)
+	}
+	require.Same(t, dev, n.dev)
+
+	job := ipv6ForwardJob(&n.ipv6)
+	require.NoError(t, job.Apply.Run())
+	assert.Equal(t, []bool{true}, dev.forwarding)
+	require.NoError(t, job.Reset.Run())
+	assert.Equal(t, []bool{true, false}, dev.forwarding)
 }
