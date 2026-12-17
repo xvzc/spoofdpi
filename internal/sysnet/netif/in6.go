@@ -3,7 +3,7 @@
 // The IPv6 address ioctls take a struct in6_aliasreq that holds time_t
 // values, so its layout here is the one of 64-bit platforms, where time_t
 // and its alignment are 64 bits. Other FreeBSD architectures get the stubs
-// of netif_in6_unsupported.go.
+// of in6_stub.go.
 
 package netif
 
