@@ -4,6 +4,13 @@ import (
 	"net/netip"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/sysnet/netlink"
+)
+
+// The Linux address families, which the netlink tests build messages of.
+var (
+	linuxAFInet  = netlink.AddressFamily(netutil.FamilyV4)
+	linuxAFInet6 = netlink.AddressFamily(netutil.FamilyV6)
 )
 
 // Test destinations stand for "the internet" in the tests that compare

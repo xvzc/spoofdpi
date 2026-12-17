@@ -13,7 +13,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netconfig/sockpin"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // captureFamilies are the address families of TUN mode's rules and routes.
@@ -30,18 +30,18 @@ type captureNetlink interface {
 	TUNPersistent() (bool, error)
 	// Rules and Routes dump fam; what the kernel does not support, such
 	// as IPv6 or policy routing, dumps as empty.
-	Rules(fam netutil.Family) ([]tables.Rule, error)
-	Routes(fam netutil.Family) ([]tables.RouteEntry, error)
+	Rules(fam netutil.Family) ([]route.Rule, error)
+	Routes(fam netutil.Family) ([]route.RouteEntry, error)
 	// InterfaceAddrs returns the addresses of every interface by index.
 	InterfaceAddrs() (map[int][]netip.Addr, error)
-	DeleteRule(r tables.Rule) error
-	DeleteRoute(e tables.RouteEntry) error
+	DeleteRule(r route.Rule) error
+	DeleteRoute(e route.RouteEntry) error
 }
 
 // captureSnapshot is a dump of the kernel's rules and routes.
 type captureSnapshot struct {
-	rules  map[netutil.Family][]tables.Rule
-	routes map[netutil.Family][]tables.RouteEntry
+	rules  map[netutil.Family][]route.Rule
+	routes map[netutil.Family][]route.RouteEntry
 	// tunIndex is the index of linuxTUNName, or 0 when it does not exist.
 	tunIndex int
 	// addrs are the addresses of every interface by index.
@@ -52,8 +52,8 @@ type captureSnapshot struct {
 // looks up the TUN interface.
 func takeCaptureSnapshot(nl captureNetlink) (captureSnapshot, error) {
 	snap := captureSnapshot{
-		rules:  make(map[netutil.Family][]tables.Rule),
-		routes: make(map[netutil.Family][]tables.RouteEntry),
+		rules:  make(map[netutil.Family][]route.Rule),
+		routes: make(map[netutil.Family][]route.RouteEntry),
 	}
 	var err error
 	if snap.tunIndex, err = nl.TUNIndex(); err != nil {
@@ -75,7 +75,7 @@ func takeCaptureSnapshot(nl captureNetlink) (captureSnapshot, error) {
 
 // routeText describes e with the name of its interface, or its index when
 // the interface is gone, for messages that a person reads.
-func routeText(e tables.RouteEntry) string {
+func routeText(e route.RouteEntry) string {
 	return e.StringWithNames(func(index int) string {
 		if iface, err := net.InterfaceByIndex(index); err == nil {
 			return iface.Name
@@ -87,10 +87,10 @@ func routeText(e tables.RouteEntry) string {
 // captureAnchor is a capture rule that an earlier run left, with the rules
 // tied to it.
 type captureAnchor struct {
-	rule tables.Rule
+	rule route.Rule
 	// linked are the rules of the anchor's block, in the order they are
 	// removed: the from rules, then the main lookup rule.
-	linked []tables.Rule
+	linked []route.Rule
 }
 
 // captureScan is what the leftover search finds in a captureSnapshot.
@@ -99,26 +99,26 @@ type captureScan struct {
 	// IPv4 first.
 	anchors []captureAnchor
 	// routes are the routes in the anchors' tables that may be removed.
-	routes []tables.RouteEntry
+	routes []route.RouteEntry
 	// taggedRules and taggedRoutes carry TUN mode's tag but are not tied
 	// to an anchor, so they are only reported.
-	taggedRules  []tables.Rule
-	taggedRoutes []tables.RouteEntry
+	taggedRules  []route.Rule
+	taggedRoutes []route.RouteEntry
 	// legacyRules are untagged rules shaped like those of spoofdpi builds
 	// that did not tag them, which are only reported.
-	legacyRules []tables.Rule
+	legacyRules []route.Rule
 	// sourceRules and sourceRoutes are untagged rules and routes shaped
 	// like those of spoofdpi v1.6.0 and earlier: `from <IP> lookup N`, N
 	// within 200-250, whose table holds a default route through a
 	// gateway, that route, and the main table's host route to the
 	// gateway. They are only reported, as such a setup may be the user's
 	// own source routing.
-	sourceRules  []tables.Rule
-	sourceRoutes []tables.RouteEntry
+	sourceRules  []route.Rule
+	sourceRoutes []route.RouteEntry
 }
 
 // lowestMainPref returns the pref of the lowest main rule of rules.
-func lowestMainPref(rules []tables.Rule) (uint32, bool) {
+func lowestMainPref(rules []route.Rule) (uint32, bool) {
 	var pref uint32
 	found := false
 	for _, r := range rules {
@@ -153,7 +153,7 @@ func (s captureSnapshot) tableOwned(table uint32) bool {
 
 // isAnchor reports whether r, a rule of s of a family whose main rule is
 // at mainPref, is a capture rule that only TUN mode adds.
-func (s captureSnapshot) isAnchor(r tables.Rule, mainPref uint32) bool {
+func (s captureSnapshot) isAnchor(r route.Rule, mainPref uint32) bool {
 	return isTagged(r) && isCaptureShape(r) && inCaptureTableRange(r.Table) &&
 		r.Priority < mainPref && s.tableOwned(r.Table)
 }
@@ -164,15 +164,15 @@ func (s captureSnapshot) isAnchor(r tables.Rule, mainPref uint32) bool {
 // main lookup rule right before the anchor and the from rules (fromRule6)
 // at the consecutive prefs right before that; the from rules go first,
 // lowest pref first, then the main lookup rule.
-func linkedRules(anchor tables.Rule, rules []tables.Rule) []tables.Rule {
+func linkedRules(anchor route.Rule, rules []route.Rule) []route.Rule {
 	if anchor.Family == netutil.FamilyV6 {
 		return linkedRules6(anchor, rules)
 	}
 	slots := []struct {
 		offset uint32
-		shape  func(tables.Rule) bool
+		shape  func(route.Rule) bool
 	}{{1, isFromShape}, {2, isMainLookupShape}}
-	var linked []tables.Rule
+	var linked []route.Rule
 	for _, sl := range slots {
 		if anchor.Priority <= sl.offset {
 			break
@@ -191,9 +191,9 @@ func linkedRules(anchor tables.Rule, rules []tables.Rule) []tables.Rule {
 // the main lookup rule and the from rules from the highest pref down, so
 // whatever it left after a crash or a failed job sits at the consecutive
 // prefs right below the anchor.
-func linkedRules6(anchor tables.Rule, rules []tables.Rule) []tables.Rule {
-	at := func(pref uint32, shape func(tables.Rule) bool) []tables.Rule {
-		var found []tables.Rule
+func linkedRules6(anchor route.Rule, rules []route.Rule) []route.Rule {
+	at := func(pref uint32, shape func(route.Rule) bool) []route.Rule {
+		var found []route.Rule
 		for _, r := range rules {
 			if r.Priority == pref && isTagged(r) && shape(r) {
 				found = append(found, r)
@@ -208,7 +208,7 @@ func linkedRules6(anchor tables.Rule, rules []tables.Rule) []tables.Rule {
 	if len(main) == 0 {
 		return nil
 	}
-	var from []tables.Rule
+	var from []route.Rule
 	for pref := anchor.Priority - 1; pref > 0; pref-- {
 		found := at(pref-1, isFromShape6)
 		if len(found) == 0 {
@@ -222,9 +222,9 @@ func linkedRules6(anchor tables.Rule, rules []tables.Rule) []tables.Rule {
 // isLegacyCapture reports whether r is shaped like the capture rule of a
 // spoofdpi build that did not tag it: `not fwmark 0x30d5 lookup N` or
 // `fwmark 0/0xffffffff lookup N`, N within 200-250, without the tag.
-func isLegacyCapture(r tables.Rule) bool {
+func isLegacyCapture(r route.Rule) bool {
 	if isTagged(r) || r.Table < legacyTableFirst || r.Table > legacyTableLast ||
-		r.Action != tables.RuleActionToTable || r.TOS != 0 || r.Src.IsValid() ||
+		r.Action != route.RuleActionToTable || r.TOS != 0 || r.Src.IsValid() ||
 		r.HasSuppressPrefixlen || len(r.OtherAttrs) != 0 {
 		return false
 	}
@@ -241,7 +241,7 @@ func isLegacyCapture(r tables.Rule) bool {
 // legacyRules returns the legacy capture rules of rules, a dump of fam in
 // the kernel's order, and the untagged main lookup and from rules right
 // before each of them, which such a build added with it.
-func legacyRules(fam netutil.Family, rules []tables.Rule) []tables.Rule {
+func legacyRules(fam netutil.Family, rules []route.Rule) []route.Rule {
 	maxBefore := 2
 	if fam == netutil.FamilyV6 {
 		maxBefore = 1
@@ -261,7 +261,7 @@ func legacyRules(fam netutil.Family, rules []tables.Rule) []tables.Rule {
 			picked[j] = true
 		}
 	}
-	var legacy []tables.Rule
+	var legacy []route.Rule
 	for i, r := range rules {
 		if picked[i] {
 			legacy = append(legacy, r)
@@ -273,7 +273,7 @@ func legacyRules(fam netutil.Family, rules []tables.Rule) []tables.Rule {
 // isLegacySourceRule reports whether r is shaped like the rule of spoofdpi
 // v1.6.0 and earlier: an untagged IPv4 `from <IP> lookup N`, N within
 // 200-250.
-func isLegacySourceRule(r tables.Rule) bool {
+func isLegacySourceRule(r route.Rule) bool {
 	return !isTagged(r) && r.Family == netutil.FamilyV4 && isPlainLookup(r) &&
 		r.Src.IsValid() && r.Src.IsSingleIP() && selectsNoMark(r) &&
 		!r.HasSuppressPrefixlen &&
@@ -283,16 +283,16 @@ func isLegacySourceRule(r tables.Rule) bool {
 // gatewayDefaultRoute returns the IPv4 default route through a gateway in
 // table that `ip route add` added (proto boot), if routes hold one.
 func gatewayDefaultRoute(
-	routes []tables.RouteEntry,
+	routes []route.RouteEntry,
 	table uint32,
-) (tables.RouteEntry, bool) {
+) (route.RouteEntry, bool) {
 	for _, e := range routes {
 		if e.Table == table && e.Dst.Bits() == 0 && e.Gateway.IsValid() &&
 			e.Protocol == rtprotBoot {
 			return e, true
 		}
 	}
-	return tables.RouteEntry{}, false
+	return route.RouteEntry{}, false
 }
 
 // rtprotBoot is the protocol of routes that `ip route add` adds without
@@ -303,9 +303,9 @@ const rtprotBoot uint8 = 3
 // spoofdpi v1.6.0 and earlier (see captureScan.sourceRules): the rule's
 // source is an address of the interface its table's default route leaves
 // by, and both routes carry proto boot.
-func legacySource(s captureSnapshot) ([]tables.Rule, []tables.RouteEntry) {
-	var rules []tables.Rule
-	var routes []tables.RouteEntry
+func legacySource(s captureSnapshot) ([]route.Rule, []route.RouteEntry) {
+	var rules []route.Rule
+	var routes []route.RouteEntry
 	done := make(map[uint32]bool)
 	v4Routes := s.routes[netutil.FamilyV4]
 	for _, r := range s.rules[netutil.FamilyV4] {
@@ -351,7 +351,7 @@ func scanCapture(s captureSnapshot) captureScan {
 				anchorTables[r.Table] = true
 				claimed[i] = true
 				for j, l := range rules {
-					if slices.ContainsFunc(a.linked, func(x tables.Rule) bool {
+					if slices.ContainsFunc(a.linked, func(x route.Rule) bool {
 						return reflect.DeepEqual(x, l)
 					}) {
 						claimed[j] = true
@@ -490,13 +490,13 @@ var errNotLeftover = errors.New(
 // removeCaptureRoute returns the Remove of the route leftover e. It
 // removes e only when a fresh dump still shows it as a leftover and the
 // kernel's delete cannot hit another route.
-func removeCaptureRoute(nl captureNetlink, e tables.RouteEntry) func() error {
+func removeCaptureRoute(nl captureNetlink, e route.RouteEntry) func() error {
 	return func() error {
 		snap, scan, err := rescan(nl)
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(scan.routes, func(x tables.RouteEntry) bool {
+		if !slices.ContainsFunc(scan.routes, func(x route.RouteEntry) bool {
 			return reflect.DeepEqual(x, e)
 		}) {
 			return errNotLeftover
@@ -505,7 +505,7 @@ func removeCaptureRoute(nl captureNetlink, e tables.RouteEntry) func() error {
 		if e.Dst.Addr().Is6() {
 			fam = netutil.FamilyV6
 		}
-		if tables.RouteDeleteAmbiguous(e, snap.routes[fam]) {
+		if route.RouteDeleteAmbiguous(e, snap.routes[fam]) {
 			return errors.New("the delete could remove another route; left in place")
 		}
 		return withRootHint(nl.DeleteRoute(e))
@@ -515,7 +515,7 @@ func removeCaptureRoute(nl captureNetlink, e tables.RouteEntry) func() error {
 // removeCaptureRule returns the Remove of the rule leftover r, an anchor
 // or a rule linked to one. It removes r only when a fresh dump still shows
 // it as such and the kernel's delete cannot hit another rule.
-func removeCaptureRule(nl captureNetlink, r tables.Rule, anchor bool) func() error {
+func removeCaptureRule(nl captureNetlink, r route.Rule, anchor bool) func() error {
 	return func() error {
 		snap, scan, err := rescan(nl)
 		if err != nil {
@@ -524,7 +524,7 @@ func removeCaptureRule(nl captureNetlink, r tables.Rule, anchor bool) func() err
 		if err := checkRuleLeftover(snap, scan, r, anchor); err != nil {
 			return err
 		}
-		if tables.RuleDeleteAmbiguous(r, snap.rules[r.Family]) {
+		if route.RuleDeleteAmbiguous(r, snap.rules[r.Family]) {
 			return errors.New("the delete could remove another rule; left in place")
 		}
 		return withRootHint(nl.DeleteRule(r))
@@ -538,12 +538,12 @@ func removeCaptureRule(nl captureNetlink, r tables.Rule, anchor bool) func() err
 func checkRuleLeftover(
 	snap captureSnapshot,
 	scan captureScan,
-	r tables.Rule,
+	r route.Rule,
 	anchor bool,
 ) error {
 	for _, a := range scan.anchors {
 		if !anchor {
-			if slices.ContainsFunc(a.linked, func(x tables.Rule) bool {
+			if slices.ContainsFunc(a.linked, func(x route.Rule) bool {
 				return reflect.DeepEqual(x, r)
 			}) {
 				return nil
@@ -563,7 +563,7 @@ func checkRuleLeftover(
 // tableEmpty reports whether no route of any family is in table.
 func (s captureSnapshot) tableEmpty(table uint32) bool {
 	for _, fam := range captureFamilies {
-		if slices.ContainsFunc(s.routes[fam], func(e tables.RouteEntry) bool {
+		if slices.ContainsFunc(s.routes[fam], func(e route.RouteEntry) bool {
 			return e.Table == table
 		}) {
 			return false

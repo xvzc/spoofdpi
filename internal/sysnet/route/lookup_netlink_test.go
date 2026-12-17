@@ -6,13 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netlink"
-)
-
-var (
-	linuxAFInet  = netlink.AddressFamily(netutil.FamilyV4)
-	linuxAFInet6 = netlink.AddressFamily(netutil.FamilyV6)
 )
 
 func TestKernelRouteFromNetlink(t *testing.T) {

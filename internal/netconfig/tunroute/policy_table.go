@@ -9,7 +9,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // The rules and routes that TUN mode adds on Linux. They live here, apart
@@ -47,12 +47,12 @@ const (
 
 // captureRule returns the rule of fam at pref that sends unmarked packets
 // to table, the capture rule. It is the anchor of the leftover search.
-func captureRule(fam netutil.Family, pref, table uint32) tables.Rule {
-	return tables.Rule{
+func captureRule(fam netutil.Family, pref, table uint32) route.Rule {
+	return route.Rule{
 		Family:      fam,
 		Priority:    pref,
 		Table:       table,
-		Action:      tables.RuleActionToTable,
+		Action:      route.RuleActionToTable,
 		Fwmark:      0,
 		HasFwmark:   true,
 		Fwmask:      allMarksMask,
@@ -64,12 +64,12 @@ func captureRule(fam netutil.Family, pref, table uint32) tables.Rule {
 
 // mainLookupRule returns the rule of fam at pref that looks up the main
 // table without its default route.
-func mainLookupRule(fam netutil.Family, pref uint32) tables.Rule {
-	return tables.Rule{
+func mainLookupRule(fam netutil.Family, pref uint32) route.Rule {
+	return route.Rule{
 		Family:               fam,
 		Priority:             pref,
 		Table:                mainTable,
-		Action:               tables.RuleActionToTable,
+		Action:               route.RuleActionToTable,
 		SuppressPrefixlen:    0,
 		HasSuppressPrefixlen: true,
 		Protocol:             captureProtocol,
@@ -79,13 +79,13 @@ func mainLookupRule(fam netutil.Family, pref uint32) tables.Rule {
 
 // fromRule returns the IPv4 rule at pref that looks up the main table in
 // full for traffic from src.
-func fromRule(pref uint32, src netip.Addr) tables.Rule {
-	return tables.Rule{
+func fromRule(pref uint32, src netip.Addr) route.Rule {
+	return route.Rule{
 		Family:      netutil.FamilyV4,
 		Priority:    pref,
 		Src:         netip.PrefixFrom(src, src.BitLen()),
 		Table:       mainTable,
-		Action:      tables.RuleActionToTable,
+		Action:      route.RuleActionToTable,
 		Protocol:    captureProtocol,
 		HasProtocol: true,
 	}
@@ -93,13 +93,13 @@ func fromRule(pref uint32, src netip.Addr) tables.Rule {
 
 // fromRule6 returns the IPv6 rule at pref that looks up the main table in
 // full for traffic from src, a prefix of the IPv6 egress interface.
-func fromRule6(pref uint32, src netip.Prefix) tables.Rule {
-	return tables.Rule{
+func fromRule6(pref uint32, src netip.Prefix) route.Rule {
+	return route.Rule{
 		Family:      netutil.FamilyV6,
 		Priority:    pref,
 		Src:         src,
 		Table:       mainTable,
-		Action:      tables.RuleActionToTable,
+		Action:      route.RuleActionToTable,
 		Protocol:    captureProtocol,
 		HasProtocol: true,
 	}
@@ -133,18 +133,18 @@ func ipv6SourcePrefixes(addrs []netip.Prefix) []netip.Prefix {
 
 // captureRoute returns the route of fam in table that leads into the TUN
 // with index oif: the default route for IPv4, ipv6.GlobalUnicast for IPv6.
-func captureRoute(fam netutil.Family, table uint32, oif int) tables.RouteEntry {
-	e := tables.RouteEntry{
+func captureRoute(fam netutil.Family, table uint32, oif int) route.RouteEntry {
+	e := route.RouteEntry{
 		Table:    table,
 		Dst:      netip.PrefixFrom(netip.IPv4Unspecified(), 0),
 		Oif:      oif,
 		Protocol: captureProtocol,
-		Scope:    tables.RouteScopeLink,
-		Type:     tables.RouteTypeUnicast,
+		Scope:    route.RouteScopeLink,
+		Type:     route.RouteTypeUnicast,
 	}
 	if fam == netutil.FamilyV6 {
 		e.Dst = ipv6.GlobalUnicast
-		e.Scope = tables.RouteScopeUniverse
+		e.Scope = route.RouteScopeUniverse
 	}
 	return e
 }
@@ -152,19 +152,19 @@ func captureRoute(fam netutil.Family, table uint32, oif int) tables.RouteEntry {
 // nat64CaptureRoute returns the IPv6 route of table that sends the NAT64
 // prefix into the TUN, the link with index oif, as `ip -6 route add prefix
 // dev tun table table proto 213` adds it.
-func nat64CaptureRoute(table uint32, oif int, prefix netip.Prefix) tables.RouteEntry {
+func nat64CaptureRoute(table uint32, oif int, prefix netip.Prefix) route.RouteEntry {
 	e := captureRoute(netutil.FamilyV6, table, oif)
 	e.Dst = prefix
 	return e
 }
 
 // isTagged reports whether r carries TUN mode's tag.
-func isTagged(r tables.Rule) bool {
+func isTagged(r route.Rule) bool {
 	return r.HasProtocol && r.Protocol == captureProtocol
 }
 
 // ruleMarkOf returns the mark that r selects, 0 for none.
-func ruleMarkOf(r tables.Rule) uint32 {
+func ruleMarkOf(r route.Rule) uint32 {
 	if r.HasFwmark {
 		return r.Fwmark
 	}
@@ -173,34 +173,34 @@ func ruleMarkOf(r tables.Rule) uint32 {
 
 // isPlainLookup reports whether r looks up a table and selects nothing but
 // what TUN mode's rules may select: no TOS, no `not` and no selector that
-// tables.Rule does not hold.
-func isPlainLookup(r tables.Rule) bool {
-	return r.Action == tables.RuleActionToTable && !r.Invert && r.TOS == 0 &&
+// route.Rule does not hold.
+func isPlainLookup(r route.Rule) bool {
+	return r.Action == route.RuleActionToTable && !r.Invert && r.TOS == 0 &&
 		len(r.OtherAttrs) == 0
 }
 
 // isCaptureShape reports whether r has the shape of captureRule, whatever
 // its tag and table: it selects exactly the packets whose mark is 0.
-func isCaptureShape(r tables.Rule) bool {
+func isCaptureShape(r route.Rule) bool {
 	return isPlainLookup(r) && !r.Src.IsValid() && ruleMarkOf(r) == 0 &&
 		r.HasFwmask && r.Fwmask == allMarksMask && !r.HasSuppressPrefixlen
 }
 
 // selectsNoMark reports whether r selects no mark at all.
-func selectsNoMark(r tables.Rule) bool {
+func selectsNoMark(r route.Rule) bool {
 	return ruleMarkOf(r) == 0 && (!r.HasFwmask || r.Fwmask == 0)
 }
 
 // isMainLookupShape reports whether r has the shape of mainLookupRule,
 // whatever its tag.
-func isMainLookupShape(r tables.Rule) bool {
+func isMainLookupShape(r route.Rule) bool {
 	return isPlainLookup(r) && !r.Src.IsValid() && selectsNoMark(r) &&
 		r.Table == mainTable && r.HasSuppressPrefixlen && r.SuppressPrefixlen == 0
 }
 
 // isFromShape reports whether r has the shape of fromRule, whatever its
 // tag and source address.
-func isFromShape(r tables.Rule) bool {
+func isFromShape(r route.Rule) bool {
 	return r.Family == netutil.FamilyV4 && isPlainLookup(r) && r.Src.IsValid() &&
 		r.Src.IsSingleIP() && selectsNoMark(r) && r.Table == mainTable &&
 		!r.HasSuppressPrefixlen
@@ -208,14 +208,14 @@ func isFromShape(r tables.Rule) bool {
 
 // isFromShape6 reports whether r has the shape of fromRule6, whatever its
 // tag and source prefix.
-func isFromShape6(r tables.Rule) bool {
+func isFromShape6(r route.Rule) bool {
 	return r.Family == netutil.FamilyV6 && isPlainLookup(r) && r.Src.IsValid() &&
 		selectsNoMark(r) && r.Table == mainTable && !r.HasSuppressPrefixlen
 }
 
 // isMainRule reports whether r is the system's "from all lookup main" rule,
 // whatever its tag.
-func isMainRule(r tables.Rule) bool {
+func isMainRule(r route.Rule) bool {
 	return isPlainLookup(r) && !r.Src.IsValid() && selectsNoMark(r) &&
 		r.Table == mainTable && !r.HasSuppressPrefixlen
 }
@@ -224,12 +224,12 @@ func isMainRule(r tables.Rule) bool {
 // nat64CaptureRoute, whatever its tag, table and output link. Any valid
 // NAT64 prefix counts, as the network's prefix may have changed since the
 // run that added the route.
-func isCaptureRouteShape(e tables.RouteEntry) bool {
-	if e.Gateway.IsValid() || e.Type != tables.RouteTypeUnicast || e.TOS != 0 {
+func isCaptureRouteShape(e route.RouteEntry) bool {
+	if e.Gateway.IsValid() || e.Type != route.RouteTypeUnicast || e.TOS != 0 {
 		return false
 	}
 	if e.Dst.Addr().Is4() {
-		return e.Dst.Bits() == 0 && e.Scope == tables.RouteScopeLink
+		return e.Dst.Bits() == 0 && e.Scope == route.RouteScopeLink
 	}
 	if e.Dst == ipv6.GlobalUnicast {
 		return true
@@ -247,7 +247,7 @@ func inCaptureTableRange(table uint32) bool {
 // routes is in and no rule of rules looks up. rules and routes are dumps of
 // both address families, since the capture table holds IPv4 and IPv6
 // routes.
-func freeCaptureTable(rules []tables.Rule, routes []tables.RouteEntry) (uint32, error) {
+func freeCaptureTable(rules []route.Rule, routes []route.RouteEntry) (uint32, error) {
 	used := make(map[uint32]bool)
 	for _, r := range rules {
 		used[r.Table] = true
@@ -293,9 +293,9 @@ func ipTable(table uint32) string {
 }
 
 // ipRuleCommand returns the `ip rule` command line that does verb, such as
-// add or del, to r. It covers the selectors of tables.Rule only: a rule with
+// add or del, to r. It covers the selectors of route.Rule only: a rule with
 // OtherAttrs reads as a broader one.
-func ipRuleCommand(verb string, r tables.Rule) string {
+func ipRuleCommand(verb string, r route.Rule) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ip %srule %s pref %d", ipFamilyFlag(r.Family), verb, r.Priority)
 	if r.Invert {
@@ -330,7 +330,7 @@ func ipRuleCommand(verb string, r tables.Rule) string {
 // ipRouteCommand returns the `ip route` command line that does verb, such
 // as add or del, to e, whose output link is named dev, or "" to leave the
 // link out.
-func ipRouteCommand(verb string, e tables.RouteEntry, dev string) string {
+func ipRouteCommand(verb string, e route.RouteEntry, dev string) string {
 	fam := netutil.FamilyV4
 	if e.Dst.Addr().Is6() {
 		fam = netutil.FamilyV6

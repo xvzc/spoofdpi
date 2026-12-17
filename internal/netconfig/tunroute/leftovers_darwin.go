@@ -11,27 +11,27 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // routeTable reads and changes the routing table for the leftover search.
 // Tests replace it with a fake.
 type routeTable struct {
-	// dump returns the routes of a family, as tables.Routes does.
-	dump func(fam netutil.Family) ([]tables.Route, error)
-	// delete deletes a route, as tables.DeleteRoute does.
-	delete func(r tables.Route) error
+	// dump returns the routes of a family, as route.Routes does.
+	dump func(fam netutil.Family) ([]route.Route, error)
+	// delete deletes a route, as route.DeleteRoute does.
+	delete func(r route.Route) error
 	// interfaceNames maps the indexes of the interfaces to their names.
 	interfaceNames func() (map[int]string, error)
 }
 
 // systemRouteTable is the routing table of the host.
 var systemRouteTable = routeTable{
-	dump: func(fam netutil.Family) ([]tables.Route, error) {
-		return tables.Routes(fam, 0)
+	dump: func(fam netutil.Family) ([]route.Route, error) {
+		return route.Routes(fam, 0)
 	},
-	delete: func(r tables.Route) error {
-		return tables.DeleteRoute(r)
+	delete: func(r route.Route) error {
+		return route.DeleteRoute(r)
 	},
 	interfaceNames: func() (map[int]string, error) {
 		ifaces, err := net.Interfaces()
@@ -50,16 +50,16 @@ var systemRouteTable = routeTable{
 // checkTUNLeftoversAfterReset.
 type runRoutes struct {
 	mu     sync.Mutex
-	routes []tables.Route
+	routes []route.Route
 }
 
-func (s *runRoutes) setRoutes(routes []tables.Route) {
+func (s *runRoutes) setRoutes(routes []route.Route) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.routes = routes
 }
 
-func (s *runRoutes) get() []tables.Route {
+func (s *runRoutes) get() []route.Route {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.routes
@@ -102,7 +102,7 @@ func cleanLeftovers(logger zerolog.Logger, table routeTable) {
 // readRoutes returns the IPv4 routes of table and the names of the
 // interfaces. Without the names, a route through a running instance's
 // utun cannot be told apart, so the search stops.
-func readRoutes(table routeTable) ([]tables.Route, map[int]string, error) {
+func readRoutes(table routeTable) ([]route.Route, map[int]string, error) {
 	routes, err := table.dump(netutil.FamilyV4)
 	if err != nil {
 		return nil, nil, err
@@ -117,15 +117,15 @@ func readRoutes(table routeTable) ([]tables.Route, map[int]string, error) {
 // liveTUNRoute returns a route among routes that a running TUN mode
 // instance holds, if there is one.
 func liveTUNRoute(
-	routes []tables.Route,
+	routes []route.Route,
 	names map[int]string,
-) (tables.Route, bool) {
+) (route.Route, bool) {
 	for _, r := range routes {
 		if isLiveTUNRoute(r, names) {
 			return r, true
 		}
 	}
-	return tables.Route{}, false
+	return route.Route{}, false
 }
 
 // scopedDefaultLeftovers returns the tagged scoped default routes among
@@ -133,7 +133,7 @@ func liveTUNRoute(
 // through table; the others carry no Remove.
 func scopedDefaultLeftovers(
 	table routeTable,
-	routes []tables.Route,
+	routes []route.Route,
 	names map[int]string,
 ) []netconfig.Leftover {
 	var leftovers []netconfig.Leftover
@@ -158,7 +158,7 @@ func scopedDefaultLeftovers(
 // scoped default route that TUN mode added and that can be deleted safely.
 // darwin deletes a scoped route by its destination and scope alone, so r
 // must be the only scoped default route of its interface.
-func isRemovableScopedDefault(r tables.Route, routes []tables.Route) bool {
+func isRemovableScopedDefault(r route.Route, routes []route.Route) bool {
 	if !isOwnScopedDefaultShape(r) {
 		return false
 	}
@@ -174,7 +174,7 @@ func isRemovableScopedDefault(r tables.Route, routes []tables.Route) bool {
 // removeScopedDefault deletes want, a removable scoped default route,
 // after it reads the routes again and finds want unchanged and still
 // removable, and no running instance.
-func removeScopedDefault(table routeTable, want tables.Route) error {
+func removeScopedDefault(table routeTable, want route.Route) error {
 	routes, names, err := readRoutes(table)
 	if err != nil {
 		return err
@@ -182,7 +182,7 @@ func removeScopedDefault(table routeTable, want tables.Route) error {
 	if live, ok := liveTUNRoute(routes, names); ok {
 		return fmt.Errorf("another spoofdpi instance is running in TUN mode: %s", live)
 	}
-	if !hasRemovableScopedDefault(routes, func(r tables.Route) bool {
+	if !hasRemovableScopedDefault(routes, func(r route.Route) bool {
 		return sameRoute(r, want)
 	}) {
 		return errors.New("the route changed before it could be removed")
@@ -198,13 +198,13 @@ func removeScopedDefault(table routeTable, want tables.Route) error {
 func resetScopedDefault(
 	logger zerolog.Logger,
 	table routeTable,
-	added tables.Route,
+	added route.Route,
 ) error {
 	routes, err := table.dump(netutil.FamilyV4)
 	if err != nil {
 		return err
 	}
-	if !hasRemovableScopedDefault(routes, func(r tables.Route) bool {
+	if !hasRemovableScopedDefault(routes, func(r route.Route) bool {
 		return isScopedDefault4(r) && r.Index == added.Index &&
 			r.Gateway == added.Gateway && r.GatewayLink == added.GatewayLink
 	}) {
@@ -220,8 +220,8 @@ func resetScopedDefault(
 // hasRemovableScopedDefault reports whether the first route among routes
 // that match selects is a removable scoped default route.
 func hasRemovableScopedDefault(
-	routes []tables.Route,
-	match func(tables.Route) bool,
+	routes []route.Route,
+	match func(route.Route) bool,
 ) bool {
 	for _, r := range routes {
 		if match(r) {
@@ -232,7 +232,7 @@ func hasRemovableScopedDefault(
 }
 
 // deleteScopedDefault deletes the scoped default route r from table.
-func deleteScopedDefault(table routeTable, r tables.Route) error {
+func deleteScopedDefault(table routeTable, r route.Route) error {
 	if err := table.delete(r); err != nil {
 		return withRootHint(err)
 	}
@@ -241,13 +241,13 @@ func deleteScopedDefault(table routeTable, r tables.Route) error {
 
 // sameRoute reports whether a and b are the same route of a dump. The
 // interface name does not count: a dump fills it in from the index.
-func sameRoute(a, b tables.Route) bool {
+func sameRoute(a, b route.Route) bool {
 	return a.Dst == b.Dst && a.Gateway == b.Gateway &&
 		a.GatewayLink == b.GatewayLink && a.Index == b.Index && a.Flags == b.Flags
 }
 
 // interfaceName returns the name of the interface of r, a route of a dump.
-func interfaceName(r tables.Route, names map[int]string) string {
+func interfaceName(r route.Route, names map[int]string) string {
 	if name := names[r.Index]; name != "" {
 		return name
 	}
@@ -267,9 +267,9 @@ func checkTUNLeftoversAfterReset(logger zerolog.Logger) {
 func checkLeftoversAfterReset(
 	logger zerolog.Logger,
 	table routeTable,
-	added []tables.Route,
+	added []route.Route,
 ) {
-	dumps := make(map[netutil.Family][]tables.Route)
+	dumps := make(map[netutil.Family][]route.Route)
 	var leftovers []netconfig.Leftover
 	for _, a := range added {
 		fam := netutil.FamilyV4
@@ -301,7 +301,7 @@ func checkLeftoversAfterReset(
 // isAddedRoute reports whether r, a route of a dump, is a, a route that
 // this run added: a scoped default route of the same interface, or a route
 // to the same destination through the same TUN, either one tagged.
-func isAddedRoute(r, a tables.Route) bool {
+func isAddedRoute(r, a route.Route) bool {
 	if r.Dst != a.Dst || r.Flags&routeTag == 0 {
 		return false
 	}

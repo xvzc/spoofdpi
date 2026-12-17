@@ -1,6 +1,6 @@
 //go:build darwin || freebsd
 
-package tables
+package route
 
 import (
 	"errors"

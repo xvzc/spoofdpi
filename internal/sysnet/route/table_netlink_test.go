@@ -1,4 +1,4 @@
-package tables
+package route
 
 import (
 	"net/netip"
@@ -8,11 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netlink"
-)
-
-var (
-	linuxAFInet  = netlink.AddressFamily(netutil.FamilyV4)
-	linuxAFInet6 = netlink.AddressFamily(netutil.FamilyV6)
 )
 
 // TestRouteMessageConversion checks that every field of a RouteEntry

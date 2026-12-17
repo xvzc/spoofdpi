@@ -9,7 +9,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
-	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"golang.org/x/sys/unix"
 )
 
@@ -25,11 +25,11 @@ var defaultDst4 = netip.PrefixFrom(netip.IPv4Unspecified(), 0)
 
 // addRouteAction adds route to the routing table.
 type addRouteAction struct {
-	route tables.Route
+	route route.Route
 }
 
 func (a addRouteAction) Run() error {
-	return tables.AddRoute(a.route)
+	return route.AddRoute(a.route)
 }
 
 func (a addRouteAction) String() string {
@@ -39,11 +39,11 @@ func (a addRouteAction) String() string {
 // deleteRouteAction deletes route from the routing table. darwin finds the
 // route by destination, netmask and scope.
 type deleteRouteAction struct {
-	route tables.Route
+	route route.Route
 }
 
 func (a deleteRouteAction) Run() error {
-	return tables.DeleteRoute(a.route)
+	return route.DeleteRoute(a.route)
 }
 
 func (a deleteRouteAction) String() string {
@@ -55,7 +55,7 @@ func (a deleteRouteAction) String() string {
 // run's. Otherwise it logs a warning to logger and keeps the route.
 type resetScopedDefaultAction struct {
 	logger zerolog.Logger
-	route  tables.Route
+	route  route.Route
 }
 
 func (a resetScopedDefaultAction) Run() error {
@@ -149,7 +149,7 @@ func (a linkDownAction) String() string {
 
 // isScopedDefault4 reports whether r is an IPv4 default route scoped to an
 // interface (RTF_IFSCOPE), the interface of r.Index.
-func isScopedDefault4(r tables.Route) bool {
+func isScopedDefault4(r route.Route) bool {
 	return r.Dst == defaultDst4 && r.Flags&unix.RTF_IFSCOPE != 0
 }
 
@@ -157,7 +157,7 @@ func isScopedDefault4(r tables.Route) bool {
 // scoped default route that TUN mode adds: a static, tagged IPv4 default
 // scoped to r.Index, not cloned by the kernel, through either an IPv4
 // gateway or the scoped interface itself.
-func isOwnScopedDefaultShape(r tables.Route) bool {
+func isOwnScopedDefaultShape(r route.Route) bool {
 	if !isScopedDefault4(r) || r.Flags&routeTag == 0 ||
 		r.Flags&unix.RTF_STATIC == 0 || r.Flags&unix.RTF_WASCLONED != 0 {
 		return false
@@ -176,7 +176,7 @@ func isOwnScopedDefaultShape(r tables.Route) bool {
 // which may be another program's utun, such as a VPN's, that outlives a
 // crash; a running instance also holds its routes through its own utun.
 // names maps interface indexes to names.
-func isLiveTUNRoute(r tables.Route, names map[int]string) bool {
+func isLiveTUNRoute(r route.Route, names map[int]string) bool {
 	if isScopedDefault4(r) || r.Flags&routeTag == 0 ||
 		r.Flags&unix.RTF_STATIC == 0 || r.Flags&unix.RTF_WASCLONED != 0 {
 		return false
@@ -193,7 +193,7 @@ func isUTUN(name string) bool {
 // deleteRouteCommand returns the route command that deletes r by hand. r
 // is either a scoped default route of the interface ifName or a route
 // through the interface ifName.
-func deleteRouteCommand(r tables.Route, ifName string) string {
+func deleteRouteCommand(r route.Route, ifName string) string {
 	if isScopedDefault4(r) {
 		target := "-interface " + ifName
 		if r.Gateway.IsValid() {

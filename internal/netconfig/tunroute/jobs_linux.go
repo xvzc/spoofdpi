@@ -18,7 +18,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
-	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 type tunNetworkInfoLinux struct {
@@ -113,7 +113,7 @@ func collectNetworkInfo(
 		}
 		ipv6Prefs, err = ipv6RulePrefs(
 			netConfig.logger,
-			tables.Rules,
+			route.Rules,
 			2+len(ipv6FromPrefixes),
 			ipv6Only,
 		)
@@ -188,7 +188,7 @@ func collectIPv4Info(netConfig *TUN) (ipv4Info, error) {
 		return ipv4Info{}, err
 	}
 
-	ipv4Rules, err := tables.Rules(netutil.FamilyV4)
+	ipv4Rules, err := route.Rules(netutil.FamilyV4)
 	if err != nil {
 		return ipv4Info{}, fmt.Errorf("failed to list IPv4 rules: %w", err)
 	}
@@ -253,12 +253,12 @@ func checkIPv6OnlyFromPrefixes(prefixes []netip.Prefix, egressName string) error
 }
 
 // ipv6RulePrefs returns the n prefs of the IPv6 rules, which rules dumps,
-// as tables.Rules does. When they cannot be chosen, it fails if required,
+// as route.Rules does. When they cannot be chosen, it fails if required,
 // as when no IPv4 is routed into the TUN, and otherwise returns nil with a
 // warning: IPv6 is optional in TUN mode then, so this does not fail it.
 func ipv6RulePrefs(
 	logger zerolog.Logger,
-	rules func(netutil.Family) ([]tables.Rule, error),
+	rules func(netutil.Family) ([]route.Rule, error),
 	n int,
 	required bool,
 ) ([]uint32, error) {
@@ -373,7 +373,7 @@ func interfaceName(index int) string {
 
 // warnRulesAhead warns that TUN mode's rules come before the rules ahead,
 // which were installed earlier and would otherwise come first.
-func warnRulesAhead(logger zerolog.Logger, family string, ahead []tables.Rule) {
+func warnRulesAhead(logger zerolog.Logger, family string, ahead []route.Rule) {
 	if len(ahead) == 0 {
 		return
 	}
@@ -393,8 +393,8 @@ func (n *TUN) jobsFor(
 	tunName string,
 ) ([]netconfig.NetworkJob, error) {
 	err := checkRuleProtocol(
-		func() ([]tables.Rule, error) { return tables.Rules(netutil.FamilyV4) },
-		tables.RuleProtocolSupported,
+		func() ([]route.Rule, error) { return route.Rules(netutil.FamilyV4) },
+		route.RuleProtocolSupported,
 		kernelRelease,
 	)
 	if err != nil {
@@ -413,10 +413,10 @@ func (n *TUN) jobsFor(
 // rule, or drops the protocol tag of rules, as kernels before 4.17 do
 // without an error, so that the next start could not tell TUN mode's rules
 // from others to remove them after a crash. rules dumps the IPv4 rules,
-// supported is tables.RuleProtocolSupported, and release returns the
+// supported is route.RuleProtocolSupported, and release returns the
 // kernel's version for the errors.
 func checkRuleProtocol(
-	rules func() ([]tables.Rule, error),
+	rules func() ([]route.Rule, error),
 	supported func() (bool, error),
 	release func() string,
 ) error {
@@ -737,7 +737,7 @@ func (a addrGenModeNoneAction) String() string {
 }
 
 // ruleJob returns the job that adds r and deletes it on reset.
-func ruleJob(description string, r tables.Rule) netconfig.NetworkJob {
+func ruleJob(description string, r route.Rule) netconfig.NetworkJob {
 	return netconfig.NetworkJob{
 		Description: description,
 		Apply:       ruleAction{add: true, rule: r},
@@ -749,7 +749,7 @@ func ruleJob(description string, r tables.Rule) netconfig.NetworkJob {
 // and deletes it on reset.
 func routeJob(
 	description string,
-	e tables.RouteEntry,
+	e route.RouteEntry,
 	dev string,
 ) netconfig.NetworkJob {
 	return netconfig.NetworkJob{
@@ -788,8 +788,8 @@ func ipv6Disabled(path string) bool {
 // IPv6 route and that no rule refers to.
 func findAvailableTableID() (uint32, error) {
 	nl := systemNetlink{}
-	var rules []tables.Rule
-	var routes []tables.RouteEntry
+	var rules []route.Rule
+	var routes []route.RouteEntry
 	for _, fam := range captureFamilies {
 		famRules, err := nl.Rules(fam)
 		if err != nil {

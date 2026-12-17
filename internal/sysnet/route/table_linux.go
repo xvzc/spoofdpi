@@ -1,4 +1,4 @@
-package tables
+package route
 
 import (
 	"fmt"
