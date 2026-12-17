@@ -1,18 +1,29 @@
 // Package testutil holds helpers shared by tests.
 package testutil
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// rootTestSuffix ends the name of every test that calls RequireRoot.
+const rootTestSuffix = "RequireRoot"
 
 // RequireRoot skips t unless the test runs as root, or on Windows as an
-// elevated Administrator. A test that calls it ends its name in
-// RequireRoot, so that the root tests run on their own with:
+// elevated Administrator. It fails a test whose top-level name does not end
+// in RequireRoot, so that the root tests can be selected by name:
 //
-//	go test -exec sudo -tags network -count=1 -run RequireRoot ./internal/...
+//	go test -exec sudo -count=1 -p 1 -run RequireRoot ./internal/...
+//	go test -skip RequireRoot ./...
 //
-// On Windows, run the same command without -exec sudo from an elevated
+// On Windows, run the first command without -exec sudo from an elevated
 // shell.
 func RequireRoot(t testing.TB) {
 	t.Helper()
+	top, _, _ := strings.Cut(t.Name(), "/")
+	if !strings.HasSuffix(top, rootTestSuffix) {
+		t.Fatalf("%s calls RequireRoot, so its name must end in %s", top, rootTestSuffix)
+	}
 	if !isRoot() {
 		t.Skip(notRootSkipReason)
 	}

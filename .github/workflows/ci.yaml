@@ -61,7 +61,7 @@ jobs:
 
       - name: Run tests
         # execute tests including race condition check
-        run: go test -v -race -tags network ./...
+        run: go test -v -race -skip RequireRoot ./...
 
   release-test:
     name: release-test

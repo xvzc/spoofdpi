@@ -1,4 +1,4 @@
-.PHONY: build test test-unit test-network test-root test-e2e test-e2e-proxy test-all lint fmt fmt-check pre-commit
+.PHONY: build test test-root test-e2e test-e2e-proxy test-all lint fmt fmt-check pre-commit
 
 # The e2e binary, relative to the repository root. The recipes make it
 # absolute with the shell, so the Makefile works with GNU and BSD make.
@@ -26,23 +26,16 @@ RACE_EXEC = if [ "$$(uname)" = FreeBSD ]; then set -- -exec "proccontrol -m aslr
 build:
 	go build ./cmd/...
 
-# The default test run, as in CI: unit and network tests.
-test: test-network
-
-# Tests without a build tag.
-test-unit:
-	$(RACE_EXEC); go test $(ARGS) -race "$$@" ./... -v
-
-# Unit tests plus the tests tagged network, which read the host's routes.
-test-network:
-	$(RACE_EXEC); go test $(ARGS) -race "$$@" -tags network ./... -v
+# The default test run, as in CI: every test except the root tests.
+test:
+	$(RACE_EXEC); go test $(ARGS) -race "$$@" -skip RequireRoot ./... -v
 
 # Tests named ...RequireRoot. Go builds them as the current user and runs
 # only the test binaries through sudo. -p 1 runs one package at a time:
 # the TUN tests of several packages share /dev/tun.
 test-root:
 	$(SUDO) -v
-	go test $(ARGS) -exec "$(SUDO)" -tags network -count=1 -p 1 -v -run RequireRoot ./internal/...
+	go test $(ARGS) -exec "$(SUDO)" -count=1 -p 1 -v -run RequireRoot ./internal/...
 
 # End-to-end tests: build spoofdpi, check that it refuses to send fakes
 # without root, run the HTTP and SOCKS5 modes without fakes, then run proxy
