@@ -37,13 +37,17 @@ When a function takes many parameters of the same kind, group them in a struct.
 - When the code of one feature grows, move it to a file named after its role,
   `<role>.go`, with its OS-specific parts in `<role>_<os>.go`. Do not put the package
   name in front of a role, as in `livetest_case.go`.
+- Declare the exported API of a role in `<role>.go`, with its doc comments. Its
+  OS-specific files hold only unexported code, and the types whose fields differ by
+  OS, defined under the same name in each, such as `Entry` in `table_bsd.go` and
+  `table_linux.go`.
 - When one role grows to many types, functions or files, consider moving it to its own
   package or a subpackage.
 - Give a feature that exists only on some systems one fallback file, `<name>_stub.go`,
   with the complement of their constraint. Do not write a stub per OS.
-- Keep logic that needs no system calls, such as parsing or building kernel messages, in
-  a file without a build constraint, so that it is tested on every OS. The OS file holds
-  only the system calls.
+- Put the code of a feature that exists only on some systems in their files, such as
+  `<role>_linux.go`. A file without a build constraint holds only code that every
+  system uses.
 - Make a subpackage for OS code only when it binds an OS facility with its own API that
   several packages use, such as netlink or the routing socket.
 - Write the package doc above the package clause of `<package>.go`. When there is no
