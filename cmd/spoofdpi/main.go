@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/urfave/cli/v3"
 	servecmd "github.com/xvzc/spoofdpi/internal/cmd/serve"
@@ -18,6 +20,7 @@ var (
 )
 
 func main() {
+	surviveBrokenPipes()
 	info := servecmd.BuildInfo{Version: version, Commit: commit, Build: build}
 	selected := newCommandRegistry(
 		func() *cli.Command { return servecmd.NewCommand(info) },
@@ -40,6 +43,16 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+// surviveBrokenPipes makes a write to a closed pipe on stdout or stderr
+// fail with EPIPE instead of killing the process with SIGPIPE. When the
+// reader of such a pipe, as tee in `spoofdpi | tee`, exits first on Ctrl+C,
+// spoofdpi must still restore the network and stop the processes it
+// started. Notify is used rather than Ignore because an ignored SIGPIPE
+// would stay ignored in the commands spoofdpi runs.
+func surviveBrokenPipes() {
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 }
 
 // reportServerError prints err as a server error and exits.
