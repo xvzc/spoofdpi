@@ -15,7 +15,7 @@ Read the document for a task before you start it, and follow it.
 | Document | What it covers | Read it when you |
 | --- | --- | --- |
 | `docs/developer-guide/build-and-run.md` | Prerequisites, running from source, building | build or run spoofdpi |
-| `docs/developer-guide/code-quality.md` | Formatting and linting with golangci-lint, coding conventions | start or finish a code change |
+| `docs/developer-guide/code-quality.md` | Formatting and linting with golangci-lint, coding conventions, package and file layout | start or finish a code change, or add a package or file |
 | `docs/developer-guide/writing-tests.md` | Test conventions, including which file a test goes in | add, change or move a test |
 | `docs/developer-guide/running-tests.md` | Make targets, test kinds, root and end-to-end runs | run tests, above all as root |
 | `docs/developer-guide/commit-messages.md` | Conventional commit format | write a commit message |

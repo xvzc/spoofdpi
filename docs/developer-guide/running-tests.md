@@ -6,9 +6,7 @@ This document describes how to run the tests in spoofdpi, from the unit tests to
 
 | Target | Runs | Needs root |
 | --- | --- | --- |
-| `make test` | Unit and network tests, as in CI (same as `make test-network`) | no |
-| `make test-unit` | Tests without a build tag | no |
-| `make test-network` | Unit tests and the tests tagged `network` | no |
+| `make test` | Every test except the root-privileged ones, as in CI | no |
 | `make test-root` | [Root-privileged tests](#root-privileged-tests) | yes |
 | `make test-e2e` | Builds spoofdpi, then runs the [end-to-end tests](#end-to-end-tests) | yes |
 | `make test-e2e-proxy` | Builds spoofdpi, then runs the proxy mode test alone | no |
@@ -18,22 +16,16 @@ Pass extra `go test` flags with `ARGS`, such as `make test ARGS="-run TestFoo"`,
 
 ## Common Commands
 
-To run the tests without a build tag, use the standard `go test` command from the root directory:
+To run the tests, use the standard `go test` command from the root directory. `-skip RequireRoot` leaves out the root-privileged tests, which would skip anyway without root:
 
 ```console
-$ go test ./...
+$ go test -skip RequireRoot ./...
 ```
 
-To run all tests, including tests that require network access, pass the `network` build tag:
+To run them with verbose output (showing all test names):
 
 ```console
-$ go test -tags network ./...
-```
-
-To run all tests with verbose output (showing all test names):
-
-```console
-$ go test -v -tags network ./...
+$ go test -v -skip RequireRoot ./...
 ```
 
 To run a specific test function (e.g., `TestCreateCommand_Flags`):
@@ -46,14 +38,13 @@ $ go test -v -run TestCreateCommand_Flags ./internal/config/
 
 | Kind | Where | Runs in CI |
 | --- | --- | --- |
-| Unit tests | `_test.go` files without a build tag | yes |
-| Network tests | files tagged `network`; they read the host's routing table | yes |
-| Root-privileged tests | `network` tests whose name ends in `RequireRoot` | no (they skip) |
+| Unit tests | `_test.go` files without a build tag; some read the host's routes and interfaces, and skip when what they need is missing | yes |
+| Root-privileged tests | tests whose name ends in `RequireRoot` | no |
 | End-to-end tests | `test/e2e/`, tagged `e2e`; they run the built binary | no |
 
 Root-privileged and end-to-end tests cover what the others cannot: fake packets sent from raw sockets, the interface they leave through, TUN routes, and the reset after shutdown. They need root and real network access, so they run by hand. Run them after a change to fake packet sending, capture, route lookup, or TUN setup, on every OS the change touches (macOS, Linux, and FreeBSD), and run the end-to-end tests on Windows too after a change to the HTTP or SOCKS5 mode or to startup and shutdown.
 
-A test that needs root calls `testutil.RequireRoot(t)` and ends its name in `RequireRoot`. Without root it skips; `-run RequireRoot` selects it. On Windows, root means an elevated Administrator shell, and the end-to-end tests have no root tests there.
+A test that needs root calls `testutil.RequireRoot(t)` and ends its name in `RequireRoot`; `RequireRoot` fails a test whose name does not. Without root it skips; `-run RequireRoot` selects it, and `-skip RequireRoot` leaves it out. On Windows, root means an elevated Administrator shell, and the end-to-end tests have no root tests there.
 
 ## Root-Privileged Tests
 
@@ -61,7 +52,7 @@ Run them with `make test-root`. It runs the command below: Go builds the tests a
 
 ```console
 $ sudo -v
-$ go test -exec sudo -tags network -count=1 -p 1 -v -run RequireRoot ./internal/...
+$ go test -exec sudo -count=1 -p 1 -v -run RequireRoot ./internal/...
 ```
 
 Keep `-p 1`: it runs one package at a time. The TUN tests of several packages share `/dev/tun`, and on FreeBSD two packages that create a TUN at the same moment make one of them fail and can leave a stale `/dev/tun0` behind.

@@ -11,12 +11,12 @@ Put each test in the test file of the source file that holds the code it tests. 
 | Source | Tests | Build constraint |
 | --- | --- | --- |
 | `foo.go` | `foo_test.go` | none |
-| `foo.go` | `foo_network_test.go` | `//go:build network` |
 | `foo_linux.go` | `foo_linux_test.go` | implied by the file name |
-| `foo_linux.go` | `foo_linux_network_test.go` | `//go:build network && linux` |
 
-- A file name ending in `_network_test.go` sets no build constraint by itself, as `network` is not an OS or architecture: the `//go:build` line must carry `network`, and the OS too when the file is OS-specific.
+- Give an OS-specific source file a test file only when it has tests that need that OS.
 - A test that needs root stays in the file of the code it tests, ends its name in `RequireRoot` and calls `testutil.RequireRoot(t)` (see [Naming](#naming)).
+- A test that reads the host's routes, interfaces or tools also stays in the file of the code it tests, and skips when what it needs is missing, such as a route or a second FIB.
+- Tests take no build tag, except the end-to-end tests in `test/e2e/`, tagged `e2e`.
 - Test helpers shared by several test files of a package go in `<package>_test.go`, as do tests that exercise the whole package rather than one source file.
 - Exceptions:
   - A source file for several systems, such as `foo_bsd.go`, may have a test file per OS or architecture, such as `foo_freebsd_amd64_test.go`, when the test data differs between them, or when a test checks OS-specific values.
