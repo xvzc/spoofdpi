@@ -15,7 +15,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock/rtsocktest"
-	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
+	"github.com/xvzc/spoofdpi/internal/sysnet/link"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -311,7 +311,7 @@ func TestLookup_MatchesRouteCommand(t *testing.T) {
 			// default route, whose link defaultLinks must list.
 			links, err := defaultLinks(tc.fam)
 			require.NoError(t, err)
-			assert.True(t, slices.ContainsFunc(links, func(l netif.LinkInfo) bool {
+			assert.True(t, slices.ContainsFunc(links, func(l link.Info) bool {
 				return l.Index == got.Iface.Index
 			}), "defaults %v lack %s", links, got.Iface.Name)
 		})

@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock/rtsocktest"
-	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
+	"github.com/xvzc/spoofdpi/internal/sysnet/link"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -68,56 +68,56 @@ func TestDefaultRouteIndexes(t *testing.T) {
 }
 
 func TestChoosePrimaryLink(t *testing.T) {
-	en0 := netif.LinkInfo{Index: 4, Name: "en0", Kind: netif.LinkPhysical}
-	en1 := netif.LinkInfo{Index: 5, Name: "en1", Kind: netif.LinkPhysical}
-	utun := netif.LinkInfo{Index: 20, Name: "utun4", Kind: netif.LinkOther}
-	ppp := netif.LinkInfo{Index: 9, Name: "ppp0", Kind: netif.LinkOther}
-	unknown := netif.LinkInfo{Index: 30, Name: "x0", Kind: netif.LinkOther}
+	en0 := link.Info{Index: 4, Name: "en0", Kind: link.Physical}
+	en1 := link.Info{Index: 5, Name: "en1", Kind: link.Physical}
+	utun := link.Info{Index: 20, Name: "utun4", Kind: link.Other}
+	ppp := link.Info{Index: 9, Name: "ppp0", Kind: link.Other}
+	unknown := link.Info{Index: 30, Name: "x0", Kind: link.Other}
 
 	tcs := []struct {
 		name         string
-		primary      netif.LinkInfo
-		defaults     []netif.LinkInfo
-		want         netif.LinkInfo
+		primary      link.Info
+		defaults     []link.Info
+		want         link.Info
 		wantFellBack bool
 	}{
 		{
 			name:     "physical primary",
 			primary:  en0,
-			defaults: []netif.LinkInfo{utun, en1},
+			defaults: []link.Info{utun, en1},
 			want:     en0,
 		},
 		{
 			name:         "vpn primary falls back to the scoped physical default",
 			primary:      utun,
-			defaults:     []netif.LinkInfo{utun, en0, en1},
+			defaults:     []link.Info{utun, en0, en1},
 			want:         en0,
 			wantFellBack: true,
 		},
 		{
 			name:         "ppp primary next to a physical default",
 			primary:      ppp,
-			defaults:     []netif.LinkInfo{ppp, en1},
+			defaults:     []link.Info{ppp, en1},
 			want:         en1,
 			wantFellBack: true,
 		},
 		{
 			name:         "unknown primary next to a physical default",
 			primary:      unknown,
-			defaults:     []netif.LinkInfo{en0},
+			defaults:     []link.Info{en0},
 			want:         en0,
 			wantFellBack: true,
 		},
 		{
 			name:     "vpn primary without a physical default",
 			primary:  utun,
-			defaults: []netif.LinkInfo{utun},
+			defaults: []link.Info{utun},
 			want:     utun,
 		},
 		{
 			name:     "ppp uplink alone",
 			primary:  ppp,
-			defaults: []netif.LinkInfo{ppp},
+			defaults: []link.Info{ppp},
 			want:     ppp,
 		},
 	}
@@ -125,7 +125,7 @@ func TestChoosePrimaryLink(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			listed := false
-			defaults := func(fam netutil.Family) ([]netif.LinkInfo, error) {
+			defaults := func(fam netutil.Family) ([]link.Info, error) {
 				assert.Equal(t, netutil.FamilyV4, fam)
 				listed = true
 				return tc.defaults, nil
@@ -134,14 +134,14 @@ func TestChoosePrimaryLink(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, tc.wantFellBack, fellBack)
-			assert.Equal(t, tc.primary.Kind != netif.LinkPhysical, listed,
+			assert.Equal(t, tc.primary.Kind != link.Physical, listed,
 				"the defaults are listed only for a primary that is not physical")
 		})
 	}
 
 	t.Run("defaults fail", func(t *testing.T) {
 		boom := errors.New("IPv4 default routes: boom")
-		failing := func(netutil.Family) ([]netif.LinkInfo, error) { return nil, boom }
+		failing := func(netutil.Family) ([]link.Info, error) { return nil, boom }
 		got, fellBack, err := choosePrimaryLink(utun, failing)
 		assert.Equal(t, utun, got)
 		assert.False(t, fellBack)
@@ -150,24 +150,24 @@ func TestChoosePrimaryLink(t *testing.T) {
 }
 
 func TestResolveLinks(t *testing.T) {
-	lookup := func(index int) (netif.LinkInfo, error) {
+	lookup := func(index int) (link.Info, error) {
 		if index == 20 {
-			return netif.LinkInfo{}, fmt.Errorf("link %d: no such interface", index)
+			return link.Info{}, fmt.Errorf("link %d: no such interface", index)
 		}
-		return netif.LinkInfo{Index: index, Kind: netif.LinkPhysical}, nil
+		return link.Info{Index: index, Kind: link.Physical}, nil
 	}
 
 	got := resolveLinks([]int{4, 20, 5}, lookup)
-	assert.Equal(t, []netif.LinkInfo{
-		{Index: 4, Kind: netif.LinkPhysical},
-		{Index: 5, Kind: netif.LinkPhysical},
+	assert.Equal(t, []link.Info{
+		{Index: 4, Kind: link.Physical},
+		{Index: 5, Kind: link.Physical},
 	}, got)
 
 	none := resolveLinks([]int{20}, lookup)
 	assert.Empty(t, none)
 	assert.NotNil(t, none)
 
-	failAll := func(int) (netif.LinkInfo, error) { return netif.LinkInfo{}, errors.New("boom") }
+	failAll := func(int) (link.Info, error) { return link.Info{}, errors.New("boom") }
 	assert.Empty(t, resolveLinks([]int{1, 2}, failAll))
 }
 
@@ -192,4 +192,18 @@ func TestPrimaryInterface_MatchesRouteCommand(t *testing.T) {
 	}
 	t.Logf("route: iface=%s; PrimaryInterface: %s", want.iface, got.Name)
 	assert.Equal(t, want.iface, got.Name)
+}
+
+// TestDefaultLinks_Live reads the real routing table, which needs no
+// privileges. The host may have no default route at all.
+func TestDefaultLinks_Live(t *testing.T) {
+	for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
+		links, err := defaultLinks(fam)
+		require.NoError(t, err, fam)
+		for _, info := range links {
+			t.Logf("%s default: %s", fam, describeLink(info))
+			assert.Positive(t, info.Index)
+			assert.NotEmpty(t, info.Name)
+		}
+	}
 }

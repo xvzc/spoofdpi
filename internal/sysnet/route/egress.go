@@ -7,7 +7,7 @@ import (
 
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
+	"github.com/xvzc/spoofdpi/internal/sysnet/link"
 )
 
 // ipv6EgressProbe is probeDstV6 as a UDP address. Connecting a UDP socket
@@ -30,17 +30,17 @@ func IPv6Egress() bool {
 }
 
 // linkInfoOf reads the OS's link kinds. Tests replace it.
-var linkInfoOf = netif.Link
+var linkInfoOf = link.Lookup
 
 // egressOf returns the egress of the kernel's route p. A route through a
 // loopback link is an error that wraps ErrNoIPv4 or ErrNoIPv6: it never
 // leaves the host. A link that cannot be read counts as not loopback.
 func egressOf(p *Path) (*Egress, error) {
-	link, err := linkInfoOf(p.Iface.Index)
-	if err == nil && link.Kind == netif.LinkLoopback {
+	info, err := linkInfoOf(p.Iface.Index)
+	if err == nil && info.Kind == link.Loopback {
 		return nil, fmt.Errorf(
 			"route to %s goes through loopback %s: %w",
-			p.Dst, describeLink(link), noRouteError(p.Family),
+			p.Dst, describeLink(info), noRouteError(p.Family),
 		)
 	}
 	return p.Egress(), nil
@@ -64,15 +64,15 @@ func noRouteError(fam netutil.Family) error {
 	return ErrNoIPv4
 }
 
-// describeLink returns the name of link with its detail, such as
+// describeLink returns the name of info with its detail, such as
 // "wg0 (kind=wireguard)".
-func describeLink(link netif.LinkInfo) string {
-	name := link.Name
+func describeLink(info link.Info) string {
+	name := info.Name
 	if name == "" {
-		name = fmt.Sprintf("#%d", link.Index)
+		name = fmt.Sprintf("#%d", info.Index)
 	}
-	if link.Detail == "" {
+	if info.Detail == "" {
 		return name
 	}
-	return name + " (" + link.Detail + ")"
+	return name + " (" + info.Detail + ")"
 }

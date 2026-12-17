@@ -1,4 +1,4 @@
-package netif
+package link
 
 import "syscall"
 
@@ -14,15 +14,15 @@ const (
 // and vmnet are IFT_ETHER, so they count as physical; tun and ovpn are
 // IFT_PPP and IFT_TUNNEL, so they do not, and the other default routes
 // decide whether one is the uplink.
-func bsdLinkKind(ifType int) LinkKind {
+func bsdLinkKind(ifType int) Kind {
 	switch ifType {
 	case syscall.IFT_ETHER, syscall.IFT_BRIDGE, syscall.IFT_L2VLAN,
 		syscall.IFT_IEEE8023ADLAG, ifTypeMBIM:
-		return LinkPhysical
+		return Physical
 	case syscall.IFT_LOOP:
-		return LinkLoopback
+		return Loopback
 	}
-	return LinkOther
+	return Other
 }
 
 // bsdLinkTypeNames names the interface types of bsdLinkKind for logs.

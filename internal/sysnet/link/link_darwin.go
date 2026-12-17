@@ -1,17 +1,17 @@
-package netif
+package link
 
 import "golang.org/x/sys/unix"
 
 // bsdLinkKind returns the kind of a darwin interface of type ifType.
-func bsdLinkKind(ifType int) LinkKind {
+func bsdLinkKind(ifType int) Kind {
 	switch ifType {
 	case unix.IFT_ETHER, unix.IFT_CELLULAR, unix.IFT_BRIDGE, unix.IFT_L2VLAN,
 		unix.IFT_IEEE8023ADLAG:
-		return LinkPhysical
+		return Physical
 	case unix.IFT_LOOP:
-		return LinkLoopback
+		return Loopback
 	}
-	return LinkOther
+	return Other
 }
 
 // bsdLinkTypeNames names the interface types of bsdLinkKind for logs.

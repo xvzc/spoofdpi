@@ -1,6 +1,6 @@
 //go:build !darwin && !freebsd && !linux
 
-package netif
+package link
 
 import (
 	"testing"
@@ -9,9 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLinkStub(t *testing.T) {
-	link, err := Link(3)
+func TestLookup_Stub(t *testing.T) {
+	link, err := Lookup(3)
 	require.NoError(t, err)
 	assert.Equal(t, 3, link.Index)
-	assert.Equal(t, LinkOther, link.Kind)
+	assert.Equal(t, Other, link.Kind)
 }

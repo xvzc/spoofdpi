@@ -1,6 +1,6 @@
 //go:build darwin || freebsd
 
-package netif
+package link
 
 import (
 	"fmt"
@@ -9,16 +9,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Link returns the link of the interface with index, read from the
+// Lookup returns the link of the interface with index, read from the
 // interface list of the routing sysctl.
-func Link(index int) (LinkInfo, error) {
+func Lookup(index int) (Info, error) {
 	rib, err := xroute.FetchRIB(unix.AF_UNSPEC, xroute.RIBTypeInterface, index)
 	if err != nil {
-		return LinkInfo{}, fmt.Errorf("link %d: %w", index, err)
+		return Info{}, fmt.Errorf("link %d: %w", index, err)
 	}
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeInterface, rib)
 	if err != nil {
-		return LinkInfo{}, fmt.Errorf("link %d: parse interface list: %w", index, err)
+		return Info{}, fmt.Errorf("link %d: parse interface list: %w", index, err)
 	}
 	for _, msg := range msgs {
 		m, ok := msg.(*xroute.InterfaceMessage)
@@ -33,22 +33,22 @@ func Link(index int) (LinkInfo, error) {
 		}
 		return bsdLinkInfo(index, m.Name, m.Flags, ifType), nil
 	}
-	return LinkInfo{}, fmt.Errorf("link %d: no such interface", index)
+	return Info{}, fmt.Errorf("link %d: no such interface", index)
 }
 
 // bsdLinkInfo returns the link of an interface from its interface flags
 // and its type (if_data.ifi_type), or -1 when the type is unknown.
-func bsdLinkInfo(index int, name string, flags, ifType int) LinkInfo {
+func bsdLinkInfo(index int, name string, flags, ifType int) Info {
 	p2p := flags&unix.IFF_POINTOPOINT != 0
 	kind := bsdLinkKind(ifType)
 	if flags&unix.IFF_LOOPBACK != 0 {
-		kind = LinkLoopback
+		kind = Loopback
 	}
 	detail := bsdLinkTypeName(ifType)
 	if p2p {
 		detail += " p2p"
 	}
-	return LinkInfo{Index: index, Name: name, Kind: kind, Detail: detail}
+	return Info{Index: index, Name: name, Kind: kind, Detail: detail}
 }
 
 // bsdLinkTypeName returns the name of the interface type ifType for logs.
