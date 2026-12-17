@@ -15,9 +15,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// BSDEntry is a route of a kernel routing table as the routing socket
+// Entry is a route of a kernel routing table as the routing socket
 // writes it with Add and Delete and as List reads it.
-type BSDEntry struct {
+type Entry struct {
 	// FIB is the routing table of the route: the FIB on FreeBSD, and 0 on
 	// darwin, which has no FIBs. The zero FIB is FreeBSD's main table, so a
 	// write to another table sets it. List fills it in.
@@ -58,7 +58,7 @@ type BSDEntry struct {
 // String describes r for logs and errors, such as
 // "192.0.2.0/24 gateway 192.0.2.1 index 4 flags 0x40803" or
 // "::/0 gateway fe80::1%3 flags 0x40803", where 3 is GatewayScope.
-func (r BSDEntry) String() string {
+func (r Entry) String() string {
 	s := r.Dst.String()
 	if r.Gateway.IsValid() {
 		s += " gateway " + r.Gateway.String()
@@ -78,14 +78,7 @@ func (r BSDEntry) String() string {
 	return s + fmt.Sprintf(" flags %#x", r.Flags)
 }
 
-// Add adds r to the routing table of r.FIB with RTM_ADD, as
-// `route add` does. It sets RTF_UP and RTF_STATIC, RTF_GATEWAY for an IP
-// gateway, and RTF_HOST for a destination of full length, which is sent
-// without netmask. r needs a gateway: an IP or a link. darwin has no FIBs
-// and accepts FIB 0 only. An IPv6 link-local gateway needs its
-// GatewayScope, and only FreeBSD takes one. A failure of the kernel wraps
-// its errno, such as unix.EEXIST for a route that exists.
-func Add(r BSDEntry) error {
+func addEntry(r Entry) error {
 	if !r.Gateway.IsValid() && r.GatewayLink <= 0 {
 		return fmt.Errorf("add route %s: no gateway", r)
 	}
@@ -95,36 +88,14 @@ func Add(r BSDEntry) error {
 	return nil
 }
 
-// Delete deletes the route to r.Dst from the routing table of r.FIB
-// with RTM_DELETE, as `route delete` does. Which route that is differs:
-//   - darwin finds it by destination, netmask and scope: an RTF_IFSCOPE
-//     route only with RTF_IFSCOPE and its Index in r, any other only
-//     without RTF_IFSCOPE. It does not check the gateway, so Delete
-//     leaves it out of the message, and the tag marks nothing either.
-//   - FreeBSD finds it by destination and netmask. A gateway, IP or link,
-//     narrows the delete to the route through it; without one, the route
-//     goes whatever its gateway. An IPv6 link-local gateway goes as Add
-//     sends it, with its GatewayScope.
-//
-// Neither kernel checks the flags, such as the tag RTF_PROTO2. darwin drops
-// RTF_PROTO3 from RTM_ADD, so it cannot be a tag there. A caller
-// that must delete only its own route matches r on an entry of a dump
-// read just before, by its tag, RTF_STATIC, no RTF_WASCLONED and its exact
-// shape. A failure of the kernel wraps its errno, such as unix.ESRCH for
-// a route that does not exist.
-func Delete(r BSDEntry) error {
+func deleteEntry(r Entry) error {
 	if err := writeRouteMessage(unix.RTM_DELETE, r); err != nil {
 		return fmt.Errorf("delete route %s: %w", r, err)
 	}
 	return nil
 }
 
-// List returns the routes of fam in the routing table of fib, with their
-// FIB set to fib, read from the routing sysctl (NET_RT_DUMP), in table
-// order. darwin has no FIBs and accepts fib 0 only. A route whose
-// destination is not an address of fam or whose netmask is not a prefix of
-// it is left out.
-func List(fam netutil.Family, fib int) ([]BSDEntry, error) {
+func listEntries(fam netutil.Family, fib int) ([]Entry, error) {
 	rib, err := fetchRouteDump(rtsock.AddressFamily(fam), fib)
 	if err != nil {
 		return nil, fmt.Errorf("dump %s routes of fib %d: %w", fam, fib, err)
@@ -149,7 +120,7 @@ func List(fam netutil.Family, fib int) ([]BSDEntry, error) {
 // writeRouteMessage sends one routing message of type typ for r over a
 // routing socket of r.FIB. The kernel reports a failed request as the error
 // of the write, so the reply is not read.
-func writeRouteMessage(typ int, r BSDEntry) error {
+func writeRouteMessage(typ int, r Entry) error {
 	if err := checkFIB(r.FIB); err != nil {
 		return err
 	}
@@ -182,7 +153,7 @@ func writeRouteMessage(typ int, r BSDEntry) error {
 // delete on darwin, which does not check the gateway, carries none.
 func routeMessage(
 	typ int,
-	r BSDEntry,
+	r Entry,
 	link func(index int) (*xroute.LinkAddr, error),
 ) (*xroute.RouteMessage, error) {
 	if !r.Dst.IsValid() {
@@ -258,8 +229,8 @@ func tableRoutes(
 	msgs []xroute.Message,
 	fam netutil.Family,
 	names map[int]string,
-) []BSDEntry {
-	var routes []BSDEntry
+) []Entry {
+	var routes []Entry
 	for _, msg := range msgs {
 		m, ok := msg.(*xroute.RouteMessage)
 		if !ok {
@@ -281,25 +252,25 @@ func tableRouteFromMessage(
 	m *xroute.RouteMessage,
 	fam netutil.Family,
 	names map[int]string,
-) (BSDEntry, bool) {
+) (Entry, bool) {
 	dst := rtsock.IP(rtsock.AddressAt(m.Addrs, unix.RTAX_DST))
 	if !dst.IsValid() || netutil.FamilyOf(dst) != fam {
-		return BSDEntry{}, false
+		return Entry{}, false
 	}
 	bits := dst.BitLen()
 	if mask := rtsock.AddressAt(m.Addrs, unix.RTAX_NETMASK); mask != nil {
 		ip := rtsock.IP(mask)
 		if !ip.IsValid() {
-			return BSDEntry{}, false
+			return Entry{}, false
 		}
 		ones, maskBits := net.IPMask(ip.AsSlice()).Size()
 		if maskBits != dst.BitLen() {
-			return BSDEntry{}, false
+			return Entry{}, false
 		}
 		bits = ones
 	}
 
-	r := BSDEntry{
+	r := Entry{
 		Dst:   netip.PrefixFrom(dst, bits),
 		Index: m.Index,
 		Flags: m.Flags,

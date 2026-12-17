@@ -82,7 +82,7 @@ func (a linkAction) String() string {
 // routeAction adds entry, whose output link is named dev, or deletes it.
 type routeAction struct {
 	add   bool
-	entry route.LinuxEntry
+	entry route.Entry
 	dev   string
 }
 
@@ -168,8 +168,8 @@ func (systemNetlink) Rules(fam netutil.Family) ([]route.Rule, error) {
 	return rules, err
 }
 
-func (systemNetlink) Routes(fam netutil.Family) ([]route.LinuxEntry, error) {
-	routes, err := route.List(fam)
+func (systemNetlink) Routes(fam netutil.Family) ([]route.Entry, error) {
+	routes, err := route.List(fam, 0)
 	if dumpUnsupported(err) {
 		return nil, nil
 	}
@@ -202,7 +202,7 @@ func (systemNetlink) DeleteRule(r route.Rule) error {
 	return route.DeleteRule(r)
 }
 
-func (systemNetlink) DeleteRoute(e route.LinuxEntry) error {
+func (systemNetlink) DeleteRoute(e route.Entry) error {
 	return route.Delete(e)
 }
 

@@ -49,7 +49,7 @@ func testInfoDarwin() *tunNetworkInfoDarwin {
 
 // utunJob returns the job of the route to dst through utun9.
 func utunJob(desc, dst string) netconfig.NetworkJob {
-	r := route.BSDEntry{
+	r := route.Entry{
 		Dst:         netip.MustParsePrefix(dst),
 		GatewayLink: 30,
 		IfName:      "utun9",
@@ -63,7 +63,7 @@ func utunJob(desc, dst string) netconfig.NetworkJob {
 }
 
 func TestBuildJobs_Darwin(t *testing.T) {
-	scopedDefault := route.BSDEntry{
+	scopedDefault := route.Entry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Index:   4,
@@ -176,7 +176,7 @@ func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
 	for _, job := range jobs {
 		assert.True(t, job.Optional, job.Description)
 	}
-	assert.Equal(t, []route.BSDEntry{
+	assert.Equal(t, []route.Entry{
 		tunRoute(info, netip.MustParsePrefix("2000::/3")),
 	}, addedRoutes(jobs), "the wrapped capture route is recorded")
 }
@@ -204,7 +204,7 @@ func TestBuildJobs_Darwin_NAT64(t *testing.T) {
 		nat64Job("64:ff9b::/96"),
 		nat64Job("2001:db8:64::/96"),
 	), jobs)
-	assert.Equal(t, []route.BSDEntry{
+	assert.Equal(t, []route.Entry{
 		tunRoute(info, netip.MustParsePrefix("2000::/3")),
 		tunRoute(info, netip.MustParsePrefix("64:ff9b::/96")),
 		tunRoute(info, netip.MustParsePrefix("2001:db8:64::/96")),
@@ -312,7 +312,7 @@ func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
 
 	jobs := buildJobs(zerolog.Nop(), info)
 
-	r := route.BSDEntry{
+	r := route.Entry{
 		Dst:         netip.MustParsePrefix("0.0.0.0/0"),
 		GatewayLink: 7,
 		Index:       7,
@@ -325,7 +325,7 @@ func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
 		Apply:       addRouteAction{route: r},
 		Reset:       resetScopedDefaultAction{logger: zerolog.Nop(), route: r},
 	}, jobs[4])
-	assert.True(t, isOwnScopedDefaultShape(route.BSDEntry{
+	assert.True(t, isOwnScopedDefaultShape(route.Entry{
 		Dst:         r.Dst,
 		GatewayLink: 7,
 		Index:       7,
@@ -336,7 +336,7 @@ func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
 
 func TestBuildJobs_Darwin_SystemScopedDefault(t *testing.T) {
 	info := testInfoDarwin()
-	info.SystemScopedDefault = &route.BSDEntry{
+	info.SystemScopedDefault = &route.Entry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Index:   4,
@@ -354,7 +354,7 @@ func TestBuildJobs_Darwin_SystemScopedDefault(t *testing.T) {
 
 func TestSystemScopedDefault(t *testing.T) {
 	gw := netip.MustParseAddr("172.20.0.1")
-	system := route.BSDEntry{
+	system := route.Entry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: gw,
 		Index:   11,
@@ -362,7 +362,7 @@ func TestSystemScopedDefault(t *testing.T) {
 	}
 	tagged := system
 	tagged.Flags |= unix.RTF_PROTO2
-	unscoped := route.BSDEntry{
+	unscoped := route.Entry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: gw,
 		Index:   11,
@@ -373,12 +373,12 @@ func TestSystemScopedDefault(t *testing.T) {
 
 	tcs := []struct {
 		name   string
-		routes []route.BSDEntry
-		want   *route.BSDEntry
+		routes []route.Entry
+		want   *route.Entry
 	}{
-		{"none", []route.BSDEntry{unscoped, otherIface}, nil},
-		{"untagged scoped default of the interface", []route.BSDEntry{system}, &system},
-		{"tagged leftover", []route.BSDEntry{tagged}, nil},
+		{"none", []route.Entry{unscoped, otherIface}, nil},
+		{"untagged scoped default of the interface", []route.Entry{system}, &system},
+		{"tagged leftover", []route.Entry{tagged}, nil},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
@@ -391,7 +391,7 @@ func TestAddedRoutes(t *testing.T) {
 	info := testInfoDarwin()
 	routes := addedRoutes(buildJobs(zerolog.Nop(), info))
 
-	assert.Equal(t, []route.BSDEntry{
+	assert.Equal(t, []route.Entry{
 		tunRoute(info, netip.MustParsePrefix("10.200.0.0/30")),
 		tunRoute(info, netip.MustParsePrefix("0.0.0.0/1")),
 		tunRoute(info, netip.MustParsePrefix("128.0.0.0/1")),
@@ -433,7 +433,7 @@ func TestBuildJobs_Darwin_IPv6Only(t *testing.T) {
 	for _, job := range jobs {
 		assert.False(t, job.Optional, job.Description)
 	}
-	assert.Equal(t, []route.BSDEntry{
+	assert.Equal(t, []route.Entry{
 		tunRoute(info, netip.MustParsePrefix("2000::/3")),
 		tunRoute(info, netip.MustParsePrefix("64:ff9b::/96")),
 	}, addedRoutes(jobs), "only the IPv6 routes are added")
@@ -543,7 +543,7 @@ func (d *closingDevice) Close() error {
 
 // dumpedRoute returns the route of the dump that a, a route of the jobs,
 // added, and whether there is one.
-func dumpedRoute(t *testing.T, a route.BSDEntry) (route.BSDEntry, bool) {
+func dumpedRoute(t *testing.T, a route.Entry) (route.Entry, bool) {
 	t.Helper()
 	routes, err := route.List(netutil.FamilyV4, 0)
 	require.NoError(t, err)
@@ -552,12 +552,12 @@ func dumpedRoute(t *testing.T, a route.BSDEntry) (route.BSDEntry, bool) {
 			return r, true
 		}
 	}
-	return route.BSDEntry{}, false
+	return route.Entry{}, false
 }
 
 // applyTestJobs applies the jobs of info and resets them when the test
 // ends, unless the test reset them.
-func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []route.BSDEntry {
+func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []route.Entry {
 	t.Helper()
 	jobs := buildJobs(zerolog.Nop(), info)
 	applied, err := netconfig.ApplyJobs(zerolog.New(io.Discard), jobs)
@@ -583,7 +583,7 @@ func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []route.BSDEntry {
 func testRouteTable(t *testing.T, index int) routeTable {
 	t.Helper()
 	table := systemRouteTable
-	table.dump = func(fam netutil.Family) ([]route.BSDEntry, error) {
+	table.dump = func(fam netutil.Family) ([]route.Entry, error) {
 		routes, err := systemRouteTable.dump(fam)
 		if err != nil {
 			return nil, err
@@ -592,7 +592,7 @@ func testRouteTable(t *testing.T, index int) routeTable {
 		if err != nil {
 			return nil, err
 		}
-		return slices.DeleteFunc(routes, func(r route.BSDEntry) bool {
+		return slices.DeleteFunc(routes, func(r route.Entry) bool {
 			onIndex := r.Index == index || r.GatewayLink == index
 			throughUTUN := isUTUN(names[r.Index]) || isUTUN(names[r.GatewayLink]) ||
 				isUTUN(r.IfName)
@@ -682,7 +682,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	hasRoute := func() bool {
 		routes, err := route.List(netutil.FamilyV6, 0)
 		require.NoError(t, err)
-		return slices.ContainsFunc(routes, func(r route.BSDEntry) bool {
+		return slices.ContainsFunc(routes, func(r route.Entry) bool {
 			return r.Dst == capture && r.GatewayLink == info.TUNIndex
 		})
 	}
@@ -740,10 +740,10 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 		assert.False(t, ok && ipNet.IP.To4() != nil, "no IPv4 address on the utun: %s", a)
 	}
 	assert.True(t, sw.on.Load(), "the TUN netstack forwards IPv6")
-	routes6 := func() []route.BSDEntry {
+	routes6 := func() []route.Entry {
 		routes, err := route.List(netutil.FamilyV6, 0)
 		require.NoError(t, err)
-		return slices.DeleteFunc(routes, func(r route.BSDEntry) bool {
+		return slices.DeleteFunc(routes, func(r route.Entry) bool {
 			return r.GatewayLink != info.TUNIndex || r.Flags&routeTag == 0
 		})
 	}

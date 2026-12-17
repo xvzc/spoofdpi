@@ -11,7 +11,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/netlink"
 )
 
-// Scopes (rtm_scope, <linux/rtnetlink.h>) of a LinuxEntry. The
+// Scopes (rtm_scope, <linux/rtnetlink.h>) of an Entry. The
 // kernel keeps and compares the scope of IPv4 routes only: it stores and
 // dumps every IPv6 route as ScopeUniverse.
 const (
@@ -25,9 +25,9 @@ const (
 // TypeUnicast is the rtm_type of a route to a gateway or a link.
 const TypeUnicast uint8 = netlink.RouteTypeUnicast
 
-// LinuxEntry is a route in a Linux routing table, as RTM_NEWROUTE carries
+// Entry is a route in a Linux routing table, as RTM_NEWROUTE carries
 // it.
-type LinuxEntry struct {
+type Entry struct {
 	// Table is the routing table (RTA_TABLE), which may be above 255.
 	Table uint32
 	// Dst is the destination prefix, with its host bits zero; 0.0.0.0/0
@@ -61,14 +61,14 @@ type LinuxEntry struct {
 	OtherAttrs []uint16
 }
 
-func (r LinuxEntry) String() string {
+func (r Entry) String() string {
 	return r.StringWithNames(nil)
 }
 
 // StringWithNames is String with the interface shown by the name that
 // ifaceName returns for its index. It shows the index when ifaceName is nil
 // or returns "".
-func (r LinuxEntry) StringWithNames(ifaceName func(index int) string) string {
+func (r Entry) StringWithNames(ifaceName func(index int) string) string {
 	dst := r.Dst.String()
 	if r.Dst.Bits() == 0 {
 		dst = "default"
@@ -104,7 +104,7 @@ func (r LinuxEntry) StringWithNames(ifaceName func(index int) string) string {
 
 // checkRoute returns an error when r cannot be sent: a destination that
 // is missing or has host bits set, or a gateway of another family.
-func checkRoute(r LinuxEntry) error {
+func checkRoute(r Entry) error {
 	if !r.Dst.IsValid() {
 		return errors.New("no destination")
 	}
@@ -123,7 +123,7 @@ func checkRoute(r LinuxEntry) error {
 // added. It also refuses a nonzero TOS: spoofdpi adds no such route, and
 // DeleteAmbiguous does not model the TOS that the IPv4 kernel looks
 // routes up by.
-func checkRouteDelete(r LinuxEntry) error {
+func checkRouteDelete(r Entry) error {
 	if err := checkRoute(r); err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func checkRouteDelete(r LinuxEntry) error {
 }
 
 // netlinkRouteMessage returns r, which checkRoute accepts, as netlink sends it.
-func netlinkRouteMessage(r LinuxEntry) netlink.RouteMessage {
+func netlinkRouteMessage(r Entry) netlink.RouteMessage {
 	return netlink.RouteMessage{
 		Family:            netlink.AddressFamily(netutil.FamilyOf(r.Dst.Addr())),
 		DestinationLength: uint8(r.Dst.Bits()),
@@ -156,17 +156,17 @@ func netlinkRouteMessage(r LinuxEntry) netlink.RouteMessage {
 	}
 }
 
-// routeEntryFromMessage returns the LinuxEntry of m, a dumped route of
+// routeEntryFromMessage returns the Entry of m, a dumped route of
 // fam.
 func routeEntryFromMessage(
 	m netlink.RouteMessage,
 	fam netutil.Family,
-) (LinuxEntry, error) {
+) (Entry, error) {
 	dst, err := routeDst(m, fam)
 	if err != nil {
-		return LinuxEntry{}, err
+		return Entry{}, err
 	}
-	return LinuxEntry{
+	return Entry{
 		Table:      m.Table,
 		Dst:        dst,
 		Oif:        m.OutputInterface,
@@ -205,8 +205,8 @@ func routeDst(m netlink.RouteMessage, fam netutil.Family) (netip.Prefix, error) 
 // Pass a route of dump as target: a route that only resembles one, such
 // as an IPv6 route without the metric and attributes that the kernel
 // dumps, counts as another route.
-func DeleteAmbiguous(target LinuxEntry, dump []LinuxEntry) bool {
-	var matches []LinuxEntry
+func DeleteAmbiguous(target Entry, dump []Entry) bool {
+	var matches []Entry
 	for _, r := range dump {
 		if routeDeleteMatches(target, r) {
 			matches = append(matches, r)
@@ -224,7 +224,7 @@ func DeleteAmbiguous(target LinuxEntry, dump []LinuxEntry) bool {
 // route whose next hops the dump hides
 // (RTA_MULTIPATH or a nexthop object, RTA_NH_ID) counts as a match for any
 // output link and gateway.
-func routeDeleteMatches(filter, r LinuxEntry) bool {
+func routeDeleteMatches(filter, r Entry) bool {
 	if r.Table != filter.Table || r.Dst != filter.Dst {
 		return false
 	}
@@ -256,7 +256,7 @@ func routeDeleteMatches(filter, r LinuxEntry) bool {
 }
 
 // routesEqual reports whether a and b are the same in every field.
-func routesEqual(a, b LinuxEntry) bool {
+func routesEqual(a, b Entry) bool {
 	return a.Table == b.Table && a.Dst == b.Dst && a.Oif == b.Oif &&
 		a.Gateway == b.Gateway && a.Metric == b.Metric &&
 		a.Protocol == b.Protocol && a.Scope == b.Scope && a.Type == b.Type &&
@@ -264,14 +264,7 @@ func routesEqual(a, b LinuxEntry) bool {
 		slices.Equal(a.OtherAttrs, b.OtherAttrs)
 }
 
-// Add and Delete change the kernel's routes over netlink, which
-// needs CAP_NET_ADMIN. A failure the kernel reports wraps its
-// syscall.Errno, so that callers can test it with errors.Is:
-// syscall.EEXIST for an add of an existing route, and syscall.ESRCH, which
-// IsNotExist lists, for a missing one.
-
-// Add adds r to its table, like `ip route add`.
-func Add(r LinuxEntry) error {
+func addEntry(r Entry) error {
 	if err := checkRoute(r); err != nil {
 		return fmt.Errorf("add route %s: %w", r, err)
 	}
@@ -281,12 +274,7 @@ func Add(r LinuxEntry) error {
 	return nil
 }
 
-// Delete deletes the first route of r's table and destination that
-// the kernel's filter matches, like `ip route del`. It refuses a route
-// without a table or a protocol tag. The kernel compares only some fields
-// of r, and of IPv6 routes neither the scope nor the type, so a delete can
-// remove another route than r; DeleteAmbiguous tells beforehand.
-func Delete(r LinuxEntry) error {
+func deleteEntry(r Entry) error {
 	if err := checkRouteDelete(r); err != nil {
 		return fmt.Errorf("delete route %s: %w", r, err)
 	}
@@ -296,14 +284,13 @@ func Delete(r LinuxEntry) error {
 	return nil
 }
 
-// List returns the routes of fam in every routing table. Callers pick
-// a table by LinuxEntry.Table.
-func List(fam netutil.Family) ([]LinuxEntry, error) {
+// listEntries ignores table: a dump has the routes of every table.
+func listEntries(fam netutil.Family, _ int) ([]Entry, error) {
 	msgs, err := netlink.DumpRoutes(fam)
 	if err != nil {
 		return nil, fmt.Errorf("%s routes: %w", fam, err)
 	}
-	var routes []LinuxEntry
+	var routes []Entry
 	for _, m := range msgs {
 		r, err := routeEntryFromMessage(m, fam)
 		if err != nil {

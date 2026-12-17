@@ -749,7 +749,7 @@ func ruleJob(description string, r route.Rule) netconfig.NetworkJob {
 // and deletes it on reset.
 func routeJob(
 	description string,
-	e route.LinuxEntry,
+	e route.Entry,
 	dev string,
 ) netconfig.NetworkJob {
 	return netconfig.NetworkJob{
@@ -789,7 +789,7 @@ func ipv6Disabled(path string) bool {
 func findAvailableTableID() (uint32, error) {
 	nl := systemNetlink{}
 	var rules []route.Rule
-	var routes []route.LinuxEntry
+	var routes []route.Entry
 	for _, fam := range captureFamilies {
 		famRules, err := nl.Rules(fam)
 		if err != nil {

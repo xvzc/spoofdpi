@@ -42,14 +42,7 @@ func routeTo(dst netip.Addr) (kernelRoute, error) {
 	return kr, nil
 }
 
-// LookupDefaultV4 returns the primary IPv4 default route, as
-// `route -n get default` reports it: the kernel's exact, unscoped match for
-// 0.0.0.0/0, whose Dst is 0.0.0.0. It returns ErrNoIPv4, wrapped, when
-// there is none. Its Src is the route's interface address, or the zero
-// Addr. A gateway of the other family, as of an IPv4 route over an IPv6
-// next hop, is left out rather than failing the lookup: callers want the
-// interface.
-func LookupDefaultV4() (*Path, error) {
+func lookupDefaultV4() (*Path, error) {
 	dst := netip.IPv4Unspecified()
 	addrs := []xroute.Addr{
 		unix.RTAX_DST:     &xroute.Inet4Addr{},

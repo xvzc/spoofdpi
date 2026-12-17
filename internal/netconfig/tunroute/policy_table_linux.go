@@ -134,8 +134,8 @@ func ipv6SourcePrefixes(addrs []netip.Prefix) []netip.Prefix {
 
 // captureRoute returns the route of fam in table that leads into the TUN
 // with index oif: the default route for IPv4, ipv6.GlobalUnicast for IPv6.
-func captureRoute(fam netutil.Family, table uint32, oif int) route.LinuxEntry {
-	e := route.LinuxEntry{
+func captureRoute(fam netutil.Family, table uint32, oif int) route.Entry {
+	e := route.Entry{
 		Table:    table,
 		Dst:      netip.PrefixFrom(netip.IPv4Unspecified(), 0),
 		Oif:      oif,
@@ -153,7 +153,7 @@ func captureRoute(fam netutil.Family, table uint32, oif int) route.LinuxEntry {
 // nat64CaptureRoute returns the IPv6 route of table that sends the NAT64
 // prefix into the TUN, the link with index oif, as `ip -6 route add prefix
 // dev tun table table proto 213` adds it.
-func nat64CaptureRoute(table uint32, oif int, prefix netip.Prefix) route.LinuxEntry {
+func nat64CaptureRoute(table uint32, oif int, prefix netip.Prefix) route.Entry {
 	e := captureRoute(netutil.FamilyV6, table, oif)
 	e.Dst = prefix
 	return e
@@ -225,7 +225,7 @@ func isMainRule(r route.Rule) bool {
 // nat64CaptureRoute, whatever its tag, table and output link. Any valid
 // NAT64 prefix counts, as the network's prefix may have changed since the
 // run that added the route.
-func isCaptureRouteShape(e route.LinuxEntry) bool {
+func isCaptureRouteShape(e route.Entry) bool {
 	if e.Gateway.IsValid() || e.Type != route.TypeUnicast || e.TOS != 0 {
 		return false
 	}
@@ -248,7 +248,7 @@ func inCaptureTableRange(table uint32) bool {
 // routes is in and no rule of rules looks up. rules and routes are dumps of
 // both address families, since the capture table holds IPv4 and IPv6
 // routes.
-func freeCaptureTable(rules []route.Rule, routes []route.LinuxEntry) (uint32, error) {
+func freeCaptureTable(rules []route.Rule, routes []route.Entry) (uint32, error) {
 	used := make(map[uint32]bool)
 	for _, r := range rules {
 		used[r.Table] = true
@@ -331,7 +331,7 @@ func ipRuleCommand(verb string, r route.Rule) string {
 // ipRouteCommand returns the `ip route` command line that does verb, such
 // as add or del, to e, whose output link is named dev, or "" to leave the
 // link out.
-func ipRouteCommand(verb string, e route.LinuxEntry, dev string) string {
+func ipRouteCommand(verb string, e route.Entry, dev string) string {
 	fam := netutil.FamilyV4
 	if e.Dst.Addr().Is6() {
 		fam = netutil.FamilyV6

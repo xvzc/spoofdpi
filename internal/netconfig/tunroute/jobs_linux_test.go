@@ -356,7 +356,7 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 		Protocol:    213,
 		HasProtocol: true,
 	}}, jobs[3].Apply)
-	assert.Equal(t, routeAction{add: true, entry: route.LinuxEntry{
+	assert.Equal(t, routeAction{add: true, entry: route.Entry{
 		Table:    0x53504401,
 		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 		Oif:      7,
@@ -384,7 +384,7 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 	}}, jobs[11].Apply)
 	assert.Equal(t, ipv6ForwardAction{sw: sw, on: true}, jobs[12].Apply)
 	assert.Equal(t, ipv6CaptureStartAction{
-		add: routeAction{add: true, entry: route.LinuxEntry{
+		add: routeAction{add: true, entry: route.Entry{
 			Table:    0x53504401,
 			Dst:      netip.MustParsePrefix("2000::/3"),
 			Oif:      7,
@@ -1052,7 +1052,7 @@ func TestBuildJobs_Linux_IPv6OnlyCrashLeftovers(t *testing.T) {
 			name := fmt.Sprintf("after %d jobs, routes kept %v", n, keepRoutes)
 			t.Run(name, func(t *testing.T) {
 				var rules []route.Rule
-				var routes []route.LinuxEntry
+				var routes []route.Entry
 				for _, j := range jobs[:n] {
 					switch a := unwrapCaptureStart(j.Apply).(type) {
 					case ruleAction:
@@ -1408,7 +1408,7 @@ func liveNetworkInfo(
 ) *tunNetworkInfoLinux {
 	t.Helper()
 	var rules []route.Rule
-	var routes []route.LinuxEntry
+	var routes []route.Entry
 	for _, fam := range captureFamilies {
 		rules = append(rules, snap.rules[fam]...)
 		routes = append(routes, snap.routes[fam]...)

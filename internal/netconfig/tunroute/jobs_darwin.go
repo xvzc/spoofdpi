@@ -45,7 +45,7 @@ type tunNetworkInfoDarwin struct {
 	NAT64Prefixes []netip.Prefix
 	// SystemScopedDefault is the scoped default route of the physical
 	// interface that is there without TUN mode, or nil when there is none.
-	SystemScopedDefault *route.BSDEntry
+	SystemScopedDefault *route.Entry
 	// IPv6Only reports that no IPv4 is routed into the TUN, as
 	// Options.ipv6OnlyCause tells why, so the IPv4 fields are zero, no
 	// IPv4 job is built, and the IPv6 jobs are required.
@@ -114,7 +114,7 @@ type ipv4InfoDarwin struct {
 	tunLocal            netip.Prefix
 	tunRemote           netip.Addr
 	routeTargetCIDRs    []netip.Prefix
-	systemScopedDefault *route.BSDEntry
+	systemScopedDefault *route.Entry
 }
 
 // collectIPv4InfoDarwin collects the TUN's IPv4 addresses and routes and
@@ -224,7 +224,7 @@ func gateway4(rt *egress.Egress) netip.Addr {
 // with index among routes that TUN mode did not add, or nil when there is
 // none. A tagged one is the leftover of a run that CleanLeftovers could
 // not remove.
-func systemScopedDefault(routes []route.BSDEntry, index int) *route.BSDEntry {
+func systemScopedDefault(routes []route.Entry, index int) *route.Entry {
 	for _, r := range routes {
 		if isScopedDefault4(r) && r.Index == index && r.Flags&routeTag == 0 {
 			return &r
@@ -400,8 +400,8 @@ func ipv6Jobs(
 
 // tunRoute returns the tagged route to dst through the TUN, as
 // `route add -net dst -interface tun` adds it.
-func tunRoute(info *tunNetworkInfoDarwin, dst netip.Prefix) route.BSDEntry {
-	return route.BSDEntry{
+func tunRoute(info *tunNetworkInfoDarwin, dst netip.Prefix) route.Entry {
+	return route.Entry{
 		Dst:         dst,
 		GatewayLink: info.TUNIndex,
 		IfName:      info.TUNName,
@@ -412,8 +412,8 @@ func tunRoute(info *tunNetworkInfoDarwin, dst netip.Prefix) route.BSDEntry {
 // scopedDefaultRoute returns the tagged default route scoped to the
 // physical interface, through its gateway, or without a gateway through
 // the interface itself, as `route add -ifscope phys default gw` adds it.
-func scopedDefaultRoute(info *tunNetworkInfoDarwin) route.BSDEntry {
-	r := route.BSDEntry{
+func scopedDefaultRoute(info *tunNetworkInfoDarwin) route.Entry {
+	r := route.Entry{
 		Dst:     defaultDst4,
 		Gateway: info.Gateway,
 		Index:   info.PhysIfaceIndex,
@@ -427,8 +427,8 @@ func scopedDefaultRoute(info *tunNetworkInfoDarwin) route.BSDEntry {
 }
 
 // addedRoutes returns the routes that jobs add.
-func addedRoutes(jobs []netconfig.NetworkJob) []route.BSDEntry {
-	var routes []route.BSDEntry
+func addedRoutes(jobs []netconfig.NetworkJob) []route.Entry {
+	var routes []route.Entry
 	for _, job := range jobs {
 		switch a := job.Apply.(type) {
 		case addRouteAction:

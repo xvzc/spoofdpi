@@ -10,6 +10,15 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
+// ErrNoIPv4 is returned, wrapped, by Lookup, PrefixTo and LookupDefaultV4
+// when the kernel has no route to an IPv4 destination, for example on an
+// IPv6-only network.
+var ErrNoIPv4 = errors.New("no IPv4 default route")
+
+// ErrNoIPv6 is returned, wrapped, by Lookup and PrefixTo when the kernel
+// has no route to an IPv6 destination.
+var ErrNoIPv6 = errors.New("no IPv6 route")
+
 // Path is the kernel's route to one destination.
 type Path struct {
 	Family netutil.Family
@@ -131,6 +140,18 @@ func newPath(dst netip.Addr, iface net.Interface, kr kernelRoute) (*Path, error)
 // valid, unzoned, not an IPv4-mapped IPv6 address and not multicast.
 func PrefixTo(dst netip.Addr) (netip.Prefix, error) {
 	return routePrefixTo(dst)
+}
+
+// LookupDefaultV4 returns the primary IPv4 default route on darwin and
+// FreeBSD, as `route -n get default` reports it: the kernel's exact,
+// unscoped match for 0.0.0.0/0, whose Dst is 0.0.0.0. It returns
+// ErrNoIPv4, wrapped, when there is none. Its Src is the route's interface
+// address, or the zero Addr. A gateway of the other family, as of an IPv4
+// route over an IPv6 next hop, is left out rather than failing the
+// lookup: callers want the interface. On other systems it returns
+// errors.ErrUnsupported, unwrapped.
+func LookupDefaultV4() (*Path, error) {
+	return lookupDefaultV4()
 }
 
 // errNoRoute returns the error for a destination the kernel has no route

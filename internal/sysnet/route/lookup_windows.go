@@ -1,6 +1,7 @@
 package route
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"unsafe"
@@ -181,4 +182,8 @@ func prefixFromRow(
 		)
 	}
 	return netip.PrefixFrom(dst, bits).Masked(), nil
+}
+
+func lookupDefaultV4() (*Path, error) {
+	return nil, errors.ErrUnsupported
 }

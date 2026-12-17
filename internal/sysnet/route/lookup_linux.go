@@ -1,6 +1,7 @@
 package route
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 
@@ -91,4 +92,8 @@ func prefixFromNetlink(r netlink.RouteMessage, dst netip.Addr) (netip.Prefix, er
 		)
 	}
 	return netip.PrefixFrom(dst, int(r.DestinationLength)).Masked(), nil
+}
+
+func lookupDefaultV4() (*Path, error) {
+	return nil, errors.ErrUnsupported
 }

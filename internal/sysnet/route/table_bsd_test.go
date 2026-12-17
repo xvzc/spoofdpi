@@ -29,7 +29,7 @@ func indexOnlyLink(index int) (*xroute.LinkAddr, error) {
 func parsedRouteMessage(
 	t *testing.T,
 	typ int,
-	r BSDEntry,
+	r Entry,
 	link func(int) (*xroute.LinkAddr, error),
 ) *xroute.RouteMessage {
 	t.Helper()
@@ -49,7 +49,7 @@ func TestRouteMessage(t *testing.T) {
 	tcs := []struct {
 		name      string
 		typ       int
-		r         BSDEntry
+		r         Entry
 		wantFlags int
 		wantIndex int
 		wantAddrs []xroute.Addr
@@ -57,7 +57,7 @@ func TestRouteMessage(t *testing.T) {
 		{
 			name: "tagged ipv4 host route via interface",
 			typ:  unix.RTM_ADD,
-			r: BSDEntry{
+			r: Entry{
 				Dst:         netip.MustParsePrefix("192.0.2.123/32"),
 				GatewayLink: 1,
 				Flags:       unix.RTF_PROTO2,
@@ -70,7 +70,7 @@ func TestRouteMessage(t *testing.T) {
 		{
 			name: "ipv4 network route via gateway",
 			typ:  unix.RTM_ADD,
-			r: BSDEntry{
+			r: Entry{
 				Dst:     netip.MustParsePrefix("192.0.2.0/24"),
 				Gateway: netip.MustParseAddr("192.168.1.1"),
 			},
@@ -83,7 +83,7 @@ func TestRouteMessage(t *testing.T) {
 		{
 			name: "default route via gateway with an index",
 			typ:  unix.RTM_ADD,
-			r: BSDEntry{
+			r: Entry{
 				Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 				Gateway: netip.MustParseAddr("172.20.0.1"),
 				Index:   4,
@@ -98,7 +98,7 @@ func TestRouteMessage(t *testing.T) {
 		{
 			name: "default route via ipv4 link-local gateway",
 			typ:  unix.RTM_ADD,
-			r: BSDEntry{
+			r: Entry{
 				Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 				Gateway: netip.MustParseAddr("169.254.1.1"),
 			},
@@ -110,7 +110,7 @@ func TestRouteMessage(t *testing.T) {
 		{
 			name: "ipv6 network route via interface, destination masked",
 			typ:  unix.RTM_ADD,
-			r: BSDEntry{
+			r: Entry{
 				Dst:         netip.MustParsePrefix("2001:db8::1/3"),
 				GatewayLink: 20,
 			},
@@ -122,7 +122,7 @@ func TestRouteMessage(t *testing.T) {
 		{
 			name: "ipv4 delete without gateway",
 			typ:  unix.RTM_DELETE,
-			r: BSDEntry{
+			r: Entry{
 				Dst:   netip.MustParsePrefix("0.0.0.0/0"),
 				Flags: unix.RTF_PROTO2,
 			},
@@ -134,7 +134,7 @@ func TestRouteMessage(t *testing.T) {
 		{
 			name: "ipv6 host route via interface",
 			typ:  unix.RTM_ADD,
-			r: BSDEntry{
+			r: Entry{
 				Dst:         netip.MustParsePrefix("2001:db8::123/128"),
 				GatewayLink: 1,
 			},
@@ -165,22 +165,22 @@ func TestRouteMessage_Errors(t *testing.T) {
 	dst := netip.MustParsePrefix("192.0.2.0/24")
 	tcs := []struct {
 		name string
-		r    BSDEntry
+		r    Entry
 		want string
 	}{
 		{
 			name: "no destination",
-			r:    BSDEntry{GatewayLink: 1},
+			r:    Entry{GatewayLink: 1},
 			want: "invalid destination",
 		},
 		{
 			name: "gateway of another family",
-			r:    BSDEntry{Dst: dst, Gateway: netip.MustParseAddr("2001:db8::1")},
+			r:    Entry{Dst: dst, Gateway: netip.MustParseAddr("2001:db8::1")},
 			want: "another address family",
 		},
 		{
 			name: "link-local gateway",
-			r: BSDEntry{
+			r: Entry{
 				Dst:     netip.MustParsePrefix("::/0"),
 				Gateway: netip.MustParseAddr("fe80::1"),
 			},
@@ -188,7 +188,7 @@ func TestRouteMessage_Errors(t *testing.T) {
 		},
 		{
 			name: "zoned gateway",
-			r: BSDEntry{
+			r: Entry{
 				Dst:     netip.MustParsePrefix("::/0"),
 				Gateway: netip.MustParseAddr("2001:db8::1%en0"),
 			},
@@ -196,7 +196,7 @@ func TestRouteMessage_Errors(t *testing.T) {
 		},
 		{
 			name: "zoned link-local gateway with a scope",
-			r: BSDEntry{
+			r: Entry{
 				Dst:          netip.MustParsePrefix("::/0"),
 				Gateway:      netip.MustParseAddr("fe80::1%3"),
 				GatewayScope: 3,
@@ -205,7 +205,7 @@ func TestRouteMessage_Errors(t *testing.T) {
 		},
 		{
 			name: "gateway scope with a global gateway",
-			r: BSDEntry{
+			r: Entry{
 				Dst:          netip.MustParsePrefix("::/0"),
 				Gateway:      netip.MustParseAddr("2001:db8::1"),
 				GatewayScope: 3,
@@ -214,7 +214,7 @@ func TestRouteMessage_Errors(t *testing.T) {
 		},
 		{
 			name: "gateway scope with a link gateway",
-			r: BSDEntry{
+			r: Entry{
 				Dst:          netip.MustParsePrefix("2000::/3"),
 				GatewayLink:  3,
 				GatewayScope: 3,
@@ -223,7 +223,7 @@ func TestRouteMessage_Errors(t *testing.T) {
 		},
 		{
 			name: "ip and link gateway",
-			r: BSDEntry{
+			r: Entry{
 				Dst:         dst,
 				Gateway:     netip.MustParseAddr("192.0.2.1"),
 				GatewayLink: 1,
@@ -243,7 +243,7 @@ func TestRouteMessage_Errors(t *testing.T) {
 		noLink := func(int) (*xroute.LinkAddr, error) {
 			return nil, errors.New("no such network interface")
 		}
-		_, err := routeMessage(unix.RTM_ADD, BSDEntry{Dst: dst, GatewayLink: 9}, noLink)
+		_, err := routeMessage(unix.RTM_ADD, Entry{Dst: dst, GatewayLink: 9}, noLink)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "gateway link#9: no such network interface")
 	})
@@ -253,7 +253,7 @@ func TestRouteMessage_Errors(t *testing.T) {
 // caller may set, so a dumped route passed back loses the kernel's bits,
 // such as RTF_LLINFO and RTF_DONE, and its own RTF_HOST or RTF_GATEWAY.
 func TestRouteMessage_KernelFlags(t *testing.T) {
-	r := BSDEntry{
+	r := Entry{
 		Dst:         netip.MustParsePrefix("192.0.2.0/24"),
 		GatewayLink: 1,
 		Flags:       0x7fffffff,
@@ -269,7 +269,7 @@ func TestRouteMessage_KernelFlags(t *testing.T) {
 // TestAdd_NoGateway checks that Add refuses a route without
 // gateway before it opens a routing socket.
 func TestAdd_NoGateway(t *testing.T) {
-	err := Add(BSDEntry{Dst: netip.MustParsePrefix("192.0.2.0/24")})
+	err := Add(Entry{Dst: netip.MustParsePrefix("192.0.2.0/24")})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no gateway")
 }
@@ -356,7 +356,7 @@ func TestTableRoutes(t *testing.T) {
 			}, rtsocktest.Inet6("e000::"), en0),
 	)
 
-	assert.Equal(t, []BSDEntry{
+	assert.Equal(t, []Entry{
 		{
 			Dst:         netip.MustParsePrefix("192.0.2.123/32"),
 			GatewayLink: 1,
@@ -379,7 +379,7 @@ func TestTableRoutes(t *testing.T) {
 		},
 	}, tableRoutes(msgs, netutil.FamilyV4, names))
 
-	assert.Equal(t, []BSDEntry{
+	assert.Equal(t, []Entry{
 		{
 			Dst:         netip.MustParsePrefix("2000::/3"),
 			GatewayLink: 20,
@@ -413,8 +413,8 @@ func TestTableRoutes(t *testing.T) {
 	}, tableRoutes(msgs, netutil.FamilyV6, names))
 }
 
-func TestBSDEntry_String(t *testing.T) {
-	r := BSDEntry{
+func TestEntry_String(t *testing.T) {
+	r := Entry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Index:   4,
@@ -427,10 +427,10 @@ func TestBSDEntry_String(t *testing.T) {
 		r.String(),
 	)
 
-	r = BSDEntry{Dst: netip.MustParsePrefix("2000::/3"), GatewayLink: 20}
+	r = Entry{Dst: netip.MustParsePrefix("2000::/3"), GatewayLink: 20}
 	assert.Equal(t, "2000::/3 gateway link#20 flags 0x0", r.String())
 
-	r = BSDEntry{
+	r = Entry{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 3,
@@ -444,7 +444,7 @@ func TestBSDEntry_String(t *testing.T) {
 func TestList_Loopback(t *testing.T) {
 	routes, err := List(netutil.FamilyV4, 0)
 	require.NoError(t, err)
-	i := slices.IndexFunc(routes, func(r BSDEntry) bool {
+	i := slices.IndexFunc(routes, func(r Entry) bool {
 		return r.Dst == netip.MustParsePrefix("127.0.0.1/32")
 	})
 	require.GreaterOrEqual(t, i, 0, "routes: %v", routes)
@@ -467,20 +467,20 @@ func findTableRoute(
 	fam netutil.Family,
 	fib int,
 	dst netip.Prefix,
-) (BSDEntry, bool) {
+) (Entry, bool) {
 	t.Helper()
 	routes, err := List(fam, fib)
 	require.NoError(t, err)
-	i := slices.IndexFunc(routes, func(r BSDEntry) bool { return r.Dst == dst })
+	i := slices.IndexFunc(routes, func(r Entry) bool { return r.Dst == dst })
 	if i < 0 {
-		return BSDEntry{}, false
+		return Entry{}, false
 	}
 	return routes[i], true
 }
 
 // addTestRoute adds r to its FIB and deletes it when the test ends, even
 // when it fails.
-func addTestRoute(t *testing.T, r BSDEntry) {
+func addTestRoute(t *testing.T, r Entry) {
 	t.Helper()
 	require.NoError(t, Add(r))
 	t.Cleanup(func() {
@@ -492,7 +492,7 @@ func addTestRoute(t *testing.T, r BSDEntry) {
 
 // testAddDeleteRoute adds r, a tagged route of fam, to its FIB, finds it in
 // the dump, deletes it, and checks that it is gone.
-func testAddDeleteRoute(t *testing.T, fam netutil.Family, r BSDEntry) {
+func testAddDeleteRoute(t *testing.T, fam netutil.Family, r Entry) {
 	t.Helper()
 	_, exists := findTableRoute(t, fam, r.FIB, r.Dst)
 	require.False(t, exists, "%s is in the table before the test", r.Dst)
@@ -527,12 +527,12 @@ func TestAddDelete_RequireRoot(t *testing.T) {
 	tcs := []struct {
 		name string
 		fam  netutil.Family
-		r    BSDEntry
+		r    Entry
 	}{
 		{
 			name: "ipv4 host route via interface",
 			fam:  netutil.FamilyV4,
-			r: BSDEntry{
+			r: Entry{
 				FIB:         fib,
 				Dst:         netip.MustParsePrefix("192.0.2.123/32"),
 				GatewayLink: lo.Index,
@@ -542,7 +542,7 @@ func TestAddDelete_RequireRoot(t *testing.T) {
 		{
 			name: "ipv4 network route via interface",
 			fam:  netutil.FamilyV4,
-			r: BSDEntry{
+			r: Entry{
 				FIB:         fib,
 				Dst:         netip.MustParsePrefix("198.51.100.0/24"),
 				GatewayLink: lo.Index,
@@ -552,7 +552,7 @@ func TestAddDelete_RequireRoot(t *testing.T) {
 		{
 			name: "ipv6 network route via interface",
 			fam:  netutil.FamilyV6,
-			r: BSDEntry{
+			r: Entry{
 				FIB:         fib,
 				Dst:         netip.MustParsePrefix("2001:db8:5d::/64"),
 				GatewayLink: lo.Index,
