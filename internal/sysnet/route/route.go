@@ -8,8 +8,8 @@
 //   - lookup_*: the kernel's route to a destination (Lookup), the prefix
 //     of that route (PrefixTo), and the primary IPv4 default route on
 //     darwin and FreeBSD (LookupDefaultV4).
-//   - table_*: the entries of the routing tables, which Add and
-//     Delete write and List lists.
+//   - table_*: the entries of the routing tables, which Add and Delete
+//     write and List lists.
 //   - rule_*: the Linux policy routing rules, which AddRule and DeleteRule
 //     write and Rules lists.
 //   - route.go: the errors of a missing route (ErrNoIPv4, ErrNoIPv6).

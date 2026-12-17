@@ -46,7 +46,9 @@ func routeTo(dst netip.Addr) (kernelRoute, error) {
 // `route -n get default` reports it: the kernel's exact, unscoped match for
 // 0.0.0.0/0, whose Dst is 0.0.0.0. It returns ErrNoIPv4, wrapped, when
 // there is none. Its Src is the route's interface address, or the zero
-// Addr.
+// Addr. A gateway of the other family, as of an IPv4 route over an IPv6
+// next hop, is left out rather than failing the lookup: callers want the
+// interface.
 func LookupDefaultV4() (*Path, error) {
 	dst := netip.IPv4Unspecified()
 	addrs := []xroute.Addr{
@@ -70,6 +72,9 @@ func LookupDefaultV4() (*Path, error) {
 		return nil, fmt.Errorf(
 			"route lookup %s: output interface %d: %w", dst, kr.ifIndex, err,
 		)
+	}
+	if gw := kr.gateway.Unmap(); gw.IsValid() && !gw.Is4() {
+		kr.gateway = netip.Addr{}
 	}
 	return newPath(dst, *iface, kr)
 }
