@@ -1,4 +1,4 @@
-//go:build network && (darwin || freebsd)
+//go:build darwin || freebsd
 
 package route
 

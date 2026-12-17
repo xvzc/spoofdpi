@@ -1,5 +1,3 @@
-//go:build network && linux
-
 package route
 
 import (

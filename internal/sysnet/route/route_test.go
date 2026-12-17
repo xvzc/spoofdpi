@@ -106,3 +106,15 @@ func TestRoute_GatewayString(t *testing.T) {
 		})
 	}
 }
+
+func TestInternetInterface_MatchesLookup(t *testing.T) {
+	path, err := Lookup(probeDstV4)
+	if err != nil {
+		t.Skipf("no route to the probe destination: %v", err)
+	}
+
+	iface, localIP, err := InternetInterface()
+	require.NoError(t, err)
+	assert.Equal(t, path.Iface.Index, iface.Index)
+	assert.NotNil(t, localIP.To4())
+}
