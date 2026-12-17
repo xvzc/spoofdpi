@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
+	"github.com/xvzc/spoofdpi/internal/netconfig/sysproxy"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
@@ -183,7 +184,7 @@ func TestCreateProxy_NoPcap(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, p)
 	assert.False(t, networkConfigFatal(cfg.App.Mode))
-	assert.IsType(t, &netconfig.SystemProxy{}, netConfig)
+	assert.IsType(t, &sysproxy.Proxy{}, netConfig)
 }
 
 func TestCreateProxy_WithRules(t *testing.T) {
@@ -238,5 +239,5 @@ func TestCreateProxy_WithRules(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, p)
 	assert.False(t, networkConfigFatal(cfg.App.Mode))
-	assert.IsType(t, &netconfig.SystemProxy{}, netConfig)
+	assert.IsType(t, &sysproxy.Proxy{}, netConfig)
 }

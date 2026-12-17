@@ -1,11 +1,12 @@
 //go:build !darwin && !windows
 
-package netconfig
+package sysproxy
 
 import (
 	"context"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 )
 
 // setupSystemProxy returns no jobs on platforms without system proxy support.
@@ -13,13 +14,13 @@ func setupSystemProxy(
 	_ context.Context,
 	_ zerolog.Logger,
 	_ string,
-) ([]NetworkJob, error) {
+) ([]netconfig.NetworkJob, error) {
 	return nil, nil
 }
 
-// CleanSystemProxyLeftovers does nothing on platforms without system proxy
+// CleanLeftovers does nothing on platforms without system proxy
 // support.
-func CleanSystemProxyLeftovers(zerolog.Logger) {}
+func CleanLeftovers(zerolog.Logger) {}
 
 // checkSystemProxyLeftoversAfterReset does nothing on platforms without
 // system proxy support.

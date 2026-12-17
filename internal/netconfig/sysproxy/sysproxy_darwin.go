@@ -1,6 +1,6 @@
 //go:build darwin
 
-package netconfig
+package sysproxy
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
@@ -24,7 +25,7 @@ func setupSystemProxy(
 	ctx context.Context,
 	logger zerolog.Logger,
 	pacDirective string,
-) ([]NetworkJob, error) {
+) ([]netconfig.NetworkJob, error) {
 	pacURL, pac, err := runPACServer(pacFileContent(pacDirective))
 	if err != nil {
 		return nil, fmt.Errorf("error creating pac server: %w", err)
@@ -41,7 +42,7 @@ func setupSystemProxy(
 // runNetworksetup runs networksetup with args, without a shell, and returns
 // its combined output. Tests replace it.
 var runNetworksetup = func(args ...string) (string, error) {
-	return runCommand("networksetup", args...)
+	return netconfig.RunCommand("networksetup", args...)
 }
 
 // thisRunProxy is the network service and PAC URL that this run set up, for
@@ -79,7 +80,10 @@ func getNetworkServiceFromInterface(ifaceName string) (string, error) {
 // default interface at the PAC file at pacURL, which carries the auto proxy
 // configuration it replaces (see autoProxyPACURL), and records them as this
 // run's.
-func buildSysProxyJobs(logger zerolog.Logger, pacURL string) ([]NetworkJob, error) {
+func buildSysProxyJobs(
+	logger zerolog.Logger,
+	pacURL string,
+) ([]netconfig.NetworkJob, error) {
 	// A full-tunnel VPN holds the primary default; the network service to
 	// configure is still the one of the physical interface.
 	iface, fallback, err := route.PrimaryInterface()
@@ -172,7 +176,7 @@ func previousAutoProxy(pacURL string) (autoProxyConfig, bool) {
 // previous, one that a run replaced.
 //
 // An enabled previous URL of a spoofdpi run is restored as it is unless its
-// PAC server refuses connections, the way CleanSystemProxyLeftovers keeps
+// PAC server refuses connections, the way CleanLeftovers keeps
 // one that is live or whose state is unknown, such as one that is not
 // probed within pacUnwrapTimeout. Restoring the URL of a run that has ended
 // would leave the service pointing at a dead PAC server, so the
@@ -204,8 +208,11 @@ func autoProxyToRestore(previous autoProxyConfig) autoProxyConfig {
 // at the PAC file at pacURL, and restore previous, the auto proxy
 // configuration they replace, on reset if the service still uses pacURL
 // then.
-func sysProxyJobs(service, pacURL string, previous autoProxyConfig) []NetworkJob {
-	return []NetworkJob{{
+func sysProxyJobs(
+	service, pacURL string,
+	previous autoProxyConfig,
+) []netconfig.NetworkJob {
+	return []netconfig.NetworkJob{{
 		Description: "set auto proxy URL",
 		Apply:       networksetupAction{"-setautoproxyurl", service, pacURL},
 		Reset: restoreAutoProxyAction{
@@ -226,10 +233,10 @@ func (a networksetupAction) Run() error {
 	return err
 }
 
-// String returns the command line. Like CommandAction.String, it is for
+// String returns the command line. Like netconfig.CommandAction.String, it is for
 // display only.
 func (a networksetupAction) String() string {
-	return append(CommandAction{"networksetup"}, a...).String()
+	return append(netconfig.CommandAction{"networksetup"}, a...).String()
 }
 
 // shellCommand returns the command line for a POSIX shell, with every
@@ -315,7 +322,7 @@ func (a restoreAutoProxyAction) String() string {
 	)
 }
 
-// CleanSystemProxyLeftovers restores the auto proxy configuration that an
+// CleanLeftovers restores the auto proxy configuration that an
 // earlier run in a proxy mode replaced and left replaced when it ended
 // without restoring it, such as on a crash. It runs at startup in every mode
 // and never fails the start.
@@ -325,7 +332,7 @@ func (a restoreAutoProxyAction) String() string {
 // through as autoProxyToRestore says; without one, the auto proxy is turned
 // off. A live instance, another server on the port, and a PAC server that
 // does not answer in time are left as they are.
-func CleanSystemProxyLeftovers(logger zerolog.Logger) {
+func CleanLeftovers(logger zerolog.Logger) {
 	services, err := listNetworkServices()
 	if err != nil {
 		logger.Warn().
@@ -334,7 +341,7 @@ func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 		return
 	}
 
-	var leftovers []Leftover
+	var leftovers []netconfig.Leftover
 	for _, service := range services {
 		cfg, err := getAutoProxy(service)
 		if err != nil {
@@ -363,11 +370,11 @@ func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 			)
 		}
 	}
-	RemoveLeftovers(logger, leftovers)
+	netconfig.RemoveLeftovers(logger, leftovers)
 }
 
 // checkSystemProxyLeftoversAfterReset warns about the auto proxy
-// configuration of this run that is still on after ResetJobs restored the
+// configuration of this run that is still on after netconfig.ResetJobs restored the
 // network configuration, which points to a bug in a job's Reset. It turns
 // nothing off.
 func checkSystemProxyLeftoversAfterReset(logger zerolog.Logger) {
@@ -388,9 +395,9 @@ func checkSystemProxyLeftoversAfterReset(logger zerolog.Logger) {
 		// The manual command restores the configuration that the URL carries,
 		// as it was at setup.
 		carried, _ := previousAutoProxy(pacURL)
-		WarnLeftoversAfterReset(
+		netconfig.WarnLeftoversAfterReset(
 			logger,
-			[]Leftover{autoProxyLeftover(service, pacURL, carried, "")},
+			[]netconfig.Leftover{autoProxyLeftover(service, pacURL, carried, "")},
 		)
 	}
 }
@@ -405,7 +412,7 @@ func autoProxyLeftover(
 	service, pacURL string,
 	previous autoProxyConfig,
 	keepReason string,
-) Leftover {
+) netconfig.Leftover {
 	description := fmt.Sprintf("auto proxy URL %s of network service %q", pacURL, service)
 	if previous.hasURL() {
 		description += fmt.Sprintf(
@@ -425,7 +432,7 @@ func autoProxyLeftover(
 	for i, action := range actions {
 		manual[i] = action.shellCommand()
 	}
-	l := Leftover{
+	l := netconfig.Leftover{
 		Description:   description,
 		ManualCommand: strings.Join(manual, " && "),
 	}

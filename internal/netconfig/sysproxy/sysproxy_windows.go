@@ -1,6 +1,6 @@
 //go:build windows
 
-package netconfig
+package sysproxy
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -65,7 +66,7 @@ func setupSystemProxy(
 	ctx context.Context,
 	logger zerolog.Logger,
 	pacDirective string,
-) ([]NetworkJob, error) {
+) ([]netconfig.NetworkJob, error) {
 	pacURL, pac, err := runPACServer(pacFileContent(pacDirective))
 	if err != nil {
 		return nil, fmt.Errorf("error creating pac server: %w", err)
@@ -177,7 +178,7 @@ func previousAutoConfigURL(pacURL string) (autoConfigURL, bool) {
 // one that a run replaced.
 //
 // A previous URL of a spoofdpi run is restored as it is unless its PAC
-// server refuses connections, the way CleanSystemProxyLeftovers keeps one
+// server refuses connections, the way CleanLeftovers keeps one
 // that is live or whose state is unknown, such as one that is not probed
 // within pacUnwrapTimeout. Restoring the URL of a run that has ended would
 // leave the proxy settings pointing at a dead PAC server, so the
@@ -339,8 +340,8 @@ func (notifyProxySettingsAction) String() string {
 // reset, by jobs of their own: the reset of the first job runs last, and a
 // failure to notify on apply does not undo the change, which programs that
 // start later see without it.
-func sysProxyJobs(pacURL string, previous autoConfigURL) []NetworkJob {
-	return []NetworkJob{
+func sysProxyJobs(pacURL string, previous autoConfigURL) []netconfig.NetworkJob {
+	return []netconfig.NetworkJob{
 		{
 			Description: "notify WinINet of the restored auto proxy URL",
 			Reset:       notifyProxySettingsAction{},
@@ -360,7 +361,7 @@ func sysProxyJobs(pacURL string, previous autoConfigURL) []NetworkJob {
 	}
 }
 
-// CleanSystemProxyLeftovers restores the auto proxy URL that an earlier run
+// CleanLeftovers restores the auto proxy URL that an earlier run
 // in a proxy mode replaced and left replaced when it ended without restoring
 // it, such as on a crash. It runs at startup in every mode and never fails
 // the start.
@@ -370,7 +371,7 @@ func sysProxyJobs(pacURL string, previous autoConfigURL) []NetworkJob {
 // autoConfigURLToRestore says; without one, it is deleted. A live instance,
 // another server on the port, and a PAC server that does not answer in time
 // are left as they are.
-func CleanSystemProxyLeftovers(logger zerolog.Logger) {
+func CleanLeftovers(logger zerolog.Logger) {
 	cfg, err := readAutoConfigURL()
 	if err != nil {
 		logger.Warn().Err(err).Msg("cannot read the auto proxy URL")
@@ -379,7 +380,7 @@ func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 	if !cfg.Present || !spoofdpiPACURL.MatchString(cfg.URL) {
 		return
 	}
-	var leftover Leftover
+	var leftover netconfig.Leftover
 	switch state := probePAC(cfg.URL, pacProbeTimeout); state.kind {
 	case pacLive:
 		logger.Info().Str("url", cfg.URL).
@@ -395,11 +396,11 @@ func CleanSystemProxyLeftovers(logger zerolog.Logger) {
 		carried, _ := previousAutoConfigURL(cfg.URL)
 		leftover = autoConfigURLLeftover(cfg.URL, carried, state.reason)
 	}
-	RemoveLeftovers(logger, []Leftover{leftover})
+	netconfig.RemoveLeftovers(logger, []netconfig.Leftover{leftover})
 }
 
 // checkSystemProxyLeftoversAfterReset warns about the auto proxy URL of this
-// run that is still set after ResetJobs restored the network configuration,
+// run that is still set after netconfig.ResetJobs restored the network configuration,
 // which points to a bug in a job's Reset. It deletes nothing.
 func checkSystemProxyLeftoversAfterReset(logger zerolog.Logger) {
 	thisRunPACURL.Lock()
@@ -419,9 +420,9 @@ func checkSystemProxyLeftoversAfterReset(logger zerolog.Logger) {
 		// The manual command restores the AutoConfigURL that the URL carries,
 		// as it was at setup.
 		carried, _ := previousAutoConfigURL(pacURL)
-		WarnLeftoversAfterReset(
+		netconfig.WarnLeftoversAfterReset(
 			logger,
-			[]Leftover{autoConfigURLLeftover(pacURL, carried, "")},
+			[]netconfig.Leftover{autoConfigURLLeftover(pacURL, carried, "")},
 		)
 	}
 }
@@ -436,7 +437,7 @@ func autoConfigURLLeftover(
 	pacURL string,
 	previous autoConfigURL,
 	keepReason string,
-) Leftover {
+) netconfig.Leftover {
 	restore := autoConfigURLAction{value: previous}
 	manual := restore
 	if keepReason != "" {
@@ -452,7 +453,7 @@ func autoConfigURLLeftover(
 	if keepReason != "" {
 		description += ": " + keepReason
 	}
-	l := Leftover{
+	l := netconfig.Leftover{
 		Description:   description,
 		ManualCommand: manual.String(),
 	}

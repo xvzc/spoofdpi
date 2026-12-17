@@ -1,6 +1,6 @@
 //go:build darwin
 
-package netconfig
+package sysproxy
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
@@ -26,7 +27,7 @@ func TestSysProxyJobs_ServiceNameIsOneArgument(t *testing.T) {
 			jobs := sysProxyJobs(service, pacURL, previous)
 
 			// No WPAD (-setproxyautodiscovery) job.
-			assert.Equal(t, []NetworkJob{{
+			assert.Equal(t, []netconfig.NetworkJob{{
 				Description: "set auto proxy URL",
 				Apply:       networksetupAction{"-setautoproxyurl", service, pacURL},
 				Reset: restoreAutoProxyAction{
@@ -585,7 +586,7 @@ type fakeProxyRun struct {
 	pac     *http.Server
 	pacURL  string
 	probe   *fakePACProbe
-	applied []NetworkJob
+	applied []netconfig.NetworkJob
 }
 
 func startFakeProxyRun(t *testing.T, probe *fakePACProbe) *fakeProxyRun {
@@ -596,7 +597,10 @@ func startFakeProxyRun(t *testing.T, probe *fakePACProbe) *fakeProxyRun {
 	previous, err := getAutoProxy("Wi-Fi")
 	require.NoError(t, err)
 	pacURL = autoProxyPACURL(zerolog.Nop(), pacURL, previous)
-	applied, err := ApplyJobs(zerolog.Nop(), sysProxyJobs("Wi-Fi", pacURL, previous))
+	applied, err := netconfig.ApplyJobs(
+		zerolog.Nop(),
+		sysProxyJobs("Wi-Fi", pacURL, previous),
+	)
 	require.NoError(t, err)
 	return &fakeProxyRun{pac: pac, pacURL: pacURL, probe: probe, applied: applied}
 }
@@ -605,7 +609,7 @@ func startFakeProxyRun(t *testing.T, probe *fakePACProbe) *fakeProxyRun {
 // then its PAC server stops.
 func (r *fakeProxyRun) stop(t *testing.T) {
 	t.Helper()
-	ResetJobs(zerolog.Nop(), r.applied)
+	netconfig.ResetJobs(zerolog.Nop(), r.applied)
 	r.crash(t)
 }
 
@@ -660,7 +664,7 @@ func TestRestoreAutoProxyAction_ReencodedQuery(t *testing.T) {
 func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 	const userURL = "http://wpad.example/proxy.pac"
 	original := autoProxyConfig{URL: userURL, Enabled: true}
-	cleanLeftovers := func() { CleanSystemProxyLeftovers(zerolog.Nop()) }
+	cleanLeftovers := func() { CleanLeftovers(zerolog.Nop()) }
 	tcs := []struct {
 		name     string
 		original autoProxyConfig
@@ -829,7 +833,7 @@ func TestAutoProxyPACURL_RepeatedRunsDoNotNest(t *testing.T) {
 			original: autoProxyConfig{URL: "(null)"},
 			before: func(t *testing.T, probe *fakePACProbe) {
 				startFakeProxyRun(t, probe).crash(t)
-				CleanSystemProxyLeftovers(zerolog.Nop())
+				CleanLeftovers(zerolog.Nop())
 			},
 		},
 	}
@@ -863,7 +867,7 @@ func TestAutoProxyPACURL_RepeatedRunsDoNotNest(t *testing.T) {
 	}
 }
 
-func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
+func TestCleanLeftovers_DecisionTable(t *testing.T) {
 	live := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set(pacMarkerHeader, pacMarkerValue)
@@ -910,7 +914,7 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 	})
 
 	var logs bytes.Buffer
-	CleanSystemProxyLeftovers(zerolog.New(&logs))
+	CleanLeftovers(zerolog.New(&logs))
 
 	// The slow, reused-port and unreadable rows are warned about.
 	assert.Contains(t, logs.String(), "did not answer within 1s")
@@ -927,7 +931,7 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 	}, *changes)
 }
 
-func TestCleanSystemProxyLeftovers_CrashKeepsDisabledState(t *testing.T) {
+func TestCleanLeftovers_CrashKeepsDisabledState(t *testing.T) {
 	original := autoProxyConfig{URL: "http://wpad.example/proxy.pac"}
 	services := map[string]string{"Wi-Fi": fakeAutoProxyOutput(original)}
 	fakeNetworksetup(t, services)
@@ -942,7 +946,7 @@ func TestCleanSystemProxyLeftovers_CrashKeepsDisabledState(t *testing.T) {
 	assert.Equal(t, original, carried, "carried by the first run")
 	first.crash(t)
 
-	CleanSystemProxyLeftovers(zerolog.Nop())
+	CleanLeftovers(zerolog.Nop())
 	assert.Equal(t, original, parseAutoProxy(services["Wi-Fi"]), "after the clean-up")
 
 	second := startFakeProxyRun(t, probe)

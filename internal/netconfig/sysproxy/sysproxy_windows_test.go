@@ -1,4 +1,4 @@
-package netconfig
+package sysproxy
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -92,11 +93,11 @@ func TestSysProxyJobs_ApplyAndReset(t *testing.T) {
 			require.Equal(t, tc.previous, previous)
 			ours := autoConfigURL{Present: true, URL: pacURL, Type: registry.SZ}
 
-			applied, err := ApplyJobs(zerolog.Nop(), sysProxyJobs(pacURL, previous))
+			applied, err := netconfig.ApplyJobs(zerolog.Nop(), sysProxyJobs(pacURL, previous))
 			require.NoError(t, err)
 			assert.Equal(t, ours, readScratchAutoConfigURL(t))
 
-			ResetJobs(zerolog.Nop(), applied)
+			netconfig.ResetJobs(zerolog.Nop(), applied)
 			assert.Equal(t, tc.previous, readScratchAutoConfigURL(t))
 			// WinINet hears of each change once it is made.
 			assert.Equal(t, []autoConfigURL{ours, tc.previous}, *notified)
@@ -126,12 +127,12 @@ func TestSysProxyJobs_ResetLeavesAChangedURL(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			useScratchInternetSettings(t, previous, nil)
-			applied, err := ApplyJobs(zerolog.Nop(), sysProxyJobs(pacURL, previous))
+			applied, err := netconfig.ApplyJobs(zerolog.Nop(), sysProxyJobs(pacURL, previous))
 			require.NoError(t, err)
 			require.NoError(t, autoConfigURLAction{value: tc.changed}.Run())
 
 			var logs bytes.Buffer
-			ResetJobs(zerolog.New(&logs), applied)
+			netconfig.ResetJobs(zerolog.New(&logs), applied)
 
 			assert.Equal(t, tc.changed, readScratchAutoConfigURL(t))
 			assert.Contains(t, logs.String(), tc.wantLog)
@@ -282,7 +283,10 @@ func TestSysProxyJobs_ResetSpoofdpiPrevious(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			useScratchInternetSettings(t, tc.previous, nil)
-			applied, err := ApplyJobs(zerolog.Nop(), sysProxyJobs(pacURL, tc.previous))
+			applied, err := netconfig.ApplyJobs(
+				zerolog.Nop(),
+				sysProxyJobs(pacURL, tc.previous),
+			)
 			require.NoError(t, err)
 
 			for _, u := range tc.timedProbes {
@@ -293,7 +297,7 @@ func TestSysProxyJobs_ResetSpoofdpiPrevious(t *testing.T) {
 
 			var logs bytes.Buffer
 			start := time.Now()
-			ResetJobs(zerolog.New(&logs), applied)
+			netconfig.ResetJobs(zerolog.New(&logs), applied)
 			t.Logf("reset took %s", time.Since(start))
 
 			// The probes of one reset take pacUnwrapTimeout at most.
@@ -453,7 +457,7 @@ type proxyRun struct {
 	cancel  context.CancelFunc
 	pacURL  string
 	probe   *fakePACProbe
-	applied []NetworkJob
+	applied []netconfig.NetworkJob
 }
 
 func startProxyRun(t *testing.T, probe *fakePACProbe) *proxyRun {
@@ -463,7 +467,7 @@ func startProxyRun(t *testing.T, probe *fakePACProbe) *proxyRun {
 	t.Cleanup(func() { setThisRunPACURL("") })
 	jobs, err := setupSystemProxy(ctx, zerolog.Nop(), "PROXY 127.0.0.1:1")
 	require.NoError(t, err)
-	applied, err := ApplyJobs(zerolog.Nop(), jobs)
+	applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 	require.NoError(t, err)
 	return &proxyRun{
 		cancel:  cancel,
@@ -477,7 +481,7 @@ func startProxyRun(t *testing.T, probe *fakePACProbe) *proxyRun {
 // then its PAC server stops.
 func (r *proxyRun) stop(t *testing.T) {
 	t.Helper()
-	ResetJobs(zerolog.Nop(), r.applied)
+	netconfig.ResetJobs(zerolog.Nop(), r.applied)
 	r.crash(t)
 }
 
@@ -493,7 +497,7 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 	original := autoConfigURL{
 		Present: true, URL: "http://wpad.example/wpad.dat", Type: registry.SZ,
 	}
-	cleanLeftovers := func() { CleanSystemProxyLeftovers(zerolog.Nop()) }
+	cleanLeftovers := func() { CleanLeftovers(zerolog.Nop()) }
 	tcs := []struct {
 		name     string
 		original autoConfigURL
@@ -599,10 +603,10 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 	}
 }
 
-// TestCleanSystemProxyLeftovers_CrashKeepsExpandString checks the values
+// TestCleanLeftovers_CrashKeepsExpandString checks the values
 // spoofdpi writes. On a real system, WinINet rewrites AutoConfigURL as
 // REG_SZ, keeping its text, once it is notified of the change.
-func TestCleanSystemProxyLeftovers_CrashKeepsExpandString(t *testing.T) {
+func TestCleanLeftovers_CrashKeepsExpandString(t *testing.T) {
 	original := autoConfigURL{
 		Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
 	}
@@ -615,7 +619,7 @@ func TestCleanSystemProxyLeftovers_CrashKeepsExpandString(t *testing.T) {
 	assert.Equal(t, original, carried, "carried by the first run")
 	first.crash(t)
 
-	CleanSystemProxyLeftovers(zerolog.Nop())
+	CleanLeftovers(zerolog.Nop())
 	assert.Equal(t, original, readScratchAutoConfigURL(t), "after the clean-up")
 
 	second := startProxyRun(t, probe)
@@ -639,14 +643,17 @@ func TestSysProxyJobs_NotifyFailureKeepsTheURL(t *testing.T) {
 	useScratchInternetSettings(t, autoConfigURL{}, errors.New("no wininet"))
 
 	var logs bytes.Buffer
-	applied, err := ApplyJobs(zerolog.New(&logs), sysProxyJobs(pacURL, autoConfigURL{}))
+	applied, err := netconfig.ApplyJobs(
+		zerolog.New(&logs),
+		sysProxyJobs(pacURL, autoConfigURL{}),
+	)
 	require.NoError(t, err)
 	assert.Contains(t, logs.String(), "optional network job failed")
 	assert.Equal(t,
 		autoConfigURL{Present: true, URL: pacURL, Type: registry.SZ},
 		readScratchAutoConfigURL(t))
 
-	ResetJobs(zerolog.Nop(), applied)
+	netconfig.ResetJobs(zerolog.Nop(), applied)
 	assert.Equal(t, autoConfigURL{}, readScratchAutoConfigURL(t))
 }
 
@@ -715,7 +722,7 @@ func TestAutoConfigURLAction_String(t *testing.T) {
 	}
 }
 
-func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
+func TestCleanLeftovers_DecisionTable(t *testing.T) {
 	live := httptest.NewServer(
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set(pacMarkerHeader, pacMarkerValue)
@@ -802,7 +809,7 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 			notified := useScratchInternetSettings(t, set, nil)
 
 			var logs bytes.Buffer
-			CleanSystemProxyLeftovers(zerolog.New(&logs))
+			CleanLeftovers(zerolog.New(&logs))
 
 			assert.Contains(t, logs.String(), tc.wantLog)
 			if tc.wantRemove {
@@ -819,7 +826,7 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 		notified := useScratchInternetSettings(t, autoConfigURL{}, nil)
 
 		var logs bytes.Buffer
-		CleanSystemProxyLeftovers(zerolog.New(&logs))
+		CleanLeftovers(zerolog.New(&logs))
 
 		assert.Empty(t, logs.String())
 		assert.Empty(t, *notified)

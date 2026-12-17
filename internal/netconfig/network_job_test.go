@@ -357,7 +357,7 @@ func TestRunCommand_KillsAHungCommand(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			commandTimeout = tc.timeout
 			start := time.Now()
-			out, err := runCommand(tc.args[0], tc.args[1:]...)
+			out, err := RunCommand(tc.args[0], tc.args[1:]...)
 			// The sleep that spawn-sleep started outlives the kill. It must
 			// not outlive the test: on Windows it keeps the test binary from
 			// being deleted.

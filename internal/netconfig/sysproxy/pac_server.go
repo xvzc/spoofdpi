@@ -1,6 +1,6 @@
 //go:build darwin || windows
 
-package netconfig
+package sysproxy
 
 import (
 	"errors"

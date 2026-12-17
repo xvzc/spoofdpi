@@ -19,6 +19,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
 	"github.com/xvzc/spoofdpi/internal/logging"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
+	"github.com/xvzc/spoofdpi/internal/netconfig/sysproxy"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/proxy/http"
 	"github.com/xvzc/spoofdpi/internal/proxy/socks5"
@@ -100,7 +101,7 @@ func runApp(
 		logger,
 		netconfig.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB},
 	)
-	netconfig.CleanSystemProxyLeftovers(logger)
+	sysproxy.CleanLeftovers(logger)
 
 	// The safe-sni search connects out directly, so it runs before this run
 	// sets up the proxy or the network that its traffic must not go through.
@@ -252,7 +253,7 @@ type appProxy interface {
 // once the proxy has started.
 //
 // It is declared here, where it is used, as appProxy is: createProxy picks
-// netconfig.TUN for the TUN server and netconfig.SystemProxy for the HTTP
+// netconfig.TUN for the TUN server and sysproxy.Proxy for the HTTP
 // and SOCKS5 proxies.
 type networkConfigurator interface {
 	// BuildJobs builds the jobs that configure the network for the proxy,
@@ -270,7 +271,7 @@ type networkConfigurator interface {
 
 var (
 	_ networkConfigurator = (*netconfig.TUN)(nil)
-	_ networkConfigurator = (*netconfig.SystemProxy)(nil)
+	_ networkConfigurator = (*sysproxy.Proxy)(nil)
 	_ netconfig.TUNDevice = (*tun.Proxy)(nil)
 	_ proxy.NameResolver  = (*dns.Client)(nil)
 )
@@ -426,7 +427,7 @@ func createProxy(
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
 		)
-		return p, netconfig.NewSystemProxy(logger, "PROXY", cfg.App.ListenAddr), nil
+		return p, sysproxy.New(logger, "PROXY", cfg.App.ListenAddr), nil
 
 	case config.AppModeSOCKS5:
 		p := socks5.NewProxy(
@@ -447,7 +448,7 @@ func createProxy(
 			cfg.App.ListenAddr,
 			cfg.Conn.TCPTimeout,
 		)
-		return p, netconfig.NewSystemProxy(logger, "SOCKS5", cfg.App.ListenAddr), nil
+		return p, sysproxy.New(logger, "SOCKS5", cfg.App.ListenAddr), nil
 
 	case config.AppModeTUN:
 		opts := tunOptions(logger, startup, discoverPrefixes, cfg)

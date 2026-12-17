@@ -29,7 +29,7 @@ func (a CommandAction) Run() error {
 	if len(a) == 0 {
 		return fmt.Errorf("empty command")
 	}
-	out, err := runCommand(a[0], a[1:]...)
+	out, err := RunCommand(a[0], a[1:]...)
 	if err != nil {
 		if out = strings.TrimSpace(out); out != "" {
 			return fmt.Errorf("%w: %s", err, out)
@@ -162,13 +162,13 @@ func ResetJobs(logger zerolog.Logger, applied []NetworkJob) {
 		Msg("network configuration restored")
 }
 
-// commandTimeout bounds each command that runCommand runs, so a hung command,
+// commandTimeout bounds each command that RunCommand runs, so a hung command,
 // such as a reset at shutdown, cannot keep spoofdpi from exiting.
 var commandTimeout = 10 * time.Second
 
-// runCommand runs name with args, without a shell, and returns its combined
+// RunCommand runs name with args, without a shell, and returns its combined
 // output. It kills the command after commandTimeout.
-func runCommand(name string, args ...string) (string, error) {
+func RunCommand(name string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)

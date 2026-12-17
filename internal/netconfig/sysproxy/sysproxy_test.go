@@ -1,11 +1,23 @@
-package netconfig
+package sysproxy
 
 import (
 	"net"
 	"testing"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestNew_PACTarget(t *testing.T) {
+	addr := net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 8080}
+
+	assert.Equal(t, "PROXY "+pacProxyHostPort(addr),
+		New(zerolog.Nop(), "PROXY", addr).pacTarget)
+	assert.Equal(t, "SOCKS5 "+pacProxyHostPort(addr),
+		New(zerolog.Nop(), "SOCKS5", addr).pacTarget)
+	assert.Equal(t, "SOCKS5 127.0.0.1:8080",
+		New(zerolog.Nop(), "SOCKS5", addr).pacTarget)
+}
 
 func TestPACProxyHostPort(t *testing.T) {
 	tcs := []struct {
