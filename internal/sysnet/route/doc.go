@@ -10,7 +10,7 @@
 //     tested everywhere.
 //   - primary_bsd.go: the physical interface of the IPv4 default route on
 //     darwin and FreeBSD (PrimaryInterface).
-//   - egress*: the egress of each family (DiscoverEgress, IPv6Egress).
+//   - egress.go: the egress of each family (DiscoverEgress, IPv6Egress).
 //   - cidr.go: the choice of a free TUN subnet (FindSafeCIDR, AddrInCIDR).
 //   - route.go: the Egress type and InternetInterface.
 //
