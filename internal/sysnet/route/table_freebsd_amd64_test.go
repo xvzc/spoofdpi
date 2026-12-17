@@ -50,7 +50,7 @@ func TestTableRoutes_FreeBSDKernelForm(t *testing.T) {
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(def, subnet...))
 	require.NoError(t, err)
-	assert.Equal(t, []Route{
+	assert.Equal(t, []BSDEntry{
 		{
 			Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 			Gateway: netip.MustParseAddr("192.168.1.1"),
@@ -89,7 +89,7 @@ func TestMarshalRouteMessage_FreeBSDLinkLocalGateway(t *testing.T) {
 		// RTAX_IFP: sockaddr_dl of index 3
 		0x08, 0x12, 3, 0, 0, 0, 0, 0,
 	}
-	r := Route{
+	r := BSDEntry{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 3,
@@ -116,7 +116,7 @@ func TestMarshalRouteMessage_FreeBSDLinkLocalGateway(t *testing.T) {
 
 // TestTableRoutes_FreeBSDLinkLocalGateway reads IPv6 defaults via a
 // link-local gateway in the FreeBSD amd64 kernel form, as a dump returns
-// one that AddRoute added: the scope in sin6_scope_id; and with the scope
+// one that Add added: the scope in sin6_scope_id; and with the scope
 // embedded in the address, the KAME form.
 func TestTableRoutes_FreeBSDLinkLocalGateway(t *testing.T) {
 	addrs := unix.RTA_DST | unix.RTA_GATEWAY | unix.RTA_NETMASK | unix.RTA_IFP
@@ -150,7 +150,7 @@ func TestTableRoutes_FreeBSDLinkLocalGateway(t *testing.T) {
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(scopeID, kame...))
 	require.NoError(t, err)
-	want := Route{
+	want := BSDEntry{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 7,
@@ -158,5 +158,5 @@ func TestTableRoutes_FreeBSDLinkLocalGateway(t *testing.T) {
 		IfName:       "vtnet0",
 		Flags:        flags,
 	}
-	assert.Equal(t, []Route{want, want}, tableRoutes(msgs, netutil.FamilyV6, nil))
+	assert.Equal(t, []BSDEntry{want, want}, tableRoutes(msgs, netutil.FamilyV6, nil))
 }

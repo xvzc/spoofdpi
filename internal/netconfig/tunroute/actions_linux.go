@@ -82,15 +82,15 @@ func (a linkAction) String() string {
 // routeAction adds entry, whose output link is named dev, or deletes it.
 type routeAction struct {
 	add   bool
-	entry route.RouteEntry
+	entry route.LinuxEntry
 	dev   string
 }
 
 func (a routeAction) Run() error {
 	if a.add {
-		return route.AddRoute(a.entry)
+		return route.Add(a.entry)
 	}
-	return route.DeleteRoute(a.entry)
+	return route.Delete(a.entry)
 }
 
 func (a routeAction) String() string {
@@ -168,8 +168,8 @@ func (systemNetlink) Rules(fam netutil.Family) ([]route.Rule, error) {
 	return rules, err
 }
 
-func (systemNetlink) Routes(fam netutil.Family) ([]route.RouteEntry, error) {
-	routes, err := route.Routes(fam)
+func (systemNetlink) Routes(fam netutil.Family) ([]route.LinuxEntry, error) {
+	routes, err := route.List(fam)
 	if dumpUnsupported(err) {
 		return nil, nil
 	}
@@ -202,8 +202,8 @@ func (systemNetlink) DeleteRule(r route.Rule) error {
 	return route.DeleteRule(r)
 }
 
-func (systemNetlink) DeleteRoute(e route.RouteEntry) error {
-	return route.DeleteRoute(e)
+func (systemNetlink) DeleteRoute(e route.LinuxEntry) error {
+	return route.Delete(e)
 }
 
 // dumpUnsupported reports whether err is the kernel refusing a dump

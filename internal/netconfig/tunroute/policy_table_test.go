@@ -11,7 +11,7 @@ import (
 )
 
 func TestFreeCaptureTable(t *testing.T) {
-	table, err := freeCaptureTable(defaultRules, []route.RouteEntry{mainRoute()})
+	table, err := freeCaptureTable(defaultRules, []route.LinuxEntry{mainRoute()})
 	require.NoError(t, err)
 	assert.Equal(t, captureTableFirst, table)
 
@@ -19,13 +19,13 @@ func TestFreeCaptureTable(t *testing.T) {
 	ruleOfSecond := lookupRule(100, captureTableFirst+1)
 	table, err = freeCaptureTable(
 		append([]route.Rule{ruleOfSecond}, defaultRules...),
-		[]route.RouteEntry{ipv6Route},
+		[]route.LinuxEntry{ipv6Route},
 	)
 	require.NoError(t, err)
 	assert.Equal(t, captureTableFirst+2, table,
 		"a table with an IPv6 route or a rule that looks it up is taken")
 
-	var full []route.RouteEntry
+	var full []route.LinuxEntry
 	for id := captureTableFirst; id <= captureTableLast; id++ {
 		full = append(full, captureRoute(netutil.FamilyV4, id, 3))
 	}

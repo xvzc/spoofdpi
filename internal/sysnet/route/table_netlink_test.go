@@ -10,11 +10,11 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/netlink"
 )
 
-// TestRouteMessageConversion checks that every field of a RouteEntry
-// that AddRoute and DeleteRoute send reaches the netlink message, and that
-// a dumped message converts back to the same RouteEntry.
+// TestRouteMessageConversion checks that every field of a LinuxEntry
+// that Add and Delete send reaches the netlink message, and that
+// a dumped message converts back to the same LinuxEntry.
 func TestRouteMessageConversion(t *testing.T) {
-	full := RouteEntry{
+	full := LinuxEntry{
 		Table:      0x53504401,
 		Dst:        netip.MustParsePrefix("2000::/3"),
 		Oif:        9,
@@ -40,19 +40,19 @@ func TestRouteMessageConversion(t *testing.T) {
 		Metric:            1024,
 	}, netlinkRouteMessage(full), "OtherAttrs are not sent")
 
-	defaultRoute := RouteEntry{
+	defaultRoute := LinuxEntry{
 		Table:    254,
 		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 		Oif:      2,
 		Protocol: 213,
-		Scope:    RouteScopeLink,
-		Type:     RouteTypeUnicast,
+		Scope:    ScopeLink,
+		Type:     TypeUnicast,
 	}
 	m := netlinkRouteMessage(defaultRoute)
 	assert.Equal(t, linuxAFInet, m.Family)
 	assert.Equal(t, uint8(0), m.DestinationLength)
 
-	for _, e := range []RouteEntry{full, defaultRoute} {
+	for _, e := range []LinuxEntry{full, defaultRoute} {
 		m := netlinkRouteMessage(e)
 		m.OtherAttributes = e.OtherAttrs
 		got, err := routeEntryFromMessage(m, netutil.FamilyOf(e.Dst.Addr()))
@@ -66,7 +66,7 @@ func TestRouteEntryFromMessage(t *testing.T) {
 		name  string
 		fam   netutil.Family
 		route netlink.RouteMessage
-		want  RouteEntry
+		want  LinuxEntry
 	}{
 		{
 			name: "ipv4 default dev in a 32-bit table",
@@ -76,16 +76,16 @@ func TestRouteEntryFromMessage(t *testing.T) {
 				Table:           0x53504401,
 				OutputInterface: 9,
 				Protocol:        213,
-				Scope:           RouteScopeLink,
+				Scope:           ScopeLink,
 				Type:            netlink.RouteTypeUnicast,
 			},
-			want: RouteEntry{
+			want: LinuxEntry{
 				Table:    0x53504401,
 				Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 				Oif:      9,
 				Protocol: 213,
-				Scope:    RouteScopeLink,
-				Type:     RouteTypeUnicast,
+				Scope:    ScopeLink,
+				Type:     TypeUnicast,
 			},
 		},
 		{
@@ -101,13 +101,13 @@ func TestRouteEntryFromMessage(t *testing.T) {
 				Protocol:          4,
 				Type:              netlink.RouteTypeUnicast,
 			},
-			want: RouteEntry{
+			want: LinuxEntry{
 				Table:    254,
 				Dst:      netip.MustParsePrefix("192.0.2.0/24"),
 				Oif:      2,
 				Gateway:  netip.MustParseAddr("10.0.0.1"),
 				Protocol: 4,
-				Type:     RouteTypeUnicast,
+				Type:     TypeUnicast,
 			},
 		},
 		{
@@ -124,12 +124,12 @@ func TestRouteEntryFromMessage(t *testing.T) {
 				// RTA_PREFSRC and RTA_MULTIPATH.
 				OtherAttributes: []uint16{7, netlink.RouteAttributeMultipath},
 			},
-			want: RouteEntry{
+			want: LinuxEntry{
 				Table:      254,
 				Dst:        netip.MustParsePrefix("0.0.0.0/0"),
 				Metric:     600,
 				Protocol:   16,
-				Type:       RouteTypeUnicast,
+				Type:       TypeUnicast,
 				TOS:        0x10,
 				OtherAttrs: []uint16{7, netlink.RouteAttributeMultipath},
 			},
@@ -145,13 +145,13 @@ func TestRouteEntryFromMessage(t *testing.T) {
 				Protocol:        9,
 				Type:            netlink.RouteTypeUnicast,
 			},
-			want: RouteEntry{
+			want: LinuxEntry{
 				Table:    254,
 				Dst:      netip.MustParsePrefix("::/0"),
 				Oif:      2,
 				Gateway:  netip.MustParseAddr("fe80::1"),
 				Protocol: 9,
-				Type:     RouteTypeUnicast,
+				Type:     TypeUnicast,
 			},
 		},
 	}
@@ -181,8 +181,8 @@ func TestRouteEntryFromMessage(t *testing.T) {
 	})
 }
 
-func TestRouteEntryStringWithNames(t *testing.T) {
-	e := RouteEntry{
+func TestLinuxEntry_StringWithNames(t *testing.T) {
+	e := LinuxEntry{
 		Table: 254,
 		Dst:   netip.MustParsePrefix("192.0.2.0/24"),
 		Oif:   2,
@@ -198,39 +198,39 @@ func TestRouteEntryStringWithNames(t *testing.T) {
 	assert.Equal(t, e.String(), e.StringWithNames(nil))
 }
 
-func TestRouteEntryString(t *testing.T) {
+func TestLinuxEntry_String(t *testing.T) {
 	assert.Equal(
 		t,
 		"default dev 9 table 1397769217 proto 213 scope 253 type 0",
-		RouteEntry{
+		LinuxEntry{
 			Table:    0x53504401,
 			Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 			Oif:      9,
 			Protocol: 213,
-			Scope:    RouteScopeLink,
+			Scope:    ScopeLink,
 		}.String(),
 	)
 	assert.Equal(
 		t,
 		"2000::/3 via fe80::1 dev 2 table 254 proto 0 scope 0 type 1",
-		RouteEntry{
+		LinuxEntry{
 			Table:   254,
 			Dst:     netip.MustParsePrefix("2000::/3"),
 			Oif:     2,
 			Gateway: netip.MustParseAddr("fe80::1"),
-			Type:    RouteTypeUnicast,
+			Type:    TypeUnicast,
 		}.String(),
 	)
 }
 
 func TestCheckRoute(t *testing.T) {
-	valid := RouteEntry{
+	valid := LinuxEntry{
 		Table:    0x53504401,
 		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 		Oif:      9,
 		Protocol: 213,
 	}
-	with := func(edit func(r *RouteEntry)) RouteEntry {
+	with := func(edit func(r *LinuxEntry)) LinuxEntry {
 		r := valid
 		edit(&r)
 		return r
@@ -238,20 +238,20 @@ func TestCheckRoute(t *testing.T) {
 
 	tcs := []struct {
 		name      string
-		route     RouteEntry
+		route     LinuxEntry
 		addErr    bool
 		deleteErr bool
 	}{
 		{name: "valid", route: valid},
 		{
 			name:      "no destination",
-			route:     with(func(r *RouteEntry) { r.Dst = netip.Prefix{} }),
+			route:     with(func(r *LinuxEntry) { r.Dst = netip.Prefix{} }),
 			addErr:    true,
 			deleteErr: true,
 		},
 		{
 			name: "host bits set",
-			route: with(func(r *RouteEntry) {
+			route: with(func(r *LinuxEntry) {
 				r.Dst = netip.MustParsePrefix("192.0.2.1/24")
 			}),
 			addErr:    true,
@@ -259,7 +259,7 @@ func TestCheckRoute(t *testing.T) {
 		},
 		{
 			name: "gateway of another family",
-			route: with(func(r *RouteEntry) {
+			route: with(func(r *LinuxEntry) {
 				r.Gateway = netip.MustParseAddr("fe80::1")
 			}),
 			addErr:    true,
@@ -267,17 +267,17 @@ func TestCheckRoute(t *testing.T) {
 		},
 		{
 			name:      "delete without a table",
-			route:     with(func(r *RouteEntry) { r.Table = 0 }),
+			route:     with(func(r *LinuxEntry) { r.Table = 0 }),
 			deleteErr: true,
 		},
 		{
 			name:      "delete without a protocol tag",
-			route:     with(func(r *RouteEntry) { r.Protocol = 0 }),
+			route:     with(func(r *LinuxEntry) { r.Protocol = 0 }),
 			deleteErr: true,
 		},
 		{
 			name:      "delete with a TOS",
-			route:     with(func(r *RouteEntry) { r.TOS = 0x10 }),
+			route:     with(func(r *LinuxEntry) { r.TOS = 0x10 }),
 			deleteErr: true,
 		},
 	}
@@ -290,55 +290,55 @@ func TestCheckRoute(t *testing.T) {
 	}
 }
 
-func TestRouteDeleteAmbiguous(t *testing.T) {
-	target := RouteEntry{
+func TestDeleteAmbiguous(t *testing.T) {
+	target := LinuxEntry{
 		Table:    0x53504401,
 		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 		Oif:      9,
 		Protocol: 213,
-		Scope:    RouteScopeLink,
-		Type:     RouteTypeUnicast,
+		Scope:    ScopeLink,
+		Type:     TypeUnicast,
 	}
-	target6 := RouteEntry{
+	target6 := LinuxEntry{
 		Table:      0x53504401,
 		Dst:        netip.MustParsePrefix("2000::/3"),
 		Oif:        9,
 		Metric:     1024,
 		Protocol:   213,
-		Type:       RouteTypeUnicast,
+		Type:       TypeUnicast,
 		OtherAttrs: []uint16{12, 20},
 	}
-	with := func(r RouteEntry, edit func(r *RouteEntry)) RouteEntry {
+	with := func(r LinuxEntry, edit func(r *LinuxEntry)) LinuxEntry {
 		edit(&r)
 		return r
 	}
 
 	tcs := []struct {
 		name   string
-		target RouteEntry
-		dump   []RouteEntry
+		target LinuxEntry
+		dump   []LinuxEntry
 		want   bool
 	}{
 		{name: "empty dump", target: target},
-		{name: "only the target", target: target, dump: []RouteEntry{target}},
+		{name: "only the target", target: target, dump: []LinuxEntry{target}},
 		{
 			name:   "routes of other tables, prefixes, tags and links",
 			target: target,
-			dump: []RouteEntry{
-				with(target, func(r *RouteEntry) { r.Table = 254 }),
-				with(target, func(r *RouteEntry) {
+			dump: []LinuxEntry{
+				with(target, func(r *LinuxEntry) { r.Table = 254 }),
+				with(target, func(r *LinuxEntry) {
 					r.Dst = netip.MustParsePrefix("0.0.0.0/1")
 				}),
-				with(target, func(r *RouteEntry) { r.Protocol = 4 }),
-				with(target, func(r *RouteEntry) { r.Oif = 2 }),
-				with(target, func(r *RouteEntry) { r.Scope = RouteScopeUniverse }),
+				with(target, func(r *LinuxEntry) { r.Protocol = 4 }),
+				with(target, func(r *LinuxEntry) { r.Oif = 2 }),
+				with(target, func(r *LinuxEntry) { r.Scope = ScopeUniverse }),
 				target,
 			},
 		},
 		{
 			name:   "a route with a gateway on the same link",
 			target: target,
-			dump: []RouteEntry{target, with(target, func(r *RouteEntry) {
+			dump: []LinuxEntry{target, with(target, func(r *LinuxEntry) {
 				r.Gateway = netip.MustParseAddr("192.0.2.1")
 			})},
 			want: true,
@@ -346,19 +346,19 @@ func TestRouteDeleteAmbiguous(t *testing.T) {
 		{
 			name:   "the TOS is not compared",
 			target: target,
-			dump:   []RouteEntry{target, with(target, func(r *RouteEntry) { r.TOS = 0x10 })},
+			dump:   []LinuxEntry{target, with(target, func(r *LinuxEntry) { r.TOS = 0x10 })},
 			want:   true,
 		},
 		{
 			name:   "another metric",
 			target: target,
-			dump:   []RouteEntry{target, with(target, func(r *RouteEntry) { r.Metric = 5 })},
+			dump:   []LinuxEntry{target, with(target, func(r *LinuxEntry) { r.Metric = 5 })},
 			want:   true,
 		},
 		{
 			name:   "a multipath route hides its links",
 			target: target,
-			dump: []RouteEntry{target, with(target, func(r *RouteEntry) {
+			dump: []LinuxEntry{target, with(target, func(r *LinuxEntry) {
 				r.Oif = 0
 				r.OtherAttrs = []uint16{netlink.RouteAttributeMultipath}
 			})},
@@ -367,7 +367,7 @@ func TestRouteDeleteAmbiguous(t *testing.T) {
 		{
 			name:   "target missing but another route matches",
 			target: target,
-			dump: []RouteEntry{with(target, func(r *RouteEntry) {
+			dump: []LinuxEntry{with(target, func(r *LinuxEntry) {
 				r.OtherAttrs = []uint16{7} // RTA_PREFSRC
 			})},
 			want: true,
@@ -375,24 +375,24 @@ func TestRouteDeleteAmbiguous(t *testing.T) {
 		{
 			name:   "ipv6 ignores the scope",
 			target: target6,
-			dump: []RouteEntry{target6, with(target6, func(r *RouteEntry) {
-				r.Scope = RouteScopeLink
+			dump: []LinuxEntry{target6, with(target6, func(r *LinuxEntry) {
+				r.Scope = ScopeLink
 			})},
 			want: true,
 		},
 		{
 			name:   "ipv6 compares the metric",
 			target: target6,
-			dump: []RouteEntry{
+			dump: []LinuxEntry{
 				target6,
-				with(target6, func(r *RouteEntry) { r.Metric = 1 }),
+				with(target6, func(r *LinuxEntry) { r.Metric = 1 }),
 			},
 		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, RouteDeleteAmbiguous(tc.target, tc.dump))
+			assert.Equal(t, tc.want, DeleteAmbiguous(tc.target, tc.dump))
 		})
 	}
 }

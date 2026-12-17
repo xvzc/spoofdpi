@@ -20,7 +20,7 @@ import (
 // gateway, which narrows it to the route through that gateway, and that a
 // link gateway is its index alone.
 func TestRouteMessage_FreeBSDDeleteWithGateway(t *testing.T) {
-	m := parsedRouteMessage(t, unix.RTM_DELETE, Route{
+	m := parsedRouteMessage(t, unix.RTM_DELETE, BSDEntry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("192.168.1.1"),
 		Flags:   unix.RTF_PROTO2,
@@ -28,7 +28,7 @@ func TestRouteMessage_FreeBSDDeleteWithGateway(t *testing.T) {
 	assert.Equal(t, rtsocktest.Inet4("192.168.1.1"), m.Addrs[unix.RTAX_GATEWAY])
 	assert.NotZero(t, m.Flags&unix.RTF_GATEWAY)
 
-	m = parsedRouteMessage(t, unix.RTM_DELETE, Route{
+	m = parsedRouteMessage(t, unix.RTM_DELETE, BSDEntry{
 		Dst:         netip.MustParsePrefix("192.168.1.0/24"),
 		GatewayLink: 1,
 		Flags:       unix.RTF_PROTO2,
@@ -42,7 +42,7 @@ func TestRouteMessage_FreeBSDDeleteWithGateway(t *testing.T) {
 // RTAX_IFP, the sockaddr_dl of that interface, and that one without scope
 // is refused.
 func TestRouteMessage_FreeBSDLinkLocalGateway(t *testing.T) {
-	r := Route{
+	r := BSDEntry{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 3,
@@ -73,7 +73,7 @@ func TestRouteMessage_FreeBSDLinkLocalGateway(t *testing.T) {
 func TestRouteMessage_FreeBSDEmbeddedScopeGateway(t *testing.T) {
 	for _, gw := range []string{"fe80:3::1", "fe80:0300::1"} {
 		for _, typ := range []int{unix.RTM_ADD, unix.RTM_DELETE} {
-			_, err := routeMessage(typ, Route{
+			_, err := routeMessage(typ, BSDEntry{
 				Dst:          netip.MustParsePrefix("::/0"),
 				Gateway:      netip.MustParseAddr(gw),
 				GatewayScope: 3,
@@ -99,15 +99,15 @@ func tableTestFIB(t *testing.T) int {
 	return int(fibs) - 1
 }
 
-// TestAddRoute_OtherFIB_RequireRoot checks that a route added to the test
+// TestAdd_OtherFIB_RequireRoot checks that a route added to the test
 // FIB stays out of FIB 0.
-func TestAddRoute_OtherFIB_RequireRoot(t *testing.T) {
+func TestAdd_OtherFIB_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	fib := tableTestFIB(t)
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
 
-	r := Route{
+	r := BSDEntry{
 		FIB:         fib,
 		Dst:         netip.MustParsePrefix("192.0.2.124/32"),
 		GatewayLink: lo.Index,
@@ -120,7 +120,7 @@ func TestAddRoute_OtherFIB_RequireRoot(t *testing.T) {
 	assert.False(t, ok, "%s is in fib 0", r.Dst)
 }
 
-// TestAddDeleteRoute_LinkLocalGateway_RequireRoot adds ::/0 via an IPv6
+// TestAddDelete_LinkLocalGateway_RequireRoot adds ::/0 via an IPv6
 // link-local gateway to a FIB, finds it in the dump with its scope, and
 // deletes it with the same gateway and scope. It is meant for a lab, such
 // as a VNET jail, and is configured by the environment:
@@ -130,7 +130,7 @@ func TestAddRoute_OtherFIB_RequireRoot(t *testing.T) {
 //     no neighbor: the route is only added, dumped and deleted.
 //   - SPOOFDPI_TEST_LL_FIB: the FIB, the last one by default. The test
 //     skips when that FIB already has ::/0.
-func TestAddDeleteRoute_LinkLocalGateway_RequireRoot(t *testing.T) {
+func TestAddDelete_LinkLocalGateway_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	name := os.Getenv("SPOOFDPI_TEST_LL_IFACE")
 	if name == "" {
@@ -153,7 +153,7 @@ func TestAddDeleteRoute_LinkLocalGateway_RequireRoot(t *testing.T) {
 		fib = tableTestFIB(t)
 	}
 
-	r := Route{
+	r := BSDEntry{
 		FIB:          fib,
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      gw,

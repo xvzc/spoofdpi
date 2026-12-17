@@ -15,15 +15,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestRouteScopes_MatchOS checks the route scopes against the Linux
+// TestScopes_MatchOS checks the route scopes against the Linux
 // definitions.
-func TestRouteScopes_MatchOS(t *testing.T) {
-	assert.Equal(t, unix.RT_SCOPE_UNIVERSE, int(RouteScopeUniverse))
-	assert.Equal(t, unix.RT_SCOPE_LINK, int(RouteScopeLink))
+func TestScopes_MatchOS(t *testing.T) {
+	assert.Equal(t, unix.RT_SCOPE_UNIVERSE, int(ScopeUniverse))
+	assert.Equal(t, unix.RT_SCOPE_LINK, int(ScopeLink))
 }
 
 // isTestRoute reports whether r is a route that these tests add.
-func isTestRoute(r RouteEntry) bool {
+func isTestRoute(r LinuxEntry) bool {
 	return r.Table == testTable &&
 		(r.Protocol == testProtocol || r.Protocol == testOtherProtocol)
 }
@@ -33,7 +33,7 @@ func isTestRoute(r RouteEntry) bool {
 func deleteTestRoutes(t *testing.T, fam netutil.Family) {
 	t.Helper()
 	for range 16 {
-		routes, err := Routes(fam)
+		routes, err := List(fam)
 		if err != nil {
 			t.Errorf("cleanup: %v", err)
 			return
@@ -42,7 +42,7 @@ func deleteTestRoutes(t *testing.T, fam netutil.Family) {
 		if i < 0 {
 			return
 		}
-		if err := DeleteRoute(routes[i]); err != nil && !IsNotExist(err) {
+		if err := Delete(routes[i]); err != nil && !IsNotExist(err) {
 			t.Errorf("cleanup: %v", err)
 			return
 		}
@@ -52,12 +52,12 @@ func deleteTestRoutes(t *testing.T, fam netutil.Family) {
 
 // addRoutePair adds first and then second. It reports false, with neither
 // route left, when the kernel refuses second as a duplicate of first.
-func addRoutePair(t *testing.T, first, second RouteEntry) (order string, ok bool) {
+func addRoutePair(t *testing.T, first, second LinuxEntry) (order string, ok bool) {
 	t.Helper()
-	err := AddRoute(first)
+	err := Add(first)
 	skipIfIPv6Refused(t, err)
 	require.NoError(t, err)
-	err = AddRoute(second)
+	err = Add(second)
 	if errors.Is(err, syscall.EEXIST) {
 		deleteTestRoutes(t, netutil.FamilyOf(first.Dst.Addr()))
 		return "", false
@@ -76,46 +76,46 @@ func TestRouteDeleteFilter_RequireRoot(t *testing.T) {
 	link := addDummyLink(t)
 	require.NoError(t, netlink.SetLinkState(link.Index, true))
 
-	base4 := RouteEntry{
+	base4 := LinuxEntry{
 		Table:    testTable,
 		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 		Oif:      link.Index,
 		Protocol: testProtocol,
-		Scope:    RouteScopeLink,
-		Type:     RouteTypeUnicast,
+		Scope:    ScopeLink,
+		Type:     TypeUnicast,
 	}
-	base6 := RouteEntry{
+	base6 := LinuxEntry{
 		Table:    testTable,
 		Dst:      netip.MustParsePrefix("2000::/3"),
 		Oif:      link.Index,
 		Metric:   1024,
 		Protocol: testProtocol,
-		Type:     RouteTypeUnicast,
+		Type:     TypeUnicast,
 	}
-	with := func(r RouteEntry, edit func(r *RouteEntry)) RouteEntry {
+	with := func(r LinuxEntry, edit func(r *LinuxEntry)) LinuxEntry {
 		edit(&r)
 		return r
 	}
 
 	tcs := []struct {
 		name   string
-		target RouteEntry
-		twin   RouteEntry
+		target LinuxEntry
+		twin   LinuxEntry
 	}{
 		{
 			name:   "ipv4 metric 0 and a twin of metric 5",
 			target: base4,
-			twin:   with(base4, func(r *RouteEntry) { r.Metric = 5 }),
+			twin:   with(base4, func(r *LinuxEntry) { r.Metric = 5 }),
 		},
 		{
 			name:   "ipv6 and a twin of another metric",
 			target: base6,
-			twin:   with(base6, func(r *RouteEntry) { r.Metric = 2048 }),
+			twin:   with(base6, func(r *LinuxEntry) { r.Metric = 2048 }),
 		},
 		{
 			name:   "ipv6 and a twin with another tag",
 			target: base6,
-			twin:   with(base6, func(r *RouteEntry) { r.Protocol = testOtherProtocol }),
+			twin:   with(base6, func(r *LinuxEntry) { r.Protocol = testOtherProtocol }),
 		},
 	}
 
@@ -145,19 +145,19 @@ func TestRouteDeleteFilter_RequireRoot(t *testing.T) {
 			require.Len(t, dump, 2)
 			// The dump adds attributes, such as RTA_CACHEINFO, that the
 			// added routes lack.
-			sameAsTarget := func(r RouteEntry) bool {
+			sameAsTarget := func(r LinuxEntry) bool {
 				r.OtherAttrs = nil
 				return routesEqual(r, tc.target)
 			}
 			i := slices.IndexFunc(dump, sameAsTarget)
 			require.GreaterOrEqual(t, i, 0, "target %s not in the dump", tc.target)
 			target := dump[i]
-			predicted := dump[slices.IndexFunc(dump, func(r RouteEntry) bool {
+			predicted := dump[slices.IndexFunc(dump, func(r LinuxEntry) bool {
 				return routeDeleteMatches(target, r)
 			})]
-			ambiguous := RouteDeleteAmbiguous(target, dump)
+			ambiguous := DeleteAmbiguous(target, dump)
 
-			require.NoError(t, DeleteRoute(target))
+			require.NoError(t, Delete(target))
 			after := routesIn(t, fam, testTable)
 			require.Len(t, after, 1)
 			deleted := dump[0]
@@ -195,14 +195,14 @@ func TestRouteModify_RequireRoot(t *testing.T) {
 	// The kernel refuses a route through a link that is down.
 	require.NoError(t, netlink.SetLinkState(link.Index, true))
 
-	routes := []RouteEntry{
+	routes := []LinuxEntry{
 		{
 			Table:    testTable,
 			Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 			Oif:      link.Index,
 			Protocol: testProtocol,
-			Scope:    RouteScopeLink,
-			Type:     RouteTypeUnicast,
+			Scope:    ScopeLink,
+			Type:     TypeUnicast,
 		},
 		{
 			Table:    testTable,
@@ -210,8 +210,8 @@ func TestRouteModify_RequireRoot(t *testing.T) {
 			Oif:      link.Index,
 			Metric:   1024,
 			Protocol: testProtocol,
-			Scope:    RouteScopeUniverse,
-			Type:     RouteTypeUnicast,
+			Scope:    ScopeUniverse,
+			Type:     TypeUnicast,
 		},
 	}
 	for _, r := range routes {
@@ -222,11 +222,11 @@ func TestRouteModify_RequireRoot(t *testing.T) {
 			}
 			require.Empty(t, routesIn(t, fam, testTable), "table %d is taken", testTable)
 
-			err := AddRoute(r)
+			err := Add(r)
 			skipIfIPv6Refused(t, err)
 			require.NoError(t, err)
 			cleanupRoute(t, r)
-			require.ErrorIs(t, AddRoute(r), syscall.EEXIST)
+			require.ErrorIs(t, Add(r), syscall.EEXIST)
 
 			got := routesIn(t, fam, testTable)
 			require.Len(t, got, 1)
@@ -237,10 +237,10 @@ func TestRouteModify_RequireRoot(t *testing.T) {
 			want := r
 			want.OtherAttrs = got[0].OtherAttrs
 			assert.Equal(t, want, got[0])
-			assert.False(t, RouteDeleteAmbiguous(got[0], got))
+			assert.False(t, DeleteAmbiguous(got[0], got))
 
-			require.NoError(t, DeleteRoute(got[0]))
-			err = DeleteRoute(got[0])
+			require.NoError(t, Delete(got[0]))
+			err = Delete(got[0])
 			require.ErrorIs(t, err, syscall.ESRCH)
 			assert.True(t, IsNotExist(err))
 			assert.Empty(t, routesIn(t, fam, testTable), "left behind")

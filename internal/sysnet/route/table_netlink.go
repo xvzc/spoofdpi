@@ -11,23 +11,23 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/netlink"
 )
 
-// Route scopes (rtm_scope, <linux/rtnetlink.h>) of a RouteEntry. The
+// Scopes (rtm_scope, <linux/rtnetlink.h>) of a LinuxEntry. The
 // kernel keeps and compares the scope of IPv4 routes only: it stores and
-// dumps every IPv6 route as RouteScopeUniverse.
+// dumps every IPv6 route as ScopeUniverse.
 const (
-	// RouteScopeUniverse is the scope of a route through a gateway.
-	RouteScopeUniverse uint8 = 0
-	// RouteScopeLink is the scope of an IPv4 route to the hosts on a link,
+	// ScopeUniverse is the scope of a route through a gateway.
+	ScopeUniverse uint8 = 0
+	// ScopeLink is the scope of an IPv4 route to the hosts on a link,
 	// such as `ip route add default dev tun0`.
-	RouteScopeLink uint8 = 253
+	ScopeLink uint8 = 253
 )
 
-// RouteTypeUnicast is the rtm_type of a route to a gateway or a link.
-const RouteTypeUnicast uint8 = netlink.RouteTypeUnicast
+// TypeUnicast is the rtm_type of a route to a gateway or a link.
+const TypeUnicast uint8 = netlink.RouteTypeUnicast
 
-// RouteEntry is a route in a Linux routing table, as RTM_NEWROUTE carries
+// LinuxEntry is a route in a Linux routing table, as RTM_NEWROUTE carries
 // it.
-type RouteEntry struct {
+type LinuxEntry struct {
 	// Table is the routing table (RTA_TABLE), which may be above 255.
 	Table uint32
 	// Dst is the destination prefix, with its host bits zero; 0.0.0.0/0
@@ -44,31 +44,31 @@ type RouteEntry struct {
 	Metric uint32
 	// Protocol is rtm_protocol, the tag of the route's origin.
 	Protocol uint8
-	// Scope is rtm_scope, such as RouteScopeLink; see RouteScopeUniverse
+	// Scope is rtm_scope, such as ScopeLink; see ScopeUniverse
 	// for IPv6.
 	Scope uint8
-	// Type is rtm_type. AddRoute sends RouteTypeUnicast when it is zero;
-	// DeleteRoute sends it as it is.
+	// Type is rtm_type. Add sends TypeUnicast when it is zero;
+	// Delete sends it as it is.
 	Type uint8
 	// TOS is rtm_tos, the type of service an IPv4 route is for, or 0 for
-	// any. DeleteRoute refuses a nonzero one.
+	// any. Delete refuses a nonzero one.
 	TOS uint8
 	// OtherAttrs are the types of the attributes of a dumped route that
 	// the fields above do not hold, such as RTA_PREFSRC, RTA_MULTIPATH,
 	// RTA_VIA or RTA_METRICS, in dump order. IPv6 routes always carry
-	// RTA_CACHEINFO and RTA_PREF. AddRoute and DeleteRoute do not send
+	// RTA_CACHEINFO and RTA_PREF. Add and Delete do not send
 	// them.
 	OtherAttrs []uint16
 }
 
-func (r RouteEntry) String() string {
+func (r LinuxEntry) String() string {
 	return r.StringWithNames(nil)
 }
 
 // StringWithNames is String with the interface shown by the name that
 // ifaceName returns for its index. It shows the index when ifaceName is nil
 // or returns "".
-func (r RouteEntry) StringWithNames(ifaceName func(index int) string) string {
+func (r LinuxEntry) StringWithNames(ifaceName func(index int) string) string {
 	dst := r.Dst.String()
 	if r.Dst.Bits() == 0 {
 		dst = "default"
@@ -104,7 +104,7 @@ func (r RouteEntry) StringWithNames(ifaceName func(index int) string) string {
 
 // checkRoute returns an error when r cannot be sent: a destination that
 // is missing or has host bits set, or a gateway of another family.
-func checkRoute(r RouteEntry) error {
+func checkRoute(r LinuxEntry) error {
 	if !r.Dst.IsValid() {
 		return errors.New("no destination")
 	}
@@ -121,9 +121,9 @@ func checkRoute(r RouteEntry) error {
 // chosen table: the kernel takes a zero table as the main table and a zero
 // protocol as any, so such a delete could remove a route that someone else
 // added. It also refuses a nonzero TOS: spoofdpi adds no such route, and
-// RouteDeleteAmbiguous does not model the TOS that the IPv4 kernel looks
+// DeleteAmbiguous does not model the TOS that the IPv4 kernel looks
 // routes up by.
-func checkRouteDelete(r RouteEntry) error {
+func checkRouteDelete(r LinuxEntry) error {
 	if err := checkRoute(r); err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func checkRouteDelete(r RouteEntry) error {
 }
 
 // netlinkRouteMessage returns r, which checkRoute accepts, as netlink sends it.
-func netlinkRouteMessage(r RouteEntry) netlink.RouteMessage {
+func netlinkRouteMessage(r LinuxEntry) netlink.RouteMessage {
 	return netlink.RouteMessage{
 		Family:            netlink.AddressFamily(netutil.FamilyOf(r.Dst.Addr())),
 		DestinationLength: uint8(r.Dst.Bits()),
@@ -156,17 +156,17 @@ func netlinkRouteMessage(r RouteEntry) netlink.RouteMessage {
 	}
 }
 
-// routeEntryFromMessage returns the RouteEntry of m, a dumped route of
+// routeEntryFromMessage returns the LinuxEntry of m, a dumped route of
 // fam.
 func routeEntryFromMessage(
 	m netlink.RouteMessage,
 	fam netutil.Family,
-) (RouteEntry, error) {
+) (LinuxEntry, error) {
 	dst, err := routeDst(m, fam)
 	if err != nil {
-		return RouteEntry{}, err
+		return LinuxEntry{}, err
 	}
-	return RouteEntry{
+	return LinuxEntry{
 		Table:      m.Table,
 		Dst:        dst,
 		Oif:        m.OutputInterface,
@@ -196,8 +196,8 @@ func routeDst(m netlink.RouteMessage, fam netutil.Family) (netip.Prefix, error) 
 	return netip.PrefixFrom(m.Destination, int(m.DestinationLength)), nil
 }
 
-// RouteDeleteAmbiguous reports whether DeleteRoute(target) could delete a
-// route of dump, a fresh Routes dump of target's family, other than
+// DeleteAmbiguous reports whether Delete(target) could delete a
+// route of dump, a fresh List dump of target's family, other than
 // target: when the kernel's delete filter matches more than one route of
 // dump, or one route that is not target. The kernel deletes the first
 // match. It errs on the side of ambiguity where the dump does not show
@@ -205,8 +205,8 @@ func routeDst(m netlink.RouteMessage, fam netutil.Family) (netip.Prefix, error) 
 // Pass a route of dump as target: a route that only resembles one, such
 // as an IPv6 route without the metric and attributes that the kernel
 // dumps, counts as another route.
-func RouteDeleteAmbiguous(target RouteEntry, dump []RouteEntry) bool {
-	var matches []RouteEntry
+func DeleteAmbiguous(target LinuxEntry, dump []LinuxEntry) bool {
+	var matches []LinuxEntry
 	for _, r := range dump {
 		if routeDeleteMatches(target, r) {
 			matches = append(matches, r)
@@ -216,7 +216,7 @@ func RouteDeleteAmbiguous(target RouteEntry, dump []RouteEntry) bool {
 }
 
 // routeDeleteMatches reports whether the kernel's delete of filter, as
-// DeleteRoute sends it, could remove r. Both kernels look up the
+// Delete sends it, could remove r. Both kernels look up the
 // table and the exact prefix, and then ignore a zero protocol, metric,
 // output link and gateway. IPv4 also compares a nonzero type and the
 // scope; IPv6 ignores both. The TOS that the IPv4 kernel looks routes up
@@ -224,7 +224,7 @@ func RouteDeleteAmbiguous(target RouteEntry, dump []RouteEntry) bool {
 // route whose next hops the dump hides
 // (RTA_MULTIPATH or a nexthop object, RTA_NH_ID) counts as a match for any
 // output link and gateway.
-func routeDeleteMatches(filter, r RouteEntry) bool {
+func routeDeleteMatches(filter, r LinuxEntry) bool {
 	if r.Table != filter.Table || r.Dst != filter.Dst {
 		return false
 	}
@@ -256,7 +256,7 @@ func routeDeleteMatches(filter, r RouteEntry) bool {
 }
 
 // routesEqual reports whether a and b are the same in every field.
-func routesEqual(a, b RouteEntry) bool {
+func routesEqual(a, b LinuxEntry) bool {
 	return a.Table == b.Table && a.Dst == b.Dst && a.Oif == b.Oif &&
 		a.Gateway == b.Gateway && a.Metric == b.Metric &&
 		a.Protocol == b.Protocol && a.Scope == b.Scope && a.Type == b.Type &&

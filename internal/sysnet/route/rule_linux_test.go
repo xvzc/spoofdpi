@@ -27,7 +27,7 @@ func TestRulesAndRoutes_Live(t *testing.T) {
 		for _, r := range rules {
 			t.Logf("rule: %s", r)
 		}
-		routes, err := Routes(fam)
+		routes, err := List(fam)
 		require.NoError(t, err, fam)
 		t.Logf("%s: %d routes", fam, len(routes))
 	}
@@ -131,19 +131,19 @@ func cleanupTestRules(t *testing.T, fam netutil.Family) {
 }
 
 // routesIn returns the routes of fam in table.
-func routesIn(t *testing.T, fam netutil.Family, table uint32) []RouteEntry {
+func routesIn(t *testing.T, fam netutil.Family, table uint32) []LinuxEntry {
 	t.Helper()
-	routes, err := Routes(fam)
+	routes, err := List(fam)
 	skipIfIPv6Refused(t, err)
 	require.NoError(t, err)
-	return slices.DeleteFunc(routes, func(r RouteEntry) bool { return r.Table != table })
+	return slices.DeleteFunc(routes, func(r LinuxEntry) bool { return r.Table != table })
 }
 
 // cleanupRoute deletes r when the test ends, in case the test failed
 // before it did. A route that is already gone is fine.
-func cleanupRoute(t *testing.T, r RouteEntry) {
+func cleanupRoute(t *testing.T, r LinuxEntry) {
 	t.Cleanup(func() {
-		if err := DeleteRoute(r); err != nil && !IsNotExist(err) {
+		if err := Delete(r); err != nil && !IsNotExist(err) {
 			t.Errorf("cleanup: %v", err)
 		}
 	})

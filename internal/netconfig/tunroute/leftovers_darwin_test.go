@@ -36,7 +36,7 @@ var (
 
 	// ownScopedDefault is the scoped default route of en0 (index 11) that
 	// TUN mode adds.
-	ownScopedDefault = route.Route{
+	ownScopedDefault = route.BSDEntry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: en0Gateway,
 		Index:   11,
@@ -44,7 +44,7 @@ var (
 		Flags:   scopedDefaultFlags | unix.RTF_PROTO2,
 	}
 	// primaryDefault is the unscoped default route of en0, UGScg.
-	primaryDefault = route.Route{
+	primaryDefault = route.BSDEntry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: en0Gateway,
 		Index:   11,
@@ -53,7 +53,7 @@ var (
 	}
 	// tailscaleDefault is the scoped default route of a VPN's utun6
 	// (index 21), `default link#21 UCSIg utun6`.
-	tailscaleDefault = route.Route{
+	tailscaleDefault = route.BSDEntry{
 		Dst:         netip.MustParsePrefix("0.0.0.0/0"),
 		GatewayLink: 21,
 		Index:       21,
@@ -62,7 +62,7 @@ var (
 			unix.RTF_IFSCOPE | unix.RTF_GLOBAL,
 	}
 	// tailscaleRoute is a route of the VPN through utun6, UCS.
-	tailscaleRoute = route.Route{
+	tailscaleRoute = route.BSDEntry{
 		Dst:         netip.MustParsePrefix("100.64.0.0/10"),
 		GatewayLink: 21,
 		Index:       21,
@@ -71,7 +71,7 @@ var (
 	}
 	// clonedProto3 is a host route the kernel cloned and marked with
 	// RTF_PROTO3, `172.20.0.1 link#21 UHW3I utun6`.
-	clonedProto3 = route.Route{
+	clonedProto3 = route.BSDEntry{
 		Dst:         netip.MustParsePrefix("172.20.0.1/32"),
 		GatewayLink: 21,
 		Index:       21,
@@ -81,7 +81,7 @@ var (
 	}
 	// liveUTUNRoute is the 0/1 route of a running instance through utun9
 	// (index 30).
-	liveUTUNRoute = route.Route{
+	liveUTUNRoute = route.BSDEntry{
 		Dst:         netip.MustParsePrefix("0.0.0.0/1"),
 		GatewayLink: 30,
 		Index:       30,
@@ -96,8 +96,8 @@ var (
 // route removes the route of the same destination and scope, as darwin
 // does.
 type fakeRouteTable struct {
-	routes  []route.Route
-	deleted []route.Route
+	routes  []route.BSDEntry
+	deleted []route.BSDEntry
 	// dumpErr and deleteErr, when set, are the errors of dump and delete.
 	dumpErr   error
 	deleteErr error
@@ -109,7 +109,7 @@ type fakeRouteTable struct {
 
 func (f *fakeRouteTable) table() routeTable {
 	return routeTable{
-		dump: func(fam netutil.Family) ([]route.Route, error) {
+		dump: func(fam netutil.Family) ([]route.BSDEntry, error) {
 			if f.dumpErr != nil {
 				return nil, f.dumpErr
 			}
@@ -117,7 +117,7 @@ func (f *fakeRouteTable) table() routeTable {
 			if f.dumps == 2 && f.beforeDelete != nil {
 				f.beforeDelete(f)
 			}
-			var routes []route.Route
+			var routes []route.BSDEntry
 			for _, r := range f.routes {
 				if r.Dst.Addr().Is6() == (fam == netutil.FamilyV6) {
 					routes = append(routes, r)
@@ -125,13 +125,13 @@ func (f *fakeRouteTable) table() routeTable {
 			}
 			return routes, nil
 		},
-		delete: func(r route.Route) error {
+		delete: func(r route.BSDEntry) error {
 			if f.deleteErr != nil {
 				return f.deleteErr
 			}
 			f.deleted = append(f.deleted, r)
 			scoped := r.Flags&unix.RTF_IFSCOPE != 0
-			f.routes = slices.DeleteFunc(f.routes, func(o route.Route) bool {
+			f.routes = slices.DeleteFunc(f.routes, func(o route.BSDEntry) bool {
 				oScoped := o.Flags&unix.RTF_IFSCOPE != 0
 				return o.Dst == r.Dst && oScoped == scoped && (!scoped || o.Index == r.Index)
 			})
@@ -161,7 +161,7 @@ func TestCleanLeftovers_Darwin(t *testing.T) {
 	wasCloned.Flags |= unix.RTF_WASCLONED
 	notStatic := ownScopedDefault
 	notStatic.Flags &^= unix.RTF_STATIC
-	linkDefault := route.Route{
+	linkDefault := route.BSDEntry{
 		Dst:         netip.MustParsePrefix("0.0.0.0/0"),
 		GatewayLink: 11,
 		Index:       11,
@@ -180,7 +180,7 @@ func TestCleanLeftovers_Darwin(t *testing.T) {
 	liveIPv6Index.IfName = ""
 
 	// system is the table of a host with a VPN, without TUN mode.
-	system := []route.Route{
+	system := []route.BSDEntry{
 		primaryDefault,
 		tailscaleDefault,
 		tailscaleRoute,
@@ -189,8 +189,8 @@ func TestCleanLeftovers_Darwin(t *testing.T) {
 
 	tcs := []struct {
 		name        string
-		routes      []route.Route
-		wantDeleted []route.Route
+		routes      []route.BSDEntry
+		wantDeleted []route.BSDEntry
 		// wantLogs are substrings of the log lines, one for each.
 		wantLogs []string
 	}{
@@ -202,13 +202,13 @@ func TestCleanLeftovers_Darwin(t *testing.T) {
 		{
 			name:        "single tagged scoped default removed",
 			routes:      append(slices.Clone(system), ownScopedDefault),
-			wantDeleted: []route.Route{ownScopedDefault},
+			wantDeleted: []route.BSDEntry{ownScopedDefault},
 			wantLogs:    []string{`"level":"info"`},
 		},
 		{
 			name:        "tagged scoped default through the interface removed",
 			routes:      append(slices.Clone(system), linkDefault),
-			wantDeleted: []route.Route{linkDefault},
+			wantDeleted: []route.BSDEntry{linkDefault},
 			wantLogs:    []string{`"level":"info"`},
 		},
 		{
@@ -222,18 +222,18 @@ func TestCleanLeftovers_Darwin(t *testing.T) {
 		},
 		{
 			name:     "live instance found by the interface index of the route",
-			routes:   []route.Route{liveIPv6Index, ownScopedDefault},
+			routes:   []route.BSDEntry{liveIPv6Index, ownScopedDefault},
 			wantLogs: []string{`another spoofdpi instance is running`},
 		},
 		{
 			name:        "cloned tagged route through a utun is no live instance",
-			routes:      []route.Route{clonedTagged, ownScopedDefault},
-			wantDeleted: []route.Route{ownScopedDefault},
+			routes:      []route.BSDEntry{clonedTagged, ownScopedDefault},
+			wantDeleted: []route.BSDEntry{ownScopedDefault},
 			wantLogs:    []string{`"level":"info"`},
 		},
 		{
 			name:   "duplicate scoped defaults warn",
-			routes: []route.Route{primaryDefault, ownScopedDefault, duplicate},
+			routes: []route.BSDEntry{primaryDefault, ownScopedDefault, duplicate},
 			wantLogs: []string{
 				`"manual_command":"route -n delete -ifscope en0 default 172.20.0.1"`,
 				`"manual_command":"route -n delete -ifscope en0 default 172.20.0.1"`,
@@ -246,32 +246,32 @@ func TestCleanLeftovers_Darwin(t *testing.T) {
 		},
 		{
 			name:   "tagged scoped default cloned by the kernel warns",
-			routes: []route.Route{wasCloned},
+			routes: []route.BSDEntry{wasCloned},
 			wantLogs: []string{
 				`"level":"warn","leftover":"scoped default route 0.0.0.0/0`,
 			},
 		},
 		{
 			name:     "tagged scoped default that is not static warns",
-			routes:   []route.Route{notStatic},
+			routes:   []route.BSDEntry{notStatic},
 			wantLogs: []string{`not removed automatically`},
 		},
 		{
 			name:   "tagged scoped default through another link warns",
-			routes: []route.Route{linkOfOther},
+			routes: []route.BSDEntry{linkOfOther},
 			wantLogs: []string{
 				`"manual_command":"route -n delete -ifscope en0 default -interface en0"`,
 			},
 		},
 		{
 			name:        "tagged scoped default of a utun egress removed",
-			routes:      []route.Route{tailscaleRoute, taggedTailscaleDefault},
-			wantDeleted: []route.Route{taggedTailscaleDefault},
+			routes:      []route.BSDEntry{tailscaleRoute, taggedTailscaleDefault},
+			wantDeleted: []route.BSDEntry{taggedTailscaleDefault},
 			wantLogs:    []string{`"level":"info"`},
 		},
 		{
 			name: "live instance with a utun egress skips the cleanup",
-			routes: []route.Route{
+			routes: []route.BSDEntry{
 				tailscaleRoute, taggedTailscaleDefault, liveUTUNRoute,
 			},
 			wantLogs: []string{`another spoofdpi instance is running`},
@@ -300,7 +300,7 @@ func TestCleanLeftovers_Darwin(t *testing.T) {
 }
 
 func TestCleanLeftovers_Darwin_SingleRemovedLog(t *testing.T) {
-	fake := &fakeRouteTable{routes: []route.Route{primaryDefault, ownScopedDefault}}
+	fake := &fakeRouteTable{routes: []route.BSDEntry{primaryDefault, ownScopedDefault}}
 	var logs bytes.Buffer
 
 	cleanLeftovers(zerolog.New(&logs), fake.table())
@@ -310,7 +310,7 @@ func TestCleanLeftovers_Darwin_SingleRemovedLog(t *testing.T) {
 			`172.20.0.1 index 11 (en0) flags 0x41014803",` +
 			`"message":"removed leftover network configuration"}`,
 	}, logLines(&logs))
-	assert.Equal(t, []route.Route{primaryDefault}, fake.routes)
+	assert.Equal(t, []route.BSDEntry{primaryDefault}, fake.routes)
 }
 
 func TestCleanLeftovers_Darwin_RecheckBeforeDelete(t *testing.T) {
@@ -329,7 +329,7 @@ func TestCleanLeftovers_Darwin_RecheckBeforeDelete(t *testing.T) {
 		{
 			name: "the route went away",
 			change: func(f *fakeRouteTable) {
-				f.routes = []route.Route{primaryDefault}
+				f.routes = []route.BSDEntry{primaryDefault}
 			},
 			wantErr: "the route changed before it could be removed",
 		},
@@ -338,7 +338,7 @@ func TestCleanLeftovers_Darwin_RecheckBeforeDelete(t *testing.T) {
 			change: func(f *fakeRouteTable) {
 				r := ownScopedDefault
 				r.Gateway = netip.MustParseAddr("172.20.0.254")
-				f.routes = []route.Route{primaryDefault, r}
+				f.routes = []route.BSDEntry{primaryDefault, r}
 			},
 			wantErr: "the route changed before it could be removed",
 		},
@@ -346,7 +346,7 @@ func TestCleanLeftovers_Darwin_RecheckBeforeDelete(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeRouteTable{
-				routes:       []route.Route{primaryDefault, ownScopedDefault},
+				routes:       []route.BSDEntry{primaryDefault, ownScopedDefault},
 				beforeDelete: tc.change,
 			}
 			var logs bytes.Buffer
@@ -365,7 +365,7 @@ func TestCleanLeftovers_Darwin_RecheckBeforeDelete(t *testing.T) {
 func TestCleanLeftovers_Darwin_Errors(t *testing.T) {
 	t.Run("permission denied hints at root", func(t *testing.T) {
 		fake := &fakeRouteTable{
-			routes:    []route.Route{ownScopedDefault},
+			routes:    []route.BSDEntry{ownScopedDefault},
 			deleteErr: unix.EPERM,
 		}
 		var logs bytes.Buffer
@@ -391,7 +391,7 @@ func TestCleanLeftovers_Darwin_Errors(t *testing.T) {
 		}, logLines(&logs))
 	})
 	t.Run("interface names fail", func(t *testing.T) {
-		fake := &fakeRouteTable{routes: []route.Route{ownScopedDefault}}
+		fake := &fakeRouteTable{routes: []route.BSDEntry{ownScopedDefault}}
 		table := fake.table()
 		table.interfaceNames = func() (map[int]string, error) {
 			return nil, errors.New("boom")
@@ -414,7 +414,7 @@ func TestCheckLeftoversAfterReset_Darwin(t *testing.T) {
 	added := addedRoutes(buildJobs(zerolog.Nop(), info))
 
 	// dumped returns r as the kernel dumps it.
-	dumped := func(r route.Route, flags int) route.Route {
+	dumped := func(r route.BSDEntry, flags int) route.BSDEntry {
 		r.Flags |= flags
 		return r
 	}
@@ -429,12 +429,12 @@ func TestCheckLeftoversAfterReset_Darwin(t *testing.T) {
 
 	tcs := []struct {
 		name     string
-		routes   []route.Route
+		routes   []route.BSDEntry
 		wantLogs []string
 	}{
 		{
 			name: "all restored",
-			routes: []route.Route{
+			routes: []route.BSDEntry{
 				primaryDefault,
 				tailscaleDefault,
 				untaggedScoped,
@@ -443,7 +443,7 @@ func TestCheckLeftoversAfterReset_Darwin(t *testing.T) {
 		},
 		{
 			name:   "routes left",
-			routes: []route.Route{primaryDefault, utun0, scoped, utun6},
+			routes: []route.BSDEntry{primaryDefault, utun0, scoped, utun6},
 			wantLogs: []string{
 				`"manual_command":"route -n delete -net 0.0.0.0/1 -interface utun9"`,
 				`"manual_command":"route -n delete -ifscope en0 default 172.20.0.1"`,
@@ -471,7 +471,7 @@ func TestCheckLeftoversAfterReset_Darwin(t *testing.T) {
 
 func TestResetScopedDefault(t *testing.T) {
 	// added is the scoped default route of en0 as the job adds it.
-	added := route.Route{
+	added := route.BSDEntry{
 		Dst:     ownScopedDefault.Dst,
 		Gateway: en0Gateway,
 		Index:   11,
@@ -487,33 +487,33 @@ func TestResetScopedDefault(t *testing.T) {
 
 	tcs := []struct {
 		name        string
-		routes      []route.Route
-		wantDeleted []route.Route
+		routes      []route.BSDEntry
+		wantDeleted []route.BSDEntry
 		wantWarn    bool
 	}{
 		{
 			name:        "still this run's",
-			routes:      []route.Route{primaryDefault, ownScopedDefault},
-			wantDeleted: []route.Route{added},
+			routes:      []route.BSDEntry{primaryDefault, ownScopedDefault},
+			wantDeleted: []route.BSDEntry{added},
 		},
 		{
 			name:     "replaced by the system's",
-			routes:   []route.Route{primaryDefault, system},
+			routes:   []route.BSDEntry{primaryDefault, system},
 			wantWarn: true,
 		},
 		{
 			name:     "replaced through another gateway",
-			routes:   []route.Route{otherGateway},
+			routes:   []route.BSDEntry{otherGateway},
 			wantWarn: true,
 		},
 		{
 			name:     "gone",
-			routes:   []route.Route{primaryDefault},
+			routes:   []route.BSDEntry{primaryDefault},
 			wantWarn: true,
 		},
 		{
 			name:     "duplicate",
-			routes:   []route.Route{ownScopedDefault, duplicate},
+			routes:   []route.BSDEntry{ownScopedDefault, duplicate},
 			wantWarn: true,
 		},
 	}
@@ -542,7 +542,7 @@ func TestResetScopedDefault(t *testing.T) {
 	})
 	t.Run("permission denied hints at root", func(t *testing.T) {
 		fake := &fakeRouteTable{
-			routes:    []route.Route{ownScopedDefault},
+			routes:    []route.BSDEntry{ownScopedDefault},
 			deleteErr: unix.EPERM,
 		}
 		err := resetScopedDefault(zerolog.Nop(), fake.table(), added)
@@ -559,7 +559,7 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	info, dev := testNetworkInfo(t)
 	added := applyTestJobs(t, info)
-	before, err := route.Routes(netutil.FamilyV4, 0)
+	before, err := route.List(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 
 	require.NoError(t, dev.Close())
@@ -580,14 +580,14 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 	_, ok := dumpedRoute(t, scopedDefaultRoute(info))
 	assert.False(t, ok, "the scoped default route is removed")
 
-	after, err := route.Routes(netutil.FamilyV4, 0)
+	after, err := route.List(netutil.FamilyV4, 0)
 	require.NoError(t, err)
 	for _, r := range before {
 		if r.Flags&unix.RTF_WASCLONED != 0 || r.Index == info.TUNIndex ||
 			r.GatewayLink == info.TUNIndex || isAddedRoute(r, scopedDefaultRoute(info)) {
 			continue
 		}
-		assert.True(t, slices.ContainsFunc(after, func(o route.Route) bool {
+		assert.True(t, slices.ContainsFunc(after, func(o route.BSDEntry) bool {
 			return sameRoute(o, r)
 		}), "%s of others stays", r)
 	}

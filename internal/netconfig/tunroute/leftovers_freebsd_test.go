@@ -39,8 +39,8 @@ const (
 type fakeSystem struct {
 	tun       fakeTun
 	fibs      int
-	routes    map[int][]route.Route // by FIB, both families
-	deleted   []string              // "fib N <route>" of each delete
+	routes    map[int][]route.BSDEntry // by FIB, both families
+	deleted   []string                 // "fib N <route>" of each delete
 	destroyed bool
 	// openOnRecheck opens the tun between finding it and destroying it.
 	openOnRecheck bool
@@ -73,11 +73,11 @@ func (s *fakeSystem) env() leftoverEnv {
 			return nil
 		},
 		fibCount: func() (int, error) { return s.fibs, nil },
-		dumpRoutes: func(fam netutil.Family, fib int) ([]route.Route, error) {
-			var out []route.Route
+		dumpRoutes: func(fam netutil.Family, fib int) ([]route.BSDEntry, error) {
+			var out []route.BSDEntry
 			for _, r := range s.routes[fib] {
 				if r.Dst.Addr().Is4() == (fam == netutil.FamilyV4) {
-					// Like route.Routes, the dump sets the FIB of each route.
+					// Like route.List, the dump sets the FIB of each route.
 					r.FIB = fib
 					out = append(out, r)
 				}
@@ -86,9 +86,9 @@ func (s *fakeSystem) env() leftoverEnv {
 		},
 		// deleteRoute deletes from the FIB that r carries, so a delete that
 		// lost the FIB of its route misses it, as the kernel's would.
-		deleteRoute: func(r route.Route) error {
+		deleteRoute: func(r route.BSDEntry) error {
 			fib := r.FIB
-			i := slices.IndexFunc(s.routes[fib], func(have route.Route) bool {
+			i := slices.IndexFunc(s.routes[fib], func(have route.BSDEntry) bool {
 				return have.Dst == r.Dst && have.Gateway == r.Gateway &&
 					have.GatewayScope == r.GatewayScope &&
 					have.GatewayLink == r.GatewayLink
@@ -108,8 +108,8 @@ const (
 	tagFlags    = staticFlags | unix.RTF_PROTO2
 )
 
-func tunRouteOf(dst string, flags int) route.Route {
-	return route.Route{
+func tunRouteOf(dst string, flags int) route.BSDEntry {
+	return route.BSDEntry{
 		Dst:         netip.MustParsePrefix(dst),
 		GatewayLink: testTUNIndex,
 		Index:       testTUNIndex,
@@ -118,8 +118,8 @@ func tunRouteOf(dst string, flags int) route.Route {
 	}
 }
 
-func defaultViaGateway(gateway string, flags int) route.Route {
-	return route.Route{
+func defaultViaGateway(gateway string, flags int) route.BSDEntry {
+	return route.BSDEntry{
 		Dst:     testDefaultDst,
 		Gateway: netip.MustParseAddr(gateway),
 		Index:   testPhysIndex,
@@ -130,8 +130,8 @@ func defaultViaGateway(gateway string, flags int) route.Route {
 
 // default6ViaLinkLocal returns the IPv6 default route through fe80::1 on
 // the interface with index scope, as a dump shows it.
-func default6ViaLinkLocal(scope int, flags int) route.Route {
-	return route.Route{
+func default6ViaLinkLocal(scope int, flags int) route.BSDEntry {
+	return route.BSDEntry{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: scope,
@@ -141,8 +141,8 @@ func default6ViaLinkLocal(scope int, flags int) route.Route {
 	}
 }
 
-func default6ViaLink(flags int) route.Route {
-	return route.Route{
+func default6ViaLink(flags int) route.BSDEntry {
+	return route.BSDEntry{
 		Dst:         netip.MustParsePrefix("::/0"),
 		GatewayLink: testPhysIndex,
 		Index:       testPhysIndex,
@@ -151,8 +151,8 @@ func default6ViaLink(flags int) route.Route {
 	}
 }
 
-func subnetVia(dst string, flags int) route.Route {
-	return route.Route{
+func subnetVia(dst string, flags int) route.BSDEntry {
+	return route.BSDEntry{
 		Dst:         netip.MustParsePrefix(dst),
 		GatewayLink: testPhysIndex,
 		Index:       testPhysIndex,
@@ -161,8 +161,8 @@ func subnetVia(dst string, flags int) route.Route {
 	}
 }
 
-func loopbackRoute() route.Route {
-	return route.Route{
+func loopbackRoute() route.BSDEntry {
+	return route.BSDEntry{
 		Dst:         netip.MustParsePrefix("127.0.0.1/32"),
 		GatewayLink: 1,
 		Index:       1,
@@ -172,8 +172,8 @@ func loopbackRoute() route.Route {
 }
 
 // crashedRun returns the routes that a run in fib leaves behind.
-func crashedRun(fib int) map[int][]route.Route {
-	return map[int][]route.Route{
+func crashedRun(fib int) map[int][]route.BSDEntry {
+	return map[int][]route.BSDEntry{
 		0: {
 			tunRouteOf("0.0.0.0/1", tagFlags),
 			tunRouteOf("128.0.0.0/1", tagFlags),
@@ -207,7 +207,7 @@ func TestCleanLeftovers_ClosedTunAnchor(t *testing.T) {
 		"fib 2 192.168.1.0/24",
 	}, s.deleted, "the default route goes before the subnet route")
 	assert.True(t, s.destroyed)
-	assert.Equal(t, []route.Route{loopbackRoute()}, s.routes[2])
+	assert.Equal(t, []route.BSDEntry{loopbackRoute()}, s.routes[2])
 }
 
 // TestCleanLeftovers_OtherFIBsWarnOnly checks that the tagged routes of a
@@ -215,7 +215,7 @@ func TestCleanLeftovers_ClosedTunAnchor(t *testing.T) {
 // that tells how to remove them, while the closed tun and its routes go.
 func TestCleanLeftovers_OtherFIBsWarnOnly(t *testing.T) {
 	routes := crashedRun(2)
-	routes[3] = []route.Route{defaultViaGateway("10.0.0.1", tagFlags)}
+	routes[3] = []route.BSDEntry{defaultViaGateway("10.0.0.1", tagFlags)}
 	s := &fakeSystem{tun: tunClosed, fibs: 4, routes: routes}
 
 	leftovers := clean(t, s, 3)
@@ -271,7 +271,7 @@ func TestCleanLeftovers_OtherFIBWithoutTun(t *testing.T) {
 }
 
 func TestCleanLeftovers_OtherFIBAbove15(t *testing.T) {
-	routes := map[int][]route.Route{
+	routes := map[int][]route.BSDEntry{
 		16: {defaultViaGateway("10.0.0.1", tagFlags)},
 	}
 	s := &fakeSystem{tun: tunMissing, fibs: 17, routes: routes}
@@ -320,8 +320,8 @@ func TestCleanLeftovers_TunStatusUnknown(t *testing.T) {
 
 func TestCleanLeftovers_MultipleFIBs(t *testing.T) {
 	routes := crashedRun(1)
-	routes[2] = []route.Route{defaultViaGateway("10.0.0.1", tagFlags)}
-	routes[3] = []route.Route{subnetVia("10.1.0.0/16", tagFlags)}
+	routes[2] = []route.BSDEntry{defaultViaGateway("10.0.0.1", tagFlags)}
+	routes[3] = []route.BSDEntry{subnetVia("10.1.0.0/16", tagFlags)}
 	s := &fakeSystem{tun: tunClosed, fibs: 4, routes: routes}
 
 	leftovers := clean(t, s, 1)
@@ -343,7 +343,7 @@ func TestCleanLeftovers_MultipleFIBs(t *testing.T) {
 
 func TestCleanLeftovers_ForeignRoutesStay(t *testing.T) {
 	foreignDefault := defaultViaGateway("192.168.1.1", staticFlags)
-	foreign := []route.Route{
+	foreign := []route.BSDEntry{
 		// An untagged route of the same shape, such as one of an earlier
 		// version.
 		foreignDefault,
@@ -360,7 +360,7 @@ func TestCleanLeftovers_ForeignRoutesStay(t *testing.T) {
 		// Tagged, but not static.
 		subnetVia("192.168.4.0/24", unix.RTF_UP|unix.RTF_PROTO2),
 	}
-	mainForeign := []route.Route{
+	mainForeign := []route.BSDEntry{
 		// Untagged route into the tun, such as one of an earlier version.
 		tunRouteOf("0.0.0.0/1", staticFlags),
 		// Tagged route into another interface.
@@ -375,7 +375,7 @@ func TestCleanLeftovers_ForeignRoutesStay(t *testing.T) {
 	s := &fakeSystem{
 		tun:  tunClosed,
 		fibs: 4,
-		routes: map[int][]route.Route{
+		routes: map[int][]route.BSDEntry{
 			0: slices.Clone(mainForeign),
 			2: slices.Clone(foreign),
 			3: slices.Clone(foreign),
@@ -413,7 +413,7 @@ func TestCleanLeftovers_NAT64Route(t *testing.T) {
 		tunRouteOf("64:ff9b::/96", tagFlags),
 		tunRouteOf("2001:db8:100::/40", tagFlags),
 	)
-	foreign := []route.Route{
+	foreign := []route.BSDEntry{
 		tunRouteOf("64:ff9b:1::/96", staticFlags),
 		{
 			Dst:         netip.MustParsePrefix("64:ff9b:2::/96"),
@@ -473,17 +473,17 @@ func TestCleanLeftovers_RechecksBeforeRemoving(t *testing.T) {
 
 func TestCleanLeftovers_DeleteKeepsOtherNexthops(t *testing.T) {
 	s := &fakeSystem{tun: tunMissing, fibs: 4, routes: crashedRun(3)}
-	var deletes []route.Route
+	var deletes []route.BSDEntry
 	env := s.env()
 	deleteRoute := env.deleteRoute
-	env.deleteRoute = func(r route.Route) error {
+	env.deleteRoute = func(r route.BSDEntry) error {
 		deletes = append(deletes, r)
 		return deleteRoute(r)
 	}
 
 	netconfig.RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), 3))
 
-	assert.Equal(t, []route.Route{
+	assert.Equal(t, []route.BSDEntry{
 		{FIB: 3, Dst: testDefaultDst, Gateway: netip.MustParseAddr("192.168.1.1")},
 		{FIB: 3, Dst: netip.MustParsePrefix("192.168.1.0/24"), GatewayLink: testPhysIndex},
 	}, deletes, "each delete names the FIB and the gateway of the route")
@@ -492,7 +492,7 @@ func TestCleanLeftovers_DeleteKeepsOtherNexthops(t *testing.T) {
 func TestCleanLeftovers_PermissionHint(t *testing.T) {
 	s := &fakeSystem{tun: tunMissing, fibs: 4, routes: crashedRun(3)}
 	env := s.env()
-	env.deleteRoute = func(route.Route) error {
+	env.deleteRoute = func(route.BSDEntry) error {
 		return fmt.Errorf("delete route: %w", unix.EPERM)
 	}
 
@@ -515,7 +515,7 @@ func TestLeftoversAfterReset_FreeBSD(t *testing.T) {
 	routes := crashedRun(3)
 	routes[0] = append(routes[0], tunRouteOf("0.0.0.0/1", staticFlags))
 	routes[3] = append(routes[3], defaultViaGateway("10.0.0.1", staticFlags))
-	routes[2] = []route.Route{defaultViaGateway("10.0.0.1", tagFlags)}
+	routes[2] = []route.BSDEntry{defaultViaGateway("10.0.0.1", tagFlags)}
 	s := &fakeSystem{tun: tunOpen, fibs: 4, routes: routes}
 
 	leftovers := s.env().afterReset(
@@ -540,14 +540,14 @@ func TestLeftoversAfterReset_FreeBSD(t *testing.T) {
 func TestManualRouteDelete(t *testing.T) {
 	assert.Equal(t,
 		"route -n delete default -interface ppp0 -fib 2",
-		manualRouteDelete(2, route.Route{
+		manualRouteDelete(2, route.BSDEntry{
 			Dst:         testDefaultDst,
 			GatewayLink: 4,
 			IfName:      "ppp0",
 		}))
 	assert.Equal(t,
 		"route -n delete -net 192.0.2.0/24 -fib 2",
-		manualRouteDelete(2, route.Route{
+		manualRouteDelete(2, route.BSDEntry{
 			Dst:         netip.MustParsePrefix("192.0.2.0/24"),
 			GatewayLink: 4,
 		}), "without the interface name, any route to the subnet")
@@ -561,12 +561,12 @@ func TestCleanLeftovers_IPv6Default(t *testing.T) {
 	const scope = 1 << 20
 	routes := crashedRun(3)
 	routes[3] = append(routes[3], default6ViaLinkLocal(scope, tagFlags))
-	routes[2] = []route.Route{default6ViaLink(tagFlags)}
+	routes[2] = []route.BSDEntry{default6ViaLink(tagFlags)}
 	s := &fakeSystem{tun: tunMissing, fibs: 4, routes: routes}
-	var deletes []route.Route
+	var deletes []route.BSDEntry
 	env := s.env()
 	deleteRoute := env.deleteRoute
-	env.deleteRoute = func(r route.Route) error {
+	env.deleteRoute = func(r route.BSDEntry) error {
 		deletes = append(deletes, r)
 		return deleteRoute(r)
 	}
@@ -579,13 +579,13 @@ func TestCleanLeftovers_IPv6Default(t *testing.T) {
 		"fib 3 192.168.1.0/24",
 		"fib 3 ::/0",
 	}, s.deleted)
-	assert.Contains(t, deletes, route.Route{
+	assert.Contains(t, deletes, route.BSDEntry{
 		FIB:          3,
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: scope,
 	}, "the delete carries the scope of the link-local gateway")
-	assert.Equal(t, []route.Route{default6ViaLink(tagFlags)}, s.routes[2])
+	assert.Equal(t, []route.BSDEntry{default6ViaLink(tagFlags)}, s.routes[2])
 
 	var warned []netconfig.Leftover
 	for _, l := range leftovers {
@@ -644,7 +644,7 @@ func TestManualRouteDelete_LinkLocalGateway(t *testing.T) {
 // IPv6 routes into the closed tun, the NAT64 one included, the configured
 // FIB's IPv6 default route, and the tun.
 func TestCleanLeftovers_IPv6OnlyRun(t *testing.T) {
-	routes := map[int][]route.Route{
+	routes := map[int][]route.BSDEntry{
 		0: {
 			tunRouteOf("2000::/3", tagFlags),
 			tunRouteOf("64:ff9b::/96", tagFlags),
@@ -662,7 +662,7 @@ func TestCleanLeftovers_IPv6OnlyRun(t *testing.T) {
 	}, s.deleted)
 	assert.True(t, s.destroyed)
 	assert.Empty(t, s.routes[0])
-	assert.Equal(t, []route.Route{loopbackRoute()}, s.routes[3])
+	assert.Equal(t, []route.BSDEntry{loopbackRoute()}, s.routes[3])
 	for _, l := range leftovers {
 		assert.NotNil(t, l.Remove, "nothing is only warned about: %s", l.Description)
 	}
@@ -689,7 +689,7 @@ func leftoverTestFIB(t *testing.T) int {
 	}
 	fib := int(fibs) - 1
 	for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
-		routes, err := route.Routes(fam, fib)
+		routes, err := route.List(fam, fib)
 		require.NoError(t, err)
 		for _, r := range routes {
 			if r.Dst.Bits() == 0 || isTaggedRoute(r) {
@@ -723,16 +723,16 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		RouteTargets:      mainFIBTargetsV4,
 		IPv6Enabled:       false,
 		HasIPv6Egress:     false,
-		IPv6FIBDefault:    route.Route{},
+		IPv6FIBDefault:    route.BSDEntry{},
 	}
 	// Each route added is deleted at the end whatever happens; one that the
 	// cleanup removed fails to delete harmlessly. A route that failed to add
 	// is not deleted, as it may be someone else's.
-	addTestRoute := func(r route.Route) {
-		require.NoError(t, route.AddRoute(r), "add %s", r)
-		t.Cleanup(func() { _ = route.DeleteRoute(r) })
+	addTestRoute := func(r route.BSDEntry) {
+		require.NoError(t, route.Add(r), "add %s", r)
+		t.Cleanup(func() { _ = route.Delete(r) })
 	}
-	var added []route.Route
+	var added []route.BSDEntry
 	for _, job := range buildJobs(info, newTestIPv6Switch(), zerolog.Nop()) {
 		add, ok := job.Apply.(routeAddAction)
 		if !ok || add.Route.FIB != fib {
@@ -742,7 +742,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 		added = append(added, add.Route)
 	}
 	require.Len(t, added, 2, "the FIB subnet and default routes")
-	foreign := route.Route{
+	foreign := route.BSDEntry{
 		FIB:         fib,
 		Dst:         netip.MustParsePrefix("198.51.100.0/24"),
 		GatewayLink: lo.Index,
@@ -753,7 +753,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 	env.tunName = testLeftoverTun
 	netconfig.RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), fib))
 
-	routes, err := route.Routes(netutil.FamilyV4, fib)
+	routes, err := route.List(netutil.FamilyV4, fib)
 	require.NoError(t, err)
 	for _, r := range added {
 		assert.NotContains(t, routeDsts(routes), r.Dst)
@@ -787,7 +787,7 @@ func TestCleanLeftovers_ClosedTun_RequireRoot(t *testing.T) {
 	assert.ErrorIs(t, err, unix.ENXIO)
 }
 
-func routeDsts(routes []route.Route) []netip.Prefix {
+func routeDsts(routes []route.BSDEntry) []netip.Prefix {
 	dsts := make([]netip.Prefix, 0, len(routes))
 	for _, r := range routes {
 		dsts = append(dsts, r.Dst)

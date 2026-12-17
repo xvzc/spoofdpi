@@ -31,17 +31,17 @@ type captureNetlink interface {
 	// Rules and Routes dump fam; what the kernel does not support, such
 	// as IPv6 or policy routing, dumps as empty.
 	Rules(fam netutil.Family) ([]route.Rule, error)
-	Routes(fam netutil.Family) ([]route.RouteEntry, error)
+	Routes(fam netutil.Family) ([]route.LinuxEntry, error)
 	// InterfaceAddrs returns the addresses of every interface by index.
 	InterfaceAddrs() (map[int][]netip.Addr, error)
 	DeleteRule(r route.Rule) error
-	DeleteRoute(e route.RouteEntry) error
+	DeleteRoute(e route.LinuxEntry) error
 }
 
 // captureSnapshot is a dump of the kernel's rules and routes.
 type captureSnapshot struct {
 	rules  map[netutil.Family][]route.Rule
-	routes map[netutil.Family][]route.RouteEntry
+	routes map[netutil.Family][]route.LinuxEntry
 	// tunIndex is the index of linuxTUNName, or 0 when it does not exist.
 	tunIndex int
 	// addrs are the addresses of every interface by index.
@@ -53,7 +53,7 @@ type captureSnapshot struct {
 func takeCaptureSnapshot(nl captureNetlink) (captureSnapshot, error) {
 	snap := captureSnapshot{
 		rules:  make(map[netutil.Family][]route.Rule),
-		routes: make(map[netutil.Family][]route.RouteEntry),
+		routes: make(map[netutil.Family][]route.LinuxEntry),
 	}
 	var err error
 	if snap.tunIndex, err = nl.TUNIndex(); err != nil {
@@ -75,7 +75,7 @@ func takeCaptureSnapshot(nl captureNetlink) (captureSnapshot, error) {
 
 // routeText describes e with the name of its interface, or its index when
 // the interface is gone, for messages that a person reads.
-func routeText(e route.RouteEntry) string {
+func routeText(e route.LinuxEntry) string {
 	return e.StringWithNames(func(index int) string {
 		if iface, err := net.InterfaceByIndex(index); err == nil {
 			return iface.Name
@@ -99,11 +99,11 @@ type captureScan struct {
 	// IPv4 first.
 	anchors []captureAnchor
 	// routes are the routes in the anchors' tables that may be removed.
-	routes []route.RouteEntry
+	routes []route.LinuxEntry
 	// taggedRules and taggedRoutes carry TUN mode's tag but are not tied
 	// to an anchor, so they are only reported.
 	taggedRules  []route.Rule
-	taggedRoutes []route.RouteEntry
+	taggedRoutes []route.LinuxEntry
 	// legacyRules are untagged rules shaped like those of spoofdpi builds
 	// that did not tag them, which are only reported.
 	legacyRules []route.Rule
@@ -114,7 +114,7 @@ type captureScan struct {
 	// gateway. They are only reported, as such a setup may be the user's
 	// own source routing.
 	sourceRules  []route.Rule
-	sourceRoutes []route.RouteEntry
+	sourceRoutes []route.LinuxEntry
 }
 
 // lowestMainPref returns the pref of the lowest main rule of rules.
@@ -283,16 +283,16 @@ func isLegacySourceRule(r route.Rule) bool {
 // gatewayDefaultRoute returns the IPv4 default route through a gateway in
 // table that `ip route add` added (proto boot), if routes hold one.
 func gatewayDefaultRoute(
-	routes []route.RouteEntry,
+	routes []route.LinuxEntry,
 	table uint32,
-) (route.RouteEntry, bool) {
+) (route.LinuxEntry, bool) {
 	for _, e := range routes {
 		if e.Table == table && e.Dst.Bits() == 0 && e.Gateway.IsValid() &&
 			e.Protocol == rtprotBoot {
 			return e, true
 		}
 	}
-	return route.RouteEntry{}, false
+	return route.LinuxEntry{}, false
 }
 
 // rtprotBoot is the protocol of routes that `ip route add` adds without
@@ -303,9 +303,9 @@ const rtprotBoot uint8 = 3
 // spoofdpi v1.6.0 and earlier (see captureScan.sourceRules): the rule's
 // source is an address of the interface its table's default route leaves
 // by, and both routes carry proto boot.
-func legacySource(s captureSnapshot) ([]route.Rule, []route.RouteEntry) {
+func legacySource(s captureSnapshot) ([]route.Rule, []route.LinuxEntry) {
 	var rules []route.Rule
-	var routes []route.RouteEntry
+	var routes []route.LinuxEntry
 	done := make(map[uint32]bool)
 	v4Routes := s.routes[netutil.FamilyV4]
 	for _, r := range s.rules[netutil.FamilyV4] {
@@ -490,13 +490,13 @@ var errNotLeftover = errors.New(
 // removeCaptureRoute returns the Remove of the route leftover e. It
 // removes e only when a fresh dump still shows it as a leftover and the
 // kernel's delete cannot hit another route.
-func removeCaptureRoute(nl captureNetlink, e route.RouteEntry) func() error {
+func removeCaptureRoute(nl captureNetlink, e route.LinuxEntry) func() error {
 	return func() error {
 		snap, scan, err := rescan(nl)
 		if err != nil {
 			return err
 		}
-		if !slices.ContainsFunc(scan.routes, func(x route.RouteEntry) bool {
+		if !slices.ContainsFunc(scan.routes, func(x route.LinuxEntry) bool {
 			return reflect.DeepEqual(x, e)
 		}) {
 			return errNotLeftover
@@ -505,7 +505,7 @@ func removeCaptureRoute(nl captureNetlink, e route.RouteEntry) func() error {
 		if e.Dst.Addr().Is6() {
 			fam = netutil.FamilyV6
 		}
-		if route.RouteDeleteAmbiguous(e, snap.routes[fam]) {
+		if route.DeleteAmbiguous(e, snap.routes[fam]) {
 			return errors.New("the delete could remove another route; left in place")
 		}
 		return withRootHint(nl.DeleteRoute(e))
@@ -563,7 +563,7 @@ func checkRuleLeftover(
 // tableEmpty reports whether no route of any family is in table.
 func (s captureSnapshot) tableEmpty(table uint32) bool {
 	for _, fam := range captureFamilies {
-		if slices.ContainsFunc(s.routes[fam], func(e route.RouteEntry) bool {
+		if slices.ContainsFunc(s.routes[fam], func(e route.LinuxEntry) bool {
 			return e.Table == table
 		}) {
 			return false

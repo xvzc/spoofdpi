@@ -356,13 +356,13 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 		Protocol:    213,
 		HasProtocol: true,
 	}}, jobs[3].Apply)
-	assert.Equal(t, routeAction{add: true, entry: route.RouteEntry{
+	assert.Equal(t, routeAction{add: true, entry: route.LinuxEntry{
 		Table:    0x53504401,
 		Dst:      netip.MustParsePrefix("0.0.0.0/0"),
 		Oif:      7,
 		Protocol: 213,
-		Scope:    route.RouteScopeLink,
-		Type:     route.RouteTypeUnicast,
+		Scope:    route.ScopeLink,
+		Type:     route.TypeUnicast,
 	}, dev: "tun-spoofdpi"}, jobs[6].Apply)
 	assert.Equal(t, addressAction{
 		add: true,
@@ -384,13 +384,13 @@ func TestBuildJobs_Linux_Values(t *testing.T) {
 	}}, jobs[11].Apply)
 	assert.Equal(t, ipv6ForwardAction{sw: sw, on: true}, jobs[12].Apply)
 	assert.Equal(t, ipv6CaptureStartAction{
-		add: routeAction{add: true, entry: route.RouteEntry{
+		add: routeAction{add: true, entry: route.LinuxEntry{
 			Table:    0x53504401,
 			Dst:      netip.MustParsePrefix("2000::/3"),
 			Oif:      7,
 			Protocol: 213,
-			Scope:    route.RouteScopeUniverse,
-			Type:     route.RouteTypeUnicast,
+			Scope:    route.ScopeUniverse,
+			Type:     route.TypeUnicast,
 		}, dev: "tun-spoofdpi"},
 		sw:     sw,
 		logger: logger,
@@ -1052,7 +1052,7 @@ func TestBuildJobs_Linux_IPv6OnlyCrashLeftovers(t *testing.T) {
 			name := fmt.Sprintf("after %d jobs, routes kept %v", n, keepRoutes)
 			t.Run(name, func(t *testing.T) {
 				var rules []route.Rule
-				var routes []route.RouteEntry
+				var routes []route.LinuxEntry
 				for _, j := range jobs[:n] {
 					switch a := unwrapCaptureStart(j.Apply).(type) {
 					case ruleAction:
@@ -1317,14 +1317,14 @@ func assertLiveIPv6(t *testing.T, info *tunNetworkInfoLinux, snap captureSnapsho
 		Dst:      ipv6.GlobalUnicast,
 		Oif:      info.TUNIndex,
 		Protocol: captureProtocol,
-		Type:     route.RouteTypeUnicast,
+		Type:     route.TypeUnicast,
 	}}
 	for _, p := range info.NAT64Prefixes {
 		wantRoutes = append(wantRoutes, routeShape{
 			Dst:      p,
 			Oif:      info.TUNIndex,
 			Protocol: captureProtocol,
-			Type:     route.RouteTypeUnicast,
+			Type:     route.TypeUnicast,
 		})
 	}
 	assert.ElementsMatch(t, wantRoutes, routes, "the IPv6 routes of the capture table")
@@ -1408,7 +1408,7 @@ func liveNetworkInfo(
 ) *tunNetworkInfoLinux {
 	t.Helper()
 	var rules []route.Rule
-	var routes []route.RouteEntry
+	var routes []route.LinuxEntry
 	for _, fam := range captureFamilies {
 		rules = append(rules, snap.rules[fam]...)
 		routes = append(routes, snap.routes[fam]...)

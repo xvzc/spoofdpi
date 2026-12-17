@@ -91,8 +91,8 @@ type leftoverEnv struct {
 	tunIndex    func(name string) (index int, isTun bool, err error)
 	destroy     func(name string) error
 	fibCount    func() (int, error)
-	dumpRoutes  func(fam netutil.Family, fib int) ([]route.Route, error)
-	deleteRoute func(r route.Route) error
+	dumpRoutes  func(fam netutil.Family, fib int) ([]route.BSDEntry, error)
+	deleteRoute func(r route.BSDEntry) error
 }
 
 func systemLeftoverEnv() leftoverEnv {
@@ -105,8 +105,8 @@ func systemLeftoverEnv() leftoverEnv {
 			n, err := unix.SysctlUint32("net.fibs")
 			return int(n), err
 		},
-		dumpRoutes:  route.Routes,
-		deleteRoute: route.DeleteRoute,
+		dumpRoutes:  route.List,
+		deleteRoute: route.Delete,
 	}
 }
 
@@ -219,7 +219,7 @@ func (e leftoverEnv) mainFIBLeftovers(
 	tunIndex int,
 	warnUntagged bool,
 ) []netconfig.Leftover {
-	isMainRoute := func(r route.Route) bool {
+	isMainRoute := func(r route.BSDEntry) bool {
 		return isMainFIBRouteShape(r, tunIndex)
 	}
 	return slices.Concat(
@@ -286,7 +286,7 @@ func (e leftoverEnv) routeLeftovers(
 	logger zerolog.Logger,
 	fam netutil.Family,
 	fib int,
-	isShape func(route.Route) bool,
+	isShape func(route.BSDEntry) bool,
 	warnUntagged bool,
 ) []netconfig.Leftover {
 	routes, err := e.dumpRoutes(fam, fib)
@@ -299,7 +299,7 @@ func (e leftoverEnv) routeLeftovers(
 	// Default routes go first, the reverse of the order they are added in:
 	// the gateway of a FIB default route is reached through the subnet
 	// route.
-	slices.SortStableFunc(routes, func(a, b route.Route) int {
+	slices.SortStableFunc(routes, func(a, b route.BSDEntry) int {
 		return min(a.Dst.Bits(), 1) - min(b.Dst.Bits(), 1)
 	})
 	var leftovers []netconfig.Leftover
@@ -331,7 +331,7 @@ func (e leftoverEnv) routeLeftovers(
 func (e leftoverEnv) removeRoute(
 	fam netutil.Family,
 	fib int,
-	want route.Route,
+	want route.BSDEntry,
 ) func() error {
 	return func() error {
 		routes, err := e.dumpRoutes(fam, fib)
@@ -341,7 +341,7 @@ func (e leftoverEnv) removeRoute(
 		if !slices.Contains(routes, want) {
 			return errors.New("the route changed or went away since it was found")
 		}
-		err = e.deleteRoute(route.Route{
+		err = e.deleteRoute(route.BSDEntry{
 			FIB:          want.FIB,
 			Dst:          want.Dst,
 			Gateway:      want.Gateway,
@@ -378,7 +378,7 @@ func (e leftoverEnv) afterReset(
 }
 
 // isTaggedRoute reports whether r carries routeTag.
-func isTaggedRoute(r route.Route) bool {
+func isTaggedRoute(r route.BSDEntry) bool {
 	return r.Flags&routeTag != 0
 }
 
@@ -391,7 +391,7 @@ const kernelRouteFlags = unix.RTF_DYNAMIC | unix.RTF_LLDATA | unix.RTF_PINNED |
 
 // isStaticRoute reports whether r was added by a program, as `route add`
 // does, rather than by the kernel, and forwards traffic.
-func isStaticRoute(r route.Route) bool {
+func isStaticRoute(r route.BSDEntry) bool {
 	return r.Flags&unix.RTF_STATIC != 0 && r.Flags&kernelRouteFlags == 0
 }
 
@@ -400,7 +400,7 @@ func isStaticRoute(r route.Route) bool {
 // or an interface, or an IPv4 route to a subnet through an interface. A
 // route to a loopback address, such as the one the rc scripts add to every
 // FIB, is not one.
-func isFIBRouteShape(r route.Route) bool {
+func isFIBRouteShape(r route.BSDEntry) bool {
 	if !isStaticRoute(r) || !r.Dst.Addr().Is4() || r.Dst.Addr().IsLoopback() {
 		return false
 	}
@@ -415,7 +415,7 @@ func isFIBRouteShape(r route.Route) bool {
 // isFIBRouteShape6 reports whether r has the shape of the IPv6 route that
 // spoofdpi adds to its FIB, the tag aside: an IPv6 default route through a
 // link-local gateway with its scope, or through an interface.
-func isFIBRouteShape6(r route.Route) bool {
+func isFIBRouteShape6(r route.BSDEntry) bool {
 	if !isStaticRoute(r) || !r.Dst.Addr().Is6() || r.Dst.Addr().IsLoopback() ||
 		r.Dst.Bits() != 0 {
 		return false
@@ -431,7 +431,7 @@ func isFIBRouteShape6(r route.Route) bool {
 // mainFIBTargetsV4, ipv6.GlobalUnicast or a NAT64 prefix through the
 // interface tunIndex. Any valid NAT64 prefix counts, as the network's
 // prefix may have changed since the run that added the route.
-func isMainFIBRouteShape(r route.Route, tunIndex int) bool {
+func isMainFIBRouteShape(r route.BSDEntry, tunIndex int) bool {
 	isTarget := r.Dst == ipv6.GlobalUnicast || slices.Contains(mainFIBTargetsV4, r.Dst) ||
 		isNAT64Prefix(r.Dst)
 	return isTarget && isStaticRoute(r) &&
@@ -446,7 +446,7 @@ func isNAT64Prefix(p netip.Prefix) bool {
 
 // manualRouteDelete returns the route(8) command that deletes r from fib. A
 // link-local gateway carries its scope as a zone, such as fe80::1%em0.
-func manualRouteDelete(fib int, r route.Route) string {
+func manualRouteDelete(fib int, r route.BSDEntry) string {
 	args := []string{"route", "-n", "delete"}
 	if r.Dst.Addr().Is6() {
 		args = append(args, "-inet6")
@@ -470,7 +470,7 @@ func manualRouteDelete(fib int, r route.Route) string {
 
 // scopeName returns the name of the interface of the GatewayScope of r, or,
 // when it cannot be looked up, IfName, or else the scope's index.
-func scopeName(r route.Route) string {
+func scopeName(r route.BSDEntry) string {
 	if iface, err := net.InterfaceByIndex(r.GatewayScope); err == nil {
 		return iface.Name
 	}

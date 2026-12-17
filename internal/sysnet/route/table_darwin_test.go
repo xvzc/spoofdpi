@@ -20,7 +20,7 @@ import (
 // `route add -ifscope en0 default 172.20.0.1`, tagged: RTF_IFSCOPE with
 // the scope in rtm_index.
 func TestRouteMessage_Scoped(t *testing.T) {
-	m := parsedRouteMessage(t, unix.RTM_ADD, Route{
+	m := parsedRouteMessage(t, unix.RTM_ADD, BSDEntry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("172.20.0.1"),
 		Index:   11,
@@ -73,7 +73,7 @@ func TestTableRoutes_DarwinKernelForm(t *testing.T) {
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(scoped, cloned...))
 	require.NoError(t, err)
-	assert.Equal(t, []Route{
+	assert.Equal(t, []BSDEntry{
 		{
 			Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 			Gateway: netip.MustParseAddr("172.20.0.1"),
@@ -91,12 +91,12 @@ func TestTableRoutes_DarwinKernelForm(t *testing.T) {
 	}, tableRoutes(msgs, netutil.FamilyV4, names))
 }
 
-func TestRoutes_DarwinHasNoFIBs(t *testing.T) {
-	_, err := Routes(netutil.FamilyV4, 1)
+func TestList_DarwinHasNoFIBs(t *testing.T) {
+	_, err := List(netutil.FamilyV4, 1)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no FIBs")
 
-	err = DeleteRoute(Route{FIB: 1, Dst: netip.MustParsePrefix("192.0.2.123/32")})
+	err = Delete(BSDEntry{FIB: 1, Dst: netip.MustParsePrefix("192.0.2.123/32")})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no FIBs")
 }
@@ -132,7 +132,7 @@ func TestRouteMessage_DarwinLinkGateway(t *testing.T) {
 				assert.Equal(t, tc.iface.Index, index)
 				return linkGatewayOf(tc.iface), nil
 			}
-			m, err := routeMessage(unix.RTM_ADD, Route{
+			m, err := routeMessage(unix.RTM_ADD, BSDEntry{
 				Dst:         netip.MustParsePrefix("192.0.2.123/32"),
 				GatewayLink: tc.iface.Index,
 			}, link)
@@ -174,11 +174,11 @@ func TestLinkGateway_Loopback(t *testing.T) {
 func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 	tcs := []struct {
 		name string
-		r    Route
+		r    BSDEntry
 	}{
 		{
 			name: "scoped default via gateway",
-			r: Route{
+			r: BSDEntry{
 				Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 				Gateway: netip.MustParseAddr("172.20.0.1"),
 				Index:   11,
@@ -187,7 +187,7 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 		},
 		{
 			name: "link-local gateway",
-			r: Route{
+			r: BSDEntry{
 				Dst:     netip.MustParsePrefix("::/0"),
 				Gateway: netip.MustParseAddr("fe80::1%en0"),
 				Index:   11,
@@ -196,7 +196,7 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 		},
 		{
 			name: "dumped link-local gateway with its scope",
-			r: Route{
+			r: BSDEntry{
 				Dst:          netip.MustParsePrefix("::/0"),
 				Gateway:      netip.MustParseAddr("fe80::1"),
 				GatewayScope: 11,
@@ -206,7 +206,7 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 		},
 		{
 			name: "link gateway",
-			r: Route{
+			r: BSDEntry{
 				Dst:         netip.MustParsePrefix("2000::/3"),
 				GatewayLink: 21,
 				Flags:       unix.RTF_PROTO2,
@@ -233,7 +233,7 @@ func TestRouteMessage_DarwinDeleteWithoutGateway(t *testing.T) {
 // its scope.
 func TestRouteMessage_DarwinRefusesLinkLocalGateway(t *testing.T) {
 	for _, scope := range []int{0, 4} {
-		_, err := routeMessage(unix.RTM_ADD, Route{
+		_, err := routeMessage(unix.RTM_ADD, BSDEntry{
 			Dst:          netip.MustParsePrefix("::/0"),
 			Gateway:      netip.MustParseAddr("fe80::1"),
 			GatewayScope: scope,
@@ -272,7 +272,7 @@ func TestTableRoutes_DarwinLinkLocalGateway(t *testing.T) {
 
 	msgs, err := xroute.ParseRIB(xroute.RIBTypeRoute, append(scopeID, kame...))
 	require.NoError(t, err)
-	want := Route{
+	want := BSDEntry{
 		Dst:          netip.MustParsePrefix("::/0"),
 		Gateway:      netip.MustParseAddr("fe80::1"),
 		GatewayScope: 11,
@@ -280,7 +280,7 @@ func TestTableRoutes_DarwinLinkLocalGateway(t *testing.T) {
 		IfName:       "en0",
 		Flags:        flags,
 	}
-	assert.Equal(t, []Route{want, want},
+	assert.Equal(t, []BSDEntry{want, want},
 		tableRoutes(msgs, netutil.FamilyV6, map[int]string{11: "en0"}))
 }
 
@@ -288,15 +288,15 @@ func TestTableRoutes_DarwinLinkLocalGateway(t *testing.T) {
 // has only one table.
 func tableTestFIB(*testing.T) int { return 0 }
 
-// TestAddDeleteRoute_Scoped_RequireRoot adds a tagged route scoped to lo0
+// TestAddDelete_Scoped_RequireRoot adds a tagged route scoped to lo0
 // via 127.0.0.1, as `route add -ifscope lo0 -net 192.0.2.0/24 127.0.0.1`
 // does, and deletes it.
-func TestAddDeleteRoute_Scoped_RequireRoot(t *testing.T) {
+func TestAddDelete_Scoped_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
 
-	r := Route{
+	r := BSDEntry{
 		Dst:     netip.MustParsePrefix("192.0.2.0/24"),
 		Gateway: netip.MustParseAddr("127.0.0.1"),
 		Index:   lo.Index,
