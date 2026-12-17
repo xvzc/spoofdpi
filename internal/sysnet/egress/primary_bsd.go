@@ -1,6 +1,6 @@
 //go:build darwin || freebsd
 
-package route
+package egress
 
 import (
 	"fmt"
@@ -10,6 +10,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif/ifinfo"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
@@ -35,7 +36,7 @@ type PrimaryFallback struct {
 // the default routes cannot be read (fallback.DefaultsErr), the primary
 // interface is returned as is.
 func PrimaryInterface() (iface *net.Interface, fallback PrimaryFallback, err error) {
-	defaultRoute, err := LookupDefaultV4()
+	defaultRoute, err := route.LookupDefaultV4()
 	if err != nil {
 		return nil, PrimaryFallback{}, fmt.Errorf("primary interface: %w", err)
 	}

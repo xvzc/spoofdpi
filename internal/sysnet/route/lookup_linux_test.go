@@ -49,7 +49,7 @@ func ipRouteGet(t *testing.T, dst netip.Addr) (res ipRouteGetResult, ok bool) {
 func TestLookup_MatchesIPRouteGet(t *testing.T) {
 	for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
 		t.Run(fam.String(), func(t *testing.T) {
-			dst := probeDst(fam)
+			dst := testDst(fam)
 			want, ok := ipRouteGet(t, dst)
 			got, err := Lookup(dst)
 			if !ok {
@@ -112,7 +112,7 @@ func ipRouteGetPrefix(t *testing.T, dst netip.Addr) (_ netip.Prefix, ok bool) {
 }
 
 func TestPrefixTo_MatchesIPRouteGet(t *testing.T) {
-	dsts := []netip.Addr{probeDstV4}
+	dsts := []netip.Addr{testDstV4}
 	for _, r := range tunCandidateRanges {
 		local := r.Addr().Next()
 		dsts = append(dsts, local, local.Next())

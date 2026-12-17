@@ -14,7 +14,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 const (
@@ -62,7 +62,7 @@ func openCapture(kind captureKind, servers []netip.Addr) (packetSource, error) {
 	case captureTCPFlows:
 		filter = capture.TCPHosts(servers)
 	}
-	iface, _, err := route.InternetInterface()
+	iface, _, err := egress.InternetInterface()
 	if err != nil {
 		return nil, err
 	}

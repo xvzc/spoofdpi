@@ -17,7 +17,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
@@ -25,21 +25,21 @@ import (
 // internetRoute returns the IPv4 route of the interface the kernel routes
 // the internet through, as TUN mode pins its sockets to, or skips the test
 // when there is none.
-func internetRoute(t *testing.T) *route.Egress {
+func internetRoute(t *testing.T) *egress.Egress {
 	t.Helper()
-	iface, localIP, err := route.InternetInterface()
+	iface, localIP, err := egress.InternetInterface()
 	if err != nil {
 		t.Skipf("no IPv4 default route: %v", err)
 	}
-	return &route.Egress{Family: netutil.FamilyV4, Iface: *iface, LocalIP: localIP}
+	return &egress.Egress{Family: netutil.FamilyV4, Iface: *iface, LocalIP: localIP}
 }
 
 // loopbackRoute returns a route of fam through the loopback interface.
-func loopbackRoute(t *testing.T, fam netutil.Family) *route.Egress {
+func loopbackRoute(t *testing.T, fam netutil.Family) *egress.Egress {
 	t.Helper()
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
-	return &route.Egress{Family: fam, Iface: *lo}
+	return &egress.Egress{Family: fam, Iface: *lo}
 }
 
 // boundIf returns the IP_BOUND_IF of c's socket.
@@ -99,7 +99,7 @@ func listenUDP6Loopback(
 
 func TestControl_Darwin(t *testing.T) {
 	assert.Nil(t, Control(nil, 0))
-	assert.Nil(t, Control(&route.Egress{}, 0))
+	assert.Nil(t, Control(&egress.Egress{}, 0))
 
 	t.Run("ipv4", func(t *testing.T) {
 		rt := loopbackRoute(t, netutil.FamilyV4)
@@ -176,7 +176,7 @@ func TestBindDialer_UsesControl(t *testing.T) {
 // The control is checked on a socket of its own: this host may have no
 // IPv6 route to dial through.
 func TestBindDialer_IPv6(t *testing.T) {
-	egress4 := &route.Egress{
+	egress4 := &egress.Egress{
 		Family: netutil.FamilyV4,
 		Iface:  net.Interface{Index: 999, Name: "en999"},
 	}
@@ -254,7 +254,7 @@ func TestControlLive_RawSocket_RequireRoot(t *testing.T) {
 // openPinned opens the IPv4 sender of fake packets pinned to rt's
 // interface, and checks that the raw socket's IP_BOUND_IF is that
 // interface.
-func openPinned(t *testing.T, rt *route.Egress) inject.Sender {
+func openPinned(t *testing.T, rt *egress.Egress) inject.Sender {
 	t.Helper()
 	control := Control(rt, 0)
 	require.NotNil(t, control)

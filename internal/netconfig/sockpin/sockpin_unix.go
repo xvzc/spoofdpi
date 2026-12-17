@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 // Binder pins the connections that TUN mode dials to the physical egress
@@ -17,9 +17,9 @@ import (
 // interface on Linux and darwin, and to FIB fibID, whose default route is
 // the physical egress, on FreeBSD.
 type Binder struct {
-	egress4 *route.Egress
+	egress4 *egress.Egress
 	// egress6 is nil when IPv6 is off.
-	egress6 *route.Egress
+	egress6 *egress.Egress
 	// fibID is used only on FreeBSD.
 	fibID int
 }
@@ -27,13 +27,13 @@ type Binder struct {
 // NewBinder returns the Binder for the IPv4 and IPv6 egresses and FIB
 // fibID. fibID is used only on FreeBSD, where the Binder binds nothing
 // when fibID is not positive.
-func NewBinder(egress4, egress6 *route.Egress, fibID int) *Binder {
+func NewBinder(egress4, egress6 *egress.Egress, fibID int) *Binder {
 	return &Binder{egress4: egress4, egress6: egress6, fibID: fibID}
 }
 
 // egressFor returns the egress of target's family, egress4 or egress6, or
 // an error when that family has none.
-func egressFor(egress4, egress6 *route.Egress, target net.IP) (*route.Egress, error) {
+func egressFor(egress4, egress6 *egress.Egress, target net.IP) (*egress.Egress, error) {
 	rt, fam := egress4, netutil.FamilyV4
 	if target.To4() == nil {
 		rt, fam = egress6, netutil.FamilyV6
@@ -52,7 +52,7 @@ func bindEgress(
 	dialer *net.Dialer,
 	network string,
 	target net.IP,
-	rt *route.Egress,
+	rt *egress.Egress,
 	control func(network, address string, c syscall.RawConn) error,
 ) error {
 	if target.To4() == nil {

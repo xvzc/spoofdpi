@@ -9,6 +9,10 @@ import (
 	"strings"
 )
 
+// probeDstV4 stands for "the internet" in the route lookups of
+// FindSafeCIDR, as egress.ProbeDst does for IPv4.
+var probeDstV4 = netip.MustParseAddr("192.0.2.1")
+
 // tunCandidateRanges are the ranges, in order, that FindSafeCIDR walks in
 // /30 steps from their start for the TUN's subnet.
 var tunCandidateRanges = []netip.Prefix{

@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 func TestSysProxyJobs_ServiceNameIsOneArgument(t *testing.T) {
@@ -399,7 +399,7 @@ func TestNetworksetupAction(t *testing.T) {
 }
 
 func TestBuildSysProxyJobs_PreviousUnreadable(t *testing.T) {
-	iface, _, err := route.PrimaryInterface()
+	iface, _, err := egress.PrimaryInterface()
 	if err != nil {
 		t.Skipf("no primary interface: %v", err)
 	}
@@ -422,7 +422,7 @@ func TestBuildSysProxyJobs_PreviousUnreadable(t *testing.T) {
 }
 
 func TestBuildSysProxyJobs_CarriesPrevious(t *testing.T) {
-	iface, _, err := route.PrimaryInterface()
+	iface, _, err := egress.PrimaryInterface()
 	if err != nil {
 		t.Skipf("no primary interface: %v", err)
 	}

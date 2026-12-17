@@ -1,10 +1,11 @@
 //go:build darwin || freebsd
 
-package route
+package egress
 
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +13,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock/rtsocktest"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif/ifinfo"
+	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route/routetest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -176,7 +178,7 @@ func TestPrimaryInterface_MatchesRouteCommand(t *testing.T) {
 	want, ok := routetest.Get(t, "default")
 	got, fallback, err := PrimaryInterface()
 	if !ok {
-		require.ErrorIs(t, err, ErrNoIPv4)
+		require.ErrorIs(t, err, route.ErrNoIPv4)
 		t.Skip("route reports no default route")
 	}
 	require.NoError(t, err)
@@ -206,5 +208,25 @@ func TestDefaultLinks_Live(t *testing.T) {
 			assert.Positive(t, info.Index)
 			assert.NotEmpty(t, info.Name)
 		}
+	}
+}
+
+// TestDefaultLinks_MatchesLookup checks that defaultLinks lists the link of
+// the kernel's route to the probe destination, which has no route of its
+// own, so that the kernel uses a default route.
+func TestDefaultLinks_MatchesLookup(t *testing.T) {
+	for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
+		t.Run(fam.String(), func(t *testing.T) {
+			path, err := route.Lookup(ProbeDst(fam))
+			if err != nil {
+				t.Skipf("no route to the probe destination: %v", err)
+			}
+
+			links, err := defaultLinks(fam)
+			require.NoError(t, err)
+			assert.True(t, slices.ContainsFunc(links, func(l ifinfo.Interface) bool {
+				return l.Index == path.Iface.Index
+			}), "defaults %v lack %s", links, path.Iface.Name)
+		})
 	}
 }

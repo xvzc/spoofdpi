@@ -25,7 +25,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 // Options tell what the TUN network config routes into the TUN, and
@@ -36,11 +36,11 @@ type Options struct {
 	// Egress4 is the IPv4 egress, or nil when no IPv4 is routed into the
 	// TUN: when the global ip-families has no ipv4 (IPv4Excluded), or the
 	// host has no IPv4 egress, as on an IPv6-only network.
-	Egress4 *route.Egress
+	Egress4 *egress.Egress
 	// Egress6 is the IPv6 egress, or nil when no IPv6 is routed into the
 	// TUN: when the global ip-families has no ipv6, or the host has no IPv6
 	// egress.
-	Egress6 *route.Egress
+	Egress6 *egress.Egress
 	// IPv4Excluded tells that the host has an IPv4 egress that is not
 	// routed into the TUN, as the global ip-families has no ipv4.
 	IPv4Excluded bool

@@ -10,24 +10,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-// Probe destinations stand for "the internet" in route lookups. Lookup
-// sends no packet to them. The IPv4 one is a documentation address (RFC
-// 5737). The IPv6 one is a global address, Google Public DNS, because
-// the documentation range 2001:db8::/32 may be blackholed.
-var (
-	probeDstV4 = netip.MustParseAddr("192.0.2.1")
-	probeDstV6 = netip.MustParseAddr("2001:4860:4860::8888")
-)
-
-// probeDst returns the probe destination of fam, which stands for "the
-// internet" in route lookups.
-func probeDst(fam netutil.Family) netip.Addr {
-	if fam == netutil.FamilyV6 {
-		return probeDstV6
-	}
-	return probeDstV4
-}
-
 // Path is the kernel's route to one destination.
 type Path struct {
 	Family netutil.Family
@@ -48,19 +30,6 @@ type Path struct {
 	// Table is the Linux routing table that holds the route, and 0 on
 	// other OSes.
 	Table int
-}
-
-// Egress returns the path as an Egress. Its Gateway is nil for an interface
-// route, and its LocalIP is nil when Src is unknown.
-func (p *Path) Egress() *Egress {
-	r := &Egress{Family: p.Family, Iface: p.Iface, Zone: p.Zone}
-	if p.Gateway.IsValid() {
-		r.Gateway = net.IP(p.Gateway.AsSlice())
-	}
-	if p.Src.IsValid() {
-		r.LocalIP = net.IP(p.Src.AsSlice())
-	}
-	return r
 }
 
 // kernelRoute is the kernel's answer to a route lookup, before the output

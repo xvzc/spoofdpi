@@ -8,7 +8,7 @@ import (
 	"net"
 	"syscall"
 
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"golang.org/x/sys/unix"
 )
 
@@ -21,7 +21,7 @@ import (
 // pins the raw sockets of fake packets with it too, so the two cannot
 // diverge.
 func Control(
-	rt *route.Egress,
+	rt *egress.Egress,
 	fibID int,
 ) func(network, address string, c syscall.RawConn) error {
 	if fibID <= 0 {

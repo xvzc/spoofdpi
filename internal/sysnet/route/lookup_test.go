@@ -31,15 +31,6 @@ func fakeRouteTo(
 	}
 }
 
-func TestProbeDst(t *testing.T) {
-	assert.Equal(t, netip.MustParseAddr("192.0.2.1"), probeDst(netutil.FamilyV4))
-	assert.Equal(
-		t,
-		netip.MustParseAddr("2001:4860:4860::8888"),
-		probeDst(netutil.FamilyV6),
-	)
-}
-
 func TestLookup(t *testing.T) {
 	en0 := net.Interface{Index: 4, Name: "en0", Flags: net.FlagUp}
 	wg0 := net.Interface{Index: 7, Name: "wg0", Flags: net.FlagUp}
@@ -264,44 +255,4 @@ func TestErrNoRoute(t *testing.T) {
 	err = errNoRoute(netip.MustParseAddr("2001:db8::1"))
 	assert.ErrorIs(t, err, ErrNoIPv6)
 	assert.NotErrorIs(t, err, ErrNoIPv4)
-}
-
-func TestPath_Route(t *testing.T) {
-	en0 := net.Interface{Index: 4, Name: "en0"}
-
-	t.Run("with gateway and source", func(t *testing.T) {
-		p := Path{
-			Family:  netutil.FamilyV6,
-			Iface:   en0,
-			Gateway: netip.MustParseAddr("fe80::1"),
-			Zone:    "en0",
-			Src:     netip.MustParseAddr("2001:db8:1::2"),
-		}
-		r := p.Egress()
-		assert.Equal(t, netutil.FamilyV6, r.Family)
-		assert.Equal(t, en0, r.Iface)
-		assert.Equal(t, net.ParseIP("fe80::1"), r.Gateway)
-		assert.Equal(t, net.ParseIP("2001:db8:1::2"), r.LocalIP)
-		assert.Equal(t, "fe80::1%en0", r.GatewayString())
-	})
-
-	t.Run("interface route", func(t *testing.T) {
-		p := Path{Family: netutil.FamilyV4, Iface: en0}
-		r := p.Egress()
-		assert.Nil(t, r.Gateway)
-		assert.Nil(t, r.LocalIP)
-		assert.Empty(t, r.Zone)
-	})
-
-	t.Run("ipv4 addresses are 4 bytes", func(t *testing.T) {
-		p := Path{
-			Family:  netutil.FamilyV4,
-			Iface:   en0,
-			Gateway: netip.MustParseAddr("192.168.1.1"),
-			Src:     netip.MustParseAddr("192.168.1.11"),
-		}
-		r := p.Egress()
-		assert.Equal(t, net.IP{192, 168, 1, 1}, r.Gateway)
-		assert.Equal(t, net.IP{192, 168, 1, 11}, r.LocalIP)
-	})
 }

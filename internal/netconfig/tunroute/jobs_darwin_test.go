@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
@@ -770,12 +771,12 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 // that buildJobs routes no IPv4 into the TUN, or refuses the host's IPv6
 // with the cause and the hint to add ipv4 back.
 func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
-	egress6, err := route.DiscoverEgress(netutil.FamilyV6)
+	egress6, err := egress.Discover(netutil.FamilyV6)
 	if err != nil {
 		// Without an IPv6 route, the run must fail with the cause.
 		lo, err := net.InterfaceByName("lo0")
 		require.NoError(t, err)
-		egress6 = &route.Egress{Family: netutil.FamilyV6, Iface: *lo}
+		egress6 = &egress.Egress{Family: netutil.FamilyV6, Iface: *lo}
 	}
 	n := &TUN{opts: Options{Egress6: egress6, IPv4Excluded: true}}
 

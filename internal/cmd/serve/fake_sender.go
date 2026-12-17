@@ -15,7 +15,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 // stackOpeners open the senders that prepareNetwork opens, and the
@@ -166,18 +166,18 @@ func captureEgresses(
 // gets one capture handle.
 func egressIfaces(startup startupNet) []desync.EgressIface {
 	var ifaces []desync.EgressIface
-	add := func(egress *route.Egress, sender inject.Sender, fam netutil.Family) {
-		if egress == nil || sender == nil {
+	add := func(rt *egress.Egress, sender inject.Sender, fam netutil.Family) {
+		if rt == nil || sender == nil {
 			return
 		}
 		for i := range ifaces {
-			if ifaces[i].Iface.Index == egress.Iface.Index {
+			if ifaces[i].Iface.Index == rt.Iface.Index {
 				ifaces[i].Fams |= netutil.NewFamilySet(fam)
 				return
 			}
 		}
 		ifaces = append(ifaces, desync.EgressIface{
-			Iface: egress.Iface,
+			Iface: rt.Iface,
 			Fams:  netutil.NewFamilySet(fam),
 		})
 	}
@@ -206,7 +206,7 @@ type openSenderFunc func(fam netutil.Family, opts inject.Options) (inject.Sender
 type senderOptionsFunc func(
 	logger zerolog.Logger,
 	cfg *config.Config,
-	rt *route.Egress,
+	rt *egress.Egress,
 ) inject.Options
 
 // openFakeSenders opens, with open, the senders of the fake packets of
@@ -230,14 +230,14 @@ func openFakeSenders(
 	openFamily := func(
 		fam netutil.Family,
 		family config.IPFamily,
-		egress *route.Egress,
+		rt *egress.Egress,
 	) (inject.Sender, error) {
 		var off error
 		switch {
 		case !inUse.Has(family):
 			return nil, fmt.Errorf("%s is not in ip-families", fam)
-		case egress != nil:
-			sender, err := open(fam, options(logger, cfg, egress))
+		case rt != nil:
+			sender, err := open(fam, options(logger, cfg, rt))
 			if err == nil {
 				return sender, nil
 			}
@@ -292,7 +292,7 @@ func closeSenders(senders inject.Senders) {
 func fakeSenderOptions(
 	logger zerolog.Logger,
 	cfg *config.Config,
-	rt *route.Egress,
+	rt *egress.Egress,
 ) inject.Options {
 	if cfg.App.Mode != config.AppModeTUN {
 		return inject.Options{Logger: logger}
@@ -306,7 +306,7 @@ func fakeSenderOptions(
 // fakesPinning describes where fakeSenderOptions pins fake packets on goos,
 // for the startup log: an interface name, "fib N" on FreeBSD, or "none"
 // when the kernel routes them.
-func fakesPinning(goos string, cfg *config.Config, rt *route.Egress) string {
+func fakesPinning(goos string, cfg *config.Config, rt *egress.Egress) string {
 	if cfg.App.Mode != config.AppModeTUN || rt == nil {
 		return "none"
 	}
@@ -324,7 +324,7 @@ func fakesPinning(goos string, cfg *config.Config, rt *route.Egress) string {
 func fakesPinningV6(
 	goos string,
 	cfg *config.Config,
-	rt, rt6 *route.Egress,
+	rt, rt6 *egress.Egress,
 	fakesOffV6 error,
 ) (pinned string, ok bool) {
 	if fakesOffV6 != nil || rt6 == nil {
@@ -343,7 +343,7 @@ func logFakePackets(
 	logger zerolog.Logger,
 	goos string,
 	cfg *config.Config,
-	rt, rt6 *route.Egress,
+	rt, rt6 *egress.Egress,
 	fakesV4, fakesV6 error,
 ) {
 	if rt == nil || fakesV4 != nil {

@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"golang.org/x/sys/unix"
 )
 
@@ -30,7 +30,7 @@ func TestSetFIBError(t *testing.T) {
 }
 
 func TestControl_FreeBSD(t *testing.T) {
-	rt := &route.Egress{Iface: net.Interface{Index: 1, Name: "em0"}}
+	rt := &egress.Egress{Iface: net.Interface{Index: 1, Name: "em0"}}
 	assert.Nil(t, Control(rt, 0), "no FIB, nothing to pin to")
 	assert.Nil(t, Control(rt, -1))
 	assert.NotNil(t, Control(rt, 2))
@@ -38,11 +38,11 @@ func TestControl_FreeBSD(t *testing.T) {
 }
 
 func TestBindDialer_FreeBSD(t *testing.T) {
-	egress4 := &route.Egress{
+	egress4 := &egress.Egress{
 		Family: netutil.FamilyV4,
 		Iface:  net.Interface{Index: 999, Name: "em999"},
 	}
-	egress6 := &route.Egress{
+	egress6 := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 998, Name: "em998"},
 	}

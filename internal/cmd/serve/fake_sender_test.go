@@ -22,11 +22,11 @@ import (
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject/injecttest"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 func TestFakeSenderOptions(t *testing.T) {
-	rt := &route.Egress{Iface: net.Interface{Index: 1, Name: "lo0"}}
+	rt := &egress.Egress{Iface: net.Interface{Index: 1, Name: "lo0"}}
 
 	for _, mode := range []config.AppModeType{config.AppModeHTTP, config.AppModeSOCKS5} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -46,7 +46,7 @@ func TestFakeSenderOptions(t *testing.T) {
 		cfg.App.FreebsdFIB = 2
 		assert.NotNil(t, fakeSenderOptions(zerolog.Nop(), cfg, rt).Control,
 			"TUN mode pins the raw sockets like the dialed connections")
-		rt6 := &route.Egress{
+		rt6 := &egress.Egress{
 			Family: netutil.FamilyV6,
 			Iface:  net.Interface{Index: 1, Name: "lo0"},
 		}
@@ -75,7 +75,7 @@ func TestFakeSenderError(t *testing.T) {
 }
 
 func TestFakesPinning(t *testing.T) {
-	rt := &route.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
+	rt := &egress.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
 	withMode := func(mode config.AppModeType) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = mode
@@ -103,12 +103,12 @@ func TestFakesPinning(t *testing.T) {
 }
 
 func TestFakesPinningV6(t *testing.T) {
-	en0 := &route.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
-	gif0 := &route.Egress{
+	en0 := &egress.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
+	gif0 := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 7, Name: "gif0"},
 	}
-	en0v6 := &route.Egress{Family: netutil.FamilyV6, Iface: en0.Iface}
+	en0v6 := &egress.Egress{Family: netutil.FamilyV6, Iface: en0.Iface}
 	withMode := func(mode config.AppModeType) *config.Config {
 		cfg := config.DefaultConfig()
 		cfg.App.Mode = mode
@@ -121,7 +121,7 @@ func TestFakesPinningV6(t *testing.T) {
 		name       string
 		goos       string
 		cfg        *config.Config
-		rt6        *route.Egress
+		rt6        *egress.Egress
 		fakesOffV6 error
 		want       string
 		wantOK     bool
@@ -197,8 +197,8 @@ func TestFakesState(t *testing.T) {
 func TestEgressIfaces(t *testing.T) {
 	en0 := net.Interface{Index: 4, Name: "en0"}
 	gif0 := net.Interface{Index: 7, Name: "gif0"}
-	egressOn := func(iface net.Interface) *route.Egress {
-		return &route.Egress{Iface: iface}
+	egressOn := func(iface net.Interface) *egress.Egress {
+		return &egress.Egress{Iface: iface}
 	}
 	sender := &injecttest.Sender{}
 	v4 := netutil.NewFamilySet(netutil.FamilyV4)
@@ -282,7 +282,7 @@ type senderOpener struct {
 func (o *senderOpener) options(
 	logger zerolog.Logger,
 	cfg *config.Config,
-	rt *route.Egress,
+	rt *egress.Egress,
 ) inject.Options {
 	o.optionsIface = rt.Iface.Name
 	return fakeSenderOptions(logger, cfg, rt)
@@ -308,12 +308,12 @@ func (o *senderOpener) open(
 }
 
 func TestOpenFakeSenders(t *testing.T) {
-	egress := &route.Egress{
+	egress4 := &egress.Egress{
 		Iface: net.Interface{Index: 1, Name: "en0"},
 	}
 	// The IPv6 egress is another interface, so that the options of each
 	// sender can be told apart.
-	egress6 := &route.Egress{
+	egress6 := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 7, Name: "gif0"},
 	}
@@ -363,20 +363,20 @@ func TestOpenFakeSenders(t *testing.T) {
 		{
 			name:     "ipv4 only",
 			cfg:      withMode(config.AppModeHTTP, config.IPFamilyIPv4),
-			startup:  startupNet{V4: egress, V6: egress6},
+			startup:  startupNet{V4: egress4, V6: egress6},
 			wantOpen: []netutil.Family{netutil.FamilyV4},
 			wantOff6: notInUse6,
 		},
 		{
 			name:     "a rule puts ipv6 in use",
 			cfg:      withMode(config.AppModeHTTP, config.IPFamilyIPv4, config.IPFamilyIPv6),
-			startup:  startupNet{V4: egress, V6: egress6},
+			startup:  startupNet{V4: egress4, V6: egress6},
 			wantOpen: []netutil.Family{netutil.FamilyV4, netutil.FamilyV6},
 		},
 		{
 			name:     "TUN mode ignores the rules",
 			cfg:      withMode(config.AppModeTUN, config.IPFamilyIPv6, config.IPFamilyIPv4),
-			startup:  startupNet{V4: egress, V6: egress6},
+			startup:  startupNet{V4: egress4, V6: egress6},
 			wantOpen: []netutil.Family{netutil.FamilyV6},
 			wantOff4: notInUse4,
 			// The only open is pinned.
@@ -385,20 +385,20 @@ func TestOpenFakeSenders(t *testing.T) {
 		{
 			name:     "both in a proxy mode",
 			cfg:      withMode(config.AppModeSOCKS5, both),
-			startup:  startupNet{V4: egress, V6: egress6},
+			startup:  startupNet{V4: egress4, V6: egress6},
 			wantOpen: []netutil.Family{netutil.FamilyV4, netutil.FamilyV6},
 		},
 		{
 			name:       "both in TUN mode",
 			cfg:        withMode(config.AppModeTUN, both),
-			startup:    startupNet{V4: egress, V6: egress6},
+			startup:    startupNet{V4: egress4, V6: egress6},
 			wantOpen:   []netutil.Family{netutil.FamilyV4, netutil.FamilyV6},
 			wantPinned: true,
 		},
 		{
 			name:       "ipv6 sender failure turns ipv6 fakes off",
 			cfg:        withMode(config.AppModeHTTP, both),
-			startup:    startupNet{V4: egress, V6: egress6},
+			startup:    startupNet{V4: egress4, V6: egress6},
 			fail:       map[netutil.Family]error{netutil.FamilyV6: failed},
 			wantOpen:   []netutil.Family{netutil.FamilyV4},
 			wantOff6:   senderErr,
@@ -407,7 +407,7 @@ func TestOpenFakeSenders(t *testing.T) {
 		{
 			name:       "ipv4 sender failure turns ipv4 fakes off",
 			cfg:        withMode(config.AppModeHTTP, both),
-			startup:    startupNet{V4: egress, V6: egress6},
+			startup:    startupNet{V4: egress4, V6: egress6},
 			fail:       map[netutil.Family]error{netutil.FamilyV4: failed},
 			wantOpen:   []netutil.Family{netutil.FamilyV6},
 			wantOff4:   senderErr,
@@ -416,7 +416,7 @@ func TestOpenFakeSenders(t *testing.T) {
 		{
 			name:    "both senders fail",
 			cfg:     withMode(config.AppModeHTTP, both),
-			startup: startupNet{V4: egress, V6: egress6},
+			startup: startupNet{V4: egress4, V6: egress6},
 			fail: map[netutil.Family]error{
 				netutil.FamilyV4: failed, netutil.FamilyV6: failed,
 			},
@@ -443,7 +443,7 @@ func TestOpenFakeSenders(t *testing.T) {
 		{
 			name:       "ipv4-only host",
 			cfg:        withMode(config.AppModeHTTP, both),
-			startup:    startupNet{V4: egress},
+			startup:    startupNet{V4: egress4},
 			wantOpen:   []netutil.Family{netutil.FamilyV4},
 			wantOff6:   noRoute6,
 			wantWarned: []string{"ipv6"},
@@ -523,8 +523,8 @@ func TestOpenFakeSenders(t *testing.T) {
 // A sender that needs root fails the startup with the remedy, as no
 // sender opens without it, and leaves no sender open.
 func TestOpenFakeSenders_NeedsRoot(t *testing.T) {
-	egress := &route.Egress{Iface: net.Interface{Index: 1, Name: "en0"}}
-	egress6 := &route.Egress{
+	egress4 := &egress.Egress{Iface: net.Interface{Index: 1, Name: "en0"}}
+	egress6 := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 7, Name: "gif0"},
 	}
@@ -552,7 +552,7 @@ func TestOpenFakeSenders_NeedsRoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			opener := &senderOpener{fail: tc.fail}
-			n := startupNet{V4: egress, V6: egress6}
+			n := startupNet{V4: egress4, V6: egress6}
 
 			err := openFakeSenders(zerolog.New(&logs), &n, opener.open, opener.options, cfg)
 
@@ -582,8 +582,8 @@ func TestCloseSenders(t *testing.T) {
 }
 
 func TestLogFakePackets(t *testing.T) {
-	en0 := &route.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
-	gif0 := &route.Egress{
+	en0 := &egress.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
+	gif0 := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 7, Name: "gif0"},
 	}
@@ -594,7 +594,7 @@ func TestLogFakePackets(t *testing.T) {
 	tcs := []struct {
 		name    string
 		cfg     *config.Config
-		rt, rt6 *route.Egress
+		rt, rt6 *egress.Egress
 		fakesV4 error
 		want    map[string]string
 	}{
@@ -752,13 +752,13 @@ var errUnsupportedLink = fmt.Errorf(
 func TestSetupNetworkStack(t *testing.T) {
 	en0 := net.Interface{Index: 4, Name: "en0"}
 	startup := startupNet{
-		V4: &route.Egress{Iface: en0},
-		V6: &route.Egress{Family: netutil.FamilyV6, Iface: en0},
+		V4: &egress.Egress{Iface: en0},
+		V6: &egress.Egress{Family: netutil.FamilyV6, Iface: en0},
 	}
 	gif0 := net.Interface{Index: 7, Name: "gif0"}
 	twoIfaces := startupNet{
 		V4: startup.V4,
-		V6: &route.Egress{Family: netutil.FamilyV6, Iface: gif0},
+		V6: &egress.Egress{Family: netutil.FamilyV6, Iface: gif0},
 	}
 	withStacks := func() *config.Config {
 		cfg := config.DefaultConfig()
@@ -948,16 +948,16 @@ func TestSetupNetworkStack_CaptureFailures(t *testing.T) {
 	en0 := net.Interface{Index: 4, Name: "en0"}
 	gif0 := net.Interface{Index: 7, Name: "gif0"}
 	twoIfaces := startupNet{
-		V4: &route.Egress{Iface: en0},
-		V6: &route.Egress{Family: netutil.FamilyV6, Iface: gif0},
+		V4: &egress.Egress{Iface: en0},
+		V6: &egress.Egress{Family: netutil.FamilyV6, Iface: gif0},
 	}
 	shared := startupNet{
-		V4: &route.Egress{Iface: en0},
-		V6: &route.Egress{Family: netutil.FamilyV6, Iface: en0},
+		V4: &egress.Egress{Iface: en0},
+		V6: &egress.Egress{Family: netutil.FamilyV6, Iface: en0},
 	}
 	ipv6Only := startupNet{
 		Kind:       netIPv6Only,
-		V6:         &route.Egress{Family: netutil.FamilyV6, Iface: en0},
+		V6:         &egress.Egress{Family: netutil.FamilyV6, Iface: en0},
 		FakesOffV4: errors.New("no IPv4 route (IPv6-only network)"),
 	}
 	const v4Unavailable = "off: no IPv4 route (IPv6-only network)"
@@ -1141,7 +1141,7 @@ func TestCaptureEgresses(t *testing.T) {
 	v4Only := netutil.NewFamilySet(netutil.FamilyV4)
 	v6Only := netutil.NewFamilySet(netutil.FamilyV6)
 	both := netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6)
-	egress := func(name string, fams netutil.FamilySet) desync.EgressIface {
+	egressIface := func(name string, fams netutil.FamilySet) desync.EgressIface {
 		return desync.EgressIface{Iface: net.Interface{Name: name}, Fams: fams}
 	}
 	captureFailed := func(iface string) error {
@@ -1171,7 +1171,7 @@ func TestCaptureEgresses(t *testing.T) {
 		{
 			name: "each interface is opened and started in order",
 			ifaces: []desync.EgressIface{
-				egress("en0", v4Only), egress("gif0", v6Only),
+				egressIface("en0", v4Only), egressIface("gif0", v6Only),
 			},
 			wantOff:     map[netutil.Family]error{},
 			wantStarted: []string{"en0", "gif0"},
@@ -1179,7 +1179,7 @@ func TestCaptureEgresses(t *testing.T) {
 		{
 			name: "an interface that does not open is skipped",
 			ifaces: []desync.EgressIface{
-				egress("en0", v4Only), egress("gif0", v6Only),
+				egressIface("en0", v4Only), egressIface("gif0", v6Only),
 			},
 			openErrs: []error{errRejected},
 			wantOff: map[netutil.Family]error{
@@ -1190,7 +1190,7 @@ func TestCaptureEgresses(t *testing.T) {
 		},
 		{
 			name:   "a start that fails costs every family of its interface",
-			ifaces: []desync.EgressIface{egress("en0", both)},
+			ifaces: []desync.EgressIface{egressIface("en0", both)},
 			starts: map[string]startResult{"en0": {0, errRejected}},
 			wantOff: map[netutil.Family]error{
 				netutil.FamilyV4: captureFailed("en0"),
@@ -1201,7 +1201,7 @@ func TestCaptureEgresses(t *testing.T) {
 		},
 		{
 			name:   "a start that captures part costs the rest",
-			ifaces: []desync.EgressIface{egress("en0", both)},
+			ifaces: []desync.EgressIface{egressIface("en0", both)},
 			starts: map[string]startResult{"en0": {v4Only, errRejected}},
 			wantOff: map[netutil.Family]error{
 				netutil.FamilyV6: captureFailed("en0"),
@@ -1212,7 +1212,7 @@ func TestCaptureEgresses(t *testing.T) {
 		{
 			name: "a reason already held is kept",
 			ifaces: []desync.EgressIface{
-				egress("en0", v4Only), egress("gif0", v6Only),
+				egressIface("en0", v4Only), egressIface("gif0", v6Only),
 			},
 			openErrs:    []error{nil, errRejected},
 			off:         map[netutil.Family]error{netutil.FamilyV6: existing},

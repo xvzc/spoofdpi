@@ -16,15 +16,16 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // fakeRouteFinder answers the calls of a routeFinder with fixed results per
 // family and records them.
 type fakeRouteFinder struct {
-	egress4    *route.Egress
+	egress4    *egress.Egress
 	err4       error
-	egress6    *route.Egress
+	egress6    *egress.Egress
 	err6       error
 	ipv6Egress bool
 	calls      []string // family
@@ -32,7 +33,7 @@ type fakeRouteFinder struct {
 
 func (f *fakeRouteFinder) finder() routeFinder {
 	return routeFinder{
-		egress: func(fam netutil.Family) (*route.Egress, error) {
+		egress: func(fam netutil.Family) (*egress.Egress, error) {
 			f.calls = append(f.calls, fam.String())
 			if fam == netutil.FamilyV6 {
 				return f.egress6, f.err6
@@ -62,18 +63,18 @@ func logLines(t *testing.T, buf *bytes.Buffer) []string {
 // Egresses through an interface with a gateway, a point-to-point
 // interface without one, and the tunnel interface of a VPN.
 var (
-	directEgress = &route.Egress{
+	directEgress = &egress.Egress{
 		Family:  netutil.FamilyV4,
 		Iface:   net.Interface{Index: 4, Name: "en0"},
 		LocalIP: net.IPv4(192, 168, 1, 11).To4(),
 		Gateway: net.IPv4(192, 168, 1, 1).To4(),
 	}
-	pppEgress = &route.Egress{
+	pppEgress = &egress.Egress{
 		Family:  netutil.FamilyV4,
 		Iface:   net.Interface{Index: 9, Name: "ppp0"},
 		LocalIP: net.IPv4(100, 64, 0, 2).To4(),
 	}
-	tunnelEgress = &route.Egress{
+	tunnelEgress = &egress.Egress{
 		Family:  netutil.FamilyV4,
 		Iface:   net.Interface{Index: 12, Name: "utun4"},
 		LocalIP: net.IPv4(10, 8, 0, 2).To4(),
@@ -81,7 +82,7 @@ var (
 )
 
 // egress6 returns a copy of e as an IPv6 egress.
-func egress6(e *route.Egress) *route.Egress {
+func egress6(e *egress.Egress) *egress.Egress {
 	c := *e
 	c.Family = netutil.FamilyV6
 	c.LocalIP = net.ParseIP("2001:db8:1::11")
@@ -258,7 +259,7 @@ func TestDiscoverEgresses(t *testing.T) {
 func TestDiscoverEgresses_EgressLine(t *testing.T) {
 	tcs := []struct {
 		name   string
-		egress *route.Egress
+		egress *egress.Egress
 		want   map[string]string
 	}{
 		{

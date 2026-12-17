@@ -14,7 +14,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 // fakeVariant is a way of crafting the fake ClientHello, as spoofdpi's
@@ -250,7 +250,7 @@ func (f desyncFakes) desyncer(ttl uint8) (helloSender, *fakeLog) {
 // connections. Like spoofdpi's, the stack stays open until the process
 // exits.
 func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error) {
-	iface, _, err := route.InternetInterface()
+	iface, _, err := egress.InternetInterface()
 	if err != nil {
 		return nil, err
 	}

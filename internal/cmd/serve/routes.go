@@ -7,22 +7,23 @@ import (
 	"github.com/xvzc/spoofdpi/internal/config"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
 // routeFinder discovers the egress of the host. Tests replace it to fake
 // the host.
 type routeFinder struct {
-	// egress discovers the egress of fam, as route.DiscoverEgress does.
-	egress func(fam netutil.Family) (*route.Egress, error)
+	// egress discovers the egress of fam, as egress.Discover does.
+	egress func(fam netutil.Family) (*egress.Egress, error)
 	// hasIPv6Egress reports whether the host has an IPv6 route to the
 	// internet.
 	hasIPv6Egress func() bool
 }
 
 var osRouteFinder = routeFinder{
-	egress:        route.DiscoverEgress,
-	hasIPv6Egress: route.IPv6Egress,
+	egress:        egress.Discover,
+	hasIPv6Egress: egress.HasIPv6,
 }
 
 // netKind is the kind of network that discoverEgresses found at startup.
@@ -53,9 +54,9 @@ type startupNet struct {
 	// Kind is the kind of the network.
 	Kind netKind
 	// V4 is the IPv4 egress of the host, or nil when it has none.
-	V4 *route.Egress
+	V4 *egress.Egress
 	// V6 is the IPv6 egress of the host, or nil when it has none.
-	V6 *route.Egress
+	V6 *egress.Egress
 	// Senders are the fake packet senders of the families in use that have
 	// an egress, opened when the config sends fake packets.
 	Senders inject.Senders
@@ -133,7 +134,7 @@ func logNoEgress(logger zerolog.Logger, inUse bool, msg string, err error) {
 
 // logIPv6OnlyNetwork logs the network line of an IPv6-only network whose
 // IPv6 egress is egress6.
-func logIPv6OnlyNetwork(logger zerolog.Logger, egress6 *route.Egress) {
+func logIPv6OnlyNetwork(logger zerolog.Logger, egress6 *egress.Egress) {
 	logger.Info().
 		Str("kind", netIPv6Only.String()).
 		Str("egress6", egress6.Iface.Name).
@@ -141,8 +142,7 @@ func logIPv6OnlyNetwork(logger zerolog.Logger, egress6 *route.Egress) {
 }
 
 // logEgress logs the egress of fam.
-func logEgress(logger zerolog.Logger, fam netutil.Family, egress *route.Egress) {
-	rt := egress
+func logEgress(logger zerolog.Logger, fam netutil.Family, rt *egress.Egress) {
 	gateway := "-"
 	if rt.Gateway != nil {
 		gateway = rt.GatewayString()

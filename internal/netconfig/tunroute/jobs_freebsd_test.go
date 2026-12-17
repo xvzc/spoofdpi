@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
@@ -685,14 +686,14 @@ func (failingAction) String() string { return "fail" }
 
 func TestIPv6FIBDefault(t *testing.T) {
 	em0 := net.Interface{Index: testPhysIndex, Name: "em0"}
-	linkLocal := &route.Egress{
+	linkLocal := &egress.Egress{
 		Family:  netutil.FamilyV6,
 		Iface:   em0,
 		Gateway: net.ParseIP("fe80::1"),
 		Zone:    "em0",
 	}
-	noGateway := &route.Egress{Family: netutil.FamilyV6, Iface: em0}
-	global := &route.Egress{
+	noGateway := &egress.Egress{Family: netutil.FamilyV6, Iface: em0}
+	global := &egress.Egress{
 		Family:  netutil.FamilyV6,
 		Iface:   em0,
 		Gateway: net.ParseIP("2001:db8::1"),
@@ -715,7 +716,7 @@ func TestIPv6FIBDefault(t *testing.T) {
 
 	tcs := []struct {
 		name        string
-		egress6     *route.Egress
+		egress6     *egress.Egress
 		routes      []tables.Route
 		ulaConflict string
 		want        tables.Route
@@ -888,7 +889,7 @@ var testIPv6Capture = netip.MustParsePrefix("2001:db8:7064::/48")
 func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	fib := leftoverTestFIB(t)
-	egress6, err := route.DiscoverEgress(netutil.FamilyV6)
+	egress6, err := egress.Discover(netutil.FamilyV6)
 	if err != nil {
 		t.Skipf("no IPv6 egress: %v", err)
 	}
@@ -1031,7 +1032,7 @@ func interfaceAddrsOf(t *testing.T, index int) []netip.Addr {
 func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	fib := leftoverTestFIB(t)
-	egress6, err := route.DiscoverEgress(netutil.FamilyV6)
+	egress6, err := egress.Discover(netutil.FamilyV6)
 	if err != nil {
 		t.Skipf("no IPv6 egress: %v", err)
 	}
@@ -1116,12 +1117,12 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 // that buildJobs routes no IPv4 into the TUN, or refuses the host's IPv6
 // with the cause and the hint to add ipv4 back.
 func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
-	egress6, err := route.DiscoverEgress(netutil.FamilyV6)
+	egress6, err := egress.Discover(netutil.FamilyV6)
 	if err != nil {
 		// Without an IPv6 route, the run must fail with the cause.
 		lo, err := net.InterfaceByName("lo0")
 		require.NoError(t, err)
-		egress6 = &route.Egress{Family: netutil.FamilyV6, Iface: *lo}
+		egress6 = &egress.Egress{Family: netutil.FamilyV6, Iface: *lo}
 	}
 	fibs, err := unix.SysctlUint32("net.fibs")
 	require.NoError(t, err)
@@ -1166,8 +1167,8 @@ func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
 }
 
 func TestGatewayIP(t *testing.T) {
-	assert.Equal(t, "192.168.1.1", gatewayIP(&route.Egress{
+	assert.Equal(t, "192.168.1.1", gatewayIP(&egress.Egress{
 		Gateway: net.ParseIP("192.168.1.1"),
 	}))
-	assert.Equal(t, "", gatewayIP(&route.Egress{}))
+	assert.Equal(t, "", gatewayIP(&egress.Egress{}))
 }

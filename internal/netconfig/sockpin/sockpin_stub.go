@@ -6,14 +6,14 @@ import (
 	"net"
 	"syscall"
 
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 // Binder binds nothing: TUN mode is not supported here.
 type Binder struct{}
 
 // NewBinder returns a Binder that binds nothing.
-func NewBinder(egress4, egress6 *route.Egress, fibID int) *Binder {
+func NewBinder(egress4, egress6 *egress.Egress, fibID int) *Binder {
 	return &Binder{}
 }
 
@@ -28,7 +28,7 @@ func (b *Binder) BindDialer(
 
 // Control returns nil: TUN mode is not supported here.
 func Control(
-	*route.Egress,
+	*egress.Egress,
 	int,
 ) func(network, address string, c syscall.RawConn) error {
 	return nil

@@ -13,7 +13,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock"
 	"github.com/xvzc/spoofdpi/internal/sysnet/internal/rtsock/rtsocktest"
-	"github.com/xvzc/spoofdpi/internal/sysnet/netif/ifinfo"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route/routetest"
 	xroute "golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -227,26 +226,26 @@ func TestLookup_MatchesRouteCommand(t *testing.T) {
 		{
 			name: "ipv4",
 			fam:  netutil.FamilyV4,
-			args: []string{probeDst(netutil.FamilyV4).String()},
+			args: []string{testDst(netutil.FamilyV4).String()},
 		},
 		{
 			name: "ipv6",
 			fam:  netutil.FamilyV6,
-			args: []string{"-inet6", probeDst(netutil.FamilyV6).String()},
+			args: []string{"-inet6", testDst(netutil.FamilyV6).String()},
 		},
 	}
 
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			want, ok := routetest.Get(t, tc.args...)
-			got, err := Lookup(probeDst(tc.fam))
+			got, err := Lookup(testDst(tc.fam))
 			if !ok {
 				noRoute := ErrNoIPv4
 				if tc.fam == netutil.FamilyV6 {
 					noRoute = ErrNoIPv6
 				}
 				require.ErrorIs(t, err, noRoute)
-				t.Skipf("route reports no route to %s", probeDst(tc.fam))
+				t.Skipf("route reports no route to %s", testDst(tc.fam))
 			}
 			require.NoError(t, err)
 			t.Logf(
@@ -255,14 +254,6 @@ func TestLookup_MatchesRouteCommand(t *testing.T) {
 			)
 			assert.Equal(t, want.Iface, got.Iface.Name)
 			assert.Equal(t, want.Gateway, got.Gateway)
-
-			// The probe has no route of its own, so the kernel used a
-			// default route, whose link defaultLinks must list.
-			links, err := defaultLinks(tc.fam)
-			require.NoError(t, err)
-			assert.True(t, slices.ContainsFunc(links, func(l ifinfo.Interface) bool {
-				return l.Index == got.Iface.Index
-			}), "defaults %v lack %s", links, got.Iface.Name)
 		})
 	}
 }
@@ -427,7 +418,7 @@ func TestPrefixFromReply_Errors(t *testing.T) {
 
 func TestPrefixTo_MatchesRouteCommand(t *testing.T) {
 	dsts := []netip.Addr{
-		probeDstV4,
+		testDstV4,
 		netip.MustParseAddr("127.0.0.1"),
 		netip.MustParseAddr("169.254.1.1"),
 	}

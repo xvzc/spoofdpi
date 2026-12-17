@@ -16,6 +16,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
@@ -86,7 +87,7 @@ func collectNetworkInfo(
 	}
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
-	hasIPv6Egress := route.IPv6Egress()
+	hasIPv6Egress := egress.HasIPv6()
 	tunIPv6Disabled := ipv6Disabled(
 		fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", tunName),
 	)

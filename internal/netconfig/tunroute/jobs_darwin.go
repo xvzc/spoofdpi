@@ -12,6 +12,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 	"golang.org/x/sys/unix"
@@ -71,7 +72,7 @@ func collectNetworkInfo(
 	}
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
-	hasIPv6Egress := route.IPv6Egress()
+	hasIPv6Egress := egress.HasIPv6()
 
 	var ulaConflictIface string
 	var ulaCheckErr error
@@ -215,7 +216,7 @@ func findULAConflict(tunIndex int) (string, error) {
 
 // gateway4 returns the IPv4 gateway of rt, or the zero Addr when rt has
 // none, as on a point-to-point uplink such as PPP.
-func gateway4(rt *route.Egress) netip.Addr {
+func gateway4(rt *egress.Egress) netip.Addr {
 	gw, _ := netip.AddrFromSlice(rt.Gateway.To4())
 	return gw
 }

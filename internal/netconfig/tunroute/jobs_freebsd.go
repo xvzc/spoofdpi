@@ -14,6 +14,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
@@ -97,7 +98,7 @@ func collectNetworkInfo(
 	}
 
 	// Runs before the TUN routes exist, so it sees the system's own route.
-	hasIPv6Egress := route.IPv6Egress()
+	hasIPv6Egress := egress.HasIPv6()
 	ipv6Routable := opts.Egress6 != nil && hasIPv6Egress
 
 	var fibDefault6 tables.Route
@@ -282,7 +283,7 @@ func collectIPv6FIBDefault(
 // scope; without a gateway, the route leaves through that interface itself.
 func ipv6FIBDefault(
 	fib int,
-	egress6 *route.Egress,
+	egress6 *egress.Egress,
 	fibRoutes6 []tables.Route,
 	ulaConflictIface string,
 ) (tables.Route, error) {
@@ -847,7 +848,7 @@ func getInterfaceSubnet(ifaceName string) (netip.Prefix, error) {
 // gatewayIP returns the next hop of rt as the TUN job builders print it,
 // or "" when rt has no gateway, as on a point-to-point uplink such as
 // PPP.
-func gatewayIP(rt *route.Egress) string {
+func gatewayIP(rt *egress.Egress) string {
 	if rt.Gateway == nil {
 		return ""
 	}

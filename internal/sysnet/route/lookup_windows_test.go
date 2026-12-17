@@ -197,7 +197,7 @@ func rowPrefix(row *windows.MibIpForwardRow2, fam netutil.Family) netip.Prefix {
 func TestLookup_MatchesDefaultRoute(t *testing.T) {
 	for _, fam := range []netutil.Family{netutil.FamilyV4, netutil.FamilyV6} {
 		t.Run(fam.String(), func(t *testing.T) {
-			dst := probeDst(fam)
+			dst := testDst(fam)
 			got, err := Lookup(dst)
 			if err != nil {
 				require.ErrorIs(t, err, noRouteError(fam))
@@ -300,7 +300,7 @@ func TestPrefixFromRow(t *testing.T) {
 }
 
 func TestPrefixTo_MatchesForwardTable(t *testing.T) {
-	dsts := []netip.Addr{probeDstV4}
+	dsts := []netip.Addr{testDstV4}
 	for _, r := range tunCandidateRanges {
 		local := r.Addr().Next()
 		dsts = append(dsts, local, local.Next())

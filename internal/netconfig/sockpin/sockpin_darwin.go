@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"golang.org/x/sys/unix"
 )
 
@@ -23,7 +23,7 @@ import (
 // the dialed connections with it, and TUN mode pins the raw sockets of
 // fake packets with it too, so the two cannot diverge.
 func Control(
-	rt *route.Egress,
+	rt *egress.Egress,
 	fibID int,
 ) func(network, address string, c syscall.RawConn) error {
 	if rt == nil || rt.Iface.Name == "" {

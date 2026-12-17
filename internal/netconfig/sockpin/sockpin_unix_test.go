@@ -10,25 +10,25 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 func TestEgressFor(t *testing.T) {
-	egress4 := &route.Egress{
+	egress4 := &egress.Egress{
 		Family: netutil.FamilyV4,
 		Iface:  net.Interface{Index: 2, Name: "eth0"},
 	}
-	egress6 := &route.Egress{
+	egress6 := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 3, Name: "eth1"},
 	}
 
 	tcs := []struct {
 		name    string
-		egress4 *route.Egress
-		egress6 *route.Egress
+		egress4 *egress.Egress
+		egress6 *egress.Egress
 		target  net.IP
-		want    *route.Egress
+		want    *egress.Egress
 		wantErr string
 	}{
 		{"ipv4", egress4, egress6, net.ParseIP("192.0.2.1"), egress4, ""},
@@ -44,7 +44,7 @@ func TestEgressFor(t *testing.T) {
 		},
 		{
 			"egress without interface",
-			&route.Egress{},
+			&egress.Egress{},
 			egress6,
 			net.ParseIP("192.0.2.1"),
 			nil,
@@ -89,7 +89,7 @@ func nonLoopbackIPv4Iface(t *testing.T) net.Interface {
 // TestBindEgress_IPv4 checks that an IPv4 dial gets the control and a
 // source address of the network's kind on rt's interface.
 func TestBindEgress_IPv4(t *testing.T) {
-	rt := &route.Egress{Family: netutil.FamilyV4, Iface: nonLoopbackIPv4Iface(t)}
+	rt := &egress.Egress{Family: netutil.FamilyV4, Iface: nonLoopbackIPv4Iface(t)}
 	control := func(string, string, syscall.RawConn) error { return nil }
 
 	tcs := []struct {
@@ -118,7 +118,7 @@ func TestBindEgress_IPv4(t *testing.T) {
 // TestBindEgress_IPv6 checks that an IPv6 dial gets the control and no
 // source address, which the kernel picks.
 func TestBindEgress_IPv6(t *testing.T) {
-	rt := &route.Egress{
+	rt := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 999, Name: "eth999"},
 	}

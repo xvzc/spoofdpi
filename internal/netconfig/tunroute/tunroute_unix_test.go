@@ -11,7 +11,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 // TUN mode routes IPv4 into the TUN only with an IPv4 egress. Otherwise the
@@ -19,7 +19,7 @@ import (
 // leaves out the IPv4 egress of the host, with a hint to add ipv4 back, or
 // the network without IPv4.
 func TestOptions_IPv6OnlyCause(t *testing.T) {
-	egress := &route.Egress{}
+	rt := &egress.Egress{}
 	errRefused := errors.New("refused")
 	tcs := []struct {
 		name      string
@@ -29,19 +29,19 @@ func TestOptions_IPv6OnlyCause(t *testing.T) {
 	}{
 		{
 			name:      "ipv4 egress",
-			opts:      Options{Egress4: egress, Egress6: egress},
+			opts:      Options{Egress4: rt, Egress6: rt},
 			wantCause: "",
 		},
 		{
 			name:      "ipv4 not in ip-families",
-			opts:      Options{Egress6: egress, IPv4Excluded: true},
+			opts:      Options{Egress6: rt, IPv4Excluded: true},
 			wantCause: "TUN mode captures IPv6 only (ip-families has no ipv4)",
 			wantErr: "TUN mode captures IPv6 only (ip-families has no ipv4): refused; " +
 				"add ipv4 to ip-families (--conn-ip-families ipv4,ipv6)",
 		},
 		{
 			name:      "ipv6-only network",
-			opts:      Options{Egress6: egress},
+			opts:      Options{Egress6: rt},
 			wantCause: "IPv6-only network",
 			wantErr:   "IPv6-only network: refused",
 		},
@@ -62,20 +62,20 @@ func TestOptions_IPv6OnlyCause(t *testing.T) {
 // TUN mode fails when it would route no family into the TUN, before it
 // creates anything.
 func TestOptions_CheckCapture(t *testing.T) {
-	egress := &route.Egress{}
+	rt := &egress.Egress{}
 	nat64 := []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
 	tcs := []struct {
 		name    string
 		opts    Options
 		wantErr error
 	}{
-		{name: "ipv4", opts: Options{Egress4: egress}},
-		{name: "ipv6", opts: Options{Egress6: egress}},
+		{name: "ipv4", opts: Options{Egress4: rt}},
+		{name: "ipv6", opts: Options{Egress6: rt}},
 		{
 			name: "ipv6 with nat64 prefixes",
-			opts: Options{Egress6: egress, NAT64Prefixes: nat64},
+			opts: Options{Egress6: rt, NAT64Prefixes: nat64},
 		},
-		{name: "both", opts: Options{Egress4: egress, Egress6: egress}},
+		{name: "both", opts: Options{Egress4: rt, Egress6: rt}},
 		{name: "none", opts: Options{}, wantErr: errNoCapture},
 		{
 			name:    "ipv4 excluded, no ipv6",
@@ -117,7 +117,7 @@ func TestNew_IPv6ForwardingOfDevice(t *testing.T) {
 	n, err := New(
 		zerolog.Nop(),
 		dev,
-		Options{Egress4: &route.Egress{}, FreeBSDFIB: 1},
+		Options{Egress4: &egress.Egress{}, FreeBSDFIB: 1},
 	)
 	if err != nil {
 		// FreeBSD checks that the kernel has FIB 1.

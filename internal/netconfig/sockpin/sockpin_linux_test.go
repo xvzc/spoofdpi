@@ -11,24 +11,24 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 	"github.com/xvzc/spoofdpi/internal/testutil"
 	"golang.org/x/sys/unix"
 )
 
 func TestControl_Linux(t *testing.T) {
 	assert.Nil(t, Control(nil, 0))
-	assert.Nil(t, Control(&route.Egress{}, 0))
-	rt := &route.Egress{Iface: net.Interface{Index: 2, Name: "eth0"}}
+	assert.Nil(t, Control(&egress.Egress{}, 0))
+	rt := &egress.Egress{Iface: net.Interface{Index: 2, Name: "eth0"}}
 	assert.NotNil(t, Control(rt, 0))
 }
 
 func TestBindDialer_Linux(t *testing.T) {
-	egress4 := &route.Egress{
+	egress4 := &egress.Egress{
 		Family: netutil.FamilyV4,
 		Iface:  net.Interface{Index: 999, Name: "eth999"},
 	}
-	egress6 := &route.Egress{
+	egress6 := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 998, Name: "eth998"},
 	}
@@ -57,7 +57,7 @@ func TestControlLive_Mark_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	lo, err := net.InterfaceByName("lo")
 	require.NoError(t, err)
-	control := Control(&route.Egress{Iface: *lo}, 0)
+	control := Control(&egress.Egress{Iface: *lo}, 0)
 	require.NotNil(t, control)
 
 	lc := net.ListenConfig{Control: control}
@@ -85,7 +85,7 @@ func TestControlLive_IPv6_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	lo, err := net.InterfaceByName("lo")
 	require.NoError(t, err)
-	control := Control(&route.Egress{Family: netutil.FamilyV6, Iface: *lo}, 0)
+	control := Control(&egress.Egress{Family: netutil.FamilyV6, Iface: *lo}, 0)
 	require.NotNil(t, control)
 
 	lc := net.ListenConfig{Control: control}

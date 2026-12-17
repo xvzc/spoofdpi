@@ -14,7 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 // setupSystemProxy serves a PAC file that routes traffic through pacDirective
@@ -86,7 +86,7 @@ func buildSysProxyJobs(
 ) ([]netconfig.NetworkJob, error) {
 	// A full-tunnel VPN holds the primary default; the network service to
 	// configure is still the one of the physical interface.
-	iface, fallback, err := route.PrimaryInterface()
+	iface, fallback, err := egress.PrimaryInterface()
 	if err != nil {
 		return nil, err
 	}

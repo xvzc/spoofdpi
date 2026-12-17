@@ -7,7 +7,7 @@ import (
 	"net"
 	"syscall"
 
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 // Control returns the socket control that binds a socket to the
@@ -20,7 +20,7 @@ import (
 // TUN mode pins the raw sockets of fake packets with it too, so the two
 // cannot diverge.
 func Control(
-	rt *route.Egress,
+	rt *egress.Egress,
 	fibID int,
 ) func(network, address string, c syscall.RawConn) error {
 	if rt == nil || rt.Iface.Name == "" {

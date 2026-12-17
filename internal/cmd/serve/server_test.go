@@ -15,7 +15,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netconfig/sysproxy"
 	"github.com/xvzc/spoofdpi/internal/netconfig/tunroute"
 	"github.com/xvzc/spoofdpi/internal/netutil"
-	"github.com/xvzc/spoofdpi/internal/sysnet/route"
+	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
 func TestNetworkConfigFatal(t *testing.T) {
@@ -31,8 +31,8 @@ func TestNetworkConfigFatal(t *testing.T) {
 // egress for, and with IPv6 the NAT64 prefixes, as the traffic to them is
 // IPv6 traffic.
 func TestTUNOptions(t *testing.T) {
-	egress4 := &route.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
-	egress6 := &route.Egress{
+	egress4 := &egress.Egress{Iface: net.Interface{Index: 4, Name: "en0"}}
+	egress6 := &egress.Egress{
 		Family: netutil.FamilyV6,
 		Iface:  net.Interface{Index: 4, Name: "en0"},
 	}
