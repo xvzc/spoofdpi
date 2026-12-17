@@ -13,7 +13,6 @@
 //     check for those of this run after reset.
 //   - policy_*: the Linux policy routing rules and routes of TUN mode:
 //     their table, their rule prefs and the leftover search over them.
-//     They have no build constraint, so that they are tested on every OS.
 //   - cidr.go: the choice of a free IPv4 subnet for the TUN.
 //
 // tunroute.go, tunroute_unix.go and ipv6.go hold what the systems share,

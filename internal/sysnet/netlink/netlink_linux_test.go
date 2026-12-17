@@ -10,7 +10,7 @@ import (
 )
 
 // TestConstants_MatchOS checks the constants that netlink.go and link.go
-// keep for every OS against the Linux definitions.
+// keep against the Linux definitions.
 func TestConstants_MatchOS(t *testing.T) {
 	assert.Equal(t, unix.SizeofNlMsghdr, nlmsgHdrLen)
 	assert.Equal(t, unix.NLMSG_ERROR, nlmsgError)

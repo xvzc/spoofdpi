@@ -1,3 +1,5 @@
+//go:build linux
+
 package tunroute
 
 import (
@@ -12,9 +14,8 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
-// The rules and routes that TUN mode adds on Linux. They live here, apart
-// from the Linux-only code that applies them, so that the code that tells
-// them apart from everyone else's is tested on every OS.
+// The rules and routes that TUN mode adds on Linux, and the code that tells
+// them apart from everyone else's.
 
 const (
 	// linuxTUNName is the name of the TUN interface on Linux. The kernel

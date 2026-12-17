@@ -14,12 +14,9 @@
 //     write and Rules lists.
 //   - route.go: the errors of a missing route (ErrNoIPv4, ErrNoIPv6).
 //
-// The *_netlink.go files hold the Linux types and their conversion to and
-// from the messages of the netlink package. They build on every OS, so
-// that they are tested everywhere; the files with the _linux suffix talk
-// to the kernel. The netlink package speaks Linux rtnetlink, and the
-// internal rtsock package holds the routing socket plumbing that lookups
-// and table writes share on darwin and FreeBSD.
+// The netlink package speaks Linux rtnetlink, and the internal rtsock
+// package holds the routing socket plumbing that lookups and table writes
+// share on darwin and FreeBSD.
 package route
 
 import "errors"

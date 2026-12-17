@@ -1,12 +1,5 @@
-// Package netlink speaks Linux rtnetlink (NETLINK_ROUTE): it encodes the
-// requests that look up, dump, add and delete routes, policy routing
-// rules, links and addresses, sends them to the kernel and decodes the
-// replies into plain message structs.
-//
-// The encoders and decoders build on every OS, so that they are tested
-// everywhere; only the functions that talk to the kernel are Linux-only.
-// The package knows the wire format only: what a route, rule or link
-// means to spoofdpi is left to its callers.
+//go:build linux
+
 package netlink
 
 import (
@@ -22,8 +15,8 @@ import (
 
 // Linux netlink and rtnetlink constants (<linux/netlink.h>,
 // <linux/rtnetlink.h>, <asm-generic/errno.h>). They are defined here
-// rather than taken from x/sys/unix so that the encoder and parser build
-// and are tested on every OS. A Linux-only test checks them against unix.
+// rather than taken from x/sys/unix, which lacks some of them, such as
+// fib_rule_hdr and RTA_NH_ID; the tests check the others against unix.
 const (
 	nlmsgHdrLen  = 16
 	nlmsgError   = 0x2

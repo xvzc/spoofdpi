@@ -5,6 +5,7 @@ package tunroute
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
@@ -83,4 +84,12 @@ func newTUN(logger zerolog.Logger, dev Device, opts Options) *TUN {
 		opts:   opts,
 		ipv6:   ipv6Switch{dev: dev},
 	}
+}
+
+// withRootHint adds a hint to run as root to a permission error.
+func withRootHint(err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%w (run spoofdpi as root to remove it)", err)
+	}
+	return err
 }
