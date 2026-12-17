@@ -1,4 +1,4 @@
-package netconfig
+package tunroute
 
 import (
 	"net/netip"

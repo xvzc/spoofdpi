@@ -1,6 +1,6 @@
 //go:build linux
 
-package netconfig
+package tunroute
 
 import (
 	"bytes"
@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/ipv6"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
@@ -41,7 +42,7 @@ type jobRow struct {
 }
 
 // rowsOf returns the rows of jobs.
-func rowsOf(jobs []NetworkJob) []jobRow {
+func rowsOf(jobs []netconfig.NetworkJob) []jobRow {
 	rows := make([]jobRow, 0, len(jobs))
 	for _, j := range jobs {
 		row := jobRow{
@@ -423,10 +424,10 @@ func (a fakeJobAction) String() string { return a.job }
 // fail. The switch and guard actions stay, and the capture start and record
 // actions run a fake.
 func fakeNetlinkJobs(
-	jobs []NetworkJob,
+	jobs []netconfig.NetworkJob,
 	fail string,
 	ran *[]string,
-) []NetworkJob {
+) []netconfig.NetworkJob {
 	faked := slices.Clone(jobs)
 	for i, j := range faked {
 		action := fakeJobAction{job: j.Description, fail: fail, ran: ran}
@@ -501,7 +502,7 @@ func TestBuildJobs_Linux_NAT64ApplyPolicy(t *testing.T) {
 			var ran []string
 			jobs := fakeNetlinkJobs(buildJobs(info, sw, zerolog.Nop()), tc.fail, &ran)
 
-			_, err := ApplyJobs(zerolog.Nop(), jobs)
+			_, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.forward, sw.on.Load())
@@ -603,7 +604,7 @@ func TestBuildJobs_Linux_ApplyPolicy(t *testing.T) {
 			var ran []string
 			jobs := fakeNetlinkJobs(buildJobs(info, sw, zerolog.New(&logs)), tc.fail, &ran)
 
-			applied, err := ApplyJobs(zerolog.Nop(), jobs)
+			applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 			require.NoError(t, err, "IPv4 never depends on an IPv6 job")
 			assert.Equal(t, tc.ran, ran)
@@ -624,7 +625,7 @@ func TestBuildJobs_Linux_ApplyPolicy(t *testing.T) {
 				}
 			}
 			ran = nil
-			ResetJobs(zerolog.Nop(), applied)
+			netconfig.ResetJobs(zerolog.Nop(), applied)
 			assert.Equal(t, undone, ran, "the reset undoes the applied jobs in LIFO order")
 			assert.False(t, sw.on.Load(), "the reset refuses IPv6 again")
 		})
@@ -704,7 +705,7 @@ func TestIPv6FromPrefixes(t *testing.T) {
 // assertJobsTagged checks that every rule and route the jobs add carries
 // TUN mode's tag, and that every rule the capture table goes with is in
 // it, so the leftover search can find them.
-func assertJobsTagged(t *testing.T, jobs []NetworkJob) {
+func assertJobsTagged(t *testing.T, jobs []netconfig.NetworkJob) {
 	t.Helper()
 	for _, j := range jobs {
 		switch a := unwrapCaptureStart(j.Apply).(type) {
@@ -719,7 +720,7 @@ func assertJobsTagged(t *testing.T, jobs []NetworkJob) {
 
 // unwrapCaptureStart returns the action that a, when it is an
 // ipv6CaptureStartAction or a recordAction, runs, or a itself.
-func unwrapCaptureStart(a NetworkAction) NetworkAction {
+func unwrapCaptureStart(a netconfig.NetworkAction) netconfig.NetworkAction {
 	switch w := a.(type) {
 	case ipv6CaptureStartAction:
 		return w.add
@@ -733,7 +734,7 @@ func unwrapCaptureStart(a NetworkAction) NetworkAction {
 // every route goes to the capture table, and the rules that look up main
 // suppress its default route, except the rules for traffic from physIP
 // and from the IPv6 egress prefixes, which look main up in full.
-func assertMainUntouched(t *testing.T, jobs []NetworkJob, physIP netip.Addr) {
+func assertMainUntouched(t *testing.T, jobs []netconfig.NetworkJob, physIP netip.Addr) {
 	t.Helper()
 	fullLookups := 0
 	for _, j := range jobs {
@@ -760,7 +761,7 @@ func assertMainUntouched(t *testing.T, jobs []NetworkJob, physIP netip.Addr) {
 
 // assertResetUndoesApply checks that each job's Reset undoes what its
 // Apply does.
-func assertResetUndoesApply(t *testing.T, jobs []NetworkJob) {
+func assertResetUndoesApply(t *testing.T, jobs []netconfig.NetworkJob) {
 	t.Helper()
 	for _, j := range jobs {
 		switch a := unwrapCaptureStart(j.Apply).(type) {
@@ -1005,12 +1006,12 @@ func TestBuildJobs_Linux_IPv6OnlyApplyPolicy(t *testing.T) {
 					&ran,
 				)
 
-				applied, err := ApplyJobs(zerolog.Nop(), jobs)
+				applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 				require.NoError(t, err)
 				assert.Len(t, applied, len(jobs)-1)
 				assert.True(t, sw.on.Load(), "IPv6 is forwarded")
-				ResetJobs(zerolog.Nop(), applied)
+				netconfig.ResetJobs(zerolog.Nop(), applied)
 			})
 			continue
 		}
@@ -1018,7 +1019,7 @@ func TestBuildJobs_Linux_IPv6OnlyApplyPolicy(t *testing.T) {
 			var ran []string
 			jobs := fakeNetlinkJobs(buildJobs(info, sw, zerolog.Nop()), j.Description, &ran)
 
-			applied, err := ApplyJobs(zerolog.Nop(), jobs)
+			applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 			require.Error(t, err)
 			assert.ErrorContains(t, err, "injected failure")
@@ -1204,7 +1205,7 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 	sw := newTestIPv6Switch()
 	jobs := buildJobs(info, sw, logger)
 
-	applied, err := ApplyJobs(logger, jobs)
+	applied, err := netconfig.ApplyJobs(logger, jobs)
 	require.NoError(t, err)
 	ipv6 := info.IPv6MainRulePref != 0 && !info.TunIPv6Disabled
 	if ipv6 {
@@ -1245,7 +1246,7 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 	cleanCaptureLeftovers(logger, nl)
 	assert.Equal(t, applySnap, liveSnapshot(t, nl), "a live run is left alone")
 
-	ResetJobs(logger, applied)
+	netconfig.ResetJobs(logger, applied)
 	resetSnap := liveSnapshot(t, nl)
 	assert.Empty(t, leftoversAfterReset(resetSnap, run), "the reset leaves nothing")
 	assert.Equal(t, before.rules, resetSnap.rules)
@@ -1260,7 +1261,7 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 	checkTUNLeftoversAfterReset(zerolog.New(&checkLogs))
 	assert.Empty(t, checkLogs.String(), "checkTUNLeftoversAfterReset finds nothing")
 
-	_, err = ApplyJobs(logger, jobs)
+	_, err = netconfig.ApplyJobs(logger, jobs)
 	require.NoError(t, err)
 	require.NoError(t, dev.Close(), "close the TUN as the kernel does on kill -9")
 	require.True(
@@ -1461,7 +1462,7 @@ func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
 		require.NoError(t, err)
 		egress6 = &route.Egress{Family: netutil.FamilyV6, Iface: *lo}
 	}
-	n := &TUN{opts: TUNOptions{Egress6: egress6, IPv4Excluded: true}}
+	n := &TUN{opts: Options{Egress6: egress6, IPv4Excluded: true}}
 
 	info, err := collectNetworkInfo(n, "lo")
 	if err != nil {

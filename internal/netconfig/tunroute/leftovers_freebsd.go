@@ -1,6 +1,6 @@
 //go:build freebsd
 
-package netconfig
+package tunroute
 
 import (
 	"errors"
@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/ipv6"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
@@ -37,7 +38,7 @@ import (
 // the tag are left alone, with a warning that tells how to remove them.
 // Nothing is removed while another spoofdpi holds tun-spoofdpi open.
 func CleanLeftovers(logger zerolog.Logger, opts CleanupOptions) {
-	RemoveLeftovers(logger, systemLeftoverEnv().find(logger, opts.FreeBSDFIB))
+	netconfig.RemoveLeftovers(logger, systemLeftoverEnv().find(logger, opts.FreeBSDFIB))
 }
 
 // checkTUNLeftoversAfterReset warns about the routes of this run that are
@@ -48,7 +49,7 @@ func checkTUNLeftoversAfterReset(logger zerolog.Logger) {
 	if !ok {
 		return
 	}
-	WarnLeftoversAfterReset(logger, systemLeftoverEnv().afterReset(logger, run))
+	netconfig.WarnLeftoversAfterReset(logger, systemLeftoverEnv().afterReset(logger, run))
 }
 
 // runInfo identifies the network configuration of this run.
@@ -111,7 +112,10 @@ func systemLeftoverEnv() leftoverEnv {
 
 // find returns the leftovers of the runs that crashed, as CleanLeftovers
 // describes them; configuredFIB is the FIB of freebsd-fib, or 0.
-func (e leftoverEnv) find(logger zerolog.Logger, configuredFIB int) []Leftover {
+func (e leftoverEnv) find(
+	logger zerolog.Logger,
+	configuredFIB int,
+) []netconfig.Leftover {
 	tunIndex, live, ok := e.tunAnchor(logger)
 	if live {
 		logger.Info().
@@ -123,7 +127,7 @@ func (e leftoverEnv) find(logger zerolog.Logger, configuredFIB int) []Leftover {
 		return nil
 	}
 
-	var leftovers []Leftover
+	var leftovers []netconfig.Leftover
 	if tunIndex > 0 {
 		leftovers = append(leftovers, e.mainFIBLeftovers(logger, tunIndex, true)...)
 	}
@@ -140,7 +144,7 @@ func (e leftoverEnv) find(logger zerolog.Logger, configuredFIB int) []Leftover {
 		}
 	}
 	if tunIndex > 0 {
-		leftovers = append(leftovers, Leftover{
+		leftovers = append(leftovers, netconfig.Leftover{
 			Description:   fmt.Sprintf("interface %s, closed", e.tunName),
 			Remove:        e.removeTun,
 			ManualCommand: "ifconfig " + e.tunName + " destroy",
@@ -214,7 +218,7 @@ func (e leftoverEnv) mainFIBLeftovers(
 	logger zerolog.Logger,
 	tunIndex int,
 	warnUntagged bool,
-) []Leftover {
+) []netconfig.Leftover {
 	isMainRoute := func(r tables.Route) bool {
 		return isMainFIBRouteShape(r, tunIndex)
 	}
@@ -231,7 +235,7 @@ func (e leftoverEnv) fibLeftovers(
 	logger zerolog.Logger,
 	fib int,
 	warnUntagged bool,
-) []Leftover {
+) []netconfig.Leftover {
 	return slices.Concat(
 		e.routeLeftovers(logger, netutil.FamilyV4, fib, isFIBRouteShape, warnUntagged),
 		e.routeLeftovers(logger, netutil.FamilyV6, fib, isFIBRouteShape6, warnUntagged),
@@ -248,7 +252,7 @@ const maxFreeBSDFIB = 15
 func (e leftoverEnv) otherFIBLeftovers(
 	logger zerolog.Logger,
 	fib int,
-) []Leftover {
+) []netconfig.Leftover {
 	found := e.fibLeftovers(logger, fib, false)
 	if len(found) == 0 {
 		return nil
@@ -266,7 +270,7 @@ func (e leftoverEnv) otherFIBLeftovers(
 			maxFreeBSDFIB,
 		)
 	}
-	return []Leftover{{
+	return []netconfig.Leftover{{
 		Description: fmt.Sprintf(
 			"tagged routes of fib %d with the shape of spoofdpi's (%s); %s",
 			fib, strings.Join(routes, "; "), hint,
@@ -284,7 +288,7 @@ func (e leftoverEnv) routeLeftovers(
 	fib int,
 	isShape func(tables.Route) bool,
 	warnUntagged bool,
-) []Leftover {
+) []netconfig.Leftover {
 	routes, err := e.dumpRoutes(fam, fib)
 	if err != nil {
 		logger.Warn().Err(err).
@@ -298,12 +302,12 @@ func (e leftoverEnv) routeLeftovers(
 	slices.SortStableFunc(routes, func(a, b tables.Route) int {
 		return min(a.Dst.Bits(), 1) - min(b.Dst.Bits(), 1)
 	})
-	var leftovers []Leftover
+	var leftovers []netconfig.Leftover
 	for _, r := range routes {
 		if !isShape(r) {
 			continue
 		}
-		l := Leftover{
+		l := netconfig.Leftover{
 			Description:   fmt.Sprintf("route %s in fib %d", r, fib),
 			Remove:        e.removeRoute(fam, fib, r),
 			ManualCommand: manualRouteDelete(fib, r),
@@ -363,7 +367,10 @@ func (e leftoverEnv) removeTun() error {
 
 // afterReset returns the routes of run that are still there: the tagged
 // routes through its tun in the main FIB and the tagged routes of its FIB.
-func (e leftoverEnv) afterReset(logger zerolog.Logger, run runInfo) []Leftover {
+func (e leftoverEnv) afterReset(
+	logger zerolog.Logger,
+	run runInfo,
+) []netconfig.Leftover {
 	return slices.Concat(
 		e.mainFIBLeftovers(logger, run.TUNIndex, false),
 		e.fibLeftovers(logger, run.FIB, false),

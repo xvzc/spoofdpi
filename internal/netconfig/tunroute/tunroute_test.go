@@ -1,6 +1,6 @@
 //go:build darwin || linux || freebsd
 
-package netconfig
+package tunroute
 
 import (
 	"context"
@@ -29,16 +29,16 @@ func TestTUN_BuildJobsDeviceNameError(t *testing.T) {
 
 // The IPv6 forward job of the TUN network config turns forwarding of its
 // TUN server on, and its reset turns it off again.
-func TestNewTUN_IPv6ForwardingOfDevice(t *testing.T) {
+func TestNew_IPv6ForwardingOfDevice(t *testing.T) {
 	dev := &fakeTUNDevice{}
-	n, err := NewTUN(
+	n, err := New(
 		zerolog.Nop(),
 		dev,
-		TUNOptions{Egress4: &route.Egress{}, FreeBSDFIB: 1},
+		Options{Egress4: &route.Egress{}, FreeBSDFIB: 1},
 	)
 	if err != nil {
 		// FreeBSD checks that the kernel has FIB 1.
-		t.Skipf("NewTUN: %v", err)
+		t.Skipf("New: %v", err)
 	}
 	require.Same(t, dev, n.dev)
 

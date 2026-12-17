@@ -1,6 +1,6 @@
 //go:build darwin
 
-package netconfig
+package tunroute
 
 import (
 	"errors"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/ipv6"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
@@ -46,7 +47,7 @@ type tunNetworkInfoDarwin struct {
 	// interface that is there without TUN mode, or nil when there is none.
 	SystemScopedDefault *tables.Route
 	// IPv6Only reports that no IPv4 is routed into the TUN, as
-	// TUNOptions.ipv6OnlyCause tells why, so the IPv4 fields are zero, no
+	// Options.ipv6OnlyCause tells why, so the IPv4 fields are zero, no
 	// IPv4 job is built, and the IPv6 jobs are required.
 	IPv6Only bool
 }
@@ -236,7 +237,7 @@ func systemScopedDefault(routes []tables.Route, index int) *tables.Route {
 // tunName, which must exist.
 func (n *TUN) jobsFor(
 	tunName string,
-) ([]NetworkJob, error) {
+) ([]netconfig.NetworkJob, error) {
 	info, err := collectNetworkInfo(n, tunName)
 	if err != nil {
 		return nil, err
@@ -270,11 +271,11 @@ func (n *TUN) jobsFor(
 func buildJobs(
 	logger zerolog.Logger,
 	info *tunNetworkInfoDarwin,
-) []NetworkJob {
-	var jobs []NetworkJob
+) []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
 
 	if info.IPv6Only {
-		jobs = append(jobs, NetworkJob{
+		jobs = append(jobs, netconfig.NetworkJob{
 			Description: "bring TUN interface up",
 			Apply:       linkUpAction{name: info.TUNName},
 			Reset:       linkDownAction{name: info.TUNName},
@@ -306,10 +307,13 @@ func buildJobs(
 
 // ipv4Jobs returns the IPv4 jobs of buildJobs: the TUN's address, which
 // brings it up, the routes into the TUN, and the scoped default route.
-func ipv4Jobs(logger zerolog.Logger, info *tunNetworkInfoDarwin) []NetworkJob {
-	var jobs []NetworkJob
+func ipv4Jobs(
+	logger zerolog.Logger,
+	info *tunNetworkInfoDarwin,
+) []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
 
-	jobs = append(jobs, NetworkJob{
+	jobs = append(jobs, netconfig.NetworkJob{
 		Description: "configure TUN interface address",
 		Apply: tunAddrAction{
 			name:   info.TUNName,
@@ -321,7 +325,7 @@ func ipv4Jobs(logger zerolog.Logger, info *tunNetworkInfoDarwin) []NetworkJob {
 
 	for _, t := range info.RouteTargetCIDRs {
 		r := tunRoute(info, t)
-		jobs = append(jobs, NetworkJob{
+		jobs = append(jobs, netconfig.NetworkJob{
 			Description: fmt.Sprintf("add CIDR route %s via TUN", t),
 			Apply:       addRouteAction{route: r},
 			Reset:       deleteRouteAction{route: r},
@@ -334,7 +338,7 @@ func ipv4Jobs(logger zerolog.Logger, info *tunNetworkInfoDarwin) []NetworkJob {
 	// this run's while it ran.
 	if info.SystemScopedDefault == nil {
 		r := scopedDefaultRoute(info)
-		jobs = append(jobs, NetworkJob{
+		jobs = append(jobs, netconfig.NetworkJob{
 			Description: "add scoped default route via physical interface",
 			Apply:       addRouteAction{route: r},
 			Reset:       resetScopedDefaultAction{logger: logger, route: r},
@@ -355,9 +359,9 @@ func ipv6Jobs(
 	logger zerolog.Logger,
 	info *tunNetworkInfoDarwin,
 	capture netip.Prefix,
-) []NetworkJob {
+) []netconfig.NetworkJob {
 	r := tunRoute(info, capture)
-	jobs := []NetworkJob{
+	jobs := []netconfig.NetworkJob{
 		{
 			Description: fmt.Sprintf("add address %s to TUN", tunULA),
 			Apply:       tunAddr6Action{name: info.TUNName, addr: tunULA},
@@ -380,7 +384,7 @@ func ipv6Jobs(
 	}
 	for _, prefix := range info.NAT64Prefixes {
 		r := tunRoute(info, prefix)
-		jobs = append(jobs, NetworkJob{
+		jobs = append(jobs, netconfig.NetworkJob{
 			Description:   fmt.Sprintf("add IPv6 route %s via TUN", prefix),
 			Apply:         addRouteAction{route: r},
 			Reset:         deleteRouteAction{route: r},
@@ -423,7 +427,7 @@ func scopedDefaultRoute(info *tunNetworkInfoDarwin) tables.Route {
 }
 
 // addedRoutes returns the routes that jobs add.
-func addedRoutes(jobs []NetworkJob) []tables.Route {
+func addedRoutes(jobs []netconfig.NetworkJob) []tables.Route {
 	var routes []tables.Route
 	for _, job := range jobs {
 		switch a := job.Apply.(type) {
@@ -438,26 +442,26 @@ func addedRoutes(jobs []NetworkJob) []tables.Route {
 	return routes
 }
 
-// TUNName is the name the TUN device is created with on Darwin. The kernel
-// gives the device the first free utun unit.
-const TUNName = "utun"
+// DeviceName is the name the TUN device is created with on Darwin. The
+// kernel gives the device the first free utun unit.
+const DeviceName = "utun"
 
 // TUN is the network configuration of the TUN mode on Darwin. It builds
 // the jobs that route traffic into the TUN interface of dev.
 type TUN struct {
 	logger zerolog.Logger
-	dev    TUNDevice
-	opts   TUNOptions
+	dev    Device
+	opts   Options
 	ipv6   ipv6Switch
 }
 
-// NewTUN returns the TUN network config for TUN mode on Darwin, for the
+// New returns the TUN network config for TUN mode on Darwin, for the
 // TUN server dev, which routes into the TUN what opts tell. It fails when
 // opts route nothing into the TUN. Darwin ignores opts.FreeBSDFIB.
-func NewTUN(
+func New(
 	logger zerolog.Logger,
-	dev TUNDevice,
-	opts TUNOptions,
+	dev Device,
+	opts Options,
 ) (*TUN, error) {
 	if err := opts.checkCapture(); err != nil {
 		return nil, err

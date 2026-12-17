@@ -1,6 +1,6 @@
 //go:build freebsd
 
-package netconfig
+package tunroute
 
 import (
 	"fmt"
@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
@@ -186,10 +187,10 @@ func crashedRun(fib int) map[int][]tables.Route {
 	}
 }
 
-func clean(t *testing.T, s *fakeSystem, configuredFIB int) []Leftover {
+func clean(t *testing.T, s *fakeSystem, configuredFIB int) []netconfig.Leftover {
 	t.Helper()
 	leftovers := s.env().find(zerolog.Nop(), configuredFIB)
-	RemoveLeftovers(zerolog.Nop(), leftovers)
+	netconfig.RemoveLeftovers(zerolog.Nop(), leftovers)
 	return leftovers
 }
 
@@ -228,7 +229,7 @@ func TestCleanLeftovers_OtherFIBsWarnOnly(t *testing.T) {
 	assert.Len(t, routes[2], 3, "FIB 2 is not the configured FIB")
 	assert.True(t, s.destroyed)
 
-	var warned []Leftover
+	var warned []netconfig.Leftover
 	for _, l := range leftovers {
 		if l.Remove == nil {
 			warned = append(warned, l)
@@ -456,7 +457,7 @@ func TestCleanLeftovers_RechecksBeforeRemoving(t *testing.T) {
 		// Someone replaces the tagged default route with their own.
 		s.routes[3][2] = defaultViaGateway("192.168.1.1", staticFlags)
 
-		RemoveLeftovers(zerolog.Nop(), leftovers)
+		netconfig.RemoveLeftovers(zerolog.Nop(), leftovers)
 
 		assert.Equal(t, []string{"fib 3 192.168.1.0/24"}, s.deleted)
 		assert.Contains(t, s.routes[3], defaultViaGateway("192.168.1.1", staticFlags))
@@ -480,7 +481,7 @@ func TestCleanLeftovers_DeleteKeepsOtherNexthops(t *testing.T) {
 		return deleteRoute(r)
 	}
 
-	RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), 3))
+	netconfig.RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), 3))
 
 	assert.Equal(t, []tables.Route{
 		{FIB: 3, Dst: testDefaultDst, Gateway: netip.MustParseAddr("192.168.1.1")},
@@ -571,7 +572,7 @@ func TestCleanLeftovers_IPv6Default(t *testing.T) {
 	}
 
 	leftovers := env.find(zerolog.Nop(), 3)
-	RemoveLeftovers(zerolog.Nop(), leftovers)
+	netconfig.RemoveLeftovers(zerolog.Nop(), leftovers)
 
 	assert.Equal(t, []string{
 		"fib 3 0.0.0.0/0",
@@ -586,7 +587,7 @@ func TestCleanLeftovers_IPv6Default(t *testing.T) {
 	}, "the delete carries the scope of the link-local gateway")
 	assert.Equal(t, []tables.Route{default6ViaLink(tagFlags)}, s.routes[2])
 
-	var warned []Leftover
+	var warned []netconfig.Leftover
 	for _, l := range leftovers {
 		if l.Remove == nil {
 			warned = append(warned, l)
@@ -750,7 +751,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 
 	env := systemLeftoverEnv()
 	env.tunName = testLeftoverTun
-	RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), fib))
+	netconfig.RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), fib))
 
 	routes, err := tables.Routes(netutil.FamilyV4, fib)
 	require.NoError(t, err)
@@ -778,7 +779,7 @@ func TestCleanLeftovers_ClosedTun_RequireRoot(t *testing.T) {
 	assert.Empty(t, env.find(zerolog.Nop(), 0), "an open tun is a running spoofdpi")
 
 	require.NoError(t, dev.File().Close())
-	RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), 0))
+	netconfig.RemoveLeftovers(zerolog.Nop(), env.find(zerolog.Nop(), 0))
 
 	_, err = net.InterfaceByName(testLeftoverTun)
 	assert.Error(t, err, "the closed tun is destroyed")

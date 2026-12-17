@@ -1,4 +1,4 @@
-package netconfig
+package tunroute
 
 import (
 	"fmt"
@@ -7,6 +7,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 )
 
 // tunULA is the unique local address of the TUN interface, and tunULASite
@@ -42,7 +43,7 @@ const ipv6ForwardNotice = "IPv6 is routed into the TUN interface and forwarded"
 // IPv6 forwarding of dev: ipv6CaptureStartAction reads on instead of
 // asking dev.
 type ipv6Switch struct {
-	dev TUNDevice
+	dev Device
 	on  atomic.Bool
 }
 
@@ -75,8 +76,8 @@ func (a ipv6ForwardAction) String() string {
 // forward IPv6 and, on reset, refuse it again. It must come before the
 // capture-route job: the capture action reads the switch when it runs, and
 // the LIFO reset removes the route before the switch turns off.
-func ipv6ForwardJob(sw *ipv6Switch) NetworkJob {
-	return NetworkJob{
+func ipv6ForwardJob(sw *ipv6Switch) netconfig.NetworkJob {
+	return netconfig.NetworkJob{
 		Description: "forward IPv6 in the TUN netstack",
 		Apply:       ipv6ForwardAction{sw: sw, on: true},
 		Reset:       ipv6ForwardAction{sw: sw, on: false},
@@ -89,7 +90,7 @@ func ipv6ForwardJob(sw *ipv6Switch) NetworkJob {
 // and logs what the TUN netstack does with the IPv6 that arrives: it
 // forwards it when sw is on and refuses it otherwise.
 type ipv6CaptureStartAction struct {
-	add    NetworkAction
+	add    netconfig.NetworkAction
 	sw     *ipv6Switch
 	logger zerolog.Logger
 }

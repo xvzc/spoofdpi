@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/config"
-	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netconfig/sysproxy"
+	"github.com/xvzc/spoofdpi/internal/netconfig/tunroute"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
@@ -52,14 +52,14 @@ func TestTUNOptions(t *testing.T) {
 		name           string
 		startup        startupNet
 		cfg            *config.Config
-		want           netconfig.TUNOptions
+		want           tunroute.Options
 		wantNAT64Calls int
 	}{
 		{
 			name:    "both families, dual-stack",
 			startup: dual,
 			cfg:     tunConfig(both, true),
-			want: netconfig.TUNOptions{
+			want: tunroute.Options{
 				Egress4: egress4, Egress6: egress6, NAT64Prefixes: nat64Prefixes, FreeBSDFIB: 3,
 			},
 			wantNAT64Calls: 1,
@@ -68,7 +68,7 @@ func TestTUNOptions(t *testing.T) {
 			name:    "both families, ipv6-only network",
 			startup: ipv6OnlyNet,
 			cfg:     tunConfig(both, true),
-			want: netconfig.TUNOptions{
+			want: tunroute.Options{
 				Egress6: egress6, NAT64Prefixes: nat64Prefixes, FreeBSDFIB: 3,
 			},
 			wantNAT64Calls: 1,
@@ -77,25 +77,25 @@ func TestTUNOptions(t *testing.T) {
 			name:    "both families, ipv6-only network, without auto-configure-network",
 			startup: ipv6OnlyNet,
 			cfg:     tunConfig(both, false),
-			want:    netconfig.TUNOptions{Egress6: egress6, FreeBSDFIB: 3},
+			want:    tunroute.Options{Egress6: egress6, FreeBSDFIB: 3},
 		},
 		{
 			name:    "ipv4 alone, dual-stack",
 			startup: dual,
 			cfg:     tunConfig(config.IPFamilyIPv4, true),
-			want:    netconfig.TUNOptions{Egress4: egress4, FreeBSDFIB: 3},
+			want:    tunroute.Options{Egress4: egress4, FreeBSDFIB: 3},
 		},
 		{
 			name:    "ipv4 alone, ipv6-only network: nothing to capture",
 			startup: ipv6OnlyNet,
 			cfg:     tunConfig(config.IPFamilyIPv4, true),
-			want:    netconfig.TUNOptions{FreeBSDFIB: 3},
+			want:    tunroute.Options{FreeBSDFIB: 3},
 		},
 		{
 			name:    "ipv6 alone, dual-stack",
 			startup: dual,
 			cfg:     tunConfig(config.IPFamilyIPv6, true),
-			want: netconfig.TUNOptions{
+			want: tunroute.Options{
 				Egress6:       egress6,
 				IPv4Excluded:  true,
 				NAT64Prefixes: nat64Prefixes,
@@ -107,7 +107,7 @@ func TestTUNOptions(t *testing.T) {
 			name:    "ipv6 alone, ipv6-only network captures the nat64 prefixes",
 			startup: ipv6OnlyNet,
 			cfg:     tunConfig(config.IPFamilyIPv6, true),
-			want: netconfig.TUNOptions{
+			want: tunroute.Options{
 				Egress6: egress6, NAT64Prefixes: nat64Prefixes, FreeBSDFIB: 3,
 			},
 			wantNAT64Calls: 1,
@@ -116,7 +116,7 @@ func TestTUNOptions(t *testing.T) {
 			name:    "ipv6 alone, ipv4-only host: nothing to capture",
 			startup: ipv4OnlyNet,
 			cfg:     tunConfig(config.IPFamilyIPv6, true),
-			want:    netconfig.TUNOptions{IPv4Excluded: true, FreeBSDFIB: 3},
+			want:    tunroute.Options{IPv4Excluded: true, FreeBSDFIB: 3},
 		},
 	}
 	for _, tc := range tcs {

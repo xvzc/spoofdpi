@@ -1,6 +1,6 @@
 //go:build freebsd
 
-package netconfig
+package tunroute
 
 import (
 	"errors"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/ipv6"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
@@ -58,7 +59,7 @@ type tunNetworkInfoFreeBSD struct {
 	// the TUN besides ipv6.GlobalUnicast.
 	NAT64Prefixes []netip.Prefix
 	// IPv6Only reports that no IPv4 is routed into the TUN, as
-	// TUNOptions.ipv6OnlyCause tells why, so the physical interface fields
+	// Options.ipv6OnlyCause tells why, so the physical interface fields
 	// are zero, no IPv4 route job is built, and the IPv6 jobs are required.
 	IPv6Only bool
 }
@@ -423,7 +424,7 @@ func hasKernelSubnetRoute(
 // tunName, which must exist.
 func (n *TUN) jobsFor(
 	tunName string,
-) ([]NetworkJob, error) {
+) ([]netconfig.NetworkJob, error) {
 	info, err := collectNetworkInfo(n, tunName)
 	if err != nil {
 		return nil, err
@@ -440,8 +441,8 @@ func buildJobs(
 	info *tunNetworkInfoFreeBSD,
 	sw *ipv6Switch,
 	logger zerolog.Logger,
-) []NetworkJob {
-	var jobs []NetworkJob
+) []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
 
 	// wireguard-go puts the FreeBSD tun into IFF_BROADCAST mode, so a
 	// destination address would be read as the broadcast address. The
@@ -452,13 +453,13 @@ func buildJobs(
 	// into the TUN (IPv6Only), it gets no IPv4 address and is only brought
 	// up.
 	if info.IPv6Only {
-		jobs = append(jobs, NetworkJob{
+		jobs = append(jobs, netconfig.NetworkJob{
 			Description: "bring TUN interface up",
 			Apply:       linkUpAction{Name: info.TUNName},
 			Reset:       linkDownAction{Name: info.TUNName},
 		})
 	} else {
-		jobs = append(jobs, NetworkJob{
+		jobs = append(jobs, netconfig.NetworkJob{
 			Description: "configure TUN interface address",
 			Apply:       tunAddressAddAction{Name: info.TUNName, Addr: info.TunAddr},
 			Reset: tunAddressDeleteAction{
@@ -486,8 +487,8 @@ func buildJobs(
 // ipv4RouteJobs returns the IPv4 route jobs of buildJobs: the FIB's subnet
 // and default routes, which spoofdpi's own IPv4 sockets take, and the
 // routes into the TUN.
-func ipv4RouteJobs(info *tunNetworkInfoFreeBSD) []NetworkJob {
-	var jobs []NetworkJob
+func ipv4RouteJobs(info *tunNetworkInfoFreeBSD) []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
 
 	// With the kernel's own route to the subnet in the FIB, the job would
 	// fail as a duplicate, and its reset would delete the kernel's route.
@@ -536,8 +537,8 @@ func ipv6Jobs(
 	sw *ipv6Switch,
 	logger zerolog.Logger,
 	capture netip.Prefix,
-) []NetworkJob {
-	var jobs []NetworkJob
+) []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
 	if info.IPv6FIBDefault.Dst.IsValid() {
 		jobs = append(jobs, ipv6EgressJobs(info, sw)...)
 	}
@@ -579,14 +580,17 @@ func ipv6Jobs(
 // address is not needed to route into the TUN, but applications pick it as
 // their IPv6 source address. The FIB's IPv6 default route carries
 // spoofdpi's own IPv6 sockets out of the physical interface.
-func ipv6EgressJobs(info *tunNetworkInfoFreeBSD, sw *ipv6Switch) []NetworkJob {
-	address := NetworkJob{
+func ipv6EgressJobs(
+	info *tunNetworkInfoFreeBSD,
+	sw *ipv6Switch,
+) []netconfig.NetworkJob {
+	address := netconfig.NetworkJob{
 		Description: "configure TUN interface IPv6 address",
 		Apply:       tunAddress6AddAction{Name: info.TUNName, Addr: tunULA},
 		Reset:       tunAddress6DeleteAction{Name: info.TUNName, Addr: tunULA.Addr()},
 	}
 	fibDefault := routeJob("add FIB IPv6 default route", info.FIBID, info.IPv6FIBDefault)
-	jobs := []NetworkJob{address, fibDefault}
+	jobs := []netconfig.NetworkJob{address, fibDefault}
 	for i := range jobs {
 		jobs[i].Optional = true
 		jobs[i].Group = ipv6EgressGroup
@@ -620,9 +624,9 @@ func tunRoute(dst netip.Prefix, info *tunNetworkInfoFreeBSD) tables.Route {
 // routeJob returns the job that adds r to fib and deletes it again. It
 // sets the FIB of r to fib, whatever r carries. The delete carries the
 // gateway of r, so it removes only that route.
-func routeJob(description string, fib int, r tables.Route) NetworkJob {
+func routeJob(description string, fib int, r tables.Route) netconfig.NetworkJob {
 	r.FIB = fib
-	return NetworkJob{
+	return netconfig.NetworkJob{
 		Description: description,
 		Apply:       routeAddAction{Route: r},
 		Reset:       routeDeleteAction{Route: r},
@@ -761,26 +765,26 @@ func needsFIBSubnetRoute(physIfaceP2P bool, gateway netip.Addr) bool {
 	return !physIfaceP2P || gateway.IsValid()
 }
 
-// TUNName is the name the TUN device is created with on FreeBSD.
-const TUNName = tunIfName
+// DeviceName is the name the TUN device is created with on FreeBSD.
+const DeviceName = tunIfName
 
 // TUN is the network configuration of the TUN mode on FreeBSD. It builds
 // the jobs that route traffic into the TUN interface of dev.
 type TUN struct {
 	logger zerolog.Logger
-	dev    TUNDevice
-	opts   TUNOptions
+	dev    Device
+	opts   Options
 	ipv6   ipv6Switch
 }
 
-// NewTUN returns the TUN network config for TUN mode on FreeBSD, for the
+// New returns the TUN network config for TUN mode on FreeBSD, for the
 // TUN server dev, which routes into the TUN what opts tell, and spoofdpi's
 // own traffic through FIB opts.FreeBSDFIB. It fails when opts route
 // nothing into the TUN, or when the kernel has no such FIB.
-func NewTUN(
+func New(
 	logger zerolog.Logger,
-	dev TUNDevice,
-	opts TUNOptions,
+	dev Device,
+	opts Options,
 ) (*TUN, error) {
 	if err := opts.checkCapture(); err != nil {
 		return nil, err
@@ -852,4 +856,14 @@ func getInterfaceSubnet(ifaceName string) (netip.Prefix, error) {
 	}
 
 	return netip.Prefix{}, fmt.Errorf("no IPv4 address found on interface %s", ifaceName)
+}
+
+// gatewayIP returns the next hop of rt as the TUN job builders print it,
+// or "" when rt has no gateway, as on a point-to-point uplink such as
+// PPP.
+func gatewayIP(rt *route.Egress) string {
+	if rt.Gateway == nil {
+		return ""
+	}
+	return rt.Gateway.String()
 }

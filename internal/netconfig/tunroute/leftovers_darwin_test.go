@@ -1,6 +1,6 @@
 //go:build darwin
 
-package netconfig
+package tunroute
 
 import (
 	"bytes"

@@ -1,12 +1,13 @@
 //go:build linux
 
-package netconfig
+package tunroute
 
 import (
 	"slices"
 	"sync"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -79,5 +80,5 @@ func checkTUNLeftoversAfterReset(logger zerolog.Logger) {
 			"left after restoring the network configuration")
 		return
 	}
-	WarnLeftoversAfterReset(logger, leftoversAfterReset(snap, *run))
+	netconfig.WarnLeftoversAfterReset(logger, leftoversAfterReset(snap, *run))
 }

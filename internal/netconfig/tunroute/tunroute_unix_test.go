@@ -1,6 +1,6 @@
 //go:build darwin || freebsd || linux
 
-package netconfig
+package tunroute
 
 import (
 	"errors"
@@ -17,30 +17,30 @@ import (
 // cause heads the errors that refuse its IPv6: the user's ip-families, which
 // leaves out the IPv4 egress of the host, with a hint to add ipv4 back, or
 // the network without IPv4.
-func TestTUNOptions_IPv6OnlyCause(t *testing.T) {
+func TestOptions_IPv6OnlyCause(t *testing.T) {
 	egress := &route.Egress{}
 	errRefused := errors.New("refused")
 	tcs := []struct {
 		name      string
-		opts      TUNOptions
+		opts      Options
 		wantCause string
 		wantErr   string
 	}{
 		{
 			name:      "ipv4 egress",
-			opts:      TUNOptions{Egress4: egress, Egress6: egress},
+			opts:      Options{Egress4: egress, Egress6: egress},
 			wantCause: "",
 		},
 		{
 			name:      "ipv4 not in ip-families",
-			opts:      TUNOptions{Egress6: egress, IPv4Excluded: true},
+			opts:      Options{Egress6: egress, IPv4Excluded: true},
 			wantCause: "TUN mode captures IPv6 only (ip-families has no ipv4)",
 			wantErr: "TUN mode captures IPv6 only (ip-families has no ipv4): refused; " +
 				"add ipv4 to ip-families (--conn-ip-families ipv4,ipv6)",
 		},
 		{
 			name:      "ipv6-only network",
-			opts:      TUNOptions{Egress6: egress},
+			opts:      Options{Egress6: egress},
 			wantCause: "IPv6-only network",
 			wantErr:   "IPv6-only network: refused",
 		},
@@ -60,25 +60,25 @@ func TestTUNOptions_IPv6OnlyCause(t *testing.T) {
 
 // TUN mode fails when it would route no family into the TUN, before it
 // creates anything.
-func TestTUNOptions_CheckCapture(t *testing.T) {
+func TestOptions_CheckCapture(t *testing.T) {
 	egress := &route.Egress{}
 	nat64 := []netip.Prefix{netip.MustParsePrefix("64:ff9b::/96")}
 	tcs := []struct {
 		name    string
-		opts    TUNOptions
+		opts    Options
 		wantErr error
 	}{
-		{name: "ipv4", opts: TUNOptions{Egress4: egress}},
-		{name: "ipv6", opts: TUNOptions{Egress6: egress}},
+		{name: "ipv4", opts: Options{Egress4: egress}},
+		{name: "ipv6", opts: Options{Egress6: egress}},
 		{
 			name: "ipv6 with nat64 prefixes",
-			opts: TUNOptions{Egress6: egress, NAT64Prefixes: nat64},
+			opts: Options{Egress6: egress, NAT64Prefixes: nat64},
 		},
-		{name: "both", opts: TUNOptions{Egress4: egress, Egress6: egress}},
-		{name: "none", opts: TUNOptions{}, wantErr: errNoCapture},
+		{name: "both", opts: Options{Egress4: egress, Egress6: egress}},
+		{name: "none", opts: Options{}, wantErr: errNoCapture},
 		{
 			name:    "ipv4 excluded, no ipv6",
-			opts:    TUNOptions{IPv4Excluded: true},
+			opts:    Options{IPv4Excluded: true},
 			wantErr: errNoCapture,
 		},
 	}
@@ -88,8 +88,8 @@ func TestTUNOptions_CheckCapture(t *testing.T) {
 		})
 	}
 
-	t.Run("NewTUN refuses it", func(t *testing.T) {
-		n, err := NewTUN(zerolog.Nop(), &fakeTUNDevice{}, TUNOptions{FreeBSDFIB: 1})
+	t.Run("New refuses it", func(t *testing.T) {
+		n, err := New(zerolog.Nop(), &fakeTUNDevice{}, Options{FreeBSDFIB: 1})
 		assert.Same(t, errNoCapture, err)
 		assert.Nil(t, n)
 	})

@@ -21,6 +21,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netconfig/egress"
 	"github.com/xvzc/spoofdpi/internal/netconfig/sysproxy"
+	"github.com/xvzc/spoofdpi/internal/netconfig/tunroute"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/proxy/http"
 	"github.com/xvzc/spoofdpi/internal/proxy/socks5"
@@ -98,9 +99,9 @@ func runApp(
 	// route, and before the TUN's table and rule prefs are chosen. Only what
 	// spoofdpi tagged is removed; anything else is left with a warning.
 	netconfig.WarnLegacyStateFiles(logger)
-	netconfig.CleanLeftovers(
+	tunroute.CleanLeftovers(
 		logger,
-		netconfig.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB},
+		tunroute.CleanupOptions{FreeBSDFIB: cfg.App.FreebsdFIB},
 	)
 	sysproxy.CleanLeftovers(logger)
 
@@ -254,7 +255,7 @@ type appProxy interface {
 // once the proxy has started.
 //
 // It is declared here, where it is used, as appProxy is: createProxy picks
-// netconfig.TUN for the TUN server and sysproxy.Proxy for the HTTP
+// tunroute.TUN for the TUN server and sysproxy.Proxy for the HTTP
 // and SOCKS5 proxies.
 type networkConfigurator interface {
 	// BuildJobs builds the jobs that configure the network for the proxy,
@@ -271,9 +272,9 @@ type networkConfigurator interface {
 }
 
 var (
-	_ networkConfigurator = (*netconfig.TUN)(nil)
+	_ networkConfigurator = (*tunroute.TUN)(nil)
 	_ networkConfigurator = (*sysproxy.Proxy)(nil)
-	_ netconfig.TUNDevice = (*tun.Proxy)(nil)
+	_ tunroute.Device     = (*tun.Proxy)(nil)
 	_ proxy.NameResolver  = (*dns.Client)(nil)
 )
 
@@ -297,9 +298,9 @@ func tunOptions(
 	startup startupNet,
 	discovery *nat64Discovery,
 	cfg *config.Config,
-) netconfig.TUNOptions {
+) tunroute.Options {
 	global := cfg.Conn.IPFamilies
-	opts := netconfig.TUNOptions{FreeBSDFIB: cfg.App.FreebsdFIB}
+	opts := tunroute.Options{FreeBSDFIB: cfg.App.FreebsdFIB}
 	if global.Has(config.IPFamilyIPv4) {
 		opts.Egress4 = startup.V4
 	} else {
@@ -459,7 +460,7 @@ func createProxy(
 		binder := egress.NewBinder(startup.V4, startup.V6, cfg.App.FreebsdFIB)
 		p := tun.NewProxy(
 			logger,
-			netconfig.TUNName,
+			tunroute.DeviceName,
 			tun.NewTCPHandler(
 				logger,
 				tlsDesyncer,
@@ -475,7 +476,7 @@ func createProxy(
 			),
 			opts.NAT64Prefixes,
 		)
-		netConfig, err := netconfig.NewTUN(logger, p, opts)
+		netConfig, err := tunroute.New(logger, p, opts)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create sysnet: %w", err)
 		}

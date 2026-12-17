@@ -1,6 +1,6 @@
 //go:build freebsd
 
-package netconfig
+package tunroute
 
 import (
 	"errors"
@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
@@ -37,25 +38,25 @@ var (
 
 // testRouteJob returns the job that adds r, with its FIB set to fib, to
 // that FIB and deletes it again.
-func testRouteJob(description string, fib int, r tables.Route) NetworkJob {
+func testRouteJob(description string, fib int, r tables.Route) netconfig.NetworkJob {
 	r.FIB = fib
-	return NetworkJob{
+	return netconfig.NetworkJob{
 		Description: description,
 		Apply:       routeAddAction{Route: r},
 		Reset:       routeDeleteAction{Route: r},
 	}
 }
 
-func testTunAddressJob() NetworkJob {
-	return NetworkJob{
+func testTunAddressJob() netconfig.NetworkJob {
+	return netconfig.NetworkJob{
 		Description: "configure TUN interface address",
 		Apply:       tunAddressAddAction{Name: "tun-spoofdpi", Addr: testTunAddr},
 		Reset:       tunAddressDeleteAction{Name: "tun-spoofdpi", Addr: testTunAddr.Addr()},
 	}
 }
 
-func testTunRouteJobs() []NetworkJob {
-	var jobs []NetworkJob
+func testTunRouteJobs() []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
 	for _, dst := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
 		jobs = append(jobs, testRouteJob(
 			"add CIDR route "+dst+" via TUN",
@@ -71,7 +72,7 @@ func testTunRouteJobs() []NetworkJob {
 	return jobs
 }
 
-func testSubnetJob(subnet, ifName string) NetworkJob {
+func testSubnetJob(subnet, ifName string) netconfig.NetworkJob {
 	return testRouteJob("add FIB subnet route", 3, tables.Route{
 		Dst:         netip.MustParsePrefix(subnet),
 		GatewayLink: testPhysIndex,
@@ -80,7 +81,7 @@ func testSubnetJob(subnet, ifName string) NetworkJob {
 	})
 }
 
-func testDefaultViaGatewayJob(gateway string) NetworkJob {
+func testDefaultViaGatewayJob(gateway string) netconfig.NetworkJob {
 	return testRouteJob("add FIB default route", 3, tables.Route{
 		Dst:     testDefaultDst,
 		Gateway: netip.MustParseAddr(gateway),
@@ -111,7 +112,7 @@ var testDefaultDst6 = netip.MustParsePrefix("::/0")
 
 // testIPv6CaptureJob returns the job that routes 2000::/3 into the TUN and
 // logs with logger what the netstack does with it, as sw tells.
-func testIPv6CaptureJob(sw *ipv6Switch, logger zerolog.Logger) NetworkJob {
+func testIPv6CaptureJob(sw *ipv6Switch, logger zerolog.Logger) netconfig.NetworkJob {
 	job := testRouteJob("add IPv6 route 2000::/3 via TUN", 0, tables.Route{
 		Dst:         netip.MustParsePrefix("2000::/3"),
 		GatewayLink: testTUNIndex,
@@ -129,8 +130,8 @@ func testIPv6CaptureJob(sw *ipv6Switch, logger zerolog.Logger) NetworkJob {
 func testIPv6EgressJobs(
 	sw *ipv6Switch,
 	fibDefault tables.Route,
-) []NetworkJob {
-	address := NetworkJob{
+) []netconfig.NetworkJob {
+	address := netconfig.NetworkJob{
 		Description: "configure TUN interface IPv6 address",
 		Apply: tunAddress6AddAction{
 			Name: "tun-spoofdpi",
@@ -146,7 +147,7 @@ func testIPv6EgressJobs(
 	fibJob := testRouteJob("add FIB IPv6 default route", 3, fibDefault)
 	fibJob.Optional = true
 	fibJob.Group = ipv6EgressGroup
-	return []NetworkJob{address, fibJob, ipv6ForwardJob(sw)}
+	return []netconfig.NetworkJob{address, fibJob, ipv6ForwardJob(sw)}
 }
 
 // testLinkLocalDefault6 is the FIB's IPv6 default route through fe80::1 on
@@ -162,7 +163,7 @@ func testLinkLocalDefault6() tables.Route {
 
 func TestBuildJobs_FreeBSD(t *testing.T) {
 	ipv4Jobs := append(
-		[]NetworkJob{
+		[]netconfig.NetworkJob{
 			testTunAddressJob(),
 			testSubnetJob("192.168.1.0/24", "em0"),
 			testDefaultViaGatewayJob("192.168.1.1"),
@@ -176,7 +177,7 @@ func TestBuildJobs_FreeBSD(t *testing.T) {
 		name          string
 		ipv6Enabled   bool
 		hasIPv6Egress bool
-		want          []NetworkJob
+		want          []netconfig.NetworkJob
 	}{
 		{"ipv6 off without IPv6 egress", false, false, ipv4Jobs},
 		{"ipv6 off with IPv6 egress adds no IPv6 route", false, true, ipv4Jobs},
@@ -211,14 +212,14 @@ func TestBuildJobs_FreeBSD_NoGateway(t *testing.T) {
 		name          string
 		physIfaceCIDR string
 		physIfaceP2P  bool
-		want          []NetworkJob
+		want          []netconfig.NetworkJob
 	}{
 		{
 			"point-to-point uplink needs no FIB subnet route",
 			"",
 			true,
 			append(
-				[]NetworkJob{testTunAddressJob(), fibDefaultJob},
+				[]netconfig.NetworkJob{testTunAddressJob(), fibDefaultJob},
 				testTunRouteJobs()...),
 		},
 		{
@@ -226,7 +227,7 @@ func TestBuildJobs_FreeBSD_NoGateway(t *testing.T) {
 			"100.64.0.0/24",
 			false,
 			append(
-				[]NetworkJob{
+				[]netconfig.NetworkJob{
 					testTunAddressJob(),
 					testSubnetJob("100.64.0.0/24", "ppp0"),
 					fibDefaultJob,
@@ -261,7 +262,7 @@ func TestBuildJobs_FreeBSD_PointToPointGateway(t *testing.T) {
 	info.PhysIfaceP2P = true
 
 	want := append(
-		[]NetworkJob{
+		[]netconfig.NetworkJob{
 			testTunAddressJob(),
 			testSubnetJob("100.64.0.1/32", "ppp0"),
 			testDefaultViaGatewayJob("100.64.0.254"),
@@ -440,7 +441,10 @@ func TestBuildJobs_FreeBSD_KernelSubnetRoute(t *testing.T) {
 	info.FIBHasSubnetRoute = true
 
 	want := append(
-		[]NetworkJob{testTunAddressJob(), testDefaultViaGatewayJob("192.168.1.1")},
+		[]netconfig.NetworkJob{
+			testTunAddressJob(),
+			testDefaultViaGatewayJob("192.168.1.1"),
+		},
 		testTunRouteJobs()...)
 	assert.Equal(t, want, buildJobs(info, newTestIPv6Switch(), zerolog.Nop()))
 }
@@ -470,7 +474,7 @@ func TestCheckFIBNumber_VNETJail(t *testing.T) {
 // last, then the capture route.
 func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
 	ipv4Jobs := append(
-		[]NetworkJob{
+		[]netconfig.NetworkJob{
 			testTunAddressJob(),
 			testSubnetJob("192.168.1.0/24", "em0"),
 			testDefaultViaGatewayJob("192.168.1.1"),
@@ -496,7 +500,7 @@ func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
 			want := slices.Concat(
 				ipv4Jobs,
 				testIPv6EgressJobs(sw, fibDefault),
-				[]NetworkJob{testIPv6CaptureJob(sw, logger)},
+				[]netconfig.NetworkJob{testIPv6CaptureJob(sw, logger)},
 			)
 			assert.Equal(t, want, buildJobs(info, sw, logger))
 		})
@@ -512,7 +516,7 @@ func TestBuildJobs_FreeBSD_IPv6Egress(t *testing.T) {
 
 // testNAT64Job returns the job that routes the NAT64 prefix dst into the
 // TUN.
-func testNAT64Job(dst string) NetworkJob {
+func testNAT64Job(dst string) netconfig.NetworkJob {
 	job := testRouteJob("add IPv6 route "+dst+" via TUN", 0, tables.Route{
 		Dst:         netip.MustParsePrefix(dst),
 		GatewayLink: testTUNIndex,
@@ -529,7 +533,7 @@ func testNAT64Job(dst string) NetworkJob {
 // and only with the other IPv6 jobs.
 func TestBuildJobs_FreeBSD_NAT64(t *testing.T) {
 	ipv4Jobs := append(
-		[]NetworkJob{
+		[]netconfig.NetworkJob{
 			testTunAddressJob(),
 			testSubnetJob("192.168.1.0/24", "em0"),
 			testDefaultViaGatewayJob("192.168.1.1"),
@@ -551,7 +555,7 @@ func TestBuildJobs_FreeBSD_NAT64(t *testing.T) {
 		want := slices.Concat(
 			ipv4Jobs,
 			testIPv6EgressJobs(sw, testLinkLocalDefault6()),
-			[]NetworkJob{
+			[]netconfig.NetworkJob{
 				testIPv6CaptureJob(sw, logger),
 				testNAT64Job("64:ff9b::/96"),
 				testNAT64Job("2001:db8:64::/96"),
@@ -614,7 +618,7 @@ func TestApplyJobs_FreeBSD_NAT64Routes(t *testing.T) {
 				}
 				jobs[i] = job
 			}
-			_, err := ApplyJobs(zerolog.Nop(), jobs)
+			_, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 			require.NoError(t, err)
 			assert.True(t, sw.on.Load(), "IPv6 is forwarded")
@@ -647,7 +651,7 @@ func TestBuildJobs_FreeBSD_IPv6EgressFailureRefuses(t *testing.T) {
 		}
 		jobs[i] = job
 	}
-	applied, err := ApplyJobs(zerolog.Nop(), jobs)
+	applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 	require.NoError(t, err)
 	assert.False(t, sw.on.Load(), "IPv6 is refused")
@@ -661,7 +665,7 @@ func TestBuildJobs_FreeBSD_IPv6EgressFailureRefuses(t *testing.T) {
 type recordAction struct {
 	desc  string
 	ran   *[]string
-	inner NetworkAction
+	inner netconfig.NetworkAction
 }
 
 func (a recordAction) Run() error {
@@ -795,13 +799,13 @@ func TestBuildJobs_FreeBSD_IPv6Only(t *testing.T) {
 	logger := zerolog.Nop()
 
 	want := slices.Concat(
-		[]NetworkJob{{
+		[]netconfig.NetworkJob{{
 			Description: "bring TUN interface up",
 			Apply:       linkUpAction{Name: "tun-spoofdpi"},
 			Reset:       linkDownAction{Name: "tun-spoofdpi"},
 		}},
 		testIPv6EgressJobs(sw, testLinkLocalDefault6()),
-		[]NetworkJob{
+		[]netconfig.NetworkJob{
 			testIPv6CaptureJob(sw, logger),
 			testNAT64Job("64:ff9b::/96"),
 		},
@@ -844,7 +848,7 @@ func TestApplyJobs_FreeBSD_IPv6OnlyFailureIsFatal(t *testing.T) {
 				jobs[i] = job
 			}
 
-			applied, err := ApplyJobs(zerolog.Nop(), jobs)
+			applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 			require.ErrorIs(t, err, unix.EINVAL)
 			assert.Nil(t, applied)
@@ -895,7 +899,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
 	require.NoError(t, err)
 
-	netConfig := &TUN{opts: TUNOptions{Egress6: egress6, FreeBSDFIB: fib}}
+	netConfig := &TUN{opts: Options{Egress6: egress6, FreeBSDFIB: fib}}
 	fibDefault6, err := collectIPv6FIBDefault(netConfig, tunIface.Index)
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
@@ -938,9 +942,9 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 		buildJobs(info, sw, logger),
 		ipv6Jobs(info, sw, logger, testIPv6Capture),
 	)
-	applied, err := ApplyJobs(logger, jobs)
+	applied, err := netconfig.ApplyJobs(logger, jobs)
 	require.NoError(t, err)
-	reset := sync.OnceFunc(func() { ResetJobs(logger, applied) })
+	reset := sync.OnceFunc(func() { netconfig.ResetJobs(logger, applied) })
 	t.Cleanup(reset)
 	require.Len(t, applied, len(jobs), "every job applies, the optional ones too")
 
@@ -1038,7 +1042,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	tunIface, err := net.InterfaceByName(testIPv6JobsTun)
 	require.NoError(t, err)
 
-	netConfig := &TUN{opts: TUNOptions{Egress6: egress6, FreeBSDFIB: fib}}
+	netConfig := &TUN{opts: Options{Egress6: egress6, FreeBSDFIB: fib}}
 	fibDefault6, err := collectIPv6FIBDefault(netConfig, tunIface.Index)
 	if err != nil {
 		t.Skipf("IPv6 would be refused: %v", err)
@@ -1072,9 +1076,9 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	for _, j := range jobs {
 		assert.False(t, j.Optional, "%s is required", j.Description)
 	}
-	applied, err := ApplyJobs(logger, jobs)
+	applied, err := netconfig.ApplyJobs(logger, jobs)
 	require.NoError(t, err)
-	reset := sync.OnceFunc(func() { ResetJobs(logger, applied) })
+	reset := sync.OnceFunc(func() { netconfig.ResetJobs(logger, applied) })
 	t.Cleanup(reset)
 	require.Len(t, applied, len(jobs))
 
@@ -1121,7 +1125,7 @@ func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
 	}
 	fibs, err := unix.SysctlUint32("net.fibs")
 	require.NoError(t, err)
-	n := &TUN{opts: TUNOptions{
+	n := &TUN{opts: Options{
 		Egress6:      egress6,
 		IPv4Excluded: true,
 		FreeBSDFIB:   int(fibs) - 1,
@@ -1159,4 +1163,11 @@ func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
 			t.Errorf("no IPv4 address: %s", a)
 		}
 	}
+}
+
+func TestGatewayIP(t *testing.T) {
+	assert.Equal(t, "192.168.1.1", gatewayIP(&route.Egress{
+		Gateway: net.ParseIP("192.168.1.1"),
+	}))
+	assert.Equal(t, "", gatewayIP(&route.Egress{}))
 }

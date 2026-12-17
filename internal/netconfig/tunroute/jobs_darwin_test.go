@@ -1,6 +1,6 @@
 //go:build darwin
 
-package netconfig
+package tunroute
 
 import (
 	"bytes"
@@ -18,6 +18,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
@@ -47,14 +48,14 @@ func testInfoDarwin() *tunNetworkInfoDarwin {
 }
 
 // utunJob returns the job of the route to dst through utun9.
-func utunJob(desc, dst string) NetworkJob {
+func utunJob(desc, dst string) netconfig.NetworkJob {
 	r := tables.Route{
 		Dst:         netip.MustParsePrefix(dst),
 		GatewayLink: 30,
 		IfName:      "utun9",
 		Flags:       unix.RTF_PROTO2,
 	}
-	return NetworkJob{
+	return netconfig.NetworkJob{
 		Description: desc,
 		Apply:       addRouteAction{route: r},
 		Reset:       deleteRouteAction{route: r},
@@ -69,7 +70,7 @@ func TestBuildJobs_Darwin(t *testing.T) {
 		IfName:  "en0",
 		Flags:   unix.RTF_PROTO2 | unix.RTF_IFSCOPE,
 	}
-	ipv4Jobs := []NetworkJob{
+	ipv4Jobs := []netconfig.NetworkJob{
 		{
 			Description: "configure TUN interface address",
 			Apply: tunAddrAction{
@@ -100,7 +101,7 @@ func TestBuildJobs_Darwin(t *testing.T) {
 		ipv6Enabled   bool
 		hasIPv6Egress bool
 		ulaConflict   string
-		want          []NetworkJob
+		want          []netconfig.NetworkJob
 	}{
 		{"ipv6 off without IPv6 egress", false, false, "", ipv4Jobs},
 		{"ipv6 off with IPv6 egress adds no IPv6 jobs", false, true, "", ipv4Jobs},
@@ -189,7 +190,7 @@ func TestBuildJobs_Darwin_NAT64(t *testing.T) {
 		netip.MustParsePrefix("64:ff9b::/96"),
 		netip.MustParsePrefix("2001:db8:64::/96"),
 	}
-	nat64Job := func(dst string) NetworkJob {
+	nat64Job := func(dst string) netconfig.NetworkJob {
 		job := utunJob("add IPv6 route "+dst+" via TUN", dst)
 		job.Optional, job.RequiresGroup = true, ipv6CaptureGroup
 		return job
@@ -237,12 +238,12 @@ func TestApplyJobs_Darwin_FailedAddressSkipsRoute(t *testing.T) {
 		sw:  sw,
 	}
 
-	applied, err := ApplyJobs(zerolog.Nop(), jobs)
+	applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 	assert.NoError(t, err)
 	assert.Equal(t, 1, addrRuns)
 	assert.Zero(t, routeRuns, "the route is skipped")
-	assert.Equal(t, []NetworkJob{jobs[1]}, applied)
+	assert.Equal(t, []netconfig.NetworkJob{jobs[1]}, applied)
 }
 
 // A failed NAT64 route skips no other route, and a failed ULA or capture
@@ -277,14 +278,14 @@ func TestApplyJobs_Darwin_NAT64Routes(t *testing.T) {
 				if i == tc.fail {
 					err = errors.New("failed")
 				}
-				var action NetworkAction = recordAction{runs: &runs[i], err: err}
+				var action netconfig.NetworkAction = recordAction{runs: &runs[i], err: err}
 				if i == 2 {
 					action = ipv6CaptureStartAction{add: action, sw: sw}
 				}
 				jobs[i].Apply = action
 			}
 
-			applied, err := ApplyJobs(zerolog.Nop(), jobs)
+			applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 			require.NoError(t, err)
 			var ran []int
@@ -294,7 +295,7 @@ func TestApplyJobs_Darwin_NAT64Routes(t *testing.T) {
 				}
 			}
 			assert.Equal(t, tc.wantRuns, ran)
-			var want []NetworkJob
+			var want []netconfig.NetworkJob
 			for _, i := range tc.wantApplied {
 				want = append(want, jobs[i])
 			}
@@ -319,7 +320,7 @@ func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
 		Flags:       unix.RTF_PROTO2 | unix.RTF_IFSCOPE,
 	}
 	assert.Len(t, jobs, 5)
-	assert.Equal(t, NetworkJob{
+	assert.Equal(t, netconfig.NetworkJob{
 		Description: "add scoped default route via physical interface",
 		Apply:       addRouteAction{route: r},
 		Reset:       resetScopedDefaultAction{logger: zerolog.Nop(), route: r},
@@ -422,7 +423,7 @@ func TestBuildJobs_Darwin_IPv6Only(t *testing.T) {
 
 	jobs := buildJobs(zerolog.Nop(), info)
 
-	want := append([]NetworkJob{{
+	want := append([]netconfig.NetworkJob{{
 		Description: "bring TUN interface up",
 		Apply:       linkUpAction{name: "utun9"},
 		Reset:       linkDownAction{name: "utun9"},
@@ -459,7 +460,7 @@ func TestApplyJobs_Darwin_IPv6OnlyFailureIsFatal(t *testing.T) {
 				jobs[i].Reset = recordAction{runs: &resets[i]}
 			}
 
-			applied, err := ApplyJobs(zerolog.Nop(), jobs)
+			applied, err := netconfig.ApplyJobs(zerolog.Nop(), jobs)
 
 			require.Error(t, err)
 			assert.Nil(t, applied)
@@ -559,7 +560,7 @@ func dumpedRoute(t *testing.T, a tables.Route) (tables.Route, bool) {
 func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []tables.Route {
 	t.Helper()
 	jobs := buildJobs(zerolog.Nop(), info)
-	applied, err := ApplyJobs(zerolog.New(io.Discard), jobs)
+	applied, err := netconfig.ApplyJobs(zerolog.New(io.Discard), jobs)
 	require.NoError(t, err)
 	require.Len(t, applied, len(jobs))
 	added := addedRoutes(jobs)
@@ -610,9 +611,11 @@ func TestJobs_RequireRoot(t *testing.T) {
 	table := testRouteTable(t, info.PhysIfaceIndex)
 	var resetLogs bytes.Buffer
 	jobs := buildJobs(zerolog.New(&resetLogs), info)
-	applied, err := ApplyJobs(zerolog.New(io.Discard), jobs)
+	applied, err := netconfig.ApplyJobs(zerolog.New(io.Discard), jobs)
 	require.NoError(t, err)
-	reset := sync.OnceFunc(func() { ResetJobs(zerolog.New(io.Discard), applied) })
+	reset := sync.OnceFunc(
+		func() { netconfig.ResetJobs(zerolog.New(io.Discard), applied) },
+	)
 	t.Cleanup(reset)
 
 	flags, err := netif.Flags(info.TUNName)
@@ -658,9 +661,11 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	require.NoError(t, netif.SetUp(info.TUNName))
 	capture := netip.MustParsePrefix("2001:db8:7064::/48")
 	jobs := ipv6Jobs(zerolog.Nop(), info, capture)
-	applied, err := ApplyJobs(zerolog.New(io.Discard), jobs)
+	applied, err := netconfig.ApplyJobs(zerolog.New(io.Discard), jobs)
 	require.NoError(t, err)
-	reset := sync.OnceFunc(func() { ResetJobs(zerolog.New(io.Discard), applied) })
+	reset := sync.OnceFunc(
+		func() { netconfig.ResetJobs(zerolog.New(io.Discard), applied) },
+	)
 	t.Cleanup(reset)
 	require.Len(t, applied, len(jobs))
 
@@ -715,9 +720,11 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	// IPv6: the test routes a documentation prefix instead.
 	jobs = append(jobs[:1], ipv6Jobs(zerolog.Nop(), info,
 		netip.MustParsePrefix("2001:db8:7064::/48"))...)
-	applied, err := ApplyJobs(zerolog.New(io.Discard), jobs)
+	applied, err := netconfig.ApplyJobs(zerolog.New(io.Discard), jobs)
 	require.NoError(t, err)
-	reset := sync.OnceFunc(func() { ResetJobs(zerolog.New(io.Discard), applied) })
+	reset := sync.OnceFunc(
+		func() { netconfig.ResetJobs(zerolog.New(io.Discard), applied) },
+	)
 	t.Cleanup(reset)
 	require.Len(t, applied, len(jobs))
 
@@ -770,7 +777,7 @@ func TestCollectNetworkInfo_IPv4Excluded(t *testing.T) {
 		require.NoError(t, err)
 		egress6 = &route.Egress{Family: netutil.FamilyV6, Iface: *lo}
 	}
-	n := &TUN{opts: TUNOptions{Egress6: egress6, IPv4Excluded: true}}
+	n := &TUN{opts: Options{Egress6: egress6, IPv4Excluded: true}}
 
 	info, err := collectNetworkInfo(n, "lo0")
 	if err != nil {

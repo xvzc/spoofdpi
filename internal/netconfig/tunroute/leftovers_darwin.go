@@ -1,6 +1,6 @@
 //go:build darwin
 
-package netconfig
+package tunroute
 
 import (
 	"errors"
@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
 )
@@ -95,7 +96,7 @@ func cleanLeftovers(logger zerolog.Logger, table routeTable) {
 				"leaving its routes alone")
 		return
 	}
-	RemoveLeftovers(logger, scopedDefaultLeftovers(table, routes, names))
+	netconfig.RemoveLeftovers(logger, scopedDefaultLeftovers(table, routes, names))
 }
 
 // readRoutes returns the IPv4 routes of table and the names of the
@@ -134,14 +135,14 @@ func scopedDefaultLeftovers(
 	table routeTable,
 	routes []tables.Route,
 	names map[int]string,
-) []Leftover {
-	var leftovers []Leftover
+) []netconfig.Leftover {
+	var leftovers []netconfig.Leftover
 	for _, r := range routes {
 		if !isScopedDefault4(r) || r.Flags&routeTag == 0 {
 			continue
 		}
 		ifName := interfaceName(r, names)
-		l := Leftover{
+		l := netconfig.Leftover{
 			Description:   "scoped default route " + r.String(),
 			ManualCommand: deleteRouteCommand(r, ifName),
 		}
@@ -269,7 +270,7 @@ func checkLeftoversAfterReset(
 	added []tables.Route,
 ) {
 	dumps := make(map[netutil.Family][]tables.Route)
-	var leftovers []Leftover
+	var leftovers []netconfig.Leftover
 	for _, a := range added {
 		fam := netutil.FamilyV4
 		if a.Dst.Addr().Is6() {
@@ -287,14 +288,14 @@ func checkLeftoversAfterReset(
 		}
 		for _, r := range routes {
 			if isAddedRoute(r, a) {
-				leftovers = append(leftovers, Leftover{
+				leftovers = append(leftovers, netconfig.Leftover{
 					Description:   "route " + r.String(),
 					ManualCommand: deleteRouteCommand(r, a.IfName),
 				})
 			}
 		}
 	}
-	WarnLeftoversAfterReset(logger, leftovers)
+	netconfig.WarnLeftoversAfterReset(logger, leftovers)
 }
 
 // isAddedRoute reports whether r, a route of a dump, is a, a route that

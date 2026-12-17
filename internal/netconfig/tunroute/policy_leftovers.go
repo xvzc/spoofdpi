@@ -1,4 +1,4 @@
-package netconfig
+package tunroute
 
 import (
 	"errors"
@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/rs/zerolog"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netconfig/egress"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/tables"
@@ -393,8 +394,8 @@ var errTUNAlive = errors.New(
 // anchor last, so a failure leaves the anchor to tie the rest to. The
 // rules and routes that are not tied to an anchor come after, without a
 // Remove.
-func captureLeftovers(nl captureNetlink, scan captureScan) []Leftover {
-	var leftovers []Leftover
+func captureLeftovers(nl captureNetlink, scan captureScan) []netconfig.Leftover {
+	var leftovers []netconfig.Leftover
 	done := make(map[uint32]bool)
 	for _, a := range scan.anchors {
 		table := a.rule.Table
@@ -402,7 +403,7 @@ func captureLeftovers(nl captureNetlink, scan captureScan) []Leftover {
 			done[table] = true
 			for _, e := range scan.routes {
 				if e.Table == table {
-					leftovers = append(leftovers, Leftover{
+					leftovers = append(leftovers, netconfig.Leftover{
 						Description:   "TUN mode route " + routeText(e),
 						Remove:        removeCaptureRoute(nl, e),
 						ManualCommand: ipRouteCommand("del", e, ""),
@@ -411,34 +412,34 @@ func captureLeftovers(nl captureNetlink, scan captureScan) []Leftover {
 			}
 		}
 		for _, r := range a.linked {
-			leftovers = append(leftovers, Leftover{
+			leftovers = append(leftovers, netconfig.Leftover{
 				Description:   "TUN mode rule " + r.String(),
 				Remove:        removeCaptureRule(nl, r, false),
 				ManualCommand: ipRuleCommand("del", r),
 			})
 		}
-		leftovers = append(leftovers, Leftover{
+		leftovers = append(leftovers, netconfig.Leftover{
 			Description:   "TUN mode capture rule " + a.rule.String(),
 			Remove:        removeCaptureRule(nl, a.rule, true),
 			ManualCommand: ipRuleCommand("del", a.rule),
 		})
 	}
 	for _, r := range scan.taggedRules {
-		leftovers = append(leftovers, Leftover{
+		leftovers = append(leftovers, netconfig.Leftover{
 			Description: "rule tagged as TUN mode's but not tied to " +
 				"its capture rule: " + r.String(),
 			ManualCommand: ipRuleCommand("del", r),
 		})
 	}
 	for _, e := range scan.taggedRoutes {
-		leftovers = append(leftovers, Leftover{
+		leftovers = append(leftovers, netconfig.Leftover{
 			Description: "route tagged as TUN mode's but not tied to " +
 				"its capture rule: " + routeText(e),
 			ManualCommand: ipRouteCommand("del", e, ""),
 		})
 	}
 	for _, r := range scan.legacyRules {
-		leftovers = append(leftovers, Leftover{
+		leftovers = append(leftovers, netconfig.Leftover{
 			Description:   "untagged rule of an older spoofdpi build: " + r.String(),
 			ManualCommand: ipRuleCommand("del", r),
 		})
@@ -603,7 +604,7 @@ func cleanCaptureLeftovers(logger zerolog.Logger, nl captureNetlink) {
 		return
 	}
 	scan := scanCapture(snap)
-	RemoveLeftovers(logger, captureLeftovers(nl, scan))
+	netconfig.RemoveLeftovers(logger, captureLeftovers(nl, scan))
 	warnLegacySource(logger, scan)
 }
 
@@ -616,13 +617,13 @@ type captureRun struct {
 // leftoversAfterReset returns what snap still holds of run after its jobs
 // were reset: the tagged rules at its prefs, the rules that look up its
 // table, and the routes in its table.
-func leftoversAfterReset(snap captureSnapshot, run captureRun) []Leftover {
-	var leftovers []Leftover
+func leftoversAfterReset(snap captureSnapshot, run captureRun) []netconfig.Leftover {
+	var leftovers []netconfig.Leftover
 	for _, fam := range captureFamilies {
 		for _, r := range snap.rules[fam] {
 			atPref := isTagged(r) && slices.Contains(run.prefs[fam], r.Priority)
 			if atPref || r.Table == run.table {
-				leftovers = append(leftovers, Leftover{
+				leftovers = append(leftovers, netconfig.Leftover{
 					Description:   "TUN mode rule " + r.String(),
 					ManualCommand: ipRuleCommand("del", r),
 				})
@@ -632,7 +633,7 @@ func leftoversAfterReset(snap captureSnapshot, run captureRun) []Leftover {
 	for _, fam := range captureFamilies {
 		for _, e := range snap.routes[fam] {
 			if e.Table == run.table {
-				leftovers = append(leftovers, Leftover{
+				leftovers = append(leftovers, netconfig.Leftover{
 					Description:   "TUN mode route " + routeText(e),
 					ManualCommand: ipRouteCommand("del", e, ""),
 				})

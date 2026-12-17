@@ -1,6 +1,6 @@
 //go:build linux
 
-package netconfig
+package tunroute
 
 import (
 	"errors"

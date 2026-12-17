@@ -1,6 +1,6 @@
 //go:build linux
 
-package netconfig
+package tunroute
 
 import (
 	"errors"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/ipv6"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/sysnet/netif"
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
@@ -53,7 +54,7 @@ type tunNetworkInfoLinux struct {
 	HasIPv6Egress   bool
 	TunIPv6Disabled bool
 	// IPv6Only reports that no IPv4 is routed into the TUN, as
-	// TUNOptions.ipv6OnlyCause tells why, so no IPv4 job is built and the
+	// Options.ipv6OnlyCause tells why, so no IPv4 job is built and the
 	// IPv6 jobs are required.
 	IPv6Only bool
 }
@@ -208,7 +209,7 @@ func collectIPv4Info(netConfig *TUN) (ipv4Info, error) {
 // the TUN while no IPv4 is, where TUN mode carries nothing without it: the
 // host has no IPv6 route to the internet (hasIPv6Egress), or IPv6 is
 // disabled on the TUN (tunIPv6Disabled). The IPv6 egress is there, as
-// NewTUN refuses options that route no family into the TUN.
+// New refuses options that route no family into the TUN.
 func checkIPv6OnlyRoutable(hasIPv6Egress, tunIPv6Disabled bool) error {
 	switch {
 	case !hasIPv6Egress:
@@ -390,7 +391,7 @@ func warnRulesAhead(logger zerolog.Logger, family string, ahead []tables.Rule) {
 // tunName, which must exist.
 func (n *TUN) jobsFor(
 	tunName string,
-) ([]NetworkJob, error) {
+) ([]netconfig.NetworkJob, error) {
 	err := checkRuleProtocol(
 		func() ([]tables.Rule, error) { return tables.Rules(netutil.FamilyV4) },
 		tables.RuleProtocolSupported,
@@ -487,8 +488,8 @@ func buildJobs(
 	info *tunNetworkInfoLinux,
 	sw *ipv6Switch,
 	logger zerolog.Logger,
-) []NetworkJob {
-	var jobs []NetworkJob
+) []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
 	ipv6 := info.IPv6Enabled && info.HasIPv6Egress && !info.TunIPv6Disabled &&
 		info.IPv6MainRulePref != 0
 
@@ -499,7 +500,7 @@ func buildJobs(
 			Peer:         info.TunRemoteIP,
 			PrefixLength: info.TunRemoteIP.BitLen(),
 		}
-		jobs = append(jobs, NetworkJob{
+		jobs = append(jobs, netconfig.NetworkJob{
 			Description: "configure TUN interface address",
 			Apply:       addressAction{add: true, addr: addr, dev: info.TUNName},
 			Reset:       addressAction{add: false, addr: addr, dev: info.TUNName},
@@ -513,14 +514,14 @@ func buildJobs(
 	// too: without it, the kernel's own IPv6 messages reach the TUN, whose
 	// netstack drops them.
 	if ipv6 {
-		jobs = append(jobs, NetworkJob{
+		jobs = append(jobs, netconfig.NetworkJob{
 			Description: "turn off IPv6 address generation on the TUN interface",
 			Apply:       addrGenModeNoneAction{index: info.TUNIndex, dev: info.TUNName},
 			Optional:    true,
 		})
 	}
 
-	jobs = append(jobs, NetworkJob{
+	jobs = append(jobs, netconfig.NetworkJob{
 		Description: "bring TUN interface up",
 		Apply:       linkAction{up: true, index: info.TUNIndex, dev: info.TUNName},
 		Reset:       linkAction{up: false, index: info.TUNIndex, dev: info.TUNName},
@@ -538,8 +539,8 @@ func buildJobs(
 
 // ipv4CaptureJobs returns the jobs that route IPv4 into the TUN described
 // by info, the capture rule first.
-func ipv4CaptureJobs(info *tunNetworkInfoLinux) []NetworkJob {
-	var jobs []NetworkJob
+func ipv4CaptureJobs(info *tunNetworkInfoLinux) []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
 	table := info.CaptureTableID
 
 	jobs = append(jobs, ruleJob(
@@ -602,9 +603,9 @@ func ipv6Jobs(
 	info *tunNetworkInfoLinux,
 	sw *ipv6Switch,
 	logger zerolog.Logger,
-) []NetworkJob {
-	var jobs []NetworkJob
-	optional := func(job NetworkJob, group string) {
+) []netconfig.NetworkJob {
+	var jobs []netconfig.NetworkJob
+	optional := func(job netconfig.NetworkJob, group string) {
 		job.Optional, job.Group = true, group
 		jobs = append(jobs, job)
 	}
@@ -628,7 +629,7 @@ func ipv6Jobs(
 		// The egress jobs go only with both capture rules: without them,
 		// the switch would forward IPv6 that is never routed into the TUN,
 		// and a crash could leave from rules that no anchor ties to.
-		optional(NetworkJob{
+		optional(netconfig.NetworkJob{
 			Description: "check that the IPv6 capture rules were added",
 			Apply: requireAction{
 				oks:  []*bool{&anchorAdded, &mainAdded},
@@ -640,7 +641,7 @@ func ipv6Jobs(
 			Local:        tunULA.Addr(),
 			PrefixLength: tunULA.Bits(),
 		}
-		optional(NetworkJob{
+		optional(netconfig.NetworkJob{
 			Description: "add the TUN interface's IPv6 unique local address",
 			Apply:       addressAction{add: true, addr: ula, dev: info.TUNName},
 			Reset:       addressAction{add: false, addr: ula, dev: info.TUNName},
@@ -685,7 +686,7 @@ func ipv6Jobs(
 // recordAction runs add and records in ok whether it succeeded, for a
 // requireAction.
 type recordAction struct {
-	add NetworkAction
+	add netconfig.NetworkAction
 	ok  *bool
 }
 
@@ -736,8 +737,8 @@ func (a addrGenModeNoneAction) String() string {
 }
 
 // ruleJob returns the job that adds r and deletes it on reset.
-func ruleJob(description string, r tables.Rule) NetworkJob {
-	return NetworkJob{
+func ruleJob(description string, r tables.Rule) netconfig.NetworkJob {
+	return netconfig.NetworkJob{
 		Description: description,
 		Apply:       ruleAction{add: true, rule: r},
 		Reset:       ruleAction{add: false, rule: r},
@@ -746,33 +747,37 @@ func ruleJob(description string, r tables.Rule) NetworkJob {
 
 // routeJob returns the job that adds e, whose output link is named dev,
 // and deletes it on reset.
-func routeJob(description string, e tables.RouteEntry, dev string) NetworkJob {
-	return NetworkJob{
+func routeJob(
+	description string,
+	e tables.RouteEntry,
+	dev string,
+) netconfig.NetworkJob {
+	return netconfig.NetworkJob{
 		Description: description,
 		Apply:       routeAction{add: true, entry: e, dev: dev},
 		Reset:       routeAction{add: false, entry: e, dev: dev},
 	}
 }
 
-// TUNName is the name the TUN device is created with on Linux.
-const TUNName = linuxTUNName
+// DeviceName is the name the TUN device is created with on Linux.
+const DeviceName = linuxTUNName
 
 // TUN is the network configuration of the TUN mode on Linux. It builds
 // the jobs that route traffic into the TUN interface of dev.
 type TUN struct {
 	logger zerolog.Logger
-	dev    TUNDevice
-	opts   TUNOptions
+	dev    Device
+	opts   Options
 	ipv6   ipv6Switch
 }
 
-// NewTUN returns the TUN network config for TUN mode on Linux, for the TUN
+// New returns the TUN network config for TUN mode on Linux, for the TUN
 // server dev, which routes into the TUN what opts tell. It fails when opts
 // route nothing into the TUN. Linux ignores opts.FreeBSDFIB.
-func NewTUN(
+func New(
 	logger zerolog.Logger,
-	dev TUNDevice,
-	opts TUNOptions,
+	dev Device,
+	opts Options,
 ) (*TUN, error) {
 	if err := opts.checkCapture(); err != nil {
 		return nil, err

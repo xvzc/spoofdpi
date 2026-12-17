@@ -1,17 +1,19 @@
 //go:build darwin || freebsd || linux
 
-package netconfig
+package tunroute
 
 import (
 	"errors"
 	"fmt"
+
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 )
 
 // ipv6OnlyCause returns why no IPv4 is routed into the TUN, or "" when
 // IPv4 is: the global ip-families has no ipv4, or the host has no IPv4
 // egress. TUN mode then carries IPv6 alone, so its IPv6 jobs are required,
 // and ipv6OnlyError heads the errors that refuse its IPv6 with the cause.
-func (o TUNOptions) ipv6OnlyCause() string {
+func (o Options) ipv6OnlyCause() string {
 	switch {
 	case o.Egress4 != nil:
 		return ""
@@ -25,7 +27,7 @@ func (o TUNOptions) ipv6OnlyCause() string {
 // ipv6OnlyError returns err, why IPv6 cannot be routed into the TUN while
 // no IPv4 is, headed by ipv6OnlyCause and, when the user left out ipv4
 // that the host has an egress for, ended with the hint to add it back.
-func (o TUNOptions) ipv6OnlyError(err error) error {
+func (o Options) ipv6OnlyError(err error) error {
 	if o.IPv4Excluded {
 		return fmt.Errorf(
 			"%s: %w; add ipv4 to ip-families (--conn-ip-families ipv4,ipv6)",
@@ -43,7 +45,7 @@ var errNoCapture = errors.New(
 )
 
 // checkCapture returns errNoCapture when o routes no family into the TUN.
-func (o TUNOptions) checkCapture() error {
+func (o Options) checkCapture() error {
 	if o.Egress4 == nil && o.Egress6 == nil {
 		return errNoCapture
 	}
@@ -51,10 +53,10 @@ func (o TUNOptions) checkCapture() error {
 }
 
 // requireJobs makes every job of jobs required, as the IPv6 jobs are when
-// no IPv4 is routed into the TUN (see TUNOptions.ipv6OnlyCause): TUN mode
+// no IPv4 is routed into the TUN (see Options.ipv6OnlyCause): TUN mode
 // carries no traffic without them. A failed one then rolls back the run,
 // so the groups no longer matter.
-func requireJobs(jobs []NetworkJob) []NetworkJob {
+func requireJobs(jobs []netconfig.NetworkJob) []netconfig.NetworkJob {
 	for i := range jobs {
 		jobs[i].Optional = false
 	}

@@ -1,4 +1,4 @@
-package netconfig
+package tunroute
 
 import (
 	"bytes"
@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/xvzc/spoofdpi/internal/ipv6/nat64"
+	"github.com/xvzc/spoofdpi/internal/netconfig"
 )
 
 type fakeAddAction struct {
@@ -24,7 +25,7 @@ func (a *fakeAddAction) Run() error {
 
 func (a *fakeAddAction) String() string { return "fake add" }
 
-// fakeTUNDevice is a TUNDevice named name, or failing with nameErr, that
+// fakeTUNDevice is a Device named name, or failing with nameErr, that
 // records the argument of each SetIPv6Forwarding call.
 type fakeTUNDevice struct {
 	name       string
@@ -95,7 +96,7 @@ func TestIPv6CaptureStartAction_Run(t *testing.T) {
 			sw := newTestIPv6Switch()
 			sw.on.Store(tc.on)
 			add := &fakeAddAction{err: tc.addErr}
-			var action NetworkAction = ipv6CaptureStartAction{
+			var action netconfig.NetworkAction = ipv6CaptureStartAction{
 				add: add, sw: sw, logger: zerolog.New(&buf),
 			}
 
