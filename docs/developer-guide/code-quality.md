@@ -46,4 +46,6 @@ When a function takes many parameters of the same kind, group them in a struct.
   only the system calls.
 - Make a subpackage for OS code only when it binds an OS facility with its own API that
   several packages use, such as netlink or the routing socket.
+- Write the package doc above the package clause of `<package>.go`. When there is no
+  `<package>.go`, or it does not build on every OS, write it in `doc.go`.
 - When a package has many files, list its roles in the package doc.
