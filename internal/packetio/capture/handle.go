@@ -13,9 +13,10 @@ type Handle interface {
 	// ReadPacketData reads the next packet from the wire.
 	ReadPacketData() (data []byte, ci gopacket.CaptureInfo, err error)
 
-	SetBPFRawInstructionFilter(filters []BPFInstruction) error
-
-	ClearBPF() error
+	// SetFilter replaces the filter of the handle with f. A filter that
+	// cannot be built for the handle leaves the previous one; a failure to
+	// install it may not.
+	SetFilter(f Filter) error
 
 	LinkType() layers.LinkType
 

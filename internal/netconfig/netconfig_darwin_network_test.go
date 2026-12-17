@@ -56,9 +56,7 @@ func TestEgressControlLive_RawSocket_RequireRoot(t *testing.T) {
 		h, err := capture.NewHandleWithReadTimeout(&rt.Iface, 100*time.Millisecond)
 		require.NoError(t, err)
 		t.Cleanup(h.Close)
-		prog, err := capture.TCPHostFilter(h.LinkType(), []net.IP{testNet1.AsSlice()})
-		require.NoError(t, err)
-		require.NoError(t, h.SetBPFRawInstructionFilter(prog))
+		require.NoError(t, h.SetFilter(capture.TCPHosts([]netip.Addr{testNet1})))
 
 		s := openPinned(t, rt)
 		require.NoError(t, s.Send(tcpPacket(t, src, testNet1, 47002)))

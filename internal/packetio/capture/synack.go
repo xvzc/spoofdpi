@@ -5,7 +5,6 @@ import (
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // SynAck is a captured TCP SYN/ACK.
@@ -64,26 +63,6 @@ func ParseSynAck(p gopacket.Packet) (sa SynAck, ok bool) {
 	}, true
 }
 
-// SynAckFilter returns a BPF program that accepts the TCP SYN/ACKs of the
-// address families in fams on the given link type. Over IPv6, it accepts
-// SYN/ACKs right after the IPv6 header and, without checking what follows,
-// packets whose first next header is a hop-by-hop (0), routing (43), or
-// destination options (60) header, which ParseSynAck sorts out. It rejects
-// fragments (44) and every other next header, such as AH (51) or ESP (50).
-// It supports Ethernet, Null/Loop (loopback and VPN), Raw IP, and PPP,
-// and returns ErrUnsupportedLinkType for any other, and ErrNoFamily for an
-// empty fams.
-func SynAckFilter(
-	linkType layers.LinkType,
-	fams netutil.FamilySet,
-) ([]BPFInstruction, error) {
-	build, err := familyProgram(fams, synAckIPv4Program, synAckIPv6Program)
-	if err != nil {
-		return nil, err
-	}
-	return buildForLink(linkType, build)
-}
-
 // synAckIPv4Program is the IPv4 SYN/ACK filter for the frames of layout l.
 // A frame that is not IPv4 goes to the instruction after the program when
 // nextBranch is set.
@@ -134,6 +113,11 @@ func synAckIPv4Program(l linkLayout, nextBranch bool) []BPFInstruction {
 }
 
 // synAckIPv6Program is the IPv6 SYN/ACK filter for the frames of layout l.
+// It accepts SYN/ACKs right after the IPv6 header and, without checking
+// what follows, packets whose first next header is a hop-by-hop (0),
+// routing (43), or destination options (60) header, which ParseSynAck sorts
+// out. It rejects fragments (44) and every other next header, such as AH
+// (51) or ESP (50).
 func synAckIPv6Program(l linkLayout) []BPFInstruction {
 	base := l.base
 

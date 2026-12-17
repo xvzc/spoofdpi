@@ -146,11 +146,7 @@ func (s *fakeSource) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
 func (s *fakeSource) LinkType() layers.LinkType { return layers.LinkTypeEthernet }
 func (s *fakeSource) Close()                    { s.closed.Store(true) }
 
-func (s *fakeSource) SetBPFRawInstructionFilter([]capture.BPFInstruction) error {
-	return nil
-}
-
-func (s *fakeSource) ClearBPF() error { return nil }
+func (s *fakeSource) SetFilter(capture.Filter) error { return nil }
 
 // segment describes a TCP segment for segmentFrame.
 type segment struct {

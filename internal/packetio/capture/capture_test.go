@@ -292,8 +292,8 @@ var (
 	bothFamilies = netutil.NewFamilySet(netutil.FamilyV4, netutil.FamilyV6)
 )
 
-// familyFilter is SynAckFilter or UDPFilter.
-type familyFilter func(layers.LinkType, netutil.FamilySet) ([]BPFInstruction, error)
+// familyFilter is SynAcks or UDP.
+type familyFilter func(netutil.FamilySet) Filter
 
 // testFilter checks that the program built by filter for fams accepts
 // exactly the frames whose name is in accept, on every supported link
@@ -308,7 +308,7 @@ func testFilter(
 	t.Helper()
 
 	for _, link := range filterLinks {
-		prog, err := filter(link.lt, fams)
+		prog, err := filter(fams).BPF(link.lt)
 		require.NoError(t, err)
 		for _, f := range frames {
 			frame, ok := onLink(link.lt, link.hdlc, f)
@@ -611,20 +611,20 @@ func TestFilters_IPv4Golden(t *testing.T) {
 		lt     layers.LinkType
 		want   []BPFInstruction
 	}{
-		{"SynAckFilter/Ethernet", SynAckFilter, layers.LinkTypeEthernet, synAckEthernet},
-		{"SynAckFilter/Null", SynAckFilter, layers.LinkTypeNull, synAckNull},
-		{"SynAckFilter/Loop", SynAckFilter, layers.LinkTypeLoop, synAckNull},
-		{"SynAckFilter/Raw", SynAckFilter, layers.LinkTypeRaw, synAckRaw},
-		{"SynAckFilter/PPP", SynAckFilter, layers.LinkTypePPP, synAckPPP},
-		{"UDPFilter/Ethernet", UDPFilter, layers.LinkTypeEthernet, udpEthernet},
-		{"UDPFilter/Null", UDPFilter, layers.LinkTypeNull, udpNull},
-		{"UDPFilter/Loop", UDPFilter, layers.LinkTypeLoop, udpNull},
-		{"UDPFilter/Raw", UDPFilter, layers.LinkTypeRaw, udpRaw},
-		{"UDPFilter/PPP", UDPFilter, layers.LinkTypePPP, udpPPP},
+		{"SynAcks/Ethernet", SynAcks, layers.LinkTypeEthernet, synAckEthernet},
+		{"SynAcks/Null", SynAcks, layers.LinkTypeNull, synAckNull},
+		{"SynAcks/Loop", SynAcks, layers.LinkTypeLoop, synAckNull},
+		{"SynAcks/Raw", SynAcks, layers.LinkTypeRaw, synAckRaw},
+		{"SynAcks/PPP", SynAcks, layers.LinkTypePPP, synAckPPP},
+		{"UDP/Ethernet", UDP, layers.LinkTypeEthernet, udpEthernet},
+		{"UDP/Null", UDP, layers.LinkTypeNull, udpNull},
+		{"UDP/Loop", UDP, layers.LinkTypeLoop, udpNull},
+		{"UDP/Raw", UDP, layers.LinkTypeRaw, udpRaw},
+		{"UDP/PPP", UDP, layers.LinkTypePPP, udpPPP},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			prog, err := tc.filter(tc.lt, ipv4Only)
+			prog, err := tc.filter(ipv4Only).BPF(tc.lt)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, prog)
 		})
@@ -633,11 +633,11 @@ func TestFilters_IPv4Golden(t *testing.T) {
 
 func TestFilters_NoFamily(t *testing.T) {
 	for name, filter := range map[string]familyFilter{
-		"SynAckFilter": SynAckFilter,
-		"UDPFilter":    UDPFilter,
+		"SynAcks": SynAcks,
+		"UDP":     UDP,
 	} {
 		t.Run(name, func(t *testing.T) {
-			prog, err := filter(layers.LinkTypeEthernet, netutil.FamilySet(0))
+			prog, err := filter(netutil.FamilySet(0)).BPF(layers.LinkTypeEthernet)
 			require.ErrorIs(t, err, ErrNoFamily)
 			assert.Nil(t, prog)
 		})
@@ -646,14 +646,14 @@ func TestFilters_NoFamily(t *testing.T) {
 
 func TestFilters_UnsupportedLinkType(t *testing.T) {
 	filters := map[string]func(layers.LinkType) ([]BPFInstruction, error){
-		"SynAckFilter": func(lt layers.LinkType) ([]BPFInstruction, error) {
-			return SynAckFilter(lt, bothFamilies)
+		"SynAcks": func(lt layers.LinkType) ([]BPFInstruction, error) {
+			return SynAcks(bothFamilies).BPF(lt)
 		},
-		"UDPFilter": func(lt layers.LinkType) ([]BPFInstruction, error) {
-			return UDPFilter(lt, bothFamilies)
+		"UDP": func(lt layers.LinkType) ([]BPFInstruction, error) {
+			return UDP(bothFamilies).BPF(lt)
 		},
-		"TCPHostFilter": func(lt layers.LinkType) ([]BPFInstruction, error) {
-			return TCPHostFilter(lt, []net.IP{filterSrc4})
+		"TCPHosts": func(lt layers.LinkType) ([]BPFInstruction, error) {
+			return TCPHosts([]netip.Addr{addrOf(filterSrc4)}).BPF(lt)
 		},
 	}
 	// The link types a handle reports under another number are normalized
@@ -698,9 +698,9 @@ func TestFilters_PPPProtocol(t *testing.T) {
 		},
 	}
 	for _, tc := range tcs {
-		synAck, err := SynAckFilter(layers.LinkTypePPP, tc.fams)
+		synAck, err := SynAcks(tc.fams).BPF(layers.LinkTypePPP)
 		require.NoError(t, err)
-		udp, err := UDPFilter(layers.LinkTypePPP, tc.fams)
+		udp, err := UDP(tc.fams).BPF(layers.LinkTypePPP)
 		require.NoError(t, err)
 
 		for _, hdlc := range []bool{true, false} {
@@ -720,7 +720,7 @@ func TestFilters_PPPProtocol(t *testing.T) {
 		}
 	}
 
-	tcp, err := TCPHostFilter(layers.LinkTypePPP, []net.IP{filterSrc4})
+	tcp, err := TCPHosts([]netip.Addr{addrOf(filterSrc4)}).BPF(layers.LinkTypePPP)
 	require.NoError(t, err)
 	for _, hdlc := range []bool{true, false} {
 		for _, proto := range []uint16{0xc021, 0x0057, 0x8021} {
@@ -869,7 +869,7 @@ var goldenLinkTypes = []struct {
 	{"ppp", layers.LinkTypePPP},
 }
 
-// goldenCase is one filter request: the generator, the link type, the
+// goldenCase is one filter request: the filter kind, the link type, the
 // address families (SynAck and UDP) or the hosts (TCP) it captures.
 type goldenCase struct {
 	name     string
@@ -941,26 +941,22 @@ func goldenCases() []goldenCase {
 	return cases
 }
 
-// run calls the generator of c and renders its result as a golden block:
-// one "op jt jf k" line per instruction, or one "error:" line.
-func (c goldenCase) run() string {
-	var (
-		prog []BPFInstruction
-		err  error
-	)
+// filterOf returns the Filter that asks for what c asks of its generator.
+func (c goldenCase) filterOf() Filter {
 	switch c.filter {
 	case "synack":
-		prog, err = SynAckFilter(c.lt, c.families)
+		return SynAcks(c.families)
 	case "udp":
-		prog, err = UDPFilter(c.lt, c.families)
-	case "tcp":
-		hosts := make([]net.IP, len(c.hosts))
-		for i, h := range c.hosts {
-			hosts[i] = net.IP(h.AsSlice())
-		}
-		prog, err = TCPHostFilter(c.lt, hosts)
+		return UDP(c.families)
+	default:
+		return TCPHosts(c.hosts)
 	}
-	return renderBPF(prog, err)
+}
+
+// run builds the program of c and renders its result as a golden block:
+// one "op jt jf k" line per instruction, or one "error:" line.
+func (c goldenCase) run() string {
+	return renderBPF(c.filterOf().BPF(c.lt))
 }
 
 // renderBPF renders a program as a golden block: one "op jt jf k" line

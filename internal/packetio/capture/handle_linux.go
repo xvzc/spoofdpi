@@ -164,6 +164,12 @@ func (h *LinuxHandle) SetBPFRawInstructionFilter(raw []BPFInstruction) error {
 	return nil
 }
 
+// SetFilter installs the BPF program of f, clearing the previous filter
+// first.
+func (h *LinuxHandle) SetFilter(f Filter) error {
+	return setBPFFilter(h, f)
+}
+
 // ClearBPF detaches the filter
 func (h *LinuxHandle) ClearBPF() error {
 	// Dummy value 0 is sufficient

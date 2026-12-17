@@ -357,6 +357,12 @@ func (h *BSDHandle) SetBPFRawInstructionFilter(inst []BPFInstruction) error {
 	return h.setProgram(insns)
 }
 
+// SetFilter installs the BPF program of f, clearing the previous filter
+// first.
+func (h *BSDHandle) SetFilter(f Filter) error {
+	return setBPFFilter(h, f)
+}
+
 // ClearBPF installs the filter that passes every packet, as a new handle
 // has.
 func (h *BSDHandle) ClearBPF() error {

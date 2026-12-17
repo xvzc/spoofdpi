@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"testing"
 
 	"github.com/google/gopacket"
@@ -137,15 +138,19 @@ func hostFilterFrame(
 	return frame
 }
 
-func TestTCPHostFilter(t *testing.T) {
+func TestTCPHosts_BPF(t *testing.T) {
 	watched := &net.TCPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443}
 	other := &net.TCPAddr{IP: net.ParseIP("198.51.100.9"), Port: 443}
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.0.2"), Port: 50000}
-	hosts := []net.IP{net.ParseIP("203.0.113.1"), watched.IP, net.ParseIP("2001:db8::1")}
+	hosts := []netip.Addr{
+		addrOf(net.ParseIP("203.0.113.1")),
+		addrOf(watched.IP),
+		addrOf(net.ParseIP("2001:db8::1")),
+	}
 
 	for _, link := range filterLinks {
 		t.Run(link.name, func(t *testing.T) {
-			prog, err := TCPHostFilter(link.lt, hosts)
+			prog, err := TCPHosts(hosts).BPF(link.lt)
 			require.NoError(t, err)
 			frame := func(src, dst *net.TCPAddr, fragment bool) []byte {
 				return hostFilterFrame(t, link, src, dst, fragment)
@@ -158,13 +163,16 @@ func TestTCPHostFilter(t *testing.T) {
 	}
 }
 
-func TestTCPHostFilter_ManyHosts(t *testing.T) {
-	var hosts []net.IP
+func TestTCPHosts_BPF_ManyHosts(t *testing.T) {
+	var hosts []netip.Addr
 	for i := range maxFilterHosts {
-		hosts = append(hosts, net.ParseIP(fmt.Sprintf("10.0.%d.%d", i/250, i%250+1)))
+		hosts = append(
+			hosts,
+			netip.MustParseAddr(fmt.Sprintf("10.0.%d.%d", i/250, i%250+1)),
+		)
 	}
 	local := &net.TCPAddr{IP: net.ParseIP("192.168.0.2"), Port: 50000}
-	last := &net.TCPAddr{IP: hosts[len(hosts)-1], Port: 443}
+	last := &net.TCPAddr{IP: net.IP(hosts[len(hosts)-1].AsSlice()), Port: 443}
 	other := &net.TCPAddr{IP: net.ParseIP("198.51.100.9"), Port: 443}
 
 	// PPP is the longest program, with one copy for each framing.
@@ -174,14 +182,20 @@ func TestTCPHostFilter_ManyHosts(t *testing.T) {
 				return hostFilterFrame(t, link, src, dst, false)
 			}
 
-			prog, err := TCPHostFilter(link.lt, hosts)
+			prog, err := TCPHosts(hosts).BPF(link.lt)
 			require.NoError(t, err)
 			assert.True(t, runFilter(t, prog, frame(local, last)), "the farthest jump fits")
 			assert.False(t, runFilter(t, prog, frame(local, other)))
 
-			prog, err = TCPHostFilter(link.lt, append(hosts, net.ParseIP("10.9.9.9")))
+			prog, err = TCPHosts(append(hosts, netip.MustParseAddr("10.9.9.9"))).BPF(link.lt)
 			require.NoError(t, err)
 			assert.True(t, runFilter(t, prog, frame(local, other)), "too many hosts: all TCP")
 		})
 	}
+}
+
+// addrOf returns ip as an address.
+func addrOf(ip net.IP) netip.Addr {
+	addr, _ := netip.AddrFromSlice(ip)
+	return addr
 }

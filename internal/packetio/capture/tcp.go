@@ -58,16 +58,16 @@ func ParseTCPSegment(p gopacket.Packet) (seg TCPSegment, ok bool) {
 	return seg, true
 }
 
-// maxFilterHosts is the most hosts TCPHostFilter checks for: a BPF jump
+// maxFilterHosts is the most hosts tcpHostFilter checks for: a BPF jump
 // skips at most 255 instructions, and each host takes two.
 const maxFilterHosts = 100
 
-// TCPHostFilter returns a BPF program that accepts unfragmented IPv4 TCP
+// tcpHostFilter returns a BPF program that accepts unfragmented IPv4 TCP
 // packets from or to any of hosts, on the given link type. With more than
 // 100 hosts, it accepts every unfragmented IPv4 TCP packet. It supports
 // Ethernet, Null/Loop (loopback and VPN), Raw IP, and PPP, and returns
 // ErrUnsupportedLinkType for any other.
-func TCPHostFilter(linkType layers.LinkType, hosts []net.IP) ([]BPFInstruction, error) {
+func tcpHostFilter(linkType layers.LinkType, hosts []net.IP) ([]BPFInstruction, error) {
 	return buildForLink(linkType, func(l linkLayout) []BPFInstruction {
 		return tcpHostProgram(l, hosts)
 	})

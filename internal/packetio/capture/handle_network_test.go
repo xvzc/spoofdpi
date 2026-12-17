@@ -38,8 +38,7 @@ func TestNewHandleWithReadTimeout_RequireRoot(t *testing.T) {
 	defer h.Close()
 
 	// Accept nothing, so the read can only end by timing out.
-	reject := []BPFInstruction{{Op: 0x6, Jt: 0, Jf: 0, K: 0}}
-	require.NoError(t, h.SetBPFRawInstructionFilter(reject))
+	require.NoError(t, h.SetFilter(TCPHosts(nil)))
 
 	start := time.Now()
 	_, _, err = h.ReadPacketData()

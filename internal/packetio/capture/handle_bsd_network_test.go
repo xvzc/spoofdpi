@@ -28,9 +28,7 @@ func TestBSDHandle_ReadPacketData_RequireRoot(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	require.Equal(t, layers.LinkTypeNull, h.LinkType())
-	prog, err := UDPFilter(h.LinkType(), netutil.NewFamilySet(netutil.FamilyV4))
-	require.NoError(t, err)
-	require.NoError(t, h.SetBPFRawInstructionFilter(prog))
+	require.NoError(t, h.SetFilter(UDP(netutil.NewFamilySet(netutil.FamilyV4))))
 
 	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)

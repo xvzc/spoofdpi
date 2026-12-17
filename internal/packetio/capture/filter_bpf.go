@@ -6,8 +6,7 @@ import (
 	"github.com/google/gopacket/layers"
 )
 
-// BPF returns the classic BPF program of f on the given link type, the
-// same program as SynAckFilter, UDPFilter or TCPHostFilter gives. It
+// BPF returns the classic BPF program of f on the given link type. It
 // supports Ethernet, Null/Loop (loopback and VPN), Raw IP, and PPP, and
 // returns ErrUnsupportedLinkType for any other. It returns the errors of
 // Filter validation, which include ErrNoFamily.
@@ -33,6 +32,6 @@ func (f Filter) BPF(lt layers.LinkType) ([]BPFInstruction, error) {
 		for i, h := range f.Hosts {
 			hosts[i] = net.IP(h.Unmap().AsSlice())
 		}
-		return TCPHostFilter(lt, hosts)
+		return tcpHostFilter(lt, hosts)
 	}
 }

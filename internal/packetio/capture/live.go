@@ -6,7 +6,6 @@ import (
 	"net"
 
 	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
@@ -50,7 +49,7 @@ func openLive(
 }
 
 // StartSynAcks starts capturing the TCP SYN/ACKs of the address families
-// in fams: it installs SynAckFilter and calls fn with every packet that
+// in fams: it installs SynAcks(fams) and calls fn with every packet that
 // ParseSynAck accepts, in a background goroutine. fn runs on the goroutine
 // that reads the handle, one packet at a time, and must not block: packets
 // that arrive meanwhile wait in the handle's buffer, and are lost once it
@@ -62,13 +61,13 @@ func openLive(
 // packet up. The Live then stays open and can be started again. It also
 // fails, without changing the running capture, if l already captures.
 func (l *Live) StartSynAcks(fams netutil.FamilySet, fn func(SynAck)) error {
-	return startLive(l, "SYN/ACK", fams, SynAckFilter, ParseSynAck, fn)
+	return startLive(l, "SYN/ACK", fams, SynAcks, ParseSynAck, fn)
 }
 
 // StartUDP is like StartSynAcks for the UDP packets of the address
-// families in fams, with UDPFilter and ParseUDP.
+// families in fams, with UDP(fams) and ParseUDP.
 func (l *Live) StartUDP(fams netutil.FamilySet, fn func(UDPPacket)) error {
-	return startLive(l, "UDP", fams, UDPFilter, ParseUDP, fn)
+	return startLive(l, "UDP", fams, UDP, ParseUDP, fn)
 }
 
 // Close closes the handle of a Live that has not started, or whose starts
@@ -85,7 +84,7 @@ func startLive[P any](
 	l *Live,
 	kind string,
 	fams netutil.FamilySet,
-	filter func(layers.LinkType, netutil.FamilySet) ([]BPFInstruction, error),
+	filter func(netutil.FamilySet) Filter,
 	parse func(gopacket.Packet) (P, bool),
 	fn func(P),
 ) error {
@@ -93,15 +92,7 @@ func startLive[P any](
 		return errAlreadyStarted
 	}
 
-	// Detaching fails on a Linux socket that has no filter yet (ENOENT),
-	// and attaching a filter replaces any previous one, so a failed clear
-	// is harmless. Clearing first also drops the filter of a failed start.
-	_ = l.handle.ClearBPF()
-	prog, err := filter(l.handle.LinkType(), fams)
-	if err != nil {
-		return fmt.Errorf("build %s capture filter: %w", kind, err)
-	}
-	if err := l.handle.SetBPFRawInstructionFilter(prog); err != nil {
+	if err := l.handle.SetFilter(filter(fams)); err != nil {
 		return fmt.Errorf("set %s capture filter: %w", kind, err)
 	}
 	l.started = true

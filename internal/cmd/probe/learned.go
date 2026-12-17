@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/gopacket"
-	"github.com/google/gopacket/layers"
 	"github.com/xvzc/spoofdpi/internal/desync"
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
@@ -51,27 +50,17 @@ type packetSource = capture.Handle
 type openCaptureFunc func(kind captureKind, servers []netip.Addr) (packetSource, error)
 
 // openCapture opens a capture on the interface of the default route, the
-// one spoofdpi captures on. Its BPF filter is that of
+// one spoofdpi captures on. Its filter is that of
 // spoofdpi's sniffer for kind, or for captureTCPFlows one that keeps the
 // TCP packets of the servers.
 func openCapture(kind captureKind, servers []netip.Addr) (packetSource, error) {
 	ipv4 := netutil.NewFamilySet(netutil.FamilyV4)
-	filter := func(linkType layers.LinkType) ([]capture.BPFInstruction, error) {
-		return capture.SynAckFilter(linkType, ipv4)
-	}
+	filter := capture.SynAcks(ipv4)
 	switch kind {
 	case captureUDP:
-		filter = func(linkType layers.LinkType) ([]capture.BPFInstruction, error) {
-			return capture.UDPFilter(linkType, ipv4)
-		}
+		filter = capture.UDP(ipv4)
 	case captureTCPFlows:
-		hosts := make([]net.IP, len(servers))
-		for i, s := range servers {
-			hosts[i] = s.AsSlice()
-		}
-		filter = func(linkType layers.LinkType) ([]capture.BPFInstruction, error) {
-			return capture.TCPHostFilter(linkType, hosts)
-		}
+		filter = capture.TCPHosts(servers)
 	}
 	iface, _, err := route.InternetInterface()
 	if err != nil {
@@ -81,12 +70,7 @@ func openCapture(kind captureKind, servers []netip.Addr) (packetSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	prog, err := filter(h.LinkType())
-	if err != nil {
-		h.Close()
-		return nil, fmt.Errorf("capture filter: %w", err)
-	}
-	if err := h.SetBPFRawInstructionFilter(prog); err != nil {
+	if err := h.SetFilter(filter); err != nil {
 		h.Close()
 		return nil, fmt.Errorf("set capture filter: %w", err)
 	}

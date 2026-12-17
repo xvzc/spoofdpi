@@ -103,12 +103,12 @@ func TestParseSynAck(t *testing.T) {
 	})
 }
 
-func TestSynAckFilter(t *testing.T) {
+func TestSynAcks_BPF(t *testing.T) {
 	// Over IPv6, a packet whose first next header is a hop-by-hop,
 	// routing, or destination options header passes without a look at
 	// what follows it, and ParseSynAck drops it unless it is a SYN/ACK.
 	// Fragments and other next headers, such as AH, are rejected.
-	testFamilies(t, SynAckFilter,
+	testFamilies(t, SynAcks,
 		[]string{"ipv4 tcp syn/ack"},
 		[]string{
 			"ipv6 tcp syn/ack",

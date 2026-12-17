@@ -18,18 +18,18 @@ import (
 
 var errRejected = errors.New("program rejected")
 
-// fakeHandle is a capture handle on link type lt that records the filter
-// installed on it, or rejects the first rejects filters with errRejected,
-// and reads each of its packets once and then reports the end of the
-// capture. If start is not nil, reads wait until it is closed.
+// fakeHandle records the filter installed on it. Like the Unix handles, it
+// rejects a filter that does not build for lt, and it fails the first
+// rejects installs with errRejected. It reads each of its packets once and
+// then reports the end of the capture. If start is not nil, reads wait
+// until it is closed.
 type fakeHandle struct {
 	lt      layers.LinkType
 	rejects int
 	start   chan struct{}
 
 	mu      sync.Mutex
-	filter  []BPFInstruction
-	clears  int
+	filter  Filter
 	closed  bool
 	packets [][]byte
 	reads   atomic.Int32
@@ -50,22 +50,17 @@ func (h *fakeHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
 	return data, gopacket.CaptureInfo{CaptureLength: len(data), Length: len(data)}, nil
 }
 
-func (h *fakeHandle) SetBPFRawInstructionFilter(f []BPFInstruction) error {
+func (h *fakeHandle) SetFilter(f Filter) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if _, err := f.BPF(h.lt); err != nil {
+		return err
+	}
 	if h.rejects > 0 {
 		h.rejects--
 		return errRejected
 	}
 	h.filter = f
-	return nil
-}
-
-func (h *fakeHandle) ClearBPF() error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.clears++
-	h.filter = nil
 	return nil
 }
 
@@ -89,20 +84,6 @@ func openFakeLive(t *testing.T, h *fakeHandle) *Live {
 	return l
 }
 
-// mustProgram returns the program filter builds for lt and fams.
-func mustProgram(
-	t *testing.T,
-	filter func(layers.LinkType, netutil.FamilySet) ([]BPFInstruction, error),
-	lt layers.LinkType,
-	fams netutil.FamilySet,
-) []BPFInstruction {
-	t.Helper()
-
-	prog, err := filter(lt, fams)
-	require.NoError(t, err)
-	return prog
-}
-
 func TestOpenLive(t *testing.T) {
 	t.Run("an open error is returned as is", func(t *testing.T) {
 		l, err := openLive(
@@ -120,7 +101,7 @@ func TestOpenLive(t *testing.T) {
 
 		assert.Same(t, h, l.handle)
 		assert.False(t, l.started)
-		assert.Nil(t, h.filter)
+		assert.Equal(t, Filter{}, h.filter)
 		assert.Zero(t, h.reads.Load())
 	})
 }
@@ -128,7 +109,7 @@ func TestOpenLive(t *testing.T) {
 // liveCase starts the capture of one kind of packet on a Live.
 type liveCase struct {
 	name   string
-	filter func(layers.LinkType, netutil.FamilySet) ([]BPFInstruction, error)
+	filter func(netutil.FamilySet) Filter
 	// kind names the packets in the errors.
 	kind  string
 	start func(l *Live, fams netutil.FamilySet) error
@@ -137,7 +118,7 @@ type liveCase struct {
 var liveCases = []liveCase{
 	{
 		name:   "syn/ack",
-		filter: SynAckFilter,
+		filter: SynAcks,
 		kind:   "SYN/ACK",
 		start: func(l *Live, fams netutil.FamilySet) error {
 			return l.StartSynAcks(fams, func(SynAck) {})
@@ -145,7 +126,7 @@ var liveCases = []liveCase{
 	},
 	{
 		name:   "udp",
-		filter: UDPFilter,
+		filter: UDP,
 		kind:   "UDP",
 		start: func(l *Live, fams netutil.FamilySet) error {
 			return l.StartUDP(fams, func(UDPPacket) {})
@@ -171,8 +152,7 @@ func TestLive_Start(t *testing.T) {
 				err := lc.start(l, tc.fams)
 
 				require.NoError(t, err)
-				assert.Equal(t, mustProgram(t, lc.filter, tc.lt, tc.fams), h.filter)
-				assert.Equal(t, 1, h.clears, "the filter is cleared first")
+				assert.Equal(t, lc.filter(tc.fams), h.filter)
 				assert.False(t, h.closed)
 			}
 		})
@@ -185,8 +165,8 @@ func TestLive_Start(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrUnsupportedLinkType)
 			assert.EqualError(t, err,
-				"build "+lc.kind+" capture filter: unsupported link type: 113")
-			assert.Empty(t, h.filter)
+				"set "+lc.kind+" capture filter: unsupported link type: 113")
+			assert.Equal(t, Filter{}, h.filter)
 			assert.False(t, h.closed, "the live stays open")
 			assert.Zero(t, h.reads.Load(), "must not read unfiltered packets")
 		})
@@ -212,10 +192,7 @@ func TestLive_Start(t *testing.T) {
 			err = lc.start(l, ipv4Only)
 
 			require.NoError(t, err)
-			assert.Equal(t,
-				mustProgram(t, lc.filter, layers.LinkTypeEthernet, ipv4Only),
-				h.filter, "the ipv4 filter is installed")
-			assert.Equal(t, 2, h.clears, "each start clears the filter first")
+			assert.Equal(t, lc.filter(ipv4Only), h.filter, "the ipv4 filter is installed")
 		})
 
 		t.Run(lc.name+"/does not start twice", func(t *testing.T) {
@@ -227,10 +204,7 @@ func TestLive_Start(t *testing.T) {
 			err = lc.start(l, bothFamilies)
 
 			require.ErrorIs(t, err, errAlreadyStarted)
-			assert.Equal(t,
-				mustProgram(t, lc.filter, layers.LinkTypeEthernet, ipv4Only),
-				h.filter, "the running filter is kept")
-			assert.Equal(t, 1, h.clears)
+			assert.Equal(t, lc.filter(ipv4Only), h.filter, "the running filter is kept")
 		})
 	}
 }

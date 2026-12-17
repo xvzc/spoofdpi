@@ -1797,11 +1797,7 @@ func (s *fakeSource) LinkType() layers.LinkType { return layers.LinkTypeEthernet
 
 func (s *fakeSource) Close() { s.closed.Store(true) }
 
-func (s *fakeSource) SetBPFRawInstructionFilter([]capture.BPFInstruction) error {
-	return nil
-}
-
-func (s *fakeSource) ClearBPF() error { return nil }
+func (s *fakeSource) SetFilter(capture.Filter) error { return nil }
 
 // frame builds an Ethernet/IP/TCP frame from src to dst:dstPort.
 func frame(

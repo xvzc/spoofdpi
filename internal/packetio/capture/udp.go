@@ -5,7 +5,6 @@ import (
 
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
-	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 // UDPPacket is a captured UDP packet.
@@ -57,28 +56,6 @@ func ParseUDP(p gopacket.Packet) (u UDPPacket, ok bool) {
 	}, true
 }
 
-// UDPFilter returns a BPF program that accepts the UDP packets of the
-// address families in fams on the given link type: "ip and udp" for IPv4.
-// Over IPv6, it accepts UDP right after the IPv6 header, and, like the
-// IPv4 branch, which does not look at the fragment offset, any fragment
-// (44) whose fragment header carries UDP, first or not. It also accepts,
-// without checking what follows, packets whose first next header is a
-// hop-by-hop (0), routing (43), or destination options (60) header, and
-// rejects every other next header, such as AH (51) or ESP (50). ParseUDP
-// drops fragments and packets that do not carry UDP. It supports Ethernet, Null/Loop (loopback and VPN), Raw IP, and PPP,
-// and returns ErrUnsupportedLinkType for any other, and ErrNoFamily for an
-// empty fams.
-func UDPFilter(
-	linkType layers.LinkType,
-	fams netutil.FamilySet,
-) ([]BPFInstruction, error) {
-	build, err := familyProgram(fams, udpIPv4Program, udpIPv6Program)
-	if err != nil {
-		return nil, err
-	}
-	return buildForLink(linkType, build)
-}
-
 // udpIPv4Program is the IPv4 UDP filter for the frames of layout l. A
 // frame that is not IPv4 goes to the instruction after the program when
 // nextBranch is set.
@@ -108,7 +85,14 @@ func udpIPv4Program(l linkLayout, nextBranch bool) []BPFInstruction {
 	return instructions
 }
 
-// udpIPv6Program is the IPv6 UDP filter for the frames of layout l.
+// udpIPv6Program is the IPv6 UDP filter for the frames of layout l. It
+// accepts UDP right after the IPv6 header, and, like the IPv4 branch, which
+// does not look at the fragment offset, any fragment (44) whose fragment
+// header carries UDP, first or not. It also accepts, without checking what
+// follows, packets whose first next header is a hop-by-hop (0), routing
+// (43), or destination options (60) header, and rejects every other next
+// header, such as AH (51) or ESP (50). ParseUDP drops fragments and packets
+// that do not carry UDP.
 func udpIPv6Program(l linkLayout) []BPFInstruction {
 	base := l.base
 
