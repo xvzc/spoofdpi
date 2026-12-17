@@ -2,9 +2,13 @@ package capture
 
 import (
 	"encoding/binary"
+	"flag"
 	"fmt"
 	"net"
+	"net/netip"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/gopacket"
@@ -849,4 +853,181 @@ func tcpPacket(
 	require.NoError(t, gopacket.SerializeLayers(buf, opts, eth, ip, tcp))
 
 	return gopacket.NewPacket(buf.Bytes(), layers.LayerTypeEthernet, gopacket.Default)
+}
+
+var updateGolden = flag.Bool("update", false, "rewrite testdata/bpf_golden.txt")
+
+// goldenLinkTypes are the link types the filters support, by golden name.
+var goldenLinkTypes = []struct {
+	name string
+	lt   layers.LinkType
+}{
+	{"ethernet", layers.LinkTypeEthernet},
+	{"null", layers.LinkTypeNull},
+	{"loop", layers.LinkTypeLoop},
+	{"raw", layers.LinkTypeRaw},
+	{"ppp", layers.LinkTypePPP},
+}
+
+// goldenCase is one filter request: the generator, the link type, the
+// address families (SynAck and UDP) or the hosts (TCP) it captures.
+type goldenCase struct {
+	name     string
+	filter   string // "synack", "udp" or "tcp"
+	lt       layers.LinkType
+	families netutil.FamilySet
+	hosts    []netip.Addr
+}
+
+// goldenHosts returns n IPv4 addresses from 10.0.0.1 on.
+func goldenHosts(n int) []netip.Addr {
+	hosts := make([]netip.Addr, n)
+	for i := range hosts {
+		hosts[i] = netip.AddrFrom4([4]byte{10, 0, byte((i + 1) >> 8), byte(i + 1)})
+	}
+	return hosts
+}
+
+func goldenCases() []goldenCase {
+	var cases []goldenCase
+	famSets := []struct {
+		name string
+		set  netutil.FamilySet
+	}{{"v4", ipv4Only}, {"v6", ipv6Only}, {"v4+v6", bothFamilies}}
+	hostSets := []struct {
+		name  string
+		hosts []netip.Addr
+	}{
+		{"none", nil},
+		{"one v4", goldenHosts(1)},
+		{"two v4 one v6", append(goldenHosts(2), netip.MustParseAddr("2001:db8::1"))},
+		{"v4-mapped v6", []netip.Addr{netip.MustParseAddr("::ffff:192.0.2.1")}},
+		{"100 v4", goldenHosts(100)},
+		{"101 v4", goldenHosts(101)},
+	}
+	for _, link := range goldenLinkTypes {
+		for _, f := range famSets {
+			for _, filter := range []string{"synack", "udp"} {
+				cases = append(cases, goldenCase{
+					name:   fmt.Sprintf("%s %s %s", filter, f.name, link.name),
+					filter: filter, lt: link.lt, families: f.set,
+				})
+			}
+		}
+		for _, h := range hostSets {
+			cases = append(cases, goldenCase{
+				name:   fmt.Sprintf("tcp %s %s", h.name, link.name),
+				filter: "tcp", lt: link.lt, hosts: h.hosts,
+			})
+		}
+	}
+	for _, filter := range []string{"synack", "udp"} {
+		cases = append(cases, goldenCase{
+			name:   filter + " no family ethernet",
+			filter: filter, lt: layers.LinkTypeEthernet,
+		})
+	}
+	for _, lt := range []layers.LinkType{
+		layers.LinkTypeLinuxSLL, layers.LinkTypeIEEE802_11, 12, 50, 200,
+	} {
+		for _, filter := range []string{"synack", "udp", "tcp"} {
+			cases = append(cases, goldenCase{
+				name:   fmt.Sprintf("%s link %d", filter, lt),
+				filter: filter, lt: lt, families: bothFamilies,
+				hosts: goldenHosts(1),
+			})
+		}
+	}
+	return cases
+}
+
+// run calls the generator of c and renders its result as a golden block:
+// one "op jt jf k" line per instruction, or one "error:" line.
+func (c goldenCase) run() string {
+	var (
+		prog []BPFInstruction
+		err  error
+	)
+	switch c.filter {
+	case "synack":
+		prog, err = SynAckFilter(c.lt, c.families)
+	case "udp":
+		prog, err = UDPFilter(c.lt, c.families)
+	case "tcp":
+		hosts := make([]net.IP, len(c.hosts))
+		for i, h := range c.hosts {
+			hosts[i] = net.IP(h.AsSlice())
+		}
+		prog, err = TCPHostFilter(c.lt, hosts)
+	}
+	return renderBPF(prog, err)
+}
+
+// renderBPF renders a program as a golden block: one "op jt jf k" line
+// per instruction, or one "error:" line for err.
+func renderBPF(prog []BPFInstruction, err error) string {
+	if err != nil {
+		return "error: " + err.Error() + "\n"
+	}
+	var b strings.Builder
+	for _, in := range prog {
+		fmt.Fprintf(&b, "%#04x %d %d %#x\n", in.Op, in.Jt, in.Jf, in.K)
+	}
+	return b.String()
+}
+
+// parseGolden splits golden file text into blocks by "== name" header.
+// It accepts CRLF line endings, which a Windows checkout may give.
+func parseGolden(text string) map[string]string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	blocks := map[string]string{}
+	for _, block := range strings.Split(strings.TrimSpace(text), "\n\n") {
+		header, body, _ := strings.Cut(block, "\n")
+		blocks[strings.TrimPrefix(header, "== ")] = body + "\n"
+	}
+	return blocks
+}
+
+// The BPF programs of the filters are recorded in testdata/bpf_golden.txt,
+// so a change to them shows up as a diff. Run with -update to rewrite it.
+func TestFilters_BPFGolden(t *testing.T) {
+	const path = "testdata/bpf_golden.txt"
+	cases := goldenCases()
+
+	if *updateGolden {
+		blocks := make([]string, len(cases))
+		for i, c := range cases {
+			blocks[i] = "== " + c.name + "\n" + c.run()
+		}
+		require.NoError(t, os.MkdirAll("testdata", 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(strings.Join(blocks, "\n")), 0o644))
+	}
+
+	text, err := os.ReadFile(path)
+	require.NoError(t, err)
+	want := parseGolden(string(text))
+
+	seen := map[string]bool{}
+	for _, c := range cases {
+		seen[c.name] = true
+		t.Run(c.name, func(t *testing.T) {
+			wantBlock, ok := want[c.name]
+			require.True(t, ok, "case %q is not in %s", c.name, path)
+			gotLines := strings.Split(c.run(), "\n")
+			wantLines := strings.Split(wantBlock, "\n")
+			for i := 0; i < max(len(gotLines), len(wantLines)); i++ {
+				got, exp := "<end>", "<end>"
+				if i < len(gotLines) {
+					got = gotLines[i]
+				}
+				if i < len(wantLines) {
+					exp = wantLines[i]
+				}
+				require.Equal(t, exp, got, "%s: first difference at line %d", c.name, i+1)
+			}
+		})
+	}
+	for name := range want {
+		assert.True(t, seen[name], "%s has case %q that the test does not run", path, name)
+	}
 }
