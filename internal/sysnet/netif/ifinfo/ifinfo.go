@@ -41,3 +41,8 @@ type Interface struct {
 	// "kind=wireguard", "ARPHRD_PPP" or "IFT_OTHER p2p".
 	Detail string
 }
+
+// Lookup returns the link of the interface with index.
+func Lookup(index int) (Interface, error) {
+	return lookup(index)
+}

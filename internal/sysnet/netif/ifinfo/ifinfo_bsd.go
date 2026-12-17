@@ -9,9 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Lookup returns the link of the interface with index, read from the
+// lookup returns the link of the interface with index, read from the
 // interface list of the routing sysctl.
-func Lookup(index int) (Interface, error) {
+func lookup(index int) (Interface, error) {
 	rib, err := xroute.FetchRIB(unix.AF_UNSPEC, xroute.RIBTypeInterface, index)
 	if err != nil {
 		return Interface{}, fmt.Errorf("link %d: %w", index, err)

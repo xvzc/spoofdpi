@@ -4,8 +4,8 @@ package ifinfo
 
 import "runtime"
 
-// Lookup reports every link as other where the OS cannot be asked.
-func Lookup(index int) (Interface, error) {
+// lookup reports every link as other where the OS cannot be asked.
+func lookup(index int) (Interface, error) {
 	return Interface{
 		Index:  index,
 		Kind:   Other,
