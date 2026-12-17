@@ -10,10 +10,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
-// ErrNoIPv6 is returned, wrapped, by Lookup when the kernel has no
-// route to an IPv6 destination.
-var ErrNoIPv6 = errors.New("no IPv6 route")
-
 // Probe destinations stand for "the internet" in route lookups. Lookup
 // sends no packet to them. The IPv4 one is a documentation address (RFC
 // 5737). The IPv6 one is a global address, Google Public DNS, because
@@ -159,22 +155,40 @@ func newPath(dst netip.Addr, iface net.Interface, kr kernelRoute) (*Path, error)
 	return p, nil
 }
 
+// PrefixTo returns the prefix of the route the kernel matches for dst. It
+// returns ErrNoIPv4 or ErrNoIPv6, wrapped, when there is none or the route
+// rejects or drops dst; a *RejectError carries that route's prefix when the
+// kernel reports it. Unlike Lookup, it does not check dst, which must be
+// valid, unzoned, not an IPv4-mapped IPv6 address and not multicast.
+func PrefixTo(dst netip.Addr) (netip.Prefix, error) {
+	return routePrefixTo(dst)
+}
+
 // errNoRoute returns the error for a destination the kernel has no route
 // to.
 func errNoRoute(dst netip.Addr) error {
 	return fmt.Errorf("route lookup %s: %w", dst, noRouteError(netutil.FamilyOf(dst)))
 }
 
-// rejectRouteError is the no-route error of a route prefix lookup that
-// matched a reject or blackhole route whose prefix the kernel reported.
-// It unwraps to the error of errNoRoute.
-type rejectRouteError struct {
-	prefix netip.Prefix
-	err    error
+// noRouteError returns the sentinel for a missing route of fam.
+func noRouteError(fam netutil.Family) error {
+	if fam == netutil.FamilyV6 {
+		return ErrNoIPv6
+	}
+	return ErrNoIPv4
 }
 
-func (e *rejectRouteError) Error() string {
-	return fmt.Sprintf("%v (reject route %s)", e.err, e.prefix)
+// RejectError is the no-route error of PrefixTo when dst matched a reject
+// or blackhole route whose prefix the kernel reported. It unwraps to Err,
+// which wraps ErrNoIPv4 or ErrNoIPv6.
+type RejectError struct {
+	// Prefix is the prefix of the reject or blackhole route.
+	Prefix netip.Prefix
+	Err    error
 }
 
-func (e *rejectRouteError) Unwrap() error { return e.err }
+func (e *RejectError) Error() string {
+	return fmt.Sprintf("%v (reject route %s)", e.Err, e.Prefix)
+}
+
+func (e *RejectError) Unwrap() error { return e.Err }

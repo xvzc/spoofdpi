@@ -111,7 +111,7 @@ func ipRouteGetPrefix(t *testing.T, dst netip.Addr) (_ netip.Prefix, ok bool) {
 	return netip.PrefixFrom(addr, addr.BitLen()), true
 }
 
-func TestRoutePrefixTo_MatchesIPRouteGet(t *testing.T) {
+func TestPrefixTo_MatchesIPRouteGet(t *testing.T) {
 	dsts := []netip.Addr{probeDstV4}
 	for _, r := range tunCandidateRanges {
 		local := r.Addr().Next()
@@ -121,13 +121,13 @@ func TestRoutePrefixTo_MatchesIPRouteGet(t *testing.T) {
 	for _, dst := range dsts {
 		t.Run(dst.String(), func(t *testing.T) {
 			want, ok := ipRouteGetPrefix(t, dst)
-			got, err := routePrefixTo(dst)
+			got, err := PrefixTo(dst)
 			if !ok {
 				require.ErrorIs(t, err, ErrNoIPv4)
 				t.Skipf("ip reports no unicast route to %s", dst)
 			}
 			require.NoError(t, err)
-			t.Logf("ip: %s; routePrefixTo: %s", want, got)
+			t.Logf("ip: %s; PrefixTo: %s", want, got)
 			assert.Equal(t, want, got)
 		})
 	}

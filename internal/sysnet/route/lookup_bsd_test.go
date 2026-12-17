@@ -423,9 +423,9 @@ func TestPrefixFromReply_Errors(t *testing.T) {
 		)...)
 		_, err := prefixFromReply(rtsocktest.Parse(t, m)[0].(*xroute.RouteMessage), dst)
 		assert.ErrorIs(t, err, ErrNoIPv4, "flag %#x", flag)
-		var reject *rejectRouteError
+		var reject *RejectError
 		require.ErrorAs(t, err, &reject, "flag %#x", flag)
-		assert.Equal(t, netip.MustParsePrefix("10.0.0.0/8"), reject.prefix)
+		assert.Equal(t, netip.MustParsePrefix("10.0.0.0/8"), reject.Prefix)
 		assert.EqualError(t, err,
 			"route lookup 10.0.0.1: no IPv4 default route (reject route 10.0.0.0/8)")
 	}
@@ -437,7 +437,7 @@ func TestPrefixFromReply_Errors(t *testing.T) {
 	)...)
 	_, err := prefixFromReply(rtsocktest.Parse(t, m)[0].(*xroute.RouteMessage), dst)
 	assert.ErrorIs(t, err, ErrNoIPv4)
-	var reject *rejectRouteError
+	var reject *RejectError
 	assert.NotErrorAs(t, err, &reject)
 
 	tcs := []struct {
@@ -524,7 +524,7 @@ func routeGetPrefix(t *testing.T, dst netip.Addr) (_ netip.Prefix, ok bool) {
 	return netip.PrefixFrom(addr, ones), true
 }
 
-func TestRoutePrefixTo_MatchesRouteCommand(t *testing.T) {
+func TestPrefixTo_MatchesRouteCommand(t *testing.T) {
 	dsts := []netip.Addr{
 		probeDstV4,
 		netip.MustParseAddr("127.0.0.1"),
@@ -558,13 +558,13 @@ func TestRoutePrefixTo_MatchesRouteCommand(t *testing.T) {
 	for _, dst := range dsts {
 		t.Run(dst.String(), func(t *testing.T) {
 			want, ok := routeGetPrefix(t, dst)
-			got, err := routePrefixTo(dst)
+			got, err := PrefixTo(dst)
 			if !ok {
 				require.ErrorIs(t, err, ErrNoIPv4)
 				t.Skipf("route reports no route to %s", dst)
 			}
 			require.NoError(t, err)
-			t.Logf("route: %s; routePrefixTo: %s", want, got)
+			t.Logf("route: %s; PrefixTo: %s", want, got)
 			assert.Equal(t, want, got)
 		})
 	}

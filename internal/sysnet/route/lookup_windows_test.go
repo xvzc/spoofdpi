@@ -299,7 +299,7 @@ func TestPrefixFromRow(t *testing.T) {
 	})
 }
 
-func TestRoutePrefixTo_MatchesForwardTable(t *testing.T) {
+func TestPrefixTo_MatchesForwardTable(t *testing.T) {
 	dsts := []netip.Addr{probeDstV4}
 	for _, r := range tunCandidateRanges {
 		local := r.Addr().Next()
@@ -309,12 +309,12 @@ func TestRoutePrefixTo_MatchesForwardTable(t *testing.T) {
 
 	for _, dst := range dsts {
 		t.Run(dst.String(), func(t *testing.T) {
-			got, err := routePrefixTo(dst)
+			got, err := PrefixTo(dst)
 			if err != nil {
 				require.ErrorIs(t, err, ErrNoIPv4)
 				t.Skipf("no route to %s: %v", dst, err)
 			}
-			t.Logf("routePrefixTo: %s", got)
+			t.Logf("PrefixTo: %s", got)
 			for i := range rows {
 				if rowPrefix(&rows[i], netutil.FamilyV4).Masked() == got {
 					return

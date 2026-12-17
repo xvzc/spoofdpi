@@ -42,6 +42,38 @@ func routeTo(dst netip.Addr) (kernelRoute, error) {
 	return kr, nil
 }
 
+// LookupDefaultV4 returns the primary IPv4 default route, as
+// `route -n get default` reports it: the kernel's exact, unscoped match for
+// 0.0.0.0/0, whose Dst is 0.0.0.0. It returns ErrNoIPv4, wrapped, when
+// there is none. Its Src is the route's interface address, or the zero
+// Addr.
+func LookupDefaultV4() (*Path, error) {
+	dst := netip.IPv4Unspecified()
+	addrs := []xroute.Addr{
+		unix.RTAX_DST:     &xroute.Inet4Addr{},
+		unix.RTAX_NETMASK: &xroute.Inet4Addr{},
+		unix.RTAX_IFP:     &xroute.LinkAddr{},
+	}
+	m, err := rtsock.Get(unix.AF_INET, unix.RTF_UP, addrs)
+	if errors.Is(err, rtsock.ErrNotFound) {
+		return nil, errNoRoute(dst)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("route lookup %s: %w", dst, err)
+	}
+	kr, err := kernelRouteFromReply(m, dst)
+	if err != nil {
+		return nil, err
+	}
+	iface, err := interfaceByIndex(kr.ifIndex)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"route lookup %s: output interface %d: %w", dst, kr.ifIndex, err,
+		)
+	}
+	return newPath(dst, *iface, kr)
+}
+
 // connectSource returns the source address the kernel picks for a UDP
 // socket connected to dst, or the zero Addr when it picks none or a
 // link-local one. Connecting sends no packet. routeTo uses it when the
@@ -123,15 +155,15 @@ func routePrefixTo(dst netip.Addr) (netip.Prefix, error) {
 
 // prefixFromReply reads the prefix of the route that matched dst from m,
 // the kernel's reply to RTM_GET. A reject or blackhole route counts as no
-// route: a *rejectRouteError with the route's prefix, or the plain error
-// of errNoRoute when its prefix is unreadable.
+// route: a *RejectError with the route's prefix, or the plain error of
+// errNoRoute when its prefix is unreadable.
 func prefixFromReply(m *xroute.RouteMessage, dst netip.Addr) (netip.Prefix, error) {
 	p, err := replyPrefix(m, dst)
 	if m.Flags&(unix.RTF_REJECT|unix.RTF_BLACKHOLE) != 0 {
 		if err != nil {
 			return netip.Prefix{}, errNoRoute(dst)
 		}
-		return netip.Prefix{}, &rejectRouteError{prefix: p, err: errNoRoute(dst)}
+		return netip.Prefix{}, &RejectError{Prefix: p, Err: errNoRoute(dst)}
 	}
 	return p, err
 }

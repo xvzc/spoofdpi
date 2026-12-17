@@ -56,14 +56,6 @@ func DiscoverEgress(fam netutil.Family) (*Egress, error) {
 	return egressOf(path)
 }
 
-// noRouteError returns the sentinel for a missing route of fam.
-func noRouteError(fam netutil.Family) error {
-	if fam == netutil.FamilyV6 {
-		return ErrNoIPv6
-	}
-	return ErrNoIPv4
-}
-
 // describeLink returns the name of info with its detail, such as
 // "wg0 (kind=wireguard)".
 func describeLink(info ifinfo.Interface) string {

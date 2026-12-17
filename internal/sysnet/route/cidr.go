@@ -31,10 +31,8 @@ const tunSubnetBits = 30
 const tunMaxNoRouteRun = 256
 
 // osRoutePrefix asks the kernel for the prefix of the route it matches for
-// dst. It returns ErrNoIPv4 or ErrNoIPv6, wrapped, when there is
-// none or the route rejects or drops dst; a *rejectRouteError carries that
-// route's prefix when the kernel reports it. Tests replace it.
-var osRoutePrefix = routePrefixTo
+// dst, as PrefixTo does. Tests replace it.
+var osRoutePrefix = PrefixTo
 
 // FindSafeCIDR returns a /30 for the TUN interface from tunCandidateRanges
 // whose two host addresses are on no interface's network and are not
@@ -149,10 +147,10 @@ func tunSubnetConflict(
 	}
 	for _, h := range hosts {
 		p, err := prefixOf(h)
-		var reject *rejectRouteError
+		var reject *RejectError
 		if errors.As(err, &reject) {
 			return tunConflict{
-				taken:  widest(subnet, reject.prefix),
+				taken:  widest(subnet, reject.Prefix),
 				reason: fmt.Sprintf("%s: %v", subnet, err),
 			}, nil
 		}

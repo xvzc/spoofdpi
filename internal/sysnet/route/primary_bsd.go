@@ -3,10 +3,8 @@
 package route
 
 import (
-	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"slices"
 
 	"github.com/xvzc/spoofdpi/internal/netutil"
@@ -37,16 +35,16 @@ type PrimaryFallback struct {
 // the default routes cannot be read (fallback.DefaultsErr), the primary
 // interface is returned as is.
 func PrimaryInterface() (iface *net.Interface, fallback PrimaryFallback, err error) {
-	index, err := primaryDefaultIndex()
+	defaultRoute, err := LookupDefaultV4()
 	if err != nil {
 		return nil, PrimaryFallback{}, fmt.Errorf("primary interface: %w", err)
 	}
-	primary, err := ifinfo.Lookup(index)
+	primary, err := ifinfo.Lookup(defaultRoute.Iface.Index)
 	if err != nil {
 		return nil, PrimaryFallback{}, fmt.Errorf("primary interface: %w", err)
 	}
 	chosen, fellBack, defaultsErr := choosePrimaryLink(primary, defaultLinks)
-	iface, err = interfaceByIndex(chosen.Index)
+	iface, err = net.InterfaceByIndex(chosen.Index)
 	if err != nil {
 		return nil, PrimaryFallback{}, fmt.Errorf(
 			"primary interface %d: %w",
@@ -59,28 +57,6 @@ func PrimaryInterface() (iface *net.Interface, fallback PrimaryFallback, err err
 		fallback.Skipped = &primary
 	}
 	return iface, fallback, nil
-}
-
-// primaryDefaultIndex returns the interface index of the primary IPv4
-// default route.
-func primaryDefaultIndex() (int, error) {
-	addrs := []xroute.Addr{
-		unix.RTAX_DST:     &xroute.Inet4Addr{},
-		unix.RTAX_NETMASK: &xroute.Inet4Addr{},
-		unix.RTAX_IFP:     &xroute.LinkAddr{},
-	}
-	m, err := rtsock.Get(unix.AF_INET, unix.RTF_UP, addrs)
-	if errors.Is(err, rtsock.ErrNotFound) {
-		return 0, ErrNoIPv4
-	}
-	if err != nil {
-		return 0, err
-	}
-	kr, err := kernelRouteFromReply(m, netip.IPv4Unspecified())
-	if err != nil {
-		return 0, err
-	}
-	return kr.ifIndex, nil
 }
 
 // choosePrimaryLink returns primary when it is physical, and otherwise the

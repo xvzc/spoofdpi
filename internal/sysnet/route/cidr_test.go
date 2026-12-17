@@ -35,7 +35,7 @@ func fakePrefixOf(routes ...fakeRoute) func(netip.Addr) (netip.Prefix, error) {
 			}
 		}
 		if bestRoute.reject {
-			return netip.Prefix{}, &rejectRouteError{prefix: best, err: errNoRoute(dst)}
+			return netip.Prefix{}, &RejectError{Prefix: best, Err: errNoRoute(dst)}
 		}
 		if bestRoute.err != nil {
 			return netip.Prefix{}, bestRoute.err

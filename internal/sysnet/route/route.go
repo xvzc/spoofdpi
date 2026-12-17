@@ -4,10 +4,11 @@
 // the tables package changes them.
 //
 // Its files are grouped by role:
-//   - lookup_*: the kernel's route to a destination (Lookup), and the
-//     prefix of that route. lookup_netlink.go holds the conversion from the
-//     messages of the netlink package; it builds on every OS, so that it is
-//     tested everywhere.
+//   - lookup_*: the kernel's route to a destination (Lookup), the prefix
+//     of that route (PrefixTo), and the primary IPv4 default route on
+//     darwin and FreeBSD (LookupDefaultV4). lookup_netlink.go holds the
+//     conversion from the messages of the netlink package; it builds on
+//     every OS, so that it is tested everywhere.
 //   - primary_bsd.go: the physical interface of the IPv4 default route on
 //     darwin and FreeBSD (PrimaryInterface).
 //   - egress.go: the egress of each family (DiscoverEgress, IPv6Egress).
@@ -32,6 +33,10 @@ import (
 // IPv4 default route, for example on an IPv6-only network, and by Lookup
 // when the kernel has no route to an IPv4 destination.
 var ErrNoIPv4 = errors.New("no IPv4 default route")
+
+// ErrNoIPv6 is returned, wrapped, by Lookup when the kernel has no
+// route to an IPv6 destination.
+var ErrNoIPv6 = errors.New("no IPv6 route")
 
 // addrsOf lists the addresses of iface. Tests replace it.
 var addrsOf = func(iface *net.Interface) ([]net.Addr, error) {
