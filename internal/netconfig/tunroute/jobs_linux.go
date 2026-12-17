@@ -762,15 +762,6 @@ func routeJob(
 // DeviceName is the name the TUN device is created with on Linux.
 const DeviceName = linuxTUNName
 
-// TUN is the network configuration of the TUN mode on Linux. It builds
-// the jobs that route traffic into the TUN interface of dev.
-type TUN struct {
-	logger zerolog.Logger
-	dev    Device
-	opts   Options
-	ipv6   ipv6Switch
-}
-
 // New returns the TUN network config for TUN mode on Linux, for the TUN
 // server dev, which routes into the TUN what opts tell. It fails when opts
 // route nothing into the TUN. Linux ignores opts.FreeBSDFIB.
@@ -782,12 +773,7 @@ func New(
 	if err := opts.checkCapture(); err != nil {
 		return nil, err
 	}
-	return &TUN{
-		logger: logger,
-		dev:    dev,
-		opts:   opts,
-		ipv6:   ipv6Switch{dev: dev},
-	}, nil
+	return newTUN(logger, dev, opts), nil
 }
 
 // ipv6Disabled reports whether the disable_ipv6 sysctl file at path reads 1.

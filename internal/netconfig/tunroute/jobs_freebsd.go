@@ -768,15 +768,6 @@ func needsFIBSubnetRoute(physIfaceP2P bool, gateway netip.Addr) bool {
 // DeviceName is the name the TUN device is created with on FreeBSD.
 const DeviceName = tunIfName
 
-// TUN is the network configuration of the TUN mode on FreeBSD. It builds
-// the jobs that route traffic into the TUN interface of dev.
-type TUN struct {
-	logger zerolog.Logger
-	dev    Device
-	opts   Options
-	ipv6   ipv6Switch
-}
-
 // New returns the TUN network config for TUN mode on FreeBSD, for the
 // TUN server dev, which routes into the TUN what opts tell, and spoofdpi's
 // own traffic through FIB opts.FreeBSDFIB. It fails when opts route
@@ -800,12 +791,7 @@ func New(
 		return nil, err
 	}
 
-	return &TUN{
-		logger: logger,
-		dev:    dev,
-		opts:   opts,
-		ipv6:   ipv6Switch{dev: dev},
-	}, nil
+	return newTUN(logger, dev, opts), nil
 }
 
 // checkFIBNumber returns an error unless fib is a FIB other than the main

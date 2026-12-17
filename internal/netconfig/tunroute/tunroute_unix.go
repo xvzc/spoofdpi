@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/netconfig"
 )
 
@@ -61,4 +62,25 @@ func requireJobs(jobs []netconfig.NetworkJob) []netconfig.NetworkJob {
 		jobs[i].Optional = false
 	}
 	return jobs
+}
+
+// TUN is the network configuration of the TUN mode. It builds the jobs
+// that route traffic into the TUN interface of dev.
+type TUN struct {
+	logger zerolog.Logger
+	dev    Device
+	opts   Options
+	ipv6   ipv6Switch
+}
+
+// newTUN returns the TUN network config for the TUN server dev, which
+// routes into the TUN what opts tell. New calls it once opts pass the
+// system's checks.
+func newTUN(logger zerolog.Logger, dev Device, opts Options) *TUN {
+	return &TUN{
+		logger: logger,
+		dev:    dev,
+		opts:   opts,
+		ipv6:   ipv6Switch{dev: dev},
+	}
 }

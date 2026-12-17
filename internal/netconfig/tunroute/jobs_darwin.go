@@ -446,15 +446,6 @@ func addedRoutes(jobs []netconfig.NetworkJob) []tables.Route {
 // kernel gives the device the first free utun unit.
 const DeviceName = "utun"
 
-// TUN is the network configuration of the TUN mode on Darwin. It builds
-// the jobs that route traffic into the TUN interface of dev.
-type TUN struct {
-	logger zerolog.Logger
-	dev    Device
-	opts   Options
-	ipv6   ipv6Switch
-}
-
 // New returns the TUN network config for TUN mode on Darwin, for the
 // TUN server dev, which routes into the TUN what opts tell. It fails when
 // opts route nothing into the TUN. Darwin ignores opts.FreeBSDFIB.
@@ -466,10 +457,5 @@ func New(
 	if err := opts.checkCapture(); err != nil {
 		return nil, err
 	}
-	return &TUN{
-		logger: logger,
-		dev:    dev,
-		opts:   opts,
-		ipv6:   ipv6Switch{dev: dev},
-	}, nil
+	return newTUN(logger, dev, opts), nil
 }

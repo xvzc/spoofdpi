@@ -12,22 +12,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Binder pins the connections that TUN mode dials to FIB fibID, whose
-// default route is the physical egress, so they do not loop back into the
-// TUN.
-type Binder struct {
-	egress4 *route.Egress
-	// egress6 is nil when IPv6 is off.
-	egress6 *route.Egress
-	fibID   int
-}
-
-// NewBinder returns the Binder for the IPv4 and IPv6 egresses
-// and FIB fibID. It binds nothing when fibID is not positive.
-func NewBinder(egress4, egress6 *route.Egress, fibID int) *Binder {
-	return &Binder{egress4: egress4, egress6: egress6, fibID: fibID}
-}
-
 // Control returns the socket control that puts a socket in FIB
 // fibID with SO_SETFIB, whose default route is the physical one, as TUN
 // mode needs: the main FIB's routes would otherwise carry the traffic into

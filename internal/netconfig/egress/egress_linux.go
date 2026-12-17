@@ -10,20 +10,6 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
-// Binder pins the connections that TUN mode dials to the physical
-// egress of their family, so they do not loop back into the TUN.
-type Binder struct {
-	egress4 *route.Egress
-	// egress6 is nil when IPv6 is off.
-	egress6 *route.Egress
-}
-
-// NewBinder returns the Binder for the IPv4 and IPv6 egresses.
-// fibID is ignored on Linux (FreeBSD-specific).
-func NewBinder(egress4, egress6 *route.Egress, fibID int) *Binder {
-	return &Binder{egress4: egress4, egress6: egress6}
-}
-
 // Control returns the socket control that binds a socket to the
 // physical interface of rt with SO_BINDTODEVICE and marks it with
 // Fwmark through SO_MARK, as TUN mode needs: its capture rule would
