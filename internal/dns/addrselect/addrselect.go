@@ -1,3 +1,7 @@
+// Package addrselect orders IP addresses by the destination address selection
+// rules of RFC 6724, in a minimal form taken from the Go standard library.
+// It is a foundation package, so it does not import the OS adapters or the
+// layers above it.
 package addrselect
 
 import (

@@ -1,3 +1,9 @@
+// Package logging sets up the global zerolog logger and tells the log lines
+// of one connection from the others. SetGlobalLogger configures the console
+// output, WithLocalScope names the part of the code a logger belongs to, and
+// the trace ID that a context carries is added to every line logged with it.
+// It is a foundation package, so it does not import the OS adapters or the
+// layers above it.
 package logging
 
 import (

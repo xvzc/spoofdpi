@@ -1,3 +1,6 @@
+// Package http implements the HTTP proxy. It serves plain HTTP requests, and
+// CONNECT requests for HTTPS, where it desyncs the client's TLS Client Hello
+// before relaying the connection.
 package http
 
 import (

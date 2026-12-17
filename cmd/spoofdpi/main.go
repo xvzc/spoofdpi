@@ -1,3 +1,9 @@
+// Spoofdpi is a proxy that bypasses Deep Packet Inspection. It fragments and
+// desynchronizes TLS handshakes, and can send low-TTL fake packets, so that
+// DPI middleboxes misparse a connection that the server handles normally. It
+// runs as an HTTP proxy, a SOCKS5 proxy, or a TUN device. This package
+// selects the command to run, the server by default, and leaves the rest to
+// internal/cmd.
 package main
 
 import (

@@ -1,3 +1,8 @@
+// Package cache holds the in-memory caches of spoofdpi: a TTL cache whose
+// entries expire, and an LRU cache that evicts the least recently used entry
+// at its capacity. Both are sharded and safe for concurrent use. It is a
+// foundation package, so it does not import the OS adapters or the layers
+// above it.
 package cache
 
 import "time"

@@ -1,3 +1,8 @@
+// Package tun implements the TUN proxy. It reads the packets that the system
+// routes into a TUN device, terminates their TCP connections and UDP flows
+// in a user-space network stack, and relays each to its destination with the
+// desync of its rules. It does not route traffic into the device; that is
+// netconfig/tunroute.
 package tun
 
 import (

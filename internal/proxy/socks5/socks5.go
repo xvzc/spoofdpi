@@ -1,3 +1,6 @@
+// Package socks5 implements the SOCKS5 proxy. It serves the CONNECT, BIND and
+// UDP ASSOCIATE commands; a CONNECT desyncs the client's TLS Client Hello
+// before relaying the connection.
 package socks5
 
 import (

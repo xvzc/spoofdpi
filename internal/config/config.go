@@ -1,3 +1,8 @@
+// Package config defines the configuration of spoofdpi and loads it from
+// its three sources, in precedence order: the defaults, the TOML file, and
+// the command line flags. It then fills in the cross-field defaults, checks
+// the values, and resolves the rules, such as [[desync.rules]], over the base
+// options.
 package config
 
 import (
