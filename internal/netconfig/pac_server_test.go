@@ -8,11 +8,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/netutil"
 )
 
 func TestSpoofdpiPACURL(t *testing.T) {
@@ -46,7 +49,7 @@ func TestSpoofdpiPACURL(t *testing.T) {
 	}
 }
 
-func TestProbePAC(t *testing.T) {
+func TestProbePACServer(t *testing.T) {
 	t.Run("live spoofdpi by header", func(t *testing.T) {
 		srv := httptest.NewServer(
 			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -54,7 +57,11 @@ func TestProbePAC(t *testing.T) {
 			}),
 		)
 		defer srv.Close()
-		assert.Equal(t, pacLive, probePAC(srv.URL+"/spoofdpi.pac", pacProbeTimeout).kind)
+		assert.Equal(
+			t,
+			pacLive,
+			probePACServer(srv.URL+"/spoofdpi.pac", pacProbeTimeout).kind,
+		)
 	})
 
 	t.Run("live spoofdpi by comment", func(t *testing.T) {
@@ -64,7 +71,7 @@ func TestProbePAC(t *testing.T) {
 			}),
 		)
 		defer srv.Close()
-		assert.Equal(t, pacLive, probePAC(srv.URL+"/proxy.pac", pacProbeTimeout).kind)
+		assert.Equal(t, pacLive, probePACServer(srv.URL+"/proxy.pac", pacProbeTimeout).kind)
 	})
 
 	t.Run("another server", func(t *testing.T) {
@@ -74,7 +81,11 @@ func TestProbePAC(t *testing.T) {
 			}),
 		)
 		defer srv.Close()
-		assert.Equal(t, pacUnknown, probePAC(srv.URL+"/proxy.pac", pacProbeTimeout).kind)
+		assert.Equal(
+			t,
+			pacUnknown,
+			probePACServer(srv.URL+"/proxy.pac", pacProbeTimeout).kind,
+		)
 	})
 
 	t.Run("redirect is not followed", func(t *testing.T) {
@@ -86,15 +97,30 @@ func TestProbePAC(t *testing.T) {
 		defer live.Close()
 		srv := httptest.NewServer(http.RedirectHandler(live.URL, http.StatusFound))
 		defer srv.Close()
-		assert.Equal(t, pacUnknown, probePAC(srv.URL+"/proxy.pac", pacProbeTimeout).kind)
+		assert.Equal(
+			t,
+			pacUnknown,
+			probePACServer(srv.URL+"/proxy.pac", pacProbeTimeout).kind,
+		)
 	})
 
 	t.Run("connection refused", func(t *testing.T) {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		url := "http://" + l.Addr().String() + "/spoofdpi.pac"
-		require.NoError(t, l.Close())
-		assert.Equal(t, pacDead, probePAC(url, pacProbeTimeout).kind)
+		// Another test may listen on the closed port before the probe, so the
+		// probe is tried again on another port when the port does not refuse
+		// connections after it.
+		for range 5 {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			addr := l.Addr().String()
+			require.NoError(t, l.Close())
+			state := probePACServer("http://"+addr+"/spoofdpi.pac", pacProbeTimeout)
+			if state.kind == pacDead || refusesConnections(addr) {
+				assert.Equal(t, pacDead, state.kind, state.reason)
+				return
+			}
+			t.Logf("another listener took %s before the probe; trying another port", addr)
+		}
+		t.Fatal("another listener took each closed port before the probe")
 	})
 
 	t.Run("timeout", func(t *testing.T) {
@@ -107,7 +133,11 @@ func TestProbePAC(t *testing.T) {
 		defer srv.Close()
 		defer close(release)
 		start := time.Now()
-		assert.Equal(t, pacUnknown, probePAC(srv.URL+"/spoofdpi.pac", pacProbeTimeout).kind)
+		assert.Equal(
+			t,
+			pacUnknown,
+			probePACServer(srv.URL+"/spoofdpi.pac", pacProbeTimeout).kind,
+		)
 		assert.Less(t, time.Since(start), pacProbeTimeout+2*time.Second)
 	})
 }
@@ -276,6 +306,59 @@ func TestSamePACURL(t *testing.T) {
 	}
 }
 
+// refusesConnections tells whether a TCP connection to addr is refused,
+// that is whether no server listens there.
+func refusesConnections(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, pacProbeTimeout)
+	if err != nil {
+		return netutil.IsErrno(err, syscall.ECONNREFUSED)
+	}
+	_ = conn.Close()
+	return false
+}
+
+// fakePACProbe stands in for probePAC: the PAC servers marked dead refuse
+// connections, whatever listens on their ports now, and the others are
+// probed. It lets a test end a run without depending on its closed port
+// staying closed while other tests run.
+type fakePACProbe struct {
+	mu sync.Mutex
+	// dead holds the host:port of the PAC servers marked dead.
+	dead map[string]bool
+}
+
+// useFakePACProbe replaces probePAC with a fakePACProbe until the test ends.
+func useFakePACProbe(t *testing.T) *fakePACProbe {
+	t.Helper()
+	probe := &fakePACProbe{dead: map[string]bool{}}
+	orig := probePAC
+	probePAC = probe.probe
+	t.Cleanup(func() { probePAC = orig })
+	return probe
+}
+
+// markDead marks the PAC server of pacURL dead.
+func (p *fakePACProbe) markDead(t *testing.T, pacURL string) {
+	t.Helper()
+	u, err := url.Parse(pacURL)
+	require.NoError(t, err)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.dead[u.Host] = true
+}
+
+func (p *fakePACProbe) probe(pacURL string, timeout time.Duration) pacState {
+	if u, err := url.Parse(pacURL); err == nil {
+		p.mu.Lock()
+		dead := p.dead[u.Host]
+		p.mu.Unlock()
+		if dead {
+			return pacState{kind: pacDead}
+		}
+	}
+	return probePACServer(pacURL, timeout)
+}
+
 func TestPACServer_IgnoresTheQuery(t *testing.T) {
 	pacURL, pac, err := runPACServer(pacFileContent("PROXY 127.0.0.1:1"))
 	require.NoError(t, err)
@@ -283,7 +366,7 @@ func TestPACServer_IgnoresTheQuery(t *testing.T) {
 	withPrevious, err := pacURLWithPrevious(pacURL, "http://wpad.example/p.pac", nil)
 	require.NoError(t, err)
 
-	assert.Equal(t, pacLive, probePAC(withPrevious, pacProbeTimeout).kind)
+	assert.Equal(t, pacLive, probePACServer(withPrevious, pacProbeTimeout).kind)
 }
 
 func TestPACFileContent(t *testing.T) {
@@ -323,5 +406,5 @@ func TestPACServer_ServesMarkedPACAtSpoofdpiPath(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	assert.Equal(t, "application/x-ns-proxy-autoconfig", resp.Header.Get("Content-Type"))
 	assert.Equal(t, pacMarkerValue, resp.Header.Get(pacMarkerHeader))
-	assert.Equal(t, pacLive, probePAC(url, pacProbeTimeout).kind)
+	assert.Equal(t, pacLive, probePACServer(url, pacProbeTimeout).kind)
 }

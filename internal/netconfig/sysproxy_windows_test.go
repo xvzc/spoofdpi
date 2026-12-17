@@ -198,6 +198,7 @@ func TestSysProxyJobs_ResetSpoofdpiPrevious(t *testing.T) {
 	require.NoError(t, err)
 	deadURL := "http://" + l.Addr().String() + "/spoofdpi.pac"
 	require.NoError(t, l.Close())
+	useFakePACProbe(t).markDead(t, deadURL)
 
 	livePrevious := autoConfigURL{
 		Present: true, URL: live.URL + "/spoofdpi.pac", Type: registry.SZ,
@@ -220,8 +221,9 @@ func TestSysProxyJobs_ResetSpoofdpiPrevious(t *testing.T) {
 		name     string
 		previous autoConfigURL
 		want     autoConfigURL
-		// timedProbes are probed, and how long each takes logged, before the
-		// reset, to show the latency of a refused connection on the host.
+		// timedProbes are probed by the real probe, and how long each takes
+		// logged, before the reset, to show the latency of a refused
+		// connection on the host.
 		timedProbes []string
 	}{
 		{
@@ -285,7 +287,7 @@ func TestSysProxyJobs_ResetSpoofdpiPrevious(t *testing.T) {
 
 			for _, u := range tc.timedProbes {
 				start := time.Now()
-				state := probePAC(u, pacProbeTimeout)
+				state := probePACServer(u, pacProbeTimeout)
 				t.Logf("probe of %s: %v in %s", u, state.kind, time.Since(start))
 			}
 
@@ -324,12 +326,20 @@ func TestSetupSystemProxy(t *testing.T) {
 	assert.Equal(t, sysProxyJobs(pacURL, previous), jobs)
 	// setupSystemProxy changes nothing by itself.
 	assert.Equal(t, previous, readScratchAutoConfigURL(t))
-	assert.Equal(t, pacLive, probePAC(pacURL, pacProbeTimeout).kind)
+	assert.Equal(t, pacLive, probePACServer(pacURL, pacProbeTimeout).kind)
 
 	cancel()
-	assert.Eventually(t, func() bool {
-		return probePAC(pacURL, pacProbeTimeout).kind == pacDead
+	stopped := assert.Eventually(t, func() bool {
+		return probePACServer(pacURL, pacProbeTimeout).kind == pacDead
 	}, 10*time.Second, 50*time.Millisecond)
+	if !stopped {
+		u, err := url.Parse(pacURL)
+		require.NoError(t, err)
+		if !refusesConnections(u.Host) {
+			t.Logf("%s still accepts connections: the PAC server still runs, "+
+				"or another listener took its port after it stopped", u.Host)
+		}
+	}
 }
 
 func TestAutoConfigPACURL(t *testing.T) {
@@ -442,10 +452,11 @@ func TestPreviousAutoConfigURL(t *testing.T) {
 type proxyRun struct {
 	cancel  context.CancelFunc
 	pacURL  string
+	probe   *fakePACProbe
 	applied []NetworkJob
 }
 
-func startProxyRun(t *testing.T) *proxyRun {
+func startProxyRun(t *testing.T, probe *fakePACProbe) *proxyRun {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -457,6 +468,7 @@ func startProxyRun(t *testing.T) *proxyRun {
 	return &proxyRun{
 		cancel:  cancel,
 		pacURL:  readScratchAutoConfigURL(t).URL,
+		probe:   probe,
 		applied: applied,
 	}
 }
@@ -469,14 +481,12 @@ func (r *proxyRun) stop(t *testing.T) {
 	r.crash(t)
 }
 
-// crash ends the run without restoring the configuration, and waits until
-// its PAC server refuses connections.
+// crash ends the run without restoring the configuration: its PAC server
+// stops, and the fake probe finds it dead from then on.
 func (r *proxyRun) crash(t *testing.T) {
 	t.Helper()
 	r.cancel()
-	require.Eventually(t, func() bool {
-		return probePAC(r.pacURL, pacProbeTimeout).kind == pacDead
-	}, 15*time.Second, 50*time.Millisecond)
+	r.probe.markDead(t, r.pacURL)
 }
 
 func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
@@ -487,14 +497,14 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 	tcs := []struct {
 		name     string
 		original autoConfigURL
-		runs     func(t *testing.T)
+		runs     func(t *testing.T, probe *fakePACProbe)
 		want     autoConfigURL
 	}{
 		{
 			name:     "crash, then a start",
 			original: original,
-			runs: func(t *testing.T) {
-				startProxyRun(t).crash(t)
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				startProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 			},
 			want: original,
@@ -504,8 +514,8 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 			original: autoConfigURL{
 				Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
 			},
-			runs: func(t *testing.T) {
-				startProxyRun(t).crash(t)
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				startProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 			},
 			want: autoConfigURL{
@@ -515,9 +525,9 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		{
 			name:     "overlap, A stops first",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startProxyRun(t)
-				b := startProxyRun(t)
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startProxyRun(t, probe)
+				b := startProxyRun(t, probe)
 				a.stop(t)
 				b.stop(t)
 			},
@@ -526,9 +536,9 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		{
 			name:     "overlap, B stops first",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startProxyRun(t)
-				b := startProxyRun(t)
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startProxyRun(t, probe)
+				b := startProxyRun(t, probe)
 				b.stop(t)
 				a.stop(t)
 			},
@@ -537,9 +547,9 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		{
 			name:     "overlap, both crash",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startProxyRun(t)
-				b := startProxyRun(t)
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startProxyRun(t, probe)
+				b := startProxyRun(t, probe)
 				a.crash(t)
 				b.crash(t)
 				cleanLeftovers()
@@ -549,9 +559,9 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		{
 			name:     "overlap, B crashes while A runs",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startProxyRun(t)
-				startProxyRun(t).crash(t)
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startProxyRun(t, probe)
+				startProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 				// A's live URL is back, so A restores the original.
 				a.stop(t)
@@ -560,8 +570,8 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		},
 		{
 			name: "crash without a previous URL",
-			runs: func(t *testing.T) {
-				startProxyRun(t).crash(t)
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				startProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 			},
 		},
@@ -572,8 +582,8 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 				URL:     "http://wpad.example/" + strings.Repeat("a", maxPACURLLength),
 				Type:    registry.SZ,
 			},
-			runs: func(t *testing.T) {
-				startProxyRun(t).crash(t)
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				startProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 			},
 		},
@@ -582,7 +592,7 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			useScratchInternetSettings(t, tc.original, nil)
 
-			tc.runs(t)
+			tc.runs(t, useFakePACProbe(t))
 
 			assert.Equal(t, tc.want, readScratchAutoConfigURL(t))
 		})
@@ -597,8 +607,9 @@ func TestCleanSystemProxyLeftovers_CrashKeepsExpandString(t *testing.T) {
 		Present: true, URL: `file://%USERPROFILE%\proxy.pac`, Type: registry.EXPAND_SZ,
 	}
 	notified := useScratchInternetSettings(t, original, nil)
+	probe := useFakePACProbe(t)
 
-	first := startProxyRun(t)
+	first := startProxyRun(t, probe)
 	carried, ok := previousAutoConfigURL(first.pacURL)
 	require.True(t, ok, first.pacURL)
 	assert.Equal(t, original, carried, "carried by the first run")
@@ -607,7 +618,7 @@ func TestCleanSystemProxyLeftovers_CrashKeepsExpandString(t *testing.T) {
 	CleanSystemProxyLeftovers(zerolog.Nop())
 	assert.Equal(t, original, readScratchAutoConfigURL(t), "after the clean-up")
 
-	second := startProxyRun(t)
+	second := startProxyRun(t, probe)
 	carried, ok = previousAutoConfigURL(second.pacURL)
 	require.True(t, ok, second.pacURL)
 	assert.Equal(t, original, carried, "carried by the second run")
@@ -721,10 +732,8 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 	}))
 	defer slow.Close()
 	defer close(release)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	deadAddr := l.Addr().String()
-	require.NoError(t, l.Close())
+	const deadAddr = "127.0.0.1:9"
+	useFakePACProbe(t).markDead(t, "http://"+deadAddr)
 
 	deadPAC := "http://" + deadAddr + "/spoofdpi.pac"
 	userURL := autoConfigURL{

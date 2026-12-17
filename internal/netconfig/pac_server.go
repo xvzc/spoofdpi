@@ -210,10 +210,15 @@ type pacState struct {
 
 const pacProbeBodyLimit = 512
 
-// probePAC asks the PAC server at pacURL whether it is a live spoofdpi,
+// probePAC probes a PAC server for the leftover clean-up and the reset. It
+// is probePACServer, which unit tests replace so that their decisions do not
+// depend on closed ports staying closed.
+var probePAC = probePACServer
+
+// probePACServer asks the PAC server at pacURL whether it is a live spoofdpi,
 // waiting up to timeout for it. Only a refused connection counts as dead; a
 // timeout or any other error leaves the state unknown.
-func probePAC(pacURL string, timeout time.Duration) pacState {
+func probePACServer(pacURL string, timeout time.Duration) pacState {
 	client := &http.Client{
 		Timeout: timeout,
 		// The proxy settings of the environment must not route the probe, and

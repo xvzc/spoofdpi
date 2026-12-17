@@ -2,6 +2,7 @@ package netutil
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"syscall"
 	"testing"
@@ -31,6 +32,11 @@ func (c *scriptedConn) next(b []byte) (int, error) {
 
 func (c *scriptedConn) Read(b []byte) (int, error)  { return c.next(b) }
 func (c *scriptedConn) Write(b []byte) (int, error) { return c.next(b) }
+
+// opErr returns a read error of a UDP socket that wraps errno.
+func opErr(errno syscall.Errno) error {
+	return &net.OpError{Op: "read", Net: "udp", Err: fmt.Errorf("wrapped: %w", errno)}
+}
 
 func TestIsICMPError(t *testing.T) {
 	assert.True(t, isICMPError(opErr(syscall.ECONNREFUSED)))

@@ -5,7 +5,6 @@ package netconfig
 import (
 	"bytes"
 	"errors"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -128,10 +127,8 @@ func TestRestoreAutoProxyAction(t *testing.T) {
 	defer slow.Close()
 	defer close(release)
 	slowURL := slow.URL + "/spoofdpi.pac?enabled=1&prev=http%3A%2F%2Fwpad.example%2Fproxy.pac"
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	deadURL := "http://" + l.Addr().String() + "/spoofdpi.pac"
-	require.NoError(t, l.Close())
+	const deadURL = "http://127.0.0.1:9/spoofdpi.pac"
+	useFakePACProbe(t).markDead(t, deadURL)
 	turnOff := [][]string{{"-setautoproxystate", "Wi-Fi", "off"}}
 	deadCarrying := deadURL + "?enabled=1&prev=http%3A%2F%2Fwpad.example%2Fproxy.pac"
 	// deadChain returns a chain of n dead URLs of spoofdpi, the last of
@@ -586,10 +583,12 @@ func TestPreviousAutoProxy(t *testing.T) {
 // service at it the way buildSysProxyJobs does.
 type fakeProxyRun struct {
 	pac     *http.Server
+	pacURL  string
+	probe   *fakePACProbe
 	applied []NetworkJob
 }
 
-func startFakeProxyRun(t *testing.T) *fakeProxyRun {
+func startFakeProxyRun(t *testing.T, probe *fakePACProbe) *fakeProxyRun {
 	t.Helper()
 	pacURL, pac, err := runPACServer(pacFileContent("PROXY 127.0.0.1:1"))
 	require.NoError(t, err)
@@ -599,18 +598,24 @@ func startFakeProxyRun(t *testing.T) *fakeProxyRun {
 	pacURL = autoProxyPACURL(zerolog.Nop(), pacURL, previous)
 	applied, err := ApplyJobs(zerolog.Nop(), sysProxyJobs("Wi-Fi", pacURL, previous))
 	require.NoError(t, err)
-	return &fakeProxyRun{pac: pac, applied: applied}
+	return &fakeProxyRun{pac: pac, pacURL: pacURL, probe: probe, applied: applied}
 }
 
 // stop ends the run the way spoofdpi exits: it restores the configuration,
 // then its PAC server stops.
-func (r *fakeProxyRun) stop() {
+func (r *fakeProxyRun) stop(t *testing.T) {
+	t.Helper()
 	ResetJobs(zerolog.Nop(), r.applied)
-	_ = r.pac.Close()
+	r.crash(t)
 }
 
-// crash ends the run without restoring the configuration.
-func (r *fakeProxyRun) crash() { _ = r.pac.Close() }
+// crash ends the run without restoring the configuration: its PAC server
+// stops, and the fake probe finds it dead from then on.
+func (r *fakeProxyRun) crash(t *testing.T) {
+	t.Helper()
+	_ = r.pac.Close()
+	r.probe.markDead(t, r.pacURL)
+}
 
 func TestRestoreAutoProxyAction_ReencodedQuery(t *testing.T) {
 	const pacURL = "http://127.0.0.1:8081/spoofdpi.pac?" +
@@ -659,14 +664,14 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 	tcs := []struct {
 		name     string
 		original autoProxyConfig
-		runs     func(t *testing.T)
+		runs     func(t *testing.T, probe *fakePACProbe)
 		want     autoProxyConfig
 	}{
 		{
 			name:     "crash, then a start",
 			original: original,
-			runs: func(t *testing.T) {
-				startFakeProxyRun(t).crash()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				startFakeProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 			},
 			want: original,
@@ -674,8 +679,8 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		{
 			name:     "crash with the URL disabled before",
 			original: autoProxyConfig{URL: userURL},
-			runs: func(t *testing.T) {
-				startFakeProxyRun(t).crash()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				startFakeProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 			},
 			want: autoProxyConfig{URL: userURL},
@@ -683,35 +688,35 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		{
 			name:     "overlap, A stops first",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startFakeProxyRun(t)
-				b := startFakeProxyRun(t)
-				a.stop()
-				b.stop()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startFakeProxyRun(t, probe)
+				b := startFakeProxyRun(t, probe)
+				a.stop(t)
+				b.stop(t)
 			},
 			want: original,
 		},
 		{
 			name:     "overlap, B stops first",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startFakeProxyRun(t)
-				b := startFakeProxyRun(t)
-				b.stop()
-				a.stop()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startFakeProxyRun(t, probe)
+				b := startFakeProxyRun(t, probe)
+				b.stop(t)
+				a.stop(t)
 			},
 			want: original,
 		},
 		{
 			name:     "overlap of three, all crash",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startFakeProxyRun(t)
-				b := startFakeProxyRun(t)
-				c := startFakeProxyRun(t)
-				a.crash()
-				b.crash()
-				c.crash()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startFakeProxyRun(t, probe)
+				b := startFakeProxyRun(t, probe)
+				c := startFakeProxyRun(t, probe)
+				a.crash(t)
+				b.crash(t)
+				c.crash(t)
 				cleanLeftovers()
 			},
 			want: original,
@@ -719,33 +724,33 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 		{
 			name:     "overlap of three, A and B crash, C stops",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startFakeProxyRun(t)
-				b := startFakeProxyRun(t)
-				c := startFakeProxyRun(t)
-				a.crash()
-				b.crash()
-				c.stop()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startFakeProxyRun(t, probe)
+				b := startFakeProxyRun(t, probe)
+				c := startFakeProxyRun(t, probe)
+				a.crash(t)
+				b.crash(t)
+				c.stop(t)
 			},
 			want: original,
 		},
 		{
 			name:     "overlap, B crashes while A runs",
 			original: original,
-			runs: func(t *testing.T) {
-				a := startFakeProxyRun(t)
-				startFakeProxyRun(t).crash()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				a := startFakeProxyRun(t, probe)
+				startFakeProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 				// A's live URL is back, so A restores the original.
-				a.stop()
+				a.stop(t)
 			},
 			want: original,
 		},
 		{
 			name:     "crash without a previous URL",
 			original: autoProxyConfig{URL: "(null)"},
-			runs: func(t *testing.T) {
-				startFakeProxyRun(t).crash()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				startFakeProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 			},
 		},
@@ -755,8 +760,8 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 				URL:     "http://wpad.example/" + strings.Repeat("a", maxPACURLLength),
 				Enabled: true,
 			},
-			runs: func(t *testing.T) {
-				startFakeProxyRun(t).crash()
+			runs: func(t *testing.T, probe *fakePACProbe) {
+				startFakeProxyRun(t, probe).crash(t)
 				cleanLeftovers()
 			},
 		},
@@ -766,7 +771,7 @@ func TestSysProxyJobs_PreviousComesBackAfterRuns(t *testing.T) {
 			services := map[string]string{"Wi-Fi": fakeAutoProxyOutput(tc.original)}
 			fakeNetworksetup(t, services)
 
-			tc.runs(t)
+			tc.runs(t, useFakePACProbe(t))
 
 			got := parseAutoProxy(services["Wi-Fi"])
 			if tc.want.hasURL() {
@@ -790,7 +795,7 @@ func TestAutoProxyPACURL_RepeatedRunsDoNotNest(t *testing.T) {
 		name     string
 		original autoProxyConfig
 		// before runs before the repeated runs, from original.
-		before func(t *testing.T)
+		before func(t *testing.T, probe *fakePACProbe)
 		// want is what each run carries and what is left after it; without a
 		// URL, a run carries nothing and the auto proxy is left off.
 		want autoProxyConfig
@@ -811,19 +816,19 @@ func TestAutoProxyPACURL_RepeatedRunsDoNotNest(t *testing.T) {
 		{
 			name:     "spoofdpi URL turned off during a run that replaced a user URL",
 			original: autoProxyConfig{URL: userURL, Enabled: true},
-			before: func(t *testing.T) {
-				r := startFakeProxyRun(t)
+			before: func(t *testing.T, probe *fakePACProbe) {
+				r := startFakeProxyRun(t, probe)
 				_, err := runNetworksetup("-setautoproxystate", "Wi-Fi", "off")
 				require.NoError(t, err)
-				r.stop()
+				r.stop(t)
 			},
 			want: autoProxyConfig{URL: userURL},
 		},
 		{
 			name:     "crash cleaned up without a previous URL",
 			original: autoProxyConfig{URL: "(null)"},
-			before: func(t *testing.T) {
-				startFakeProxyRun(t).crash()
+			before: func(t *testing.T, probe *fakePACProbe) {
+				startFakeProxyRun(t, probe).crash(t)
 				CleanSystemProxyLeftovers(zerolog.Nop())
 			},
 		},
@@ -832,19 +837,20 @@ func TestAutoProxyPACURL_RepeatedRunsDoNotNest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			services := map[string]string{"Wi-Fi": fakeAutoProxyOutput(tc.original)}
 			fakeNetworksetup(t, services)
+			probe := useFakePACProbe(t)
 			if tc.before != nil {
-				tc.before(t)
+				tc.before(t, probe)
 			}
 
 			for i := range 3 {
-				r := startFakeProxyRun(t)
+				r := startFakeProxyRun(t, probe)
 				pacURL := r.applied[0].Apply.(networksetupAction)[2]
 				carried, ok := previousAutoProxy(pacURL)
 				assert.Equal(t, tc.want.hasURL(), ok, "run %d: %s", i, pacURL)
 				if tc.want.hasURL() {
 					assert.Equal(t, tc.want, carried, "run %d", i)
 				}
-				r.stop()
+				r.stop(t)
 
 				got := parseAutoProxy(services["Wi-Fi"])
 				if tc.want.hasURL() {
@@ -874,10 +880,8 @@ func TestCleanSystemProxyLeftovers_DecisionTable(t *testing.T) {
 	}))
 	defer slow.Close()
 	defer close(release)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	deadAddr := l.Addr().String()
-	require.NoError(t, l.Close())
+	const deadAddr = "127.0.0.1:9"
+	useFakePACProbe(t).markDead(t, "http://"+deadAddr)
 
 	enabled := func(url string) string { return "URL: " + url + "\nEnabled: Yes\n" }
 	const userURL = "http://wpad.example/proxy.pac"
@@ -927,24 +931,25 @@ func TestCleanSystemProxyLeftovers_CrashKeepsDisabledState(t *testing.T) {
 	original := autoProxyConfig{URL: "http://wpad.example/proxy.pac"}
 	services := map[string]string{"Wi-Fi": fakeAutoProxyOutput(original)}
 	fakeNetworksetup(t, services)
+	probe := useFakePACProbe(t)
 	pacURLOf := func(r *fakeProxyRun) string {
 		return r.applied[0].Apply.(networksetupAction)[2]
 	}
 
-	first := startFakeProxyRun(t)
+	first := startFakeProxyRun(t, probe)
 	carried, ok := previousAutoProxy(pacURLOf(first))
 	require.True(t, ok, pacURLOf(first))
 	assert.Equal(t, original, carried, "carried by the first run")
-	first.crash()
+	first.crash(t)
 
 	CleanSystemProxyLeftovers(zerolog.Nop())
 	assert.Equal(t, original, parseAutoProxy(services["Wi-Fi"]), "after the clean-up")
 
-	second := startFakeProxyRun(t)
+	second := startFakeProxyRun(t, probe)
 	carried, ok = previousAutoProxy(pacURLOf(second))
 	require.True(t, ok, pacURLOf(second))
 	assert.Equal(t, original, carried, "carried by the second run")
-	second.stop()
+	second.stop(t)
 
 	assert.Equal(t, original, parseAutoProxy(services["Wi-Fi"]), "after the second run")
 }
