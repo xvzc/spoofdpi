@@ -60,23 +60,15 @@ func TestDLLDir(t *testing.T) {
 }
 
 func TestDLLPath(t *testing.T) {
-	t.Run("absolute env", func(t *testing.T) {
-		dir := t.TempDir()
-		t.Setenv(dirEnv, dir)
+	dir := requireDLLDir(t)
 
-		got, err := DLLPath()
-		require.NoError(t, err)
-		assert.Equal(t, filepath.Join(dir, dllName), got)
-	})
+	got, err := DLLPath()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, dllName), got)
 
-	t.Run("relative env", func(t *testing.T) {
-		t.Setenv(dirEnv, `out\windivert`)
-
-		_, err := DLLPath()
-		var openErr *OpenError
-		require.ErrorAs(t, err, &openErr)
-		assert.ErrorIs(t, err, ErrUnavailable)
-	})
+	d, err := defaultDLL()
+	require.NoError(t, err)
+	assert.Equal(t, d.path, got, "the path of the loaded DLL")
 }
 
 func TestLoadDLL(t *testing.T) {

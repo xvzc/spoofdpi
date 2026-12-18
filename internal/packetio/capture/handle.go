@@ -10,8 +10,8 @@ import (
 	"github.com/google/gopacket/layers"
 )
 
-// Handle is a common interface for both AF_PACKET (Linux) and BPF devices
-// (darwin and FreeBSD).
+// Handle is a common interface for AF_PACKET sockets (Linux), BPF devices
+// (darwin and FreeBSD) and WinDivert handles (Windows amd64).
 type Handle interface {
 	// ReadPacketData reads the next packet from the wire.
 	ReadPacketData() (data []byte, ci gopacket.CaptureInfo, err error)
@@ -34,6 +34,12 @@ type Handle interface {
 // On darwin and FreeBSD, it opens a BPF device. On Linux, it opens a raw
 // socket using standard syscalls (via x/sys/unix), which ensures
 // compatibility across all Linux architectures (including 386/MIPS).
+//
+// On Windows amd64, it opens a WinDivert handle, which needs Administrator
+// rights, and WinDivert.dll and WinDivert64.sys next to the executable or
+// in the directory that SPOOFDPI_WINDIVERT_DIR names, as an absolute path.
+// It captures IP packets without a link-layer header, and Close is safe
+// while ReadPacketData blocks.
 func NewHandle(iface *net.Interface) (Handle, error) {
 	return newHandle(iface)
 }

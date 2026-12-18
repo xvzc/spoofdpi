@@ -47,7 +47,12 @@ type OpenError struct {
 
 func (e *OpenError) Error() string {
 	msg := "windivert: " + e.Op
-	if e.Path != "" {
+	switch {
+	case e.Path == "":
+	case e.Op == opOpen:
+		// The driver denies or fails an open, not the DLL file at Path.
+		msg += " handle (DLL " + e.Path + ")"
+	default:
 		msg += " " + e.Path
 	}
 	msg += fmt.Sprintf(": %v", e.Err)

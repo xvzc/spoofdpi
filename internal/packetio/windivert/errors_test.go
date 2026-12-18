@@ -78,7 +78,11 @@ func TestNewOpenError(t *testing.T) {
 			assert.ErrorIs(t, err, tc.errno)
 			assert.Equal(t, tc.wantKind == ErrUnavailable, errors.Is(err, ErrUnavailable))
 			assert.Equal(t, tc.wantKind == ErrNeedsAdmin, errors.Is(err, ErrNeedsAdmin))
-			assert.Contains(t, err.Error(), "windivert: open "+testDLLPath+": ")
+			assert.Contains(
+				t,
+				err.Error(),
+				"windivert: open handle (DLL "+testDLLPath+"): ",
+			)
 			if tc.wantHint == "" {
 				assert.Empty(t, err.hint)
 			} else {
@@ -124,6 +128,12 @@ func TestOpenError_Error(t *testing.T) {
 			name: "path and hint",
 			err:  newUnavailableError(opLoad, `C:\x`, errNotAbsolute, "a hint"),
 			want: `windivert: load C:\x: not an absolute path (a hint)`,
+		},
+		{
+			name: "open with path",
+			err:  newOpenError(`C:\x\WinDivert.dll`, windows.ERROR_ACCESS_DENIED),
+			want: `windivert: open handle (DLL C:\x\WinDivert.dll): ` +
+				windows.ERROR_ACCESS_DENIED.Error() + " (run spoofdpi as Administrator)",
 		},
 		{
 			name: "no path and no hint",

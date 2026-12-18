@@ -43,15 +43,16 @@ var defaultDLL = sync.OnceValues(func() (*dll, error) {
 	return loadDLL(dir)
 })
 
-// DLLPath returns the path that Open loads WinDivert.dll from, as the
-// environment names it now. It fails with the *OpenError that Open fails
-// with when the directory of the DLL cannot be found.
+// DLLPath loads WinDivert.dll, if it is not loaded yet, and returns the
+// path it was loaded from, which Open and the filter helpers use for the
+// life of the process. It fails with the *OpenError that Open fails with
+// when the DLL cannot be loaded.
 func DLLPath() (string, error) {
-	dir, err := dllDir()
+	d, err := defaultDLL()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, dllName), nil
+	return d.path, nil
 }
 
 // dllDir returns the directory to load WinDivert.dll from: the value of
