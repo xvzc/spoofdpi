@@ -327,7 +327,10 @@ func TestSenderLive_RoutedInterface_RequireRoot(t *testing.T) {
 		assert.EqualValues(t, 1, ip.TTL)
 		assert.NotZero(t, ip.Id)
 		assert.EqualValues(t, 0, ip.Flags, "no DF")
-		assert.True(t, onesComplementValid(ip.Contents), "valid IPv4 header checksum")
+		// The header checksum is not checked here: with IPv4 checksum
+		// offload, the stack zeroes it below WinDivert for the NIC to
+		// fill, so the captured copy has 0. TestMarshalIP_IPv4 checks the
+		// checksum spoofdpi builds.
 	})
 	t.Run("ipv6", func(t *testing.T) {
 		pkt := liveSend(t, netutil.FamilyV6, "udp6", "[2001:db8::1]:443")
