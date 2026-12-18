@@ -58,7 +58,13 @@ type bpfIfreq struct {
 // newHandle opens a BPF device on iface whose reads block until a packet
 // arrives.
 func newHandle(iface *net.Interface) (Handle, error) {
-	return openHandle(iface, 0)
+	h, err := openHandle(iface, 0)
+	if err != nil {
+		// Return an untyped nil: a nil *handle stored in a Handle is not
+		// equal to nil.
+		return nil, err
+	}
+	return h, nil
 }
 
 // newHandleWithReadTimeout is like newHandle, but ReadPacketData times out
@@ -67,7 +73,11 @@ func newHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, er
 	if d <= 0 {
 		return nil, fmt.Errorf("read timeout must be positive, got %v", d)
 	}
-	return openHandle(iface, d)
+	h, err := openHandle(iface, d)
+	if err != nil {
+		return nil, err // untyped nil, as in newHandle
+	}
+	return h, nil
 }
 
 // openHandle opens a BPF device on iface; readTimeout 0 means reads block

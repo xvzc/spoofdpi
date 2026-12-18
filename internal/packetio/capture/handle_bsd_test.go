@@ -330,6 +330,21 @@ func TestHandle_Close(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
+func TestNewHandle_ErrorReturnsNilHandle(t *testing.T) {
+	// assert.Nil accepts a nil pointer inside an interface, so compare
+	// with == to tell it from a nil Handle.
+	t.Run("NewHandle", func(t *testing.T) {
+		h, err := NewHandle(nil)
+		require.Error(t, err)
+		assert.True(t, h == nil, "returned %#v", h)
+	})
+	t.Run("NewHandleWithReadTimeout", func(t *testing.T) {
+		h, err := NewHandleWithReadTimeout(nil, time.Second)
+		require.Error(t, err)
+		assert.True(t, h == nil, "returned %#v", h)
+	})
+}
+
 // TestHandle_ReadPacketData_RequireRoot captures UDP datagrams sent on
 // lo0 with a real BPF device, so it needs root. The datagrams are sent
 // before the first read, so one read can return several records.
