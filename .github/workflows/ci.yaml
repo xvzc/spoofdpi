@@ -17,6 +17,8 @@ jobs:
             cgo: '0'
           - os: macos-latest
             cgo: '1'
+          - os: windows-latest
+            cgo: '0'
     name: golangci-lint on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     steps:
@@ -58,6 +60,22 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      # The DLL-only tests (filter compile and eval, the differential test
+      # against BPF, the DLL load) skip without WinDivert.dll. They need no
+      # driver and no admin rights.
+      - name: Cache WinDivert
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: out/windivert
+          key: windivert-2.2.2-A
+
+      - name: Fetch WinDivert
+        if: runner.os == 'Windows'
+        run: |
+          go run ./tools/fetch-windivert -out out/windivert
+          "SPOOFDPI_WINDIVERT_DIR=${{ github.workspace }}\out\windivert" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Run tests
         # execute tests including race condition check
