@@ -51,6 +51,14 @@ type Options struct {
 // sent through cannot be opened for lack of privileges.
 var ErrNeedsRoot = errors.New("fake packets need root")
 
+// Open opens the raw sockets of a Sender of fam. It returns ErrNeedsRoot,
+// wrapped, when the process lacks the privileges to open them. On systems
+// other than darwin, FreeBSD and Linux, where spoofdpi cannot send raw IP
+// packets, it fails.
+func Open(fam netutil.Family, opts Options) (Sender, error) {
+	return openSender(fam, opts)
+}
+
 // Kind is the class of a send failure.
 type Kind uint8
 

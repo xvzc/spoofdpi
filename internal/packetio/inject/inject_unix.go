@@ -36,9 +36,8 @@ const (
 	protoUDP = 17
 )
 
-// Open opens the raw sockets of a Sender of fam. It returns ErrNeedsRoot,
-// wrapped, when the process lacks the privileges to open them.
-func Open(fam netutil.Family, opts Options) (Sender, error) {
+// openSender opens the raw sockets of a Sender of fam.
+func openSender(fam netutil.Family, opts Options) (Sender, error) {
 	// Each case returns a nil interface on error, not a typed nil pointer.
 	switch fam {
 	case netutil.FamilyV4:
