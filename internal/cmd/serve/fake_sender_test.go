@@ -55,12 +55,34 @@ func TestFakeSenderOptions(t *testing.T) {
 	})
 }
 
+func TestFakeSenderOptions_IfIndex(t *testing.T) {
+	rt := &egress.Egress{Iface: net.Interface{Index: 7, Name: "eth0"}}
+
+	for _, mode := range []config.AppModeType{config.AppModeHTTP, config.AppModeSOCKS5} {
+		t.Run(mode.String(), func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.App.Mode = mode
+			assert.Equal(t, 7, fakeSenderOptions(zerolog.Nop(), cfg, rt).IfIndex)
+		})
+	}
+
+	t.Run("tun", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.App.Mode = config.AppModeTUN
+		assert.Equal(t, 7, fakeSenderOptions(zerolog.Nop(), cfg, rt).IfIndex)
+	})
+}
+
 func TestFakeSenderError(t *testing.T) {
 	needsRoot := fmt.Errorf("%w: listen ip4:255: %w", inject.ErrNeedsRoot, syscall.EPERM)
 	err := fakeSenderError(needsRoot)
 	assert.ErrorIs(t, err, inject.ErrNeedsRoot)
 	assert.Contains(t, err.Error(), "fake packet sender: ")
-	assert.Contains(t, err.Error(), "run as root, or set desync.tls-fake-preflight, "+
+	runAs := "run as root"
+	if runtime.GOOS == "windows" {
+		runAs = "run spoofdpi as Administrator"
+	}
+	assert.Contains(t, err.Error(), runAs+", or set desync.tls-fake-preflight, "+
 		"desync.tls-fake-stutter, desync.udp-fake-preflight and desync.quic-fake-preflight "+
 		"to 0, globally and in every [[desync.rules]] entry that sets them")
 

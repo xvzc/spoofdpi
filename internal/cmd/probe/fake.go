@@ -254,7 +254,7 @@ func openFakeStack(ctx context.Context, servers []netip.Addr) (fakeStack, error)
 	if err != nil {
 		return nil, err
 	}
-	sender, err := inject.Open(netutil.FamilyV4, inject.Options{})
+	sender, err := inject.Open(netutil.FamilyV4, inject.Options{IfIndex: iface.Index})
 	if errors.Is(err, inject.ErrNeedsRoot) {
 		return nil, fmt.Errorf("%w: %w", errFakeCapture, err)
 	}

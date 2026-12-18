@@ -473,12 +473,10 @@ func validAddrs(addrs []netip.Addr) []netip.Addr {
 var noCaptureReason, noCaptureHint = noCaptureAdvice(runtime.GOOS)
 
 // noCaptureAdvice returns noCaptureReason and noCaptureHint on goos: root
-// opens a capture, except on Windows, where spoofdpi cannot capture
-// packets yet, elevated or not.
+// opens a capture, and on Windows an Administrator does.
 func noCaptureAdvice(goos string) (reason, hint string) {
 	if goos == "windows" {
-		return "not supported on Windows yet",
-			"; packet capture is not supported on Windows yet"
+		return "needs Administrator", "; run as Administrator"
 	}
 	return "needs root", "; run as root"
 }

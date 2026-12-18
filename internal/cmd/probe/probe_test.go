@@ -167,11 +167,7 @@ func TestNoCaptureAdvice(t *testing.T) {
 		{"darwin", "needs root", "; run as root"},
 		{"freebsd", "needs root", "; run as root"},
 		{"linux", "needs root", "; run as root"},
-		{
-			"windows",
-			"not supported on Windows yet",
-			"; packet capture is not supported on Windows yet",
-		},
+		{"windows", "needs Administrator", "; run as Administrator"},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.goos, func(t *testing.T) {

@@ -24,9 +24,13 @@ func interruptProcess(p *os.Process) error {
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(p.Pid))
 }
 
-// fakePacketsWarning returns the warning run prints: spoofdpi cannot send
-// fake packets on Windows yet, elevated or not.
+// fakePacketsWarning returns the warning run prints when livetest, and so
+// spoofdpi, does not run as an Administrator, which sending fake packets
+// needs, or "" when it does.
 func fakePacketsWarning() string {
-	return "livetest: warning: fake packets are not supported on Windows yet; " +
-		"spoofdpi does not send them"
+	if windows.GetCurrentProcessToken().IsElevated() {
+		return ""
+	}
+	return "livetest: warning: not running as Administrator; " +
+		"spoofdpi may not send fake packets"
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 
 	"github.com/rs/zerolog"
 	"github.com/xvzc/spoofdpi/internal/config"
@@ -287,7 +288,8 @@ func closeSenders(senders inject.Senders) {
 // that fake packets leave through. In TUN mode they are pinned to rt, the
 // egress of that family, like the dialed connections, so that the TUN's
 // routes cannot carry the fakes into the TUN. The proxy modes leave the
-// route to the kernel. What fails without failing the open is logged to
+// route to the kernel. Every mode sets IfIndex to rt's interface, which
+// Windows tags the packets with. What fails without failing the open is logged to
 // logger.
 func fakeSenderOptions(
 	logger zerolog.Logger,
@@ -295,10 +297,11 @@ func fakeSenderOptions(
 	rt *egress.Egress,
 ) inject.Options {
 	if cfg.App.Mode != config.AppModeTUN {
-		return inject.Options{Logger: logger}
+		return inject.Options{IfIndex: rt.Iface.Index, Logger: logger}
 	}
 	return inject.Options{
 		Control: sockpin.Control(rt, cfg.App.FreebsdFIB),
+		IfIndex: rt.Iface.Index,
 		Logger:  logger,
 	}
 }
@@ -377,8 +380,12 @@ func fakesState(fakesOff error) string {
 // packets, with what the user can do about missing privileges.
 func fakeSenderError(err error) error {
 	if errors.Is(err, inject.ErrNeedsRoot) {
+		runAs := "run as root"
+		if runtime.GOOS == "windows" {
+			runAs = "run spoofdpi as Administrator"
+		}
 		return fmt.Errorf(
-			"fake packet sender: %w; run as root, or set desync.tls-fake-preflight, "+
+			"fake packet sender: %w; "+runAs+", or set desync.tls-fake-preflight, "+
 				"desync.tls-fake-stutter, desync.udp-fake-preflight and "+
 				"desync.quic-fake-preflight to 0, globally and in every "+
 				"[[desync.rules]] entry that sets them",
