@@ -15,16 +15,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// LinuxHandle uses standard syscalls (via x/sys/unix) to capture packets.
+// handle uses standard syscalls (via x/sys/unix) to capture packets.
 // This ensures compatibility across all Linux architectures (including 386/MIPS).
-type LinuxHandle struct {
+type handle struct {
 	fd      int
 	ifIndex int
 	buf     []byte
 }
 
-// NewHandle opens a raw socket using unix package.
-func NewHandle(iface *net.Interface) (Handle, error) {
+// newHandle opens a raw socket using unix package.
+func newHandle(iface *net.Interface) (Handle, error) {
 	// 1. Protocol Setup (Network Byte Order)
 	proto := htons(unix.ETH_P_ALL)
 
@@ -52,7 +52,7 @@ func NewHandle(iface *net.Interface) (Handle, error) {
 		return nil, fmt.Errorf("failed to bind raw socket: %w", err)
 	}
 
-	h := &LinuxHandle{
+	h := &handle{
 		fd:      fd,
 		ifIndex: bindIndex,
 		buf:     make([]byte, 65535),
@@ -61,21 +61,20 @@ func NewHandle(iface *net.Interface) (Handle, error) {
 	return h, nil
 }
 
-// NewHandleWithReadTimeout is like NewHandle, but ReadPacketData returns an
-// error for which IsReadTimeout is true when no packet arrives within d.
-// d must be positive.
-func NewHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, error) {
+// newHandleWithReadTimeout is like newHandle, but ReadPacketData times out
+// after d, which must be positive.
+func newHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, error) {
 	if d <= 0 {
 		return nil, fmt.Errorf("read timeout must be positive, got %v", d)
 	}
 
-	h, err := NewHandle(iface)
+	h, err := newHandle(iface)
 	if err != nil {
 		return nil, err
 	}
 
 	tv := unix.NsecToTimeval(d.Nanoseconds())
-	lh := h.(*LinuxHandle)
+	lh := h.(*handle)
 	if err := unix.SetsockoptTimeval(
 		lh.fd,
 		unix.SOL_SOCKET,
@@ -90,7 +89,7 @@ func NewHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, er
 }
 
 // ReadPacketData reads using unix.Recvfrom
-func (h *LinuxHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+func (h *handle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
 	var n int
 	for {
 		var err error
@@ -118,7 +117,7 @@ func (h *LinuxHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
 	return data, ci, nil
 }
 
-func (h *LinuxHandle) LinkType() layers.LinkType {
+func (h *handle) LinkType() layers.LinkType {
 	// 1. "Any" device (tcpdump -i any) uses Linux SLL (Cooked Mode)
 	if h.ifIndex == 0 {
 		return layers.LinkTypeLinuxSLL
@@ -134,12 +133,12 @@ func (h *LinuxHandle) LinkType() layers.LinkType {
 	return linuxLinkType(iface.Flags, iface.HardwareAddr)
 }
 
-func (h *LinuxHandle) Close() {
+func (h *handle) Close() {
 	_ = unix.Close(h.fd)
 }
 
 // SetBPFRawInstructionFilter attaches BPF using unix helper
-func (h *LinuxHandle) SetBPFRawInstructionFilter(raw []BPFInstruction) error {
+func (h *handle) SetBPFRawInstructionFilter(raw []BPFInstruction) error {
 	filter := make([]unix.SockFilter, len(raw))
 	for i, r := range raw {
 		filter[i] = unix.SockFilter{
@@ -166,12 +165,12 @@ func (h *LinuxHandle) SetBPFRawInstructionFilter(raw []BPFInstruction) error {
 
 // SetFilter installs the BPF program of f, clearing the previous filter
 // first.
-func (h *LinuxHandle) SetFilter(f Filter) error {
+func (h *handle) SetFilter(f Filter) error {
 	return setBPFFilter(h, f)
 }
 
 // ClearBPF detaches the filter
-func (h *LinuxHandle) ClearBPF() error {
+func (h *handle) ClearBPF() error {
 	// Dummy value 0 is sufficient
 	return unix.SetsockoptInt(h.fd, unix.SOL_SOCKET, unix.SO_DETACH_FILTER, 0)
 }

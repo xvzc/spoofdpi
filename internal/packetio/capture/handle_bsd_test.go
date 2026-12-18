@@ -229,7 +229,7 @@ func TestBPFIoctlArgs(t *testing.T) {
 	}
 }
 
-func TestBSDHandle_LinkType(t *testing.T) {
+func TestHandle_LinkType(t *testing.T) {
 	tcs := []struct {
 		name string
 		dlt  layers.LinkType
@@ -242,7 +242,7 @@ func TestBSDHandle_LinkType(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			h := &BSDHandle{fd: -1, dlt: tc.dlt}
+			h := &handle{fd: -1, dlt: tc.dlt}
 			assert.Equal(t, tc.want, h.LinkType())
 		})
 	}
@@ -250,17 +250,17 @@ func TestBSDHandle_LinkType(t *testing.T) {
 
 // pipeHandle returns a handle with a read timeout that reads the read end
 // of a pipe, and the write end. The handle is closed when the test ends.
-func pipeHandle(t *testing.T) (*BSDHandle, int) {
+func pipeHandle(t *testing.T) (*handle, int) {
 	t.Helper()
 	p := make([]int, 2)
 	require.NoError(t, unix.Pipe(p))
-	h := &BSDHandle{fd: p[0], ifIndex: 7, timeout: true, buf: make([]byte, 4096)}
+	h := &handle{fd: p[0], ifIndex: 7, timeout: true, buf: make([]byte, 4096)}
 	t.Cleanup(h.Close)
 	t.Cleanup(func() { _ = unix.Close(p[1]) })
 	return h, p[1]
 }
 
-func TestBSDHandle_ReadPacketData(t *testing.T) {
+func TestHandle_ReadPacketData(t *testing.T) {
 	l := nativeBPFLayout
 	first, second := []byte("first packet"), []byte("second")
 
@@ -305,7 +305,7 @@ func TestBSDHandle_ReadPacketData(t *testing.T) {
 	})
 }
 
-func TestBSDHandle_SetBPFRawInstructionFilter(t *testing.T) {
+func TestHandle_SetBPFRawInstructionFilter(t *testing.T) {
 	h, _ := pipeHandle(t)
 	require.Error(t, h.SetBPFRawInstructionFilter(nil))
 
@@ -314,7 +314,7 @@ func TestBSDHandle_SetBPFRawInstructionFilter(t *testing.T) {
 	require.Error(t, h.SetBPFRawInstructionFilter(accept))
 }
 
-func TestBSDHandle_Close(t *testing.T) {
+func TestHandle_Close(t *testing.T) {
 	h, w := pipeHandle(t)
 	h.pending = []byte("pending")
 
@@ -330,10 +330,10 @@ func TestBSDHandle_Close(t *testing.T) {
 	assert.ErrorIs(t, err, io.EOF)
 }
 
-// TestBSDHandle_ReadPacketData_RequireRoot captures UDP datagrams sent on
+// TestHandle_ReadPacketData_RequireRoot captures UDP datagrams sent on
 // lo0 with a real BPF device, so it needs root. The datagrams are sent
 // before the first read, so one read can return several records.
-func TestBSDHandle_ReadPacketData_RequireRoot(t *testing.T) {
+func TestHandle_ReadPacketData_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 
 	lo, err := net.InterfaceByName("lo0")

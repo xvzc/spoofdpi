@@ -3,6 +3,9 @@
 package capture
 
 import (
+	"net"
+	"time"
+
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
 )
@@ -22,6 +25,32 @@ type Handle interface {
 
 	// Close closes the handle.
 	Close()
+}
+
+// NewHandle opens a capture handle on iface, whose reads block until a
+// packet arrives. On systems that spoofdpi cannot capture packets on, it
+// fails.
+//
+// On darwin and FreeBSD, it opens a BPF device. On Linux, it opens a raw
+// socket using standard syscalls (via x/sys/unix), which ensures
+// compatibility across all Linux architectures (including 386/MIPS).
+func NewHandle(iface *net.Interface) (Handle, error) {
+	return newHandle(iface)
+}
+
+// NewHandleWithReadTimeout is like NewHandle, but ReadPacketData returns an
+// error for which IsReadTimeout is true when no packet arrives within d.
+// It fails when d is not positive.
+func NewHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, error) {
+	return newHandleWithReadTimeout(iface, d)
+}
+
+// IsReadTimeout reports whether err is the error ReadPacketData returns
+// when the read timeout of a handle from NewHandleWithReadTimeout expires.
+// It reports false on systems that spoofdpi cannot capture packets on, where
+// no handle opens.
+func IsReadTimeout(err error) bool {
+	return isReadTimeout(err)
 }
 
 type BPFInstruction struct {

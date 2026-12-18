@@ -18,17 +18,17 @@ var errUnsupported = fmt.Errorf(
 	runtime.GOOS,
 )
 
-// NewHandle fails where spoofdpi cannot capture packets.
-func NewHandle(_ *net.Interface) (Handle, error) {
+// newHandle fails where spoofdpi cannot capture packets.
+func newHandle(_ *net.Interface) (Handle, error) {
 	return nil, errUnsupported
 }
 
-// NewHandleWithReadTimeout fails where spoofdpi cannot capture packets.
-func NewHandleWithReadTimeout(_ *net.Interface, _ time.Duration) (Handle, error) {
+// newHandleWithReadTimeout fails where spoofdpi cannot capture packets.
+func newHandleWithReadTimeout(_ *net.Interface, _ time.Duration) (Handle, error) {
 	return nil, errUnsupported
 }
 
-// IsReadTimeout reports false: no handle opens here to time out.
-func IsReadTimeout(error) bool {
+// isReadTimeout reports false: no handle opens here to time out.
+func isReadTimeout(error) bool {
 	return false
 }

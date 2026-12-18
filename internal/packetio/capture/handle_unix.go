@@ -30,8 +30,7 @@ func setBPFFilter(h bpfHandle, f Filter) error {
 	return h.SetBPFRawInstructionFilter(prog)
 }
 
-// IsReadTimeout reports whether err is the error ReadPacketData returns
-// when the read timeout of a handle from NewHandleWithReadTimeout expires.
-func IsReadTimeout(err error) bool {
+// isReadTimeout reports whether err is a read timeout.
+func isReadTimeout(err error) bool {
 	return errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK)
 }

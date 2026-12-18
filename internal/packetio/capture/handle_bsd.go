@@ -20,7 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var _ Handle = (*BSDHandle)(nil)
+var _ Handle = (*handle)(nil)
 
 // snapLen is the most bytes of a packet a handle captures.
 const snapLen = 3200
@@ -30,12 +30,12 @@ const snapLen = 3200
 // give it.
 const bpfBufferSize = 524288
 
-// BSDHandle captures packets with a BPF device (/dev/bpf).
+// handle captures packets with a BPF device (/dev/bpf).
 //
 // ReadPacketData holds mu while it waits in read(2), so Close waits for a
 // read in progress to return: with a read timeout, at most the timeout;
 // without one, until a packet arrives.
-type BSDHandle struct {
+type handle struct {
 	mu      sync.Mutex
 	fd      int
 	ifIndex int
@@ -55,16 +55,15 @@ type bpfIfreq struct {
 	_    [16]byte
 }
 
-// NewHandle opens a BPF device on iface whose reads block until a packet
+// newHandle opens a BPF device on iface whose reads block until a packet
 // arrives.
-func NewHandle(iface *net.Interface) (Handle, error) {
+func newHandle(iface *net.Interface) (Handle, error) {
 	return openHandle(iface, 0)
 }
 
-// NewHandleWithReadTimeout is like NewHandle, but ReadPacketData returns an
-// error for which IsReadTimeout is true when no packet arrives within d.
-// d must be positive.
-func NewHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, error) {
+// newHandleWithReadTimeout is like newHandle, but ReadPacketData times out
+// after d, which must be positive.
+func newHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, error) {
 	if d <= 0 {
 		return nil, fmt.Errorf("read timeout must be positive, got %v", d)
 	}
@@ -73,7 +72,7 @@ func NewHandleWithReadTimeout(iface *net.Interface, d time.Duration) (Handle, er
 
 // openHandle opens a BPF device on iface; readTimeout 0 means reads block
 // until a packet arrives.
-func openHandle(iface *net.Interface, readTimeout time.Duration) (*BSDHandle, error) {
+func openHandle(iface *net.Interface, readTimeout time.Duration) (*handle, error) {
 	if iface == nil {
 		return nil, errors.New("open capture handle: no interface")
 	}
@@ -154,7 +153,7 @@ func setUpBPFDevice(
 	fd int,
 	ifr *bpfIfreq,
 	readTimeout time.Duration,
-) (*BSDHandle, error) {
+) (*handle, error) {
 	var bufLen uint32
 	if err := bpfIoctl(fd, unix.BIOCGBLEN, unsafe.Pointer(&bufLen)); err != nil {
 		return nil, fmt.Errorf("BIOCGBLEN: %w", err)
@@ -204,7 +203,7 @@ func setUpBPFDevice(
 		return nil, err
 	}
 
-	return &BSDHandle{
+	return &handle{
 		fd: fd,
 		// gopacket's link types are 8-bit: a larger DLT is truncated, as
 		// the LinkType of a pcap handle truncated it.
@@ -251,7 +250,7 @@ func bpfIoctl(fd int, req uint, arg unsafe.Pointer) error {
 // ReadPacketData returns the next packet of the device's buffer, and
 // reads the device when the buffer has none left. A read that times out
 // fails with unix.EAGAIN; a handle that is closed returns io.EOF.
-func (h *BSDHandle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
+func (h *handle) ReadPacketData() ([]byte, gopacket.CaptureInfo, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.fd < 0 {
@@ -340,13 +339,13 @@ func parseBPFRecord(
 
 // LinkType returns the link type of the handle, with the numbers BIOCGDLT
 // reports for Raw and PPP mapped to the ones the capture filters know.
-func (h *BSDHandle) LinkType() layers.LinkType {
+func (h *handle) LinkType() layers.LinkType {
 	return normalizeLinkType(h.dlt)
 }
 
 // SetBPFRawInstructionFilter installs inst as the filter of the device,
 // and drops the packets read before that are still buffered.
-func (h *BSDHandle) SetBPFRawInstructionFilter(inst []BPFInstruction) error {
+func (h *handle) SetBPFRawInstructionFilter(inst []BPFInstruction) error {
 	if len(inst) == 0 {
 		return errors.New("set capture filter: empty BPF program")
 	}
@@ -359,19 +358,19 @@ func (h *BSDHandle) SetBPFRawInstructionFilter(inst []BPFInstruction) error {
 
 // SetFilter installs the BPF program of f, clearing the previous filter
 // first.
-func (h *BSDHandle) SetFilter(f Filter) error {
+func (h *handle) SetFilter(f Filter) error {
 	return setBPFFilter(h, f)
 }
 
 // ClearBPF installs the filter that passes every packet, as a new handle
 // has.
-func (h *BSDHandle) ClearBPF() error {
+func (h *handle) ClearBPF() error {
 	return h.setProgram(snapLenProgram())
 }
 
 // setProgram installs insns as the filter of the device. BIOCSETF also
 // flushes the kernel's buffer, so the records still pending go too.
-func (h *BSDHandle) setProgram(insns []unix.BpfInsn) error {
+func (h *handle) setProgram(insns []unix.BpfInsn) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.fd < 0 {
@@ -386,7 +385,7 @@ func (h *BSDHandle) setProgram(insns []unix.BpfInsn) error {
 
 // Close closes the device. It waits for a read in progress to return,
 // and does nothing on a handle already closed.
-func (h *BSDHandle) Close() {
+func (h *handle) Close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.fd < 0 {
