@@ -22,6 +22,8 @@ To run the tests, use the standard `go test` command from the root directory. `-
 $ go test -skip RequireRoot ./...
 ```
 
+On Windows, set `SPOOFDPI_WINDIVERT_DIR` to also run the tests that need `WinDivert.dll`; they need no elevation (see [WinDivert](#windivert)).
+
 To run them with verbose output (showing all test names):
 
 ```console
@@ -42,9 +44,29 @@ $ go test -v -run TestCreateCommand_Flags ./internal/config/
 | Root-privileged tests | tests whose name ends in `RequireRoot` | no |
 | End-to-end tests | `test/e2e/`, tagged `e2e`; they run the built binary | no |
 
-Root-privileged and end-to-end tests cover what the others cannot: fake packets sent from raw sockets, the interface they leave through, TUN routes, and the reset after shutdown. They need root and real network access, so they run by hand. Run them after a change to fake packet sending, capture, route lookup, or TUN setup, on every OS the change touches (macOS, Linux, and FreeBSD), and run the end-to-end tests on Windows too after a change to the HTTP or SOCKS5 mode or to startup and shutdown.
+Root-privileged and end-to-end tests cover what the others cannot: fake packets sent from raw sockets, the interface they leave through, TUN routes, and the reset after shutdown. They need root and real network access, so they run by hand. Run them after a change to fake packet sending, capture, route lookup, or TUN setup, on every OS the change touches (macOS, Linux, and FreeBSD), and run the end-to-end tests on Windows too after a change to the HTTP or SOCKS5 mode or to startup and shutdown. Windows has no TUN mode, so these do not include TUN tests there.
 
-A test that needs root calls `testutil.RequireRoot(t)` and ends its name in `RequireRoot`; `RequireRoot` fails a test whose name does not. Without root it skips; `-run RequireRoot` selects it, and `-skip RequireRoot` leaves it out. On Windows, root means an elevated Administrator shell, and the end-to-end tests have no root tests there.
+A test that needs root calls `testutil.RequireRoot(t)` and ends its name in `RequireRoot`; `RequireRoot` fails a test whose name does not. Without root it skips; `-run RequireRoot` selects it, and `-skip RequireRoot` leaves it out. On Windows, root means an elevated Administrator shell; see [On Windows](#on-windows).
+
+## WinDivert
+
+On Windows (amd64), spoofdpi sends and captures fake packets through WinDivert 2.2.2. It needs `WinDivert.dll` and `WinDivert64.sys`, which are not in the repository. Download the pinned release, check its SHA-256, and extract the two files and the licence into `out\windivert`:
+
+```powershell
+make windivert
+```
+
+Without `make`, run `go run ./tools/fetch-windivert -out out/windivert`.
+
+Then set `SPOOFDPI_WINDIVERT_DIR` to the absolute path of that directory, in the shell that runs the tests. spoofdpi also finds the two files next to `spoofdpi.exe`.
+
+```powershell
+$env:SPOOFDPI_WINDIVERT_DIR = "$PWD\out\windivert"
+```
+
+With the variable set, the unit tests that need only the DLL run: the WinDivert filter tests, the comparison with the BPF filters, and the DLL load. Without it, they skip.
+
+The first root-privileged run installs the WinDivert driver service, which stays loaded until it is stopped or the machine reboots.
 
 ## Root-Privileged Tests
 
@@ -53,6 +75,12 @@ Run them with `make test-root`. It runs the command below: Go builds the tests a
 ```console
 $ sudo -v
 $ go test -exec sudo -count=1 -p 1 -v -run RequireRoot ./internal/...
+```
+
+On Windows, run it from an elevated PowerShell with `SPOOFDPI_WINDIVERT_DIR` set (see [WinDivert](#windivert)). `sudo` and `make` do not apply there:
+
+```powershell
+go test -count=1 -p 1 -run RequireRoot ./internal/...
 ```
 
 Keep `-p 1`: it runs one package at a time. The TUN tests of several packages share `/dev/tun`, and on FreeBSD two packages that create a TUN at the same moment make one of them fail and can leave a stale `/dev/tun0` behind.
@@ -97,7 +125,7 @@ Options, passed after `-args`:
 | --- | --- | --- |
 | `-bin` | `out/e2e/spoofdpi`, `out\e2e\spoofdpi.exe` on Windows | The spoofdpi binary to run. |
 | `-url` | `https://www.youtube.com/`, `https://discord.com/`, `https://www.pornhub.com/` | Sites to fetch; repeatable or comma-separated. |
-| `-port` | `18089` | The proxy port in HTTP proxy mode. Not on Windows. |
+| `-port` | `18089` | The proxy port in HTTP proxy mode. |
 | `-proxy-modes-port` | `18090` | The proxy port of the proxy mode test; keep it different from `-port`. |
 | `-start-timeout` | `20s` | How long to wait for spoofdpi to start. |
 | `-out` | `out/e2e/fake-egress-<time>` | Where the artifacts of all tests go. |
@@ -105,7 +133,7 @@ Options, passed after `-args`:
 
 Each check is a subtest, such as `TestFakeEgress_TUN_RequireRoot/fakes-on-tun`, and logs its evidence (counts, interfaces, TTLs or hop limits). spoofdpi runs with `--log-level trace`. Each mode keeps `spoofdpi.log` and `before.txt` in its artifacts directory, and TUN mode also `after.txt` and, on a failed reset, `reset.diff`.
 
-Skip conditions and each check are described in the comments of `test/e2e/fake_egress_test.go`, and how the physical interfaces are found in those of `test/e2e/physical_iface_test.go`.
+The checks shared by all OSes are described in the comments of `test/e2e/fake_egress_test.go`, the skip conditions and TUN checks of the Unix systems in those of `test/e2e/fake_egress_unix_test.go`, and the Windows checks in those of `test/e2e/fake_egress_windows_test.go`, and how the physical interfaces are found in those of `test/e2e/physical_iface_test.go`.
 
 `make test-e2e` also runs the proxy mode test, `TestProxyModes_NonRoot`, in its `-run NonRoot` step, and `TestTUNIPFamilies_RequireRoot` with the other root tests. Their details are in the comments of `test/e2e/proxy_modes_test.go` and `test/e2e/tun_ip_families_test.go`.
 
@@ -116,12 +144,25 @@ Some failures come from the network, not from spoofdpi:
 
 ### On Windows
 
-On Windows, only the proxy mode test and the tests of the harness itself run: fake packets and TUN mode are not supported there yet, so their tests are left out. Run them from PowerShell in a console window, without elevation; the tests stop spoofdpi with a `CTRL_BREAK_EVENT`, which reaches it only through the console it shares with them. `make` is not needed:
+On Windows, the end-to-end tests run the proxy mode test, the fake egress test for HTTP proxy mode, and the tests of the harness itself. TUN mode is not supported there, so its tests are left out. Run them from PowerShell in a console window; the tests stop spoofdpi with a `CTRL_BREAK_EVENT`, which reaches it only through the console it shares with them. `make` is not needed:
 
 ```powershell
 New-Item -ItemType Directory -Force out\e2e
 go build -o out\e2e\spoofdpi.exe .\cmd\spoofdpi
+```
+
+Without elevation, run the tests that need no root. `TestFakeEgress_NonRoot` expects spoofdpi to exit asking to run as Administrator; it skips when the shell is elevated or WinDivert cannot be found:
+
+```powershell
 go test -tags e2e -count=1 -timeout 30m -v -run NonRoot ./test/e2e/ -args -bin "$PWD\out\e2e\spoofdpi.exe"
 ```
+
+In an elevated shell, run the fake egress test. It needs [WinDivert](#windivert) and watches the network adapters with the built-in `pktmon`. It stops any running pktmon session, saves and removes the pktmon filters, and leaves none; the saved filters are in `pktmon-filters.txt` in the artifacts directory. It counts a fake as a TCP packet to port 443 with a TTL below 64, since the Windows default TTL is 128.
+
+```powershell
+go test -tags e2e -count=1 -v -run 'TestFakeEgress_Proxy_RequireRoot' ./test/e2e/ -args -bin "$PWD\out\e2e\spoofdpi.exe"
+```
+
+The binary finds WinDivert through the inherited `SPOOFDPI_WINDIVERT_DIR`, or in its own directory.
 
 Each spoofdpi that the tests start ends with the test binary, also when the run is interrupted. After an interrupted run, check that none is left with `Get-Process spoofdpi`, and stop one with `Stop-Process -Name spoofdpi`.
