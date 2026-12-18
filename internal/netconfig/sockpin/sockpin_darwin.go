@@ -13,16 +13,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Control returns the socket control that pins a socket to the
-// physical interface of rt, as TUN mode needs: its routes would otherwise
-// carry the traffic into the TUN. An IPv6 socket is pinned with
-// IPV6_BOUND_IF and an IPv4 one with IP_BOUND_IF. The socket's family
-// comes from the network that the control is called with, such as "tcp4"
-// or "ip6", and from rt's family when the network names none. fibID is not
-// used on darwin. It returns nil when rt has no interface. BindDialer pins
-// the dialed connections with it, and TUN mode pins the raw sockets of
-// fake packets with it too, so the two cannot diverge.
-func Control(
+// control pins a socket to the physical interface of rt with IPV6_BOUND_IF
+// or IP_BOUND_IF. fibID is not used.
+func control(
 	rt *egress.Egress,
 	fibID int,
 ) func(network, address string, c syscall.RawConn) error {
@@ -64,10 +57,8 @@ func socketFamily(network string, fallback netutil.Family) netutil.Family {
 	}
 }
 
-// BindDialer pins dialer, which dials targetIP over network, to the egress
-// of targetIP's family with Control. It fails when that family has
-// no egress.
-func (b *Binder) BindDialer(
+// bindDialer pins dialer to the egress of targetIP's family.
+func (b *Binder) bindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,
@@ -76,5 +67,5 @@ func (b *Binder) BindDialer(
 	if err != nil {
 		return err
 	}
-	return bindEgress(dialer, network, targetIP, rt, Control(rt, 0))
+	return bindEgress(dialer, network, targetIP, rt, control(rt, 0))
 }

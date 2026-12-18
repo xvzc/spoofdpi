@@ -12,15 +12,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Control returns the socket control that puts a socket in FIB
-// fibID with SO_SETFIB, whose default route is the physical one, as TUN
-// mode needs: the main FIB's routes would otherwise carry the traffic into
-// the TUN. The FIB applies to IPv4 and IPv6 sockets alike, so rt, of
-// either family, is not used on FreeBSD. It returns nil when fibID is not
-// positive. BindDialer pins the dialed connections with it, and TUN mode
-// pins the raw sockets of fake packets with it too, so the two cannot
-// diverge.
-func Control(
+// control puts a socket in FIB fibID with SO_SETFIB. rt is not used.
+func control(
 	rt *egress.Egress,
 	fibID int,
 ) func(network, address string, c syscall.RawConn) error {
@@ -62,11 +55,8 @@ func setFIBError(fib int, err error) error {
 	return err
 }
 
-// BindDialer puts dialer, which dials targetIP over network, in FIB
-// b.fibID with Control, from the egress of targetIP's family. It
-// does nothing when b.fibID is not positive, and fails when that family
-// has no egress.
-func (b *Binder) BindDialer(
+// bindDialer puts dialer in FIB b.fibID.
+func (b *Binder) bindDialer(
 	dialer *net.Dialer,
 	network string,
 	targetIP net.IP,
@@ -78,5 +68,5 @@ func (b *Binder) BindDialer(
 	if err != nil {
 		return err
 	}
-	return bindEgress(dialer, network, targetIP, rt, Control(rt, b.fibID))
+	return bindEgress(dialer, network, targetIP, rt, control(rt, b.fibID))
 }

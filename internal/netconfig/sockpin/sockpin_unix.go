@@ -24,10 +24,9 @@ type Binder struct {
 	fibID int
 }
 
-// NewBinder returns the Binder for the IPv4 and IPv6 egresses and FIB
-// fibID. fibID is used only on FreeBSD, where the Binder binds nothing
-// when fibID is not positive.
-func NewBinder(egress4, egress6 *egress.Egress, fibID int) *Binder {
+// newBinder returns the Binder for the IPv4 and IPv6 egresses and FIB
+// fibID.
+func newBinder(egress4, egress6 *egress.Egress, fibID int) *Binder {
 	return &Binder{egress4: egress4, egress6: egress6, fibID: fibID}
 }
 
