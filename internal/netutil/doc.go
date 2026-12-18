@@ -7,7 +7,7 @@
 //   - Dialing: dial.go dials the addresses of a host with Happy Eyeballs.
 //   - Socket options: sockopt.go and its OS files set and read the TTL and
 //     the segment size, flowlabel.go and its OS files zero the IPv6 flow
-//     label, and errno_*.go classify socket errors by errno.
+//     label, and errno.go and its OS files classify socket errors by errno.
 //   - Relaying: relay.go copies a connection or a UDP flow in both
 //     directions, and error.go tells a reset by the peer, which is how a
 //     DPI blocks a connection, from other errors.

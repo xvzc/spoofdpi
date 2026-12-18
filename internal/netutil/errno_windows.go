@@ -33,9 +33,7 @@ var winsockErrnos = map[syscall.Errno][]syscall.Errno{
 	syscall.EADDRINUSE:    {windows.WSAEADDRINUSE},
 }
 
-// IsErrno reports whether err is, or wraps, the socket error target, such
-// as syscall.ECONNRESET, or the Windows error that stands for it.
-func IsErrno(err error, target syscall.Errno) bool {
+func isErrno(err error, target syscall.Errno) bool {
 	if errors.Is(err, target) {
 		return true
 	}
@@ -47,10 +45,7 @@ func IsErrno(err error, target syscall.Errno) bool {
 	return false
 }
 
-// SocketErrno returns the first errno that err is or wraps, as the errno
-// it stands for, such as syscall.ECONNRESET for WSAECONNRESET, when it is
-// a Windows error of winsockErrnos.
-func SocketErrno(err error) (syscall.Errno, bool) {
+func socketErrno(err error) (syscall.Errno, bool) {
 	var errno syscall.Errno
 	if !errors.As(err, &errno) {
 		return 0, false
@@ -65,12 +60,6 @@ func SocketErrno(err error) (syscall.Errno, bool) {
 	return errno, true
 }
 
-// IsPortUnreachable reports whether err is, or wraps, the error a connected
-// UDP socket fails with after an ICMP port unreachable came back for a
-// datagram it sent: WSAECONNRESET, once ReportPortUnreachable has set the
-// socket up. It also matches syscall.ECONNREFUSED for portable callers and
-// tests: on Windows that is a value Go invents, which no system call
-// returns.
-func IsPortUnreachable(err error) bool {
+func isPortUnreachable(err error) bool {
 	return errors.Is(err, windows.WSAECONNRESET) || errors.Is(err, syscall.ECONNREFUSED)
 }

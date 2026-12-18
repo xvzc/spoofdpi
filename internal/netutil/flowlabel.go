@@ -46,6 +46,19 @@ func NoAutoFlowLabelControl(logger zerolog.Logger) SocketControl {
 	}
 }
 
+// DisableAutoFlowLabel sets IPV6_AUTOFLOWLABEL to 0 on c, a socket of
+// network as a socket control gets it, when it is an IPv6 socket, so that
+// its packets carry flow label 0 and not one the kernel picks. It leaves
+// an IPv4 socket as it is. It does nothing where spoofdpi sends no fake
+// packets, which is on systems other than darwin, FreeBSD and Linux.
+//
+// It must run before the socket connects or first sends: darwin and
+// FreeBSD pick the label then. Linux picks it per packet, and still sets
+// one when net.ipv6.auto_flowlabels is 3.
+func DisableAutoFlowLabel(network string, c syscall.RawConn) error {
+	return disableAutoFlowLabel(network, c)
+}
+
 // isIPv6Socket reports whether network, as a socket control gets it, such
 // as "tcp6", "udp4" or "ip6:tcp", names an IPv6 socket. Go names a
 // dual-stack socket by its AF_INET6 family, as "tcp6".

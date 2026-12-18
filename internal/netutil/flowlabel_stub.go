@@ -4,5 +4,5 @@ package netutil
 
 import "syscall"
 
-// DisableAutoFlowLabel does nothing where spoofdpi sends no fake packets.
-func DisableAutoFlowLabel(string, syscall.RawConn) error { return nil }
+// disableAutoFlowLabel does nothing where spoofdpi sends no fake packets.
+func disableAutoFlowLabel(string, syscall.RawConn) error { return nil }
