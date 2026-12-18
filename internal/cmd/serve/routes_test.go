@@ -391,7 +391,7 @@ func TestPrepareNetwork(t *testing.T) {
 
 		require.ErrorIs(t, err, inject.ErrNeedsRoot)
 		assert.True(t, strings.HasPrefix(err.Error(),
-			"fake packet sender: open raw socket: fake packets need root; run as root"),
+			"fake packet sender: open raw socket: fake packets need root; "+runAsPrivileged),
 			err)
 	})
 

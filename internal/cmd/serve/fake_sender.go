@@ -376,16 +376,21 @@ func fakesState(fakesOff error) string {
 	return "off: " + fakesOff.Error()
 }
 
+// runAsPrivileged tells the user how to run spoofdpi with the privileges
+// fake packets need.
+var runAsPrivileged = func() string {
+	if runtime.GOOS == "windows" {
+		return "run spoofdpi as Administrator"
+	}
+	return "run as root"
+}()
+
 // fakeSenderError explains err, a failure to open the sender of fake
 // packets, with what the user can do about missing privileges.
 func fakeSenderError(err error) error {
 	if errors.Is(err, inject.ErrNeedsRoot) {
-		runAs := "run as root"
-		if runtime.GOOS == "windows" {
-			runAs = "run spoofdpi as Administrator"
-		}
 		return fmt.Errorf(
-			"fake packet sender: %w; "+runAs+", or set desync.tls-fake-preflight, "+
+			"fake packet sender: %w; "+runAsPrivileged+", or set desync.tls-fake-preflight, "+
 				"desync.tls-fake-stutter, desync.udp-fake-preflight and "+
 				"desync.quic-fake-preflight to 0, globally and in every "+
 				"[[desync.rules]] entry that sets them",

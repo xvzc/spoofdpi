@@ -78,13 +78,13 @@ func TestFakeSenderError(t *testing.T) {
 	err := fakeSenderError(needsRoot)
 	assert.ErrorIs(t, err, inject.ErrNeedsRoot)
 	assert.Contains(t, err.Error(), "fake packet sender: ")
-	runAs := "run as root"
-	if runtime.GOOS == "windows" {
-		runAs = "run spoofdpi as Administrator"
-	}
-	assert.Contains(t, err.Error(), runAs+", or set desync.tls-fake-preflight, "+
-		"desync.tls-fake-stutter, desync.udp-fake-preflight and desync.quic-fake-preflight "+
-		"to 0, globally and in every [[desync.rules]] entry that sets them")
+	assert.Contains(
+		t,
+		err.Error(),
+		runAsPrivileged+", or set desync.tls-fake-preflight, "+
+			"desync.tls-fake-stutter, desync.udp-fake-preflight and desync.quic-fake-preflight "+
+			"to 0, globally and in every [[desync.rules]] entry that sets them",
+	)
 
 	other := errors.New("on eth0: network is unreachable")
 	err = fakeSenderError(other)
@@ -579,7 +579,11 @@ func TestOpenFakeSenders_NeedsRoot(t *testing.T) {
 			err := openFakeSenders(zerolog.New(&logs), &n, opener.open, opener.options, cfg)
 
 			require.ErrorIs(t, err, inject.ErrNeedsRoot)
-			assert.Contains(t, err.Error(), "run as root, or set desync.tls-fake-preflight")
+			assert.Contains(
+				t,
+				err.Error(),
+				runAsPrivileged+", or set desync.tls-fake-preflight",
+			)
 			assert.Equal(t, tc.wantOpen, opener.opened)
 			for _, s := range opener.senders {
 				assert.True(t, s.Closed(), "an opened sender is closed")
