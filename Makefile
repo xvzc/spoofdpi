@@ -1,4 +1,4 @@
-.PHONY: build test test-root test-e2e test-e2e-proxy test-all lint fmt fmt-check pre-commit
+.PHONY: build windivert test test-root test-e2e test-e2e-proxy test-all lint fmt fmt-check pre-commit
 
 # The e2e binary, relative to the repository root. The recipes make it
 # absolute with the shell, so the Makefile works with GNU and BSD make.
@@ -25,6 +25,10 @@ RACE_EXEC = if [ "$$(uname)" = FreeBSD ]; then set -- -exec "proccontrol -m aslr
 
 build:
 	go build ./cmd/...
+
+# Downloads the pinned WinDivert release into out/windivert.
+windivert:
+	go run ./tools/fetch-windivert -out out/windivert
 
 # The default test run, as in CI: every test except the root tests.
 test:
