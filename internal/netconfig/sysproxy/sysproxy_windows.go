@@ -361,17 +361,9 @@ func sysProxyJobs(pacURL string, previous autoConfigURL) []netconfig.NetworkJob 
 	}
 }
 
-// CleanLeftovers restores the auto proxy URL that an earlier run
-// in a proxy mode replaced and left replaced when it ended without restoring
-// it, such as on a crash. It runs at startup in every mode and never fails
-// the start.
-//
-// Only an auto proxy URL of a spoofdpi PAC server that refuses connections
-// is replaced, by the AutoConfigURL that it carries, looked through as
-// autoConfigURLToRestore says; without one, it is deleted. A live instance,
-// another server on the port, and a PAC server that does not answer in time
-// are left as they are.
-func CleanLeftovers(logger zerolog.Logger) {
+// cleanSystemLeftovers restores the auto proxy URL that an earlier run
+// replaced.
+func cleanSystemLeftovers(logger zerolog.Logger) {
 	cfg, err := readAutoConfigURL()
 	if err != nil {
 		logger.Warn().Err(err).Msg("cannot read the auto proxy URL")

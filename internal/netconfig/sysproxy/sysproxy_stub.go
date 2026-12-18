@@ -18,9 +18,9 @@ func setupSystemProxy(
 	return nil, nil
 }
 
-// CleanLeftovers does nothing on platforms without system proxy
+// cleanSystemLeftovers does nothing on platforms without system proxy
 // support.
-func CleanLeftovers(zerolog.Logger) {}
+func cleanSystemLeftovers(zerolog.Logger) {}
 
 // checkSystemProxyLeftoversAfterReset does nothing on platforms without
 // system proxy support.

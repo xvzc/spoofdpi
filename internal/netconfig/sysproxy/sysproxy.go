@@ -45,6 +45,27 @@ func (p *Proxy) BuildJobs(ctx context.Context) ([]netconfig.NetworkJob, error) {
 	return setupSystemProxy(ctx, p.logger, p.pacTarget)
 }
 
+// CleanLeftovers restores the auto proxy configuration that an earlier run
+// in a proxy mode replaced and left replaced when it ended without
+// restoring it, such as on a crash. It runs at startup in every mode and
+// never fails the start. On systems without system proxy support, it does
+// nothing.
+//
+// Only an auto proxy URL of a spoofdpi PAC server that refuses connections
+// is replaced; a live instance, another server on the port, and a PAC
+// server that does not answer in time are left as they are.
+//
+// On darwin, only an enabled auto proxy URL is replaced, by the
+// configuration that it carries, looked through as autoProxyToRestore says;
+// without one, the auto proxy is turned off.
+//
+// On Windows, the URL is replaced by the AutoConfigURL that it carries,
+// looked through as autoConfigURLToRestore says; without one, it is
+// deleted.
+func CleanLeftovers(logger zerolog.Logger) {
+	cleanSystemLeftovers(logger)
+}
+
 // CheckLeftoversAfterReset warns about the system proxy configuration of
 // this run that netconfig.ResetJobs left in place.
 func (p *Proxy) CheckLeftoversAfterReset(logger zerolog.Logger) {
