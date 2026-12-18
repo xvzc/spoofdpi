@@ -16,6 +16,11 @@ import (
 // apart from the other messages on the routing socket.
 var rtmSeq atomic.Uint32
 
+// Socket opens a routing socket of addressFamily, closed on exec.
+func Socket(addressFamily int) (int, error) {
+	return socket(addressFamily)
+}
+
 // NextSequence returns the sequence number of the next routing message
 // this process sends.
 func NextSequence() int {

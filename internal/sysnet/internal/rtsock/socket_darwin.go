@@ -6,10 +6,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Socket opens a routing socket of addressFamily, closed on exec.
-// darwin has no SOCK_CLOEXEC, so the fork lock keeps a concurrent fork
-// from inheriting the descriptor before it is marked.
-func Socket(addressFamily int) (int, error) {
+// socket opens a routing socket of addressFamily. darwin has no
+// SOCK_CLOEXEC, so the fork lock keeps a concurrent fork from inheriting
+// the descriptor before it is marked.
+func socket(addressFamily int) (int, error) {
 	syscall.ForkLock.RLock()
 	defer syscall.ForkLock.RUnlock()
 	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, addressFamily)
