@@ -282,7 +282,7 @@ func TestCleanLeftovers_Darwin(t *testing.T) {
 			fake := &fakeRouteTable{routes: slices.Clone(tc.routes)}
 			var logs bytes.Buffer
 
-			cleanLeftovers(zerolog.New(&logs), fake.table())
+			cleanLeftoversIn(zerolog.New(&logs), fake.table())
 
 			assert.Equal(t, tc.wantDeleted, fake.deleted)
 			lines := logLines(&logs)
@@ -303,7 +303,7 @@ func TestCleanLeftovers_Darwin_SingleRemovedLog(t *testing.T) {
 	fake := &fakeRouteTable{routes: []route.Entry{primaryDefault, ownScopedDefault}}
 	var logs bytes.Buffer
 
-	cleanLeftovers(zerolog.New(&logs), fake.table())
+	cleanLeftoversIn(zerolog.New(&logs), fake.table())
 
 	assert.Equal(t, []string{
 		`{"level":"info","leftover":"scoped default route 0.0.0.0/0 gateway ` +
@@ -351,7 +351,7 @@ func TestCleanLeftovers_Darwin_RecheckBeforeDelete(t *testing.T) {
 			}
 			var logs bytes.Buffer
 
-			cleanLeftovers(zerolog.New(&logs), fake.table())
+			cleanLeftoversIn(zerolog.New(&logs), fake.table())
 
 			assert.Empty(t, fake.deleted)
 			lines := logLines(&logs)
@@ -370,7 +370,7 @@ func TestCleanLeftovers_Darwin_Errors(t *testing.T) {
 		}
 		var logs bytes.Buffer
 
-		cleanLeftovers(zerolog.New(&logs), fake.table())
+		cleanLeftoversIn(zerolog.New(&logs), fake.table())
 
 		lines := logLines(&logs)
 		require.Len(t, lines, 1)
@@ -383,7 +383,7 @@ func TestCleanLeftovers_Darwin_Errors(t *testing.T) {
 		fake := &fakeRouteTable{dumpErr: errors.New("boom")}
 		var logs bytes.Buffer
 
-		cleanLeftovers(zerolog.New(&logs), fake.table())
+		cleanLeftoversIn(zerolog.New(&logs), fake.table())
 
 		assert.Equal(t, []string{
 			`{"level":"warn","error":"boom",` +
@@ -398,7 +398,7 @@ func TestCleanLeftovers_Darwin_Errors(t *testing.T) {
 		}
 		var logs bytes.Buffer
 
-		cleanLeftovers(zerolog.New(&logs), table)
+		cleanLeftoversIn(zerolog.New(&logs), table)
 
 		assert.Empty(t, fake.deleted, "without names a live instance is unknown")
 		assert.Len(t, logLines(&logs), 1)
@@ -406,7 +406,7 @@ func TestCleanLeftovers_Darwin_Errors(t *testing.T) {
 }
 
 func TestCheckLeftoversAfterReset_Darwin(t *testing.T) {
-	info := testInfoDarwin()
+	info := testInfo()
 	info.Gateway = en0Gateway
 	info.PhysIfaceIndex = 11
 	info.IPv6Enabled = true
@@ -419,9 +419,9 @@ func TestCheckLeftoversAfterReset_Darwin(t *testing.T) {
 		return r
 	}
 	scoped := dumped(scopedDefaultRoute(info), scopedDefaultFlags)
-	utun0 := dumped(tunRoute(info, netip.MustParsePrefix("0.0.0.0/1")), utunRouteFlags)
+	utun0 := dumped(tunRoute(netip.MustParsePrefix("0.0.0.0/1"), info), utunRouteFlags)
 	utun0.Index = 30
-	utun6 := dumped(tunRoute(info, netip.MustParsePrefix("2000::/3")), utunRouteFlags)
+	utun6 := dumped(tunRoute(netip.MustParsePrefix("2000::/3"), info), utunRouteFlags)
 	otherUTUN := utun0
 	otherUTUN.GatewayLink = 21
 	untaggedScoped := scoped
@@ -456,7 +456,7 @@ func TestCheckLeftoversAfterReset_Darwin(t *testing.T) {
 			fake := &fakeRouteTable{routes: tc.routes}
 			var logs bytes.Buffer
 
-			checkLeftoversAfterReset(zerolog.New(&logs), fake.table(), added)
+			checkLeftoversIn(zerolog.New(&logs), fake.table(), added)
 
 			assert.Empty(t, fake.deleted, "nothing is removed")
 			lines := logLines(&logs)
@@ -574,7 +574,7 @@ func TestCleanLeftovers_AfterCrash_RequireRoot(t *testing.T) {
 	}
 
 	var logs bytes.Buffer
-	cleanLeftovers(zerolog.New(&logs), testRouteTable(t, info.PhysIfaceIndex))
+	cleanLeftoversIn(zerolog.New(&logs), testRouteTable(t, info.PhysIfaceIndex))
 	t.Logf("logs: %s", logs.String())
 	assert.Contains(t, logs.String(), "removed leftover network configuration")
 	_, ok := dumpedRoute(t, scopedDefaultRoute(info))

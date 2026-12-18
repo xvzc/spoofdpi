@@ -28,10 +28,10 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 )
 
-// testInfoDarwin returns the network info of a TUN utun9 (index 30) on en0
+// testInfo returns the network info of a TUN utun9 (index 30) on en0
 // (index 4) with the gateway 192.168.1.1.
-func testInfoDarwin() *tunNetworkInfoDarwin {
-	return &tunNetworkInfoDarwin{
+func testInfo() *tunNetworkInfo {
+	return &tunNetworkInfo{
 		Gateway:        netip.MustParseAddr("192.168.1.1"),
 		PhysIfaceName:  "en0",
 		PhysIfaceIndex: 4,
@@ -93,7 +93,7 @@ func TestBuildJobs_Darwin(t *testing.T) {
 		},
 	}
 	sw := newTestIPv6Switch()
-	wantIPv6 := ipv6Jobs(zerolog.Nop(), testInfoDarwinIPv6(sw),
+	wantIPv6 := ipv6Jobs(zerolog.Nop(), testInfoIPv6(sw),
 		netip.MustParsePrefix("2000::/3"))
 
 	tcs := []struct {
@@ -117,7 +117,7 @@ func TestBuildJobs_Darwin(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			info := testInfoDarwinIPv6(sw)
+			info := testInfoIPv6(sw)
 			info.IPv6Enabled = tc.ipv6Enabled
 			info.HasIPv6Egress = tc.hasIPv6Egress
 			info.ULAConflictIface = tc.ulaConflict
@@ -139,9 +139,9 @@ func TestBuildJobs_Darwin(t *testing.T) {
 	}
 }
 
-// testInfoDarwinIPv6 returns testInfoDarwin with IPv6 on and the switch sw.
-func testInfoDarwinIPv6(sw *ipv6Switch) *tunNetworkInfoDarwin {
-	info := testInfoDarwin()
+// testInfoIPv6 returns testInfo with IPv6 on and the switch sw.
+func testInfoIPv6(sw *ipv6Switch) *tunNetworkInfo {
+	info := testInfo()
 	info.IPv6Enabled = true
 	info.HasIPv6Egress = true
 	info.IPv6Forwarding = sw
@@ -149,7 +149,7 @@ func testInfoDarwinIPv6(sw *ipv6Switch) *tunNetworkInfoDarwin {
 }
 
 func TestBuildJobs_Darwin_ULACheckFailed(t *testing.T) {
-	info := testInfoDarwinIPv6(newTestIPv6Switch())
+	info := testInfoIPv6(newTestIPv6Switch())
 	info.ULACheckErr = errors.New("interfaces unavailable")
 
 	jobs := buildJobs(zerolog.Nop(), info)
@@ -159,7 +159,7 @@ func TestBuildJobs_Darwin_ULACheckFailed(t *testing.T) {
 
 func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
 	sw := newTestIPv6Switch()
-	info := testInfoDarwinIPv6(sw)
+	info := testInfoIPv6(sw)
 
 	jobs := buildJobs(zerolog.Nop(), info)[5:]
 
@@ -177,7 +177,7 @@ func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
 		assert.True(t, job.Optional, job.Description)
 	}
 	assert.Equal(t, []route.Entry{
-		tunRoute(info, netip.MustParsePrefix("2000::/3")),
+		tunRoute(netip.MustParsePrefix("2000::/3"), info),
 	}, addedRoutes(jobs), "the wrapped capture route is recorded")
 }
 
@@ -185,7 +185,7 @@ func TestBuildJobs_Darwin_IPv6Jobs(t *testing.T) {
 // route, in its group, and only with the other IPv6 jobs.
 func TestBuildJobs_Darwin_NAT64(t *testing.T) {
 	sw := newTestIPv6Switch()
-	info := testInfoDarwinIPv6(sw)
+	info := testInfoIPv6(sw)
 	info.NAT64Prefixes = []netip.Prefix{
 		netip.MustParsePrefix("64:ff9b::/96"),
 		netip.MustParsePrefix("2001:db8:64::/96"),
@@ -195,7 +195,7 @@ func TestBuildJobs_Darwin_NAT64(t *testing.T) {
 		job.Optional, job.RequiresGroup = true, ipv6CaptureGroup
 		return job
 	}
-	withoutNAT64 := testInfoDarwinIPv6(sw)
+	withoutNAT64 := testInfoIPv6(sw)
 
 	jobs := buildJobs(zerolog.Nop(), info)
 
@@ -205,9 +205,9 @@ func TestBuildJobs_Darwin_NAT64(t *testing.T) {
 		nat64Job("2001:db8:64::/96"),
 	), jobs)
 	assert.Equal(t, []route.Entry{
-		tunRoute(info, netip.MustParsePrefix("2000::/3")),
-		tunRoute(info, netip.MustParsePrefix("64:ff9b::/96")),
-		tunRoute(info, netip.MustParsePrefix("2001:db8:64::/96")),
+		tunRoute(netip.MustParsePrefix("2000::/3"), info),
+		tunRoute(netip.MustParsePrefix("64:ff9b::/96"), info),
+		tunRoute(netip.MustParsePrefix("2001:db8:64::/96"), info),
 	}, addedRoutes(jobs[5:]), "the NAT64 routes are recorded")
 
 	info.IPv6Enabled = false
@@ -229,7 +229,7 @@ func (recordAction) String() string { return "record" }
 
 func TestApplyJobs_Darwin_FailedAddressSkipsRoute(t *testing.T) {
 	sw := newTestIPv6Switch()
-	jobs := ipv6Jobs(zerolog.Nop(), testInfoDarwinIPv6(sw),
+	jobs := ipv6Jobs(zerolog.Nop(), testInfoIPv6(sw),
 		netip.MustParsePrefix("2000::/3"))
 	var routeRuns, addrRuns int
 	jobs[0].Apply = recordAction{runs: &addrRuns, err: errors.New("address failed")}
@@ -262,7 +262,7 @@ func TestApplyJobs_Darwin_NAT64Routes(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			sw := newTestIPv6Switch()
-			info := testInfoDarwinIPv6(sw)
+			info := testInfoIPv6(sw)
 			info.NAT64Prefixes = []netip.Prefix{
 				netip.MustParsePrefix("64:ff9b::/96"),
 				netip.MustParsePrefix("2001:db8:64::/96"),
@@ -305,7 +305,7 @@ func TestApplyJobs_Darwin_NAT64Routes(t *testing.T) {
 }
 
 func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
-	info := testInfoDarwin()
+	info := testInfo()
 	info.Gateway = netip.Addr{}
 	info.PhysIfaceName = "ppp0"
 	info.PhysIfaceIndex = 7
@@ -335,7 +335,7 @@ func TestBuildJobs_Darwin_NoGateway(t *testing.T) {
 }
 
 func TestBuildJobs_Darwin_SystemScopedDefault(t *testing.T) {
-	info := testInfoDarwin()
+	info := testInfo()
 	info.SystemScopedDefault = &route.Entry{
 		Dst:     netip.MustParsePrefix("0.0.0.0/0"),
 		Gateway: netip.MustParseAddr("192.168.1.1"),
@@ -388,22 +388,22 @@ func TestSystemScopedDefault(t *testing.T) {
 }
 
 func TestAddedRoutes(t *testing.T) {
-	info := testInfoDarwin()
+	info := testInfo()
 	routes := addedRoutes(buildJobs(zerolog.Nop(), info))
 
 	assert.Equal(t, []route.Entry{
-		tunRoute(info, netip.MustParsePrefix("10.200.0.0/30")),
-		tunRoute(info, netip.MustParsePrefix("0.0.0.0/1")),
-		tunRoute(info, netip.MustParsePrefix("128.0.0.0/1")),
+		tunRoute(netip.MustParsePrefix("10.200.0.0/30"), info),
+		tunRoute(netip.MustParsePrefix("0.0.0.0/1"), info),
+		tunRoute(netip.MustParsePrefix("128.0.0.0/1"), info),
 		scopedDefaultRoute(info),
 	}, routes)
 }
 
-// testInfoDarwinIPv6Only returns the network info of a utun9 (index 30) on
+// testInfoIPv6Only returns the network info of a utun9 (index 30) on
 // an IPv6-only network with the switch sw: no IPv4 egress, and a NAT64
 // prefix.
-func testInfoDarwinIPv6Only(sw *ipv6Switch) *tunNetworkInfoDarwin {
-	return &tunNetworkInfoDarwin{
+func testInfoIPv6Only(sw *ipv6Switch) *tunNetworkInfo {
+	return &tunNetworkInfo{
 		TUNName:        "utun9",
 		TUNIndex:       30,
 		IPv6Enabled:    true,
@@ -419,7 +419,7 @@ func testInfoDarwinIPv6Only(sw *ipv6Switch) *tunNetworkInfoDarwin {
 // jobs, the NAT64 route included, are required.
 func TestBuildJobs_Darwin_IPv6Only(t *testing.T) {
 	sw := newTestIPv6Switch()
-	info := testInfoDarwinIPv6Only(sw)
+	info := testInfoIPv6Only(sw)
 
 	jobs := buildJobs(zerolog.Nop(), info)
 
@@ -434,8 +434,8 @@ func TestBuildJobs_Darwin_IPv6Only(t *testing.T) {
 		assert.False(t, job.Optional, job.Description)
 	}
 	assert.Equal(t, []route.Entry{
-		tunRoute(info, netip.MustParsePrefix("2000::/3")),
-		tunRoute(info, netip.MustParsePrefix("64:ff9b::/96")),
+		tunRoute(netip.MustParsePrefix("2000::/3"), info),
+		tunRoute(netip.MustParsePrefix("64:ff9b::/96"), info),
 	}, addedRoutes(jobs), "only the IPv6 routes are added")
 }
 
@@ -445,7 +445,7 @@ func TestApplyJobs_Darwin_IPv6OnlyFailureIsFatal(t *testing.T) {
 	for _, fail := range []int{0, 1, 3, 4} {
 		t.Run(fmt.Sprint(fail), func(t *testing.T) {
 			sw := newTestIPv6Switch()
-			jobs := buildJobs(zerolog.Nop(), testInfoDarwinIPv6Only(sw))
+			jobs := buildJobs(zerolog.Nop(), testInfoIPv6Only(sw))
 			runs := make([]int, len(jobs))
 			resets := make([]int, len(jobs))
 			for i := range jobs {
@@ -475,14 +475,14 @@ func TestApplyJobs_Darwin_IPv6OnlyFailureIsFatal(t *testing.T) {
 }
 
 func TestIPv6OnlyRoutableDarwin(t *testing.T) {
-	assert.NoError(t, ipv6OnlyRoutableDarwin(true, "", nil))
-	assert.EqualError(t, ipv6OnlyRoutableDarwin(false, "", nil),
+	assert.NoError(t, ipv6OnlyRoutable(true, "", nil))
+	assert.EqualError(t, ipv6OnlyRoutable(false, "", nil),
 		"no IPv6 route to the internet was found")
-	assert.EqualError(t, ipv6OnlyRoutableDarwin(true, "en5", nil),
+	assert.EqualError(t, ipv6OnlyRoutable(true, "en5", nil),
 		"interface en5 has an address in fd53:7064::/48, "+
 			"which the TUN takes its IPv6 address from")
 	assert.ErrorContains(t,
-		ipv6OnlyRoutableDarwin(true, "", errors.New("interfaces unavailable")),
+		ipv6OnlyRoutable(true, "", errors.New("interfaces unavailable")),
 		"interfaces unavailable")
 }
 
@@ -492,7 +492,7 @@ func TestIPv6OnlyRoutableDarwin(t *testing.T) {
 // halves, and the physical interface is lo0 with the gateway 127.0.0.1,
 // so the scoped default route serves only sockets bound to lo0. The utun
 // is closed when the test ends.
-func testNetworkInfo(t *testing.T) (*tunNetworkInfoDarwin, tun.Device) {
+func testNetworkInfo(t *testing.T) (*tunNetworkInfo, tun.Device) {
 	t.Helper()
 	dev, err := tun.CreateTUN("utun", 1500)
 	require.NoError(t, err)
@@ -514,7 +514,7 @@ func testNetworkInfo(t *testing.T) (*tunNetworkInfoDarwin, tun.Device) {
 	require.Nil(t, systemScopedDefault(routes, lo.Index),
 		"lo0 has a scoped default route before the test")
 
-	return &tunNetworkInfoDarwin{
+	return &tunNetworkInfo{
 		Gateway:        netip.MustParseAddr("127.0.0.1"),
 		PhysIfaceName:  lo.Name,
 		PhysIfaceIndex: lo.Index,
@@ -557,7 +557,7 @@ func dumpedRoute(t *testing.T, a route.Entry) (route.Entry, bool) {
 
 // applyTestJobs applies the jobs of info and resets them when the test
 // ends, unless the test reset them.
-func applyTestJobs(t *testing.T, info *tunNetworkInfoDarwin) []route.Entry {
+func applyTestJobs(t *testing.T, info *tunNetworkInfo) []route.Entry {
 	t.Helper()
 	jobs := buildJobs(zerolog.Nop(), info)
 	applied, err := netconfig.ApplyJobs(zerolog.New(io.Discard), jobs)
@@ -637,7 +637,7 @@ func TestJobs_RequireRoot(t *testing.T) {
 	}
 
 	var logs bytes.Buffer
-	cleanLeftovers(zerolog.New(&logs), table)
+	cleanLeftoversIn(zerolog.New(&logs), table)
 	assert.Contains(t, logs.String(), "another spoofdpi instance is running")
 	_, ok := dumpedRoute(t, scopedDefaultRoute(info))
 	assert.True(t, ok, "the scoped default route of a running instance stays")
@@ -645,7 +645,7 @@ func TestJobs_RequireRoot(t *testing.T) {
 	reset()
 	assert.Empty(t, resetLogs.String(), "the reset deletes the scoped default route")
 	logs.Reset()
-	checkLeftoversAfterReset(zerolog.New(&logs), table, addedRoutes(jobs))
+	checkLeftoversIn(zerolog.New(&logs), table, addedRoutes(jobs))
 	assert.Empty(t, logs.String(), "no route is left after the reset")
 }
 
@@ -706,7 +706,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	testutil.RequireRoot(t)
 	ipv4Info, dev := testNetworkInfo(t)
 	sw := newTestIPv6Switch()
-	info := &tunNetworkInfoDarwin{
+	info := &tunNetworkInfo{
 		TUNName:        ipv4Info.TUNName,
 		TUNIndex:       ipv4Info.TUNIndex,
 		IPv6Enabled:    true,
@@ -759,7 +759,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond, "%s goes away", info.TUNName)
 	assert.Empty(t, routes6(), "the routes go with the utun")
 	var logs bytes.Buffer
-	checkLeftoversAfterReset(zerolog.New(&logs), systemRouteTable, addedRoutes(jobs))
+	checkLeftoversIn(zerolog.New(&logs), systemRouteTable, addedRoutes(jobs))
 	assert.Empty(t, logs.String(), "nothing is left after the crash")
 }
 

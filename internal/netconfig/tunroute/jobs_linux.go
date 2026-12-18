@@ -21,7 +21,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/sysnet/route"
 )
 
-type tunNetworkInfoLinux struct {
+type tunNetworkInfo struct {
 	// CaptureTableID is the table whose routes lead into the TUN.
 	CaptureTableID uint32
 	TUNName        string
@@ -66,7 +66,7 @@ var allocateCaptureTableID = sync.OnceValues(findAvailableTableID)
 func collectNetworkInfo(
 	netConfig *TUN,
 	tunName string,
-) (*tunNetworkInfoLinux, error) {
+) (*tunNetworkInfo, error) {
 	tunIface, err := net.InterfaceByName(tunName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up interface %s: %w", tunName, err)
@@ -130,7 +130,7 @@ func collectNetworkInfo(
 	}
 	prefs := assignRulePrefs(ipv4.prefs, ipv6Prefs)
 
-	return &tunNetworkInfoLinux{ //exhaustruct:enforce
+	return &tunNetworkInfo{ //exhaustruct:enforce
 		CaptureTableID:      captureTableID,
 		TUNName:             tunName,
 		TUNIndex:            tunIface.Index,
@@ -485,7 +485,7 @@ func kernelRelease() string {
 // built, and the IPv6 jobs are required: the IPv6 capture rule is the
 // first rule, and so the anchor.
 func buildJobs(
-	info *tunNetworkInfoLinux,
+	info *tunNetworkInfo,
 	sw *ipv6Switch,
 	logger zerolog.Logger,
 ) []netconfig.NetworkJob {
@@ -539,7 +539,7 @@ func buildJobs(
 
 // ipv4CaptureJobs returns the jobs that route IPv4 into the TUN described
 // by info, the capture rule first.
-func ipv4CaptureJobs(info *tunNetworkInfoLinux) []netconfig.NetworkJob {
+func ipv4CaptureJobs(info *tunNetworkInfo) []netconfig.NetworkJob {
 	var jobs []netconfig.NetworkJob
 	table := info.CaptureTableID
 
@@ -600,7 +600,7 @@ func ipv4CaptureJobs(info *tunNetworkInfoLinux) []netconfig.NetworkJob {
 // partway leaves its rules at consecutive prefs, which the leftover search
 // ties to the anchor (see linkedRules).
 func ipv6Jobs(
-	info *tunNetworkInfoLinux,
+	info *tunNetworkInfo,
 	sw *ipv6Switch,
 	logger zerolog.Logger,
 ) []netconfig.NetworkJob {
@@ -759,13 +759,12 @@ func routeJob(
 	}
 }
 
-// DeviceName is the name the TUN device is created with on Linux.
-const DeviceName = linuxTUNName
+// deviceName is the name the TUN device is created with.
+const deviceName = linuxTUNName
 
-// New returns the TUN network config for TUN mode on Linux, for the TUN
-// server dev, which routes into the TUN what opts tell. It fails when opts
-// route nothing into the TUN. Linux ignores opts.FreeBSDFIB.
-func New(
+// newSystemTUN returns the TUN network config for TUN mode on Linux. It
+// fails when opts route nothing into the TUN.
+func newSystemTUN(
 	logger zerolog.Logger,
 	dev Device,
 	opts Options,

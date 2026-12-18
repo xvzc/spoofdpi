@@ -64,6 +64,64 @@ type Device interface {
 	SetIPv6Forwarding(on bool)
 }
 
+// DeviceName is the name the TUN device is created with. It is utun on
+// darwin, where the kernel gives the device the first free utun unit, and
+// tun-spoofdpi on FreeBSD and Linux. TUN mode is not supported on other
+// systems, which create no device and give it the name tun-spoofdpi.
+const DeviceName = deviceName
+
+// New returns the TUN network config for TUN mode, for the TUN server dev,
+// which routes into the TUN what opts tell. It fails when opts route
+// nothing into the TUN. On systems without TUN mode, it builds a config
+// without jobs and ignores opts.
+//
+// On darwin and Linux, it ignores opts.FreeBSDFIB. On FreeBSD, it sends
+// spoofdpi's own traffic through FIB opts.FreeBSDFIB, and fails when the
+// kernel has no such FIB.
+func New(
+	logger zerolog.Logger,
+	dev Device,
+	opts Options,
+) (*TUN, error) {
+	return newSystemTUN(logger, dev, opts)
+}
+
+// CleanLeftovers removes the network configuration that earlier TUN mode
+// runs left behind when they ended without restoring it, such as on a
+// crash. It runs at startup in every mode, before anything reads the
+// routes, and never fails the start. On systems without TUN mode, it does
+// nothing.
+//
+// On darwin, it removes the scoped default route of an earlier run. The
+// routes through the utun need no cleanup: they go away with the utun when
+// the process ends. It leaves the routes alone while another instance runs
+// in TUN mode, which shows in a tagged route through a utun. It removes a
+// scoped default route only when it has exactly the shape and tag that TUN
+// mode adds and is the only scoped default route of its interface; it warns
+// about the other tagged ones, with the command that removes them by hand.
+//
+// On FreeBSD, it removes the routes and the TUN interface of an earlier
+// run. A run that crashed leaves tun-spoofdpi behind, closed. The tagged
+// routes into it in the main FIB go, and then the interface. The FIB of
+// opts.FreeBSDFIB is spoofdpi's own, so its tagged default and subnet
+// routes go too, with or without the interface. The tagged routes of that
+// shape in the other FIBs, which may belong to another program, are only
+// warned about, at every start until they are gone. Routes of the same
+// shape without the tag are left alone, with a warning that tells how to
+// remove them. Nothing is removed while another spoofdpi holds
+// tun-spoofdpi open.
+//
+// On Linux, it removes the rules and routes of earlier runs. A capture rule
+// tagged with captureProtocol that looks up a capture table holding only
+// TUN mode's routes is the anchor: it is removed with the tagged rules of
+// its block and the tagged routes of its table. Everything else that looks
+// like TUN mode's is only reported, with the command that removes it.
+// While the TUN interface exists, another run is alive, and nothing is
+// touched.
+func CleanLeftovers(logger zerolog.Logger, opts CleanupOptions) {
+	cleanSystemLeftovers(logger, opts)
+}
+
 // BuildJobs builds the jobs that route traffic into the TUN device of the
 // server, which must have started. It returns the error of
 // Device.DeviceName as it is.

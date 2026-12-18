@@ -65,14 +65,14 @@ func rowsOf(jobs []netconfig.NetworkJob) []jobRow {
 // linuxTestInfo returns the network info of a run on a host with
 // defaultRules whose IPv6 egress interface has the prefixes from, with the
 // IPv6 prefs chosen for them.
-func linuxTestInfo(t *testing.T, from []netip.Prefix) *tunNetworkInfoLinux {
+func linuxTestInfo(t *testing.T, from []netip.Prefix) *tunNetworkInfo {
 	t.Helper()
 	ipv4Prefs, _, err := freeRulePrefs(defaultRules, 3)
 	require.NoError(t, err)
 	ipv6Prefs, _, err := freeRulePrefs(defaultRules, 2+len(from))
 	require.NoError(t, err)
 	prefs := assignRulePrefs(ipv4Prefs, ipv6Prefs)
-	return &tunNetworkInfoLinux{
+	return &tunNetworkInfo{
 		CaptureTableID:      0x53504400,
 		TUNName:             "tun-spoofdpi",
 		TUNIndex:            7,
@@ -229,20 +229,20 @@ func TestBuildJobs_Linux(t *testing.T) {
 		name   string
 		from   []netip.Prefix
 		nat64  []netip.Prefix
-		change func(*tunNetworkInfoLinux)
+		change func(*tunNetworkInfo)
 		want   []jobRow
 	}{
 		{
 			name:   "ipv6 off",
 			from:   prefixes("2001:db8:1::/64"),
-			change: func(i *tunNetworkInfoLinux) { i.IPv6Enabled = false },
+			change: func(i *tunNetworkInfo) { i.IPv6Enabled = false },
 			want:   ipv4Only,
 		},
 		{
 			name:   "ipv6 off with a NAT64 prefix",
 			from:   prefixes("2001:db8:1::/64"),
 			nat64:  prefixes("64:ff9b::/96"),
-			change: func(i *tunNetworkInfoLinux) { i.IPv6Enabled = false },
+			change: func(i *tunNetworkInfo) { i.IPv6Enabled = false },
 			want:   ipv4Only,
 		},
 		{
@@ -263,18 +263,18 @@ func TestBuildJobs_Linux(t *testing.T) {
 		{
 			name:   "no IPv6 egress",
 			from:   prefixes("2001:db8:1::/64"),
-			change: func(i *tunNetworkInfoLinux) { i.HasIPv6Egress = false },
+			change: func(i *tunNetworkInfo) { i.HasIPv6Egress = false },
 			want:   ipv4Only,
 		},
 		{
 			name:   "IPv6 disabled on the TUN",
 			from:   prefixes("2001:db8:1::/64"),
-			change: func(i *tunNetworkInfoLinux) { i.TunIPv6Disabled = true },
+			change: func(i *tunNetworkInfo) { i.TunIPv6Disabled = true },
 			want:   ipv4Only,
 		},
 		{
 			name: "IPv6 rule prefs unavailable",
-			change: func(i *tunNetworkInfoLinux) {
+			change: func(i *tunNetworkInfo) {
 				i.IPv6MainRulePref, i.IPv6FromRulePrefs, i.IPv6CaptureRulePref = 0, nil, 0
 			},
 			want: ipv4Only,
@@ -875,7 +875,7 @@ func TestIPv6Disabled(t *testing.T) {
 // linuxTestInfoIPv6Only returns the network info of a run on an IPv6-only
 // host with defaultRules whose IPv6 egress interface has the prefixes
 // from: no IPv4 egress, so no IPv4 addresses or prefs.
-func linuxTestInfoIPv6Only(t *testing.T, from []netip.Prefix) *tunNetworkInfoLinux {
+func linuxTestInfoIPv6Only(t *testing.T, from []netip.Prefix) *tunNetworkInfo {
 	t.Helper()
 	info := linuxTestInfo(t, from)
 	ipv6Prefs, _, err := freeRulePrefs(defaultRules, 2+len(from))
@@ -1280,7 +1280,7 @@ func testCaptureJobsLive(t *testing.T, ipv6Only bool) {
 
 // assertLiveIPv6 checks the IPv6 rules, route and address of snap, a dump
 // after the jobs of info were applied, against what the jobs add.
-func assertLiveIPv6(t *testing.T, info *tunNetworkInfoLinux, snap captureSnapshot) {
+func assertLiveIPv6(t *testing.T, info *tunNetworkInfo, snap captureSnapshot) {
 	t.Helper()
 	var want []route.Rule
 	for i, prefix := range info.IPv6FromPrefixes {
@@ -1405,7 +1405,7 @@ func liveNetworkInfo(
 	t *testing.T,
 	snap captureSnapshot,
 	tunIndex int,
-) *tunNetworkInfoLinux {
+) *tunNetworkInfo {
 	t.Helper()
 	var rules []route.Rule
 	var routes []route.Entry
@@ -1426,7 +1426,7 @@ func liveNetworkInfo(
 		ipv6Prefs, ipv6From = nil, nil
 	}
 	prefs := assignRulePrefs(ipv4Prefs, ipv6Prefs)
-	return &tunNetworkInfoLinux{
+	return &tunNetworkInfo{
 		CaptureTableID:      table,
 		TUNName:             linuxTUNName,
 		TUNIndex:            tunIndex,

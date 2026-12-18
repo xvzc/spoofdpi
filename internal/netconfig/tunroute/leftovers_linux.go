@@ -19,7 +19,7 @@ var thisRun struct {
 }
 
 // recordThisRun keeps the table and rule prefs of info as this run's.
-func recordThisRun(info *tunNetworkInfoLinux) {
+func recordThisRun(info *tunNetworkInfo) {
 	run := captureRunOf(info)
 	thisRun.Lock()
 	defer thisRun.Unlock()
@@ -29,7 +29,7 @@ func recordThisRun(info *tunNetworkInfoLinux) {
 // captureRunOf returns the table and rule prefs of info, without the
 // prefs of a family that has no rules, such as IPv4 when no IPv4 is routed
 // into the TUN.
-func captureRunOf(info *tunNetworkInfoLinux) captureRun {
+func captureRunOf(info *tunNetworkInfo) captureRun {
 	run := captureRun{
 		table: info.CaptureTableID,
 		prefs: map[netutil.Family][]uint32{},
@@ -49,18 +49,9 @@ func captureRunOf(info *tunNetworkInfoLinux) captureRun {
 	return run
 }
 
-// CleanLeftovers removes the rules and routes that earlier TUN mode runs
-// left behind when they ended without restoring them, such as on a crash.
-// It runs at startup in every mode, before anything reads the routes, and
-// never fails the start.
-//
-// A capture rule tagged with captureProtocol that looks up a capture table
-// holding only TUN mode's routes is the anchor: it is removed with the
-// tagged rules of its block and the tagged routes of its table. Everything
-// else that looks like TUN mode's is only reported, with the command that
-// removes it. While the TUN interface exists, another run is alive, and
-// nothing is touched.
-func CleanLeftovers(logger zerolog.Logger, _ CleanupOptions) {
+// cleanSystemLeftovers removes the rules and routes that earlier TUN mode
+// runs left behind.
+func cleanSystemLeftovers(logger zerolog.Logger, _ CleanupOptions) {
 	cleanCaptureLeftovers(logger, systemNetlink{})
 }
 

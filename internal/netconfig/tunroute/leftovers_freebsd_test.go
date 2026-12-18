@@ -709,7 +709,7 @@ func TestCleanLeftovers_ConfiguredFIB_RequireRoot(t *testing.T) {
 	lo, err := net.InterfaceByName("lo0")
 	require.NoError(t, err)
 
-	info := &tunNetworkInfoFreeBSD{
+	info := &tunNetworkInfo{
 		FIBID:             fib,
 		Gateway:           netip.Addr{},
 		PhysIfaceName:     lo.Name,

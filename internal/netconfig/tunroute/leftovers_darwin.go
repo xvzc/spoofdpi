@@ -68,22 +68,16 @@ func (s *runRoutes) get() []route.Entry {
 // thisRun holds the routes of this run's jobs, set by BuildJobs.
 var thisRun runRoutes
 
-// CleanLeftovers removes the scoped default route that an earlier TUN mode
-// run left behind when it ended without restoring it, such as on a crash.
-// The routes through the utun need no cleanup: they go away with the utun
-// when the process ends. It runs at startup in every mode, before anything
-// reads the routes, and never fails the start.
-//
-// It leaves the routes alone while another instance runs in TUN mode, which
-// shows in a tagged route through a utun. It removes a scoped default route
-// only when it has exactly the shape and tag that TUN mode adds and is the
-// only scoped default route of its interface; it warns about the other
-// tagged ones, with the command that removes them by hand.
-func CleanLeftovers(logger zerolog.Logger, opts CleanupOptions) {
-	cleanLeftovers(logger, systemRouteTable)
+// cleanSystemLeftovers removes the scoped default route that an earlier
+// TUN mode run left behind. The routes through the utun need no cleanup:
+// they go away with the utun when the process ends.
+func cleanSystemLeftovers(logger zerolog.Logger, opts CleanupOptions) {
+	cleanLeftoversIn(logger, systemRouteTable)
 }
 
-func cleanLeftovers(logger zerolog.Logger, table routeTable) {
+// cleanLeftoversIn removes the scoped default route of an earlier run that
+// it finds in table.
+func cleanLeftoversIn(logger zerolog.Logger, table routeTable) {
 	routes, names, err := readRoutes(table)
 	if err != nil {
 		logger.Warn().Err(err).Msg("failed to look for TUN mode leftovers")
@@ -261,10 +255,11 @@ func interfaceName(r route.Entry, names map[int]string) string {
 // still there after ResetJobs restored the network configuration, which
 // points to a bug in a job's Reset. It removes nothing.
 func checkTUNLeftoversAfterReset(logger zerolog.Logger) {
-	checkLeftoversAfterReset(logger, systemRouteTable, thisRun.get())
+	checkLeftoversIn(logger, systemRouteTable, thisRun.get())
 }
 
-func checkLeftoversAfterReset(
+// checkLeftoversIn warns about the routes of added that table still holds.
+func checkLeftoversIn(
 	logger zerolog.Logger,
 	table routeTable,
 	added []route.Entry,

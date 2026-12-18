@@ -17,7 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type tunNetworkInfoDarwin struct {
+type tunNetworkInfo struct {
 	// Gateway is the zero Addr when the default route has no gateway.
 	Gateway        netip.Addr
 	PhysIfaceName  string
@@ -55,7 +55,7 @@ type tunNetworkInfoDarwin struct {
 func collectNetworkInfo(
 	netConfig *TUN,
 	tunName string,
-) (*tunNetworkInfoDarwin, error) {
+) (*tunNetworkInfo, error) {
 	tunIface, err := net.InterfaceByName(tunName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get interface %s: %w", tunName, err)
@@ -63,9 +63,9 @@ func collectNetworkInfo(
 
 	opts := netConfig.opts
 	ipv6Only := opts.ipv6OnlyCause() != ""
-	var ipv4 ipv4InfoDarwin
+	var ipv4 ipv4Info
 	if !ipv6Only {
-		if ipv4, err = collectIPv4InfoDarwin(netConfig); err != nil {
+		if ipv4, err = collectIPv4Info(netConfig); err != nil {
 			return nil, err
 		}
 	}
@@ -79,7 +79,7 @@ func collectNetworkInfo(
 		ulaConflictIface, ulaCheckErr = findULAConflict(tunIface.Index)
 	}
 	if ipv6Only {
-		err := ipv6OnlyRoutableDarwin(
+		err := ipv6OnlyRoutable(
 			opts.Egress6 != nil && hasIPv6Egress, ulaConflictIface, ulaCheckErr,
 		)
 		if err != nil {
@@ -87,7 +87,7 @@ func collectNetworkInfo(
 		}
 	}
 
-	return &tunNetworkInfoDarwin{ //exhaustruct:enforce
+	return &tunNetworkInfo{ //exhaustruct:enforce
 		Gateway:             ipv4.gateway,
 		PhysIfaceName:       ipv4.physIface.Name,
 		PhysIfaceIndex:      ipv4.physIface.Index,
@@ -107,8 +107,8 @@ func collectNetworkInfo(
 	}, nil
 }
 
-// ipv4InfoDarwin is what collectNetworkInfo collects for IPv4.
-type ipv4InfoDarwin struct {
+// ipv4Info is what collectNetworkInfo collects for IPv4.
+type ipv4Info struct {
 	gateway             netip.Addr
 	physIface           net.Interface
 	tunLocal            netip.Prefix
@@ -117,18 +117,18 @@ type ipv4InfoDarwin struct {
 	systemScopedDefault *route.Entry
 }
 
-// collectIPv4InfoDarwin collects the TUN's IPv4 addresses and routes and
+// collectIPv4Info collects the TUN's IPv4 addresses and routes and
 // the physical interface of the IPv4 egress of netConfig.
-func collectIPv4InfoDarwin(
+func collectIPv4Info(
 	netConfig *TUN,
-) (ipv4InfoDarwin, error) {
+) (ipv4Info, error) {
 	cidr, err := findSafeCIDR()
 	if err != nil {
-		return ipv4InfoDarwin{}, fmt.Errorf("failed to find safe subnet: %w", err)
+		return ipv4Info{}, fmt.Errorf("failed to find safe subnet: %w", err)
 	}
 	tunCIDR, err := netip.ParsePrefix(cidr)
 	if err != nil {
-		return ipv4InfoDarwin{}, fmt.Errorf("failed to parse safe subnet %q: %w", cidr, err)
+		return ipv4Info{}, fmt.Errorf("failed to parse safe subnet %q: %w", cidr, err)
 	}
 	tunCIDR = tunCIDR.Masked()
 	tunLocalIP := tunCIDR.Addr().Next()
@@ -136,11 +136,11 @@ func collectIPv4InfoDarwin(
 
 	routes, err := route.List(netutil.FamilyV4, 0)
 	if err != nil {
-		return ipv4InfoDarwin{}, fmt.Errorf("failed to read routes: %w", err)
+		return ipv4Info{}, fmt.Errorf("failed to read routes: %w", err)
 	}
 	physIface := netConfig.opts.Egress4.Iface
 
-	return ipv4InfoDarwin{
+	return ipv4Info{
 		gateway:   gateway4(netConfig.opts.Egress4),
 		physIface: physIface,
 		tunLocal:  netip.PrefixFrom(tunLocalIP, tunCIDR.Bits()),
@@ -154,13 +154,13 @@ func collectIPv4InfoDarwin(
 	}, nil
 }
 
-// ipv6OnlyRoutableDarwin returns an error when IPv6 cannot be routed into
+// ipv6OnlyRoutable returns an error when IPv6 cannot be routed into
 // the TUN while no IPv4 is, where TUN mode carries nothing without it:
 // hasIPv6Egress is false, when IPv6 is off or the host has no IPv6
 // route to the internet, or ulaConflictIface, an interface with an address
 // in the TUN's ULA range, or ulaCheckErr, the failure to check for one, is
 // set.
-func ipv6OnlyRoutableDarwin(
+func ipv6OnlyRoutable(
 	hasIPv6Egress bool,
 	ulaConflictIface string,
 	ulaCheckErr error,
@@ -270,7 +270,7 @@ func (n *TUN) jobsFor(
 // a utun shows CleanLeftovers of another run that this run is alive.
 func buildJobs(
 	logger zerolog.Logger,
-	info *tunNetworkInfoDarwin,
+	info *tunNetworkInfo,
 ) []netconfig.NetworkJob {
 	var jobs []netconfig.NetworkJob
 
@@ -309,7 +309,7 @@ func buildJobs(
 // brings it up, the routes into the TUN, and the scoped default route.
 func ipv4Jobs(
 	logger zerolog.Logger,
-	info *tunNetworkInfoDarwin,
+	info *tunNetworkInfo,
 ) []netconfig.NetworkJob {
 	var jobs []netconfig.NetworkJob
 
@@ -324,7 +324,7 @@ func ipv4Jobs(
 	})
 
 	for _, t := range info.RouteTargetCIDRs {
-		r := tunRoute(info, t)
+		r := tunRoute(t, info)
 		jobs = append(jobs, netconfig.NetworkJob{
 			Description: fmt.Sprintf("add CIDR route %s via TUN", t),
 			Apply:       addRouteAction{route: r},
@@ -357,10 +357,10 @@ func ipv4Jobs(
 // failed NAT64 route skips nothing.
 func ipv6Jobs(
 	logger zerolog.Logger,
-	info *tunNetworkInfoDarwin,
+	info *tunNetworkInfo,
 	capture netip.Prefix,
 ) []netconfig.NetworkJob {
-	r := tunRoute(info, capture)
+	r := tunRoute(capture, info)
 	jobs := []netconfig.NetworkJob{
 		{
 			Description: fmt.Sprintf("add address %s to TUN", tunULA),
@@ -383,7 +383,7 @@ func ipv6Jobs(
 		},
 	}
 	for _, prefix := range info.NAT64Prefixes {
-		r := tunRoute(info, prefix)
+		r := tunRoute(prefix, info)
 		jobs = append(jobs, netconfig.NetworkJob{
 			Description:   fmt.Sprintf("add IPv6 route %s via TUN", prefix),
 			Apply:         addRouteAction{route: r},
@@ -400,7 +400,7 @@ func ipv6Jobs(
 
 // tunRoute returns the tagged route to dst through the TUN, as
 // `route add -net dst -interface tun` adds it.
-func tunRoute(info *tunNetworkInfoDarwin, dst netip.Prefix) route.Entry {
+func tunRoute(dst netip.Prefix, info *tunNetworkInfo) route.Entry {
 	return route.Entry{
 		Dst:         dst,
 		GatewayLink: info.TUNIndex,
@@ -412,7 +412,7 @@ func tunRoute(info *tunNetworkInfoDarwin, dst netip.Prefix) route.Entry {
 // scopedDefaultRoute returns the tagged default route scoped to the
 // physical interface, through its gateway, or without a gateway through
 // the interface itself, as `route add -ifscope phys default gw` adds it.
-func scopedDefaultRoute(info *tunNetworkInfoDarwin) route.Entry {
+func scopedDefaultRoute(info *tunNetworkInfo) route.Entry {
 	r := route.Entry{
 		Dst:     defaultDst4,
 		Gateway: info.Gateway,
@@ -442,14 +442,13 @@ func addedRoutes(jobs []netconfig.NetworkJob) []route.Entry {
 	return routes
 }
 
-// DeviceName is the name the TUN device is created with on Darwin. The
-// kernel gives the device the first free utun unit.
-const DeviceName = "utun"
+// deviceName is the name the TUN device is created with. The kernel gives
+// the device the first free utun unit.
+const deviceName = "utun"
 
-// New returns the TUN network config for TUN mode on Darwin, for the
-// TUN server dev, which routes into the TUN what opts tell. It fails when
-// opts route nothing into the TUN. Darwin ignores opts.FreeBSDFIB.
-func New(
+// newSystemTUN returns the TUN network config for TUN mode on Darwin. It
+// fails when opts route nothing into the TUN.
+func newSystemTUN(
 	logger zerolog.Logger,
 	dev Device,
 	opts Options,

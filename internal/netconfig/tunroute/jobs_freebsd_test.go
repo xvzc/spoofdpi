@@ -89,8 +89,8 @@ func testDefaultViaGatewayJob(gateway string) netconfig.NetworkJob {
 	})
 }
 
-func testInfo() *tunNetworkInfoFreeBSD {
-	return &tunNetworkInfoFreeBSD{
+func testInfo() *tunNetworkInfo {
+	return &tunNetworkInfo{
 		FIBID:             3,
 		Gateway:           netip.MustParseAddr("192.168.1.1"),
 		PhysIfaceName:     "em0",
@@ -778,7 +778,7 @@ func TestIPv6FIBDefault(t *testing.T) {
 // testInfoIPv6Only returns the network info of a run on an IPv6-only
 // network: no IPv4 egress, an IPv6 egress through em0 with a link-local
 // gateway, and a NAT64 prefix.
-func testInfoIPv6Only() *tunNetworkInfoFreeBSD {
+func testInfoIPv6Only() *tunNetworkInfo {
 	info := testInfo()
 	info.Gateway, info.PhysIfaceName, info.PhysIfaceIndex = netip.Addr{}, "", 0
 	info.PhysIfaceSubnet = netip.Prefix{}
@@ -916,7 +916,7 @@ func TestIPv6Jobs_RequireRoot(t *testing.T) {
 	require.NoError(t, err)
 	tunSubnet := netip.MustParsePrefix(cidr).Masked()
 
-	info := &tunNetworkInfoFreeBSD{
+	info := &tunNetworkInfo{
 		FIBID:             fib,
 		Gateway:           netip.Addr{},
 		PhysIfaceName:     lo.Name,
@@ -1056,7 +1056,7 @@ func TestIPv6OnlyJobs_RequireRoot(t *testing.T) {
 	}
 	before0, beforeFIB := routes4(mainFIB), routes4(fib)
 
-	info := &tunNetworkInfoFreeBSD{
+	info := &tunNetworkInfo{
 		FIBID:    fib,
 		TUNName:  testIPv6JobsTun,
 		TUNIndex: tunIface.Index,

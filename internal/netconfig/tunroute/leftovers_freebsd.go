@@ -24,20 +24,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// CleanLeftovers removes the routes and the TUN interface that an earlier
-// TUN mode run left behind when it ended without restoring them, such as on
-// a crash. It runs at startup in every mode, before anything reads the
-// routes, and never fails the start.
-//
-// A run that crashed leaves tun-spoofdpi behind, closed. The tagged routes
-// into it in the main FIB go, and then the interface. The FIB of
-// opts.FreeBSDFIB is spoofdpi's own, so its tagged default and subnet
-// routes go too, with or without the interface. The tagged routes of that
-// shape in the other FIBs, which may belong to another program, are only
-// warned about, at every start until they are gone. Routes of the same shape without
-// the tag are left alone, with a warning that tells how to remove them.
-// Nothing is removed while another spoofdpi holds tun-spoofdpi open.
-func CleanLeftovers(logger zerolog.Logger, opts CleanupOptions) {
+// cleanSystemLeftovers removes the routes and the TUN interface that an
+// earlier TUN mode run left behind.
+func cleanSystemLeftovers(logger zerolog.Logger, opts CleanupOptions) {
 	netconfig.RemoveLeftovers(logger, systemLeftoverEnv().find(logger, opts.FreeBSDFIB))
 }
 

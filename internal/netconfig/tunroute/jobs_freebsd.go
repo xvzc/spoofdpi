@@ -29,7 +29,7 @@ const tunIfName = "tun-spoofdpi"
 // shape.
 const routeTag = unix.RTF_PROTO2
 
-type tunNetworkInfoFreeBSD struct {
+type tunNetworkInfo struct {
 	FIBID int
 	// Gateway is the zero Addr when the default route has no gateway.
 	Gateway        netip.Addr
@@ -67,7 +67,7 @@ type tunNetworkInfoFreeBSD struct {
 func collectNetworkInfo(
 	netConfig *TUN,
 	tunName string,
-) (*tunNetworkInfoFreeBSD, error) {
+) (*tunNetworkInfo, error) {
 	tunIface, err := net.InterfaceByName(tunName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get TUN interface %s: %w", tunName, err)
@@ -114,7 +114,7 @@ func collectNetworkInfo(
 		netConfig.logger.Warn().Err(fibDefault6Err).Msg("IPv6 is refused")
 	}
 
-	return &tunNetworkInfoFreeBSD{ //exhaustruct:enforce
+	return &tunNetworkInfo{ //exhaustruct:enforce
 		FIBID:             opts.FreeBSDFIB,
 		Gateway:           phys.gateway,
 		PhysIfaceName:     phys.name,
@@ -438,7 +438,7 @@ func (n *TUN) jobsFor(
 // IPv6 jobs turn on, so that the TUN netstack forwards IPv6, and logger
 // logs what the netstack does with the IPv6 routed into the TUN.
 func buildJobs(
-	info *tunNetworkInfoFreeBSD,
+	info *tunNetworkInfo,
 	sw *ipv6Switch,
 	logger zerolog.Logger,
 ) []netconfig.NetworkJob {
@@ -487,7 +487,7 @@ func buildJobs(
 // ipv4RouteJobs returns the IPv4 route jobs of buildJobs: the FIB's subnet
 // and default routes, which spoofdpi's own IPv4 sockets take, and the
 // routes into the TUN.
-func ipv4RouteJobs(info *tunNetworkInfoFreeBSD) []netconfig.NetworkJob {
+func ipv4RouteJobs(info *tunNetworkInfo) []netconfig.NetworkJob {
 	var jobs []netconfig.NetworkJob
 
 	// With the kernel's own route to the subnet in the FIB, the job would
@@ -533,7 +533,7 @@ func ipv4RouteJobs(info *tunNetworkInfoFreeBSD) []netconfig.NetworkJob {
 // info.IPv6FIBDefault is set, then the capture route and the routes of
 // info.NAT64Prefixes.
 func ipv6Jobs(
-	info *tunNetworkInfoFreeBSD,
+	info *tunNetworkInfo,
 	sw *ipv6Switch,
 	logger zerolog.Logger,
 	capture netip.Prefix,
@@ -581,7 +581,7 @@ func ipv6Jobs(
 // their IPv6 source address. The FIB's IPv6 default route carries
 // spoofdpi's own IPv6 sockets out of the physical interface.
 func ipv6EgressJobs(
-	info *tunNetworkInfoFreeBSD,
+	info *tunNetworkInfo,
 	sw *ipv6Switch,
 ) []netconfig.NetworkJob {
 	address := netconfig.NetworkJob{
@@ -612,7 +612,7 @@ var mainFIBTargetsV4 = []netip.Prefix{
 
 // tunRoute returns the tagged route of dst through the TUN of info, as
 // `route add -net dst -interface tun` adds it.
-func tunRoute(dst netip.Prefix, info *tunNetworkInfoFreeBSD) route.Entry {
+func tunRoute(dst netip.Prefix, info *tunNetworkInfo) route.Entry {
 	return route.Entry{
 		Dst:         dst,
 		GatewayLink: info.TUNIndex,
@@ -765,14 +765,13 @@ func needsFIBSubnetRoute(physIfaceP2P bool, gateway netip.Addr) bool {
 	return !physIfaceP2P || gateway.IsValid()
 }
 
-// DeviceName is the name the TUN device is created with on FreeBSD.
-const DeviceName = tunIfName
+// deviceName is the name the TUN device is created with.
+const deviceName = tunIfName
 
-// New returns the TUN network config for TUN mode on FreeBSD, for the
-// TUN server dev, which routes into the TUN what opts tell, and spoofdpi's
-// own traffic through FIB opts.FreeBSDFIB. It fails when opts route
-// nothing into the TUN, or when the kernel has no such FIB.
-func New(
+// newSystemTUN returns the TUN network config for TUN mode on FreeBSD,
+// which sends spoofdpi's own traffic through FIB opts.FreeBSDFIB. It fails
+// when opts route nothing into the TUN, or when the kernel has no such FIB.
+func newSystemTUN(
 	logger zerolog.Logger,
 	dev Device,
 	opts Options,
