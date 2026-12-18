@@ -3,10 +3,15 @@ package capture
 import (
 	"fmt"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/xvzc/spoofdpi/internal/packetio/windivert"
 )
 
 const (
@@ -120,6 +125,189 @@ func TestWinDivertOnInterface(t *testing.T) {
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, winDivertOnInterface(udpV4, tc.ifIdx, tc.loopback))
+		})
+	}
+}
+
+// windivertDirEnv mirrors dirEnv of the windivert package: the variable that
+// names the directory that holds WinDivert.dll.
+const windivertDirEnv = "SPOOFDPI_WINDIVERT_DIR"
+
+// requireWinDivertDLL skips t when windivertDirEnv is unset: the WinDivert
+// DLL is not in the repository, and test binaries do not run from a
+// directory that holds it.
+func requireWinDivertDLL(t *testing.T) {
+	t.Helper()
+	if os.Getenv(windivertDirEnv) == "" {
+		t.Skipf("needs WinDivert: set %s to the absolute path of the directory "+
+			"that holds WinDivert.dll and WinDivert64.sys", windivertDirEnv)
+	}
+}
+
+// ipv4FragmentOf builds an IPv4 fragment of proto at offset (in 8-byte
+// units), with the More Fragments flag when more is set. Its payload looks
+// like a TCP SYN/ACK header or a UDP header, as proto says, padded to a
+// multiple of 8 bytes as every fragment but the last must be.
+func ipv4FragmentOf(
+	t *testing.T,
+	proto layers.IPProtocol,
+	offset uint16,
+	more bool,
+) []byte {
+	t.Helper()
+
+	ip := &layers.IPv4{
+		Version:    4,
+		TTL:        50,
+		Protocol:   proto,
+		FragOffset: offset,
+		SrcIP:      filterSrc4,
+		DstIP:      filterDst4,
+	}
+	if more {
+		ip.Flags = layers.IPv4MoreFragments
+	}
+	// FixLengths sets the TCP data offset and the UDP length.
+	opts := gopacket.SerializeOptions{FixLengths: true}
+	l4 := gopacket.NewSerializeBuffer()
+	if proto == layers.IPProtocolTCP {
+		require.NoError(t, tcpLayer(true, true).SerializeTo(l4, opts))
+	} else {
+		udp := &layers.UDP{SrcPort: 443, DstPort: 50000}
+		require.NoError(t, udp.SerializeTo(l4, opts))
+	}
+	payload := l4.Bytes()
+	payload = append(payload, make([]byte, -len(payload)&7)...)
+	return serialize(t, ip, gopacket.Payload(payload))
+}
+
+// ipv6NonFirstFragment builds a non-first IPv6 fragment of TCP whose
+// payload is 16 zero bytes.
+func ipv6NonFirstFragment(t *testing.T) []byte {
+	t.Helper()
+
+	return serialize(t, &layers.IPv6{
+		Version:    6,
+		HopLimit:   50,
+		NextHeader: layers.IPProtocolIPv6Fragment,
+		SrcIP:      filterSrc6,
+		DstIP:      filterDst6,
+	}, gopacket.Payload(append(fragmentHeader(layers.IPProtocolTCP, 185), make([]byte, 16)...)))
+}
+
+// rawPacket is a whole IP packet with a name for its test.
+type rawPacket struct {
+	name string
+	data []byte
+}
+
+// rawIPPackets returns the IP packets of filterFrames, and IPv4 and IPv6
+// fragments beside them.
+func rawIPPackets(t *testing.T) []rawPacket {
+	t.Helper()
+
+	var pkts []rawPacket
+	for _, f := range filterFrames(t) {
+		if f.etherType == layers.EthernetTypeIPv4 ||
+			f.etherType == layers.EthernetTypeIPv6 {
+			pkts = append(pkts, rawPacket{f.name, f.payload})
+		}
+	}
+	return append(
+		pkts,
+		rawPacket{
+			"ipv4 tcp first fragment",
+			ipv4FragmentOf(t, layers.IPProtocolTCP, 0, true),
+		},
+		rawPacket{
+			"ipv4 udp first fragment",
+			ipv4FragmentOf(t, layers.IPProtocolUDP, 0, true),
+		},
+		rawPacket{
+			"ipv4 tcp middle fragment",
+			ipv4FragmentOf(t, layers.IPProtocolTCP, 1, true),
+		},
+		rawPacket{
+			"ipv4 udp middle fragment",
+			ipv4FragmentOf(t, layers.IPProtocolUDP, 1, true),
+		},
+		rawPacket{
+			"ipv4 tcp last fragment",
+			ipv4FragmentOf(t, layers.IPProtocolTCP, 185, false),
+		},
+		rawPacket{
+			"ipv6 tcp non-first fragment",
+			ipv6NonFirstFragment(t),
+		},
+	)
+}
+
+// TestFilter_WinDivertMatchesBPF checks that WinDivert's own evaluator
+// gives the verdict of the BPF program on every raw IP packet, for every
+// filter. The address is a network layer packet of the IP version of the
+// packet; it is inbound, which none of the filters looks at.
+func TestFilter_WinDivertMatchesBPF(t *testing.T) {
+	requireWinDivertDLL(t)
+
+	hosts := func(addrs ...string) []netip.Addr {
+		out := make([]netip.Addr, len(addrs))
+		for i, a := range addrs {
+			out[i] = netip.MustParseAddr(a)
+		}
+		return out
+	}
+	src, dst := filterSrc4.String(), filterDst4.String()
+	tcs := []struct {
+		name   string
+		filter Filter
+	}{
+		{"synack v4", SynAcks(ipv4Only)},
+		{"synack v6", SynAcks(ipv6Only)},
+		{"synack both", SynAcks(bothFamilies)},
+		{"udp v4", UDP(ipv4Only)},
+		{"udp v6", UDP(ipv6Only)},
+		{"udp both", UDP(bothFamilies)},
+		{"tcp hosts none", TCPHosts(nil)},
+		{"tcp hosts golden", TCPHosts(goldenHosts(1))},
+		{"tcp hosts source", TCPHosts(hosts(src))},
+		{"tcp hosts destination", TCPHosts(hosts(dst))},
+		{"tcp hosts two with v6", TCPHosts(hosts(src, "2001:db8::1", dst))},
+		{"tcp hosts v4-mapped", TCPHosts(hosts("::ffff:" + src))},
+		{"tcp hosts only v6", TCPHosts(hosts("2001:db8::7"))},
+		{
+			"tcp hosts 100 with the frame host last",
+			TCPHosts(append(goldenHosts(99), netip.MustParseAddr(dst))),
+		},
+		{"tcp hosts 100 without the frame hosts", TCPHosts(goldenHosts(100))},
+		{
+			"tcp hosts 100 v4 and a v6",
+			TCPHosts(append(goldenHosts(100), netip.MustParseAddr("2001:db8::1"))),
+		},
+		{"tcp hosts 101 without the frame hosts", TCPHosts(goldenHosts(101))},
+	}
+	pkts := rawIPPackets(t)
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			prog, err := tc.filter.BPF(layers.LinkTypeRaw)
+			require.NoError(t, err)
+			str, err := tc.filter.WinDivert()
+			require.NoError(t, err)
+
+			for _, pkt := range pkts {
+				t.Run(pkt.name, func(t *testing.T) {
+					var addr windivert.Address
+					addr.SetIPv6(pkt.data[0]>>4 == 6)
+
+					got, err := windivert.EvalFilter(str, pkt.data, &addr)
+					require.NoError(t, err)
+					want := runFilter(t, prog, pkt.data)
+					require.Equal(
+						t, want, got,
+						"filter %q\npacket %x\nbpf %v, windivert %v",
+						str, pkt.data, want, got,
+					)
+				})
+			}
 		})
 	}
 }
