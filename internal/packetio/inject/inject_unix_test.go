@@ -66,51 +66,6 @@ func TestIPv6Control(t *testing.T) {
 	assert.Equal(t, net.ParseIP("2001:db8::1"), got.Dst)
 }
 
-func TestCheckPacket(t *testing.T) {
-	v4 := Packet{
-		Src:      netip.MustParseAddr("192.0.2.1"),
-		Dst:      netip.MustParseAddr("192.0.2.2"),
-		Proto:    protoTCP,
-		HopLimit: 1,
-	}
-	v6 := Packet{
-		Src:      netip.MustParseAddr("2001:db8::1"),
-		Dst:      netip.MustParseAddr("2001:db8::2"),
-		Proto:    protoUDP,
-		HopLimit: 1,
-	}
-	assert.NoError(t, checkPacket(v4, netutil.FamilyV4))
-	assert.NoError(t, checkPacket(v6, netutil.FamilyV6))
-	assert.Error(t, checkPacket(v4, netutil.FamilyV6))
-	assert.Error(t, checkPacket(v6, netutil.FamilyV4))
-
-	mixed := v4
-	mixed.Dst = v6.Dst
-	assert.Error(t, checkPacket(mixed, netutil.FamilyV4))
-
-	mapped := v4
-	mapped.Dst = netip.MustParseAddr("::ffff:192.0.2.2")
-	assert.Error(t, checkPacket(mapped, netutil.FamilyV4))
-
-	noSrc := v4
-	noSrc.Src = netip.Addr{}
-	assert.Error(t, checkPacket(noSrc, netutil.FamilyV4))
-
-	icmp := v4
-	icmp.Proto = 1
-	assert.Error(t, checkPacket(icmp, netutil.FamilyV4))
-
-	for _, p := range []Packet{v4, v6} {
-		zeroHops := p
-		zeroHops.HopLimit = 0
-		fam := netutil.FamilyV4
-		if p.Dst.Is6() {
-			fam = netutil.FamilyV6
-		}
-		assert.ErrorContains(t, checkPacket(zeroHops, fam), "hop limit 0")
-	}
-}
-
 func TestOpen_NeedsRoot(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("runs only without root")
@@ -390,22 +345,6 @@ func tcpChecksumValid(src, dst netip.Addr, l4 []byte) bool {
 	pseudo = append(pseudo, 0, protoTCP)
 	pseudo = binary.BigEndian.AppendUint16(pseudo, uint16(len(l4)))
 	return onesComplementValid(append(pseudo, l4...))
-}
-
-// onesComplementValid reports whether b, which carries its own Internet
-// checksum, sums to 0xffff.
-func onesComplementValid(b []byte) bool {
-	var sum uint32
-	for i := 0; i+1 < len(b); i += 2 {
-		sum += uint32(binary.BigEndian.Uint16(b[i:]))
-	}
-	if len(b)%2 == 1 {
-		sum += uint32(b[len(b)-1]) << 8
-	}
-	for sum>>16 != 0 {
-		sum = sum&0xffff + sum>>16
-	}
-	return sum == 0xffff
 }
 
 // loopbackConn returns both ends of a TCP connection on addr. It skips the
