@@ -218,6 +218,8 @@ func TestImportIsolation(t *testing.T) {
 		"internal/netutil",
 		"internal/ipv6",
 		"internal/packetio/capture",
+		// capture's WinDivert backend on Windows.
+		"internal/packetio/windivert",
 	}
 	deps := strings.Fields(string(out))
 	for _, dep := range deps {
