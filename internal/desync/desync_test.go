@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -616,6 +617,54 @@ func (c *stubConn) LocalAddr() net.Addr { return c.local }
 func (c *stubConn) RemoteAddr() net.Addr { return c.remote }
 
 func (c *stubConn) Write(b []byte) (int, error) { return len(b), nil }
+
+// recordingSegmentConn is a SegmentConn that records in calls, in order,
+// its writes as "real:<payload>" and its DelayWrites calls as "delay:on" and
+// "delay:off"; segmentFakeWriter records fakes there too. Each DelayWrites
+// call fails with delayErr, and each DelayWrites(false) call with offErr
+// when it is set. It counts in socketReads the attempts to reach a socket,
+// which it does not have.
+type recordingSegmentConn struct {
+	*stubConn
+	mss         int
+	delayErr    error
+	offErr      error
+	calls       []string
+	socketReads int
+}
+
+func (c *recordingSegmentConn) MSS() int { return c.mss }
+
+func (c *recordingSegmentConn) DelayWrites(on bool) error {
+	if on {
+		c.calls = append(c.calls, "delay:on")
+	} else {
+		c.calls = append(c.calls, "delay:off")
+		if c.offErr != nil {
+			return c.offErr
+		}
+	}
+	return c.delayErr
+}
+
+func (c *recordingSegmentConn) Write(b []byte) (int, error) {
+	c.calls = append(c.calls, "real:"+string(b))
+	return len(b), nil
+}
+
+func (c *recordingSegmentConn) SyscallConn() (syscall.RawConn, error) {
+	c.socketReads++
+	return nil, errors.New("no socket")
+}
+
+// segmentFakeWriter records each fake in the calls of conn as
+// "fake:<payload>".
+type segmentFakeWriter struct{ conn *recordingSegmentConn }
+
+func (w segmentFakeWriter) WriteTCP(seg inject.TCPSegment) error {
+	w.conn.calls = append(w.conn.calls, "fake:"+string(seg.Payload))
+	return nil
+}
 
 func newStubConn(remoteIP string) *stubConn {
 	return &stubConn{

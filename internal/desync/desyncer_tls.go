@@ -33,6 +33,19 @@ type TCPFlowCursorSource interface {
 	) (TCPFlowCursor, bool)
 }
 
+// SegmentConn is a connection whose owner sends the TCP segments of the
+// Client Hello itself, as intercept mode does.
+type SegmentConn interface {
+	net.Conn
+	// MSS returns the largest payload of one segment of the connection.
+	MSS() int
+	// DelayWrites makes the writes that follow delayed (on) or not: a
+	// delayed piece is held back, and the owner sends it after Desync
+	// returns, not on DelayWrites(false). A failed call leaves the
+	// previous mode in place.
+	DelayWrites(on bool) error
+}
+
 // TLSDesyncer splits the data into chunks and optionally
 // disorders packets by manipulating TTL.
 type TLSDesyncer struct {
@@ -88,7 +101,7 @@ func (d *TLSDesyncer) PreparePassiveLearning(addrs []netip.Addr) {
 type TLSDesyncResult struct {
 	Written int   // bytes of the real Client Hello written
 	Pieces  int   // pieces it was sent in
-	Delayed []int // 0-based indices of the pieces sent with TTL 1; nil when none were
+	Delayed []int // 0-based indices of the pieces sent delayed; nil when none were
 }
 
 // Desync sends hello on conn, desynchronized as the tls-* options of opts
@@ -264,14 +277,16 @@ func planStutter(n, copies int, rng *rand.Rand) (realPos []int) {
 
 // sendSegments sends the pieces of the Client Hello sequentially, each one
 // that delayed marks with TTL 1, after which the socket goes back to the
-// TTL it had before the first such piece; delayed is nil when none is. If
-// cursor is not nil, it is advanced by every byte written so that it always
-// holds the connection's next sequence numbers. If realPos is not nil, each
-// piece goes out with opts.TLSFakeStutter fake copies of it, sent with fakes
-// from cursor, which must then not be nil; realPos[i] is the position, among
-// the copies in send order, of piece i, not a byte position.
+// TTL it had before the first such piece; delayed is nil when none is. A
+// SegmentConn delays those pieces with DelayWrites instead, and its TTL is
+// left alone. If cursor is not nil, it is advanced by every byte written so
+// that it always holds the connection's next sequence numbers. If realPos
+// is not nil, each piece goes out with opts.TLSFakeStutter fake copies of
+// it, sent with fakes from cursor, which must then not be nil; realPos[i]
+// is the position, among the copies in send order, of piece i, not a byte
+// position.
 //
-// The result lists as Delayed only the pieces written with TTL 1.
+// The result lists as Delayed only the pieces written delayed.
 func (d *TLSDesyncer) sendSegments(
 	ctx context.Context,
 	logger zerolog.Logger,
@@ -288,8 +303,9 @@ func (d *TLSDesyncer) sendSegments(
 		isIPv4 = netutil.FamilyOfIP(tcpAddr.IP) == netutil.FamilyV4
 	}
 
-	// lowTTL reports whether the socket's TTL is 1: a piece written then is
-	// delayed, even after a failed restore.
+	// lowTTL reports whether the socket's TTL is 1, or a SegmentConn delays
+	// its writes: a piece written then is delayed, even after a failed
+	// restore.
 	var ttlErrored, lowTTL bool
 	// setTTLWrap sets the TTL with set, which lowers it to 1 when low is
 	// true and restores it otherwise.
@@ -301,14 +317,19 @@ func (d *TLSDesyncer) sendSegments(
 		}
 		lowTTL = low
 	}
-	lowerTTL := func() error { return netutil.SetTTL(conn, isIPv4, 1) }
-
-	var restoreTTL int
-	if slices.Contains(delayed, true) {
-		restoreTTL = originalTTL(logger, conn, isIPv4)
-	}
-	restoreOriginalTTL := func() error {
-		return netutil.RestoreTTL(conn, isIPv4, restoreTTL)
+	var lowerTTL, restoreOriginalTTL func() error
+	if sc, ok := conn.(SegmentConn); ok {
+		lowerTTL = func() error { return sc.DelayWrites(true) }
+		restoreOriginalTTL = func() error { return sc.DelayWrites(false) }
+	} else {
+		lowerTTL = func() error { return netutil.SetTTL(conn, isIPv4, 1) }
+		var restoreTTL int
+		if slices.Contains(delayed, true) {
+			restoreTTL = originalTTL(logger, conn, isIPv4)
+		}
+		restoreOriginalTTL = func() error {
+			return netutil.RestoreTTL(conn, isIPv4, restoreTTL)
+		}
 	}
 	stuttering := realPos != nil
 

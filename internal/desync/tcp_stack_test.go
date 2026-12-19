@@ -333,6 +333,28 @@ func TestConnMSS(t *testing.T) {
 	})
 }
 
+func TestConnMSS_SegmentConn(t *testing.T) {
+	tcs := []struct {
+		name      string
+		mss       int
+		badMD5Sig bool
+		wantConn  int
+		wantFake  int
+	}{
+		{"reported mss", 1000, false, 1000, 1000},
+		{"reported mss with md5 option", 1000, true, 1000, 1000 - inject.MD5SigOptionLen},
+		{"no mss reported", 0, false, fallbackMSS, fallbackMSS},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &recordingSegmentConn{stubConn: newStubConn("203.0.113.1"), mss: tc.mss}
+			assert.Equal(t, tc.wantConn, connMSS(conn))
+			assert.Equal(t, tc.wantFake, fakeMSS(conn, tc.badMD5Sig))
+		})
+	}
+}
+
 func TestTCPFakeSender_BadMD5Sig(t *testing.T) {
 	t.Run("every fake carries the option", func(t *testing.T) {
 		events, _ := stutterRun(t, func(o *config.DesyncOptions) {

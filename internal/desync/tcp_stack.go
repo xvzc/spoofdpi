@@ -161,9 +161,16 @@ func fakeMSS(conn net.Conn, badMD5Sig bool) int {
 	return max(mss, minFakeMSS)
 }
 
-// connMSS returns conn's MSS, or fallbackMSS if it cannot be read.
+// connMSS returns conn's MSS, the one a SegmentConn reports or else the
+// socket's, or fallbackMSS if it cannot be read.
 func connMSS(conn net.Conn) int {
-	mss, err := netutil.MSS(conn)
+	var mss int
+	var err error
+	if sc, ok := conn.(SegmentConn); ok {
+		mss = sc.MSS()
+	} else {
+		mss, err = netutil.MSS(conn)
+	}
 	if err != nil || mss <= 0 {
 		return fallbackMSS
 	}

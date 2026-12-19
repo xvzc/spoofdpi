@@ -1033,6 +1033,124 @@ func TestSendSegments_RealPos(t *testing.T) {
 	}, order)
 }
 
+func TestSendSegments_SegmentConn(t *testing.T) {
+	pieces := [][]byte{[]byte("abc"), []byte("def"), []byte("ghi")}
+	delayed := []bool{true, false, true}
+
+	t.Run("delayed pieces are bracketed by DelayWrites", func(t *testing.T) {
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		conn := &recordingSegmentConn{stubConn: newStubConn("203.0.113.1")}
+
+		res, err := d.sendSegments(
+			context.Background(),
+			zerolog.Nop(),
+			conn,
+			pieces,
+			delayed,
+			nil,
+			nil,
+			nil,
+			&config.DesyncOptions{},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, TLSDesyncResult{Written: 9, Pieces: 3, Delayed: []int{0, 2}}, res)
+		assert.Equal(t, []string{
+			"delay:on", "real:abc", "delay:off",
+			"real:def",
+			"delay:on", "real:ghi", "delay:off",
+		}, conn.calls)
+		assert.Zero(t, conn.socketReads, "no TTL is read or set")
+	})
+
+	t.Run("stutter fakes keep their positions", func(t *testing.T) {
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		conn := &recordingSegmentConn{stubConn: newStubConn("203.0.113.1")}
+		fakes := newTCPFakeSender(segmentFakeWriter{conn: conn}, conn, 5, 1400, false)
+
+		res, err := d.sendSegments(
+			context.Background(),
+			zerolog.Nop(),
+			conn,
+			pieces[:2],
+			delayed[:2],
+			[]int{1, 0},
+			&TCPFlowCursor{Seq: 1000, Ack: 5000},
+			fakes,
+			&config.DesyncOptions{TLSFakeStutter: 2},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, []int{0}, res.Delayed)
+		assert.Equal(t, []string{
+			"fake:abc", "delay:on", "real:abc", "delay:off", "fake:abc",
+			"real:def", "fake:def", "fake:def",
+		}, conn.calls)
+		assert.Zero(t, conn.socketReads, "no TTL is read or set")
+	})
+
+	t.Run("DelayWrites error sends in order", func(t *testing.T) {
+		var logs bytes.Buffer
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		conn := &recordingSegmentConn{
+			stubConn: newStubConn("203.0.113.1"),
+			delayErr: errors.New("cannot delay"),
+		}
+
+		res, err := d.sendSegments(
+			context.Background(),
+			zerolog.New(&logs),
+			conn,
+			pieces,
+			delayed,
+			nil,
+			nil,
+			nil,
+			&config.DesyncOptions{},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, TLSDesyncResult{Written: 9, Pieces: 3, Delayed: nil}, res)
+		assert.Equal(t, []string{
+			"delay:on", "real:abc", "real:def", "real:ghi",
+		}, conn.calls, "no more delays are tried after the first fails")
+		assert.Zero(t, conn.socketReads, "no TTL is read or set")
+		assert.Contains(t, logs.String(), "cannot delay")
+		assert.Contains(t, logs.String(), `"level":"warn"`)
+	})
+
+	t.Run("failed DelayWrites(false) keeps later pieces delayed", func(t *testing.T) {
+		var logs bytes.Buffer
+		d := NewTLSDesyncer(zerolog.Nop(), nil, nil, nil, nil)
+		conn := &recordingSegmentConn{
+			stubConn: newStubConn("203.0.113.1"),
+			offErr:   errors.New("cannot undelay"),
+		}
+
+		res, err := d.sendSegments(
+			context.Background(),
+			zerolog.New(&logs),
+			conn,
+			pieces,
+			delayed,
+			nil,
+			nil,
+			nil,
+			&config.DesyncOptions{},
+		)
+		require.NoError(t, err)
+		assert.Equal(
+			t,
+			TLSDesyncResult{Written: 9, Pieces: 3, Delayed: []int{0, 1, 2}},
+			res,
+			"the writes stay delayed, as the socket stays at TTL 1 after a failed restore",
+		)
+		assert.Equal(t, []string{
+			"delay:on", "real:abc", "delay:off", "real:def", "real:ghi",
+		}, conn.calls, "no more delays are tried after the failure")
+		assert.Zero(t, conn.socketReads, "no TTL is read or set")
+		assert.Contains(t, logs.String(), "cannot undelay")
+		assert.Contains(t, logs.String(), `"level":"warn"`)
+	})
+}
+
 func TestPlanStutter(t *testing.T) {
 	t.Run("positions among the copies", func(t *testing.T) {
 		got := planStutter(200, 3, seededRand())
