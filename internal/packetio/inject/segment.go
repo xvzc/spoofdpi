@@ -82,6 +82,30 @@ func TCPPacket(seg TCPSegment) (Packet, error) {
 	)
 }
 
+// TCPPacketFrom builds the Packet that carries tcp and payload from src to
+// dst, with its checksum over the pseudo-header of src and dst. tcp is a
+// header taken from a captured packet, with the sequence number the caller
+// set; its ports, flags, window and options are kept. IPv4-mapped
+// addresses are unmapped. tcp is not modified.
+func TCPPacketFrom(
+	src, dst netip.Addr,
+	hopLimit uint8,
+	tcp *layers.TCP,
+	payload []byte,
+) (Packet, error) {
+	// Serializing sets the checksum, the data offset and the pseudo-header
+	// of the layer, which would change the caller's header.
+	header := *tcp
+	return build(
+		src.Unmap(),
+		dst.Unmap(),
+		hopLimit,
+		layers.IPProtocolTCP,
+		&header,
+		payload,
+	)
+}
+
 // UDPPacket builds the Packet of d, with its checksum over the
 // pseudo-header of d.Src and d.Dst.
 func UDPPacket(d UDPDatagram) (Packet, error) {

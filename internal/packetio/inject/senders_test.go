@@ -80,6 +80,51 @@ func TestSenders_WriteTCP(t *testing.T) {
 	}
 }
 
+func TestSenders_Send(t *testing.T) {
+	for name, addrs := range familyAddrPorts {
+		t.Run(name, func(t *testing.T) {
+			senders, v4, v6 := testSenders()
+			p, err := TCPPacket(TCPSegment{
+				Src:      netip.MustParseAddrPort(addrs[0]),
+				Dst:      netip.MustParseAddrPort(addrs[1]),
+				HopLimit: 8,
+			})
+			require.NoError(t, err)
+			require.NoError(t, senders.Send(p))
+
+			assert.Equal(t, p, sentPacket(t, v4, v6))
+			sender := v4
+			if p.Dst.Is6() {
+				sender = v6
+			}
+			assert.Len(t, sender.packets, 1, "sent through the sender of dst's family")
+		})
+	}
+
+	t.Run("no sender for the family", func(t *testing.T) {
+		p := Packet{
+			Src:      netip.MustParseAddr("2001:db8::1"),
+			Dst:      netip.MustParseAddr("2001:db8::2"),
+			Proto:    6,
+			HopLimit: 8,
+		}
+		v4 := &recordSender{}
+		require.ErrorContains(t, Senders{V4: v4}.Send(p), "no ipv6 sender")
+		assert.Empty(t, v4.packets)
+	})
+
+	t.Run("families differ", func(t *testing.T) {
+		senders, v4, v6 := testSenders()
+		err := senders.Send(Packet{
+			Src:      netip.MustParseAddr("192.0.2.1"),
+			Dst:      netip.MustParseAddr("2001:db8::2"),
+			HopLimit: 8,
+		})
+		require.ErrorContains(t, err, "differ in family")
+		assert.Empty(t, append(v4.packets, v6.packets...))
+	})
+}
+
 func TestSenders_WriteUDP(t *testing.T) {
 	for name, addrs := range familyAddrPorts {
 		t.Run(name, func(t *testing.T) {

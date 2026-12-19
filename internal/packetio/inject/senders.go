@@ -28,6 +28,16 @@ func (s Senders) WriteTCP(seg TCPSegment) error {
 	return sender.Send(p)
 }
 
+// Send sends the already built p through the sender of its destination's
+// family.
+func (s Senders) Send(p Packet) error {
+	sender, err := s.senderFor(p.Src, p.Dst)
+	if err != nil {
+		return err
+	}
+	return sender.Send(p)
+}
+
 // WriteUDP builds d and sends it through the sender of its destination's
 // family.
 func (s Senders) WriteUDP(d UDPDatagram) error {

@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"net/netip"
 	"testing"
@@ -390,6 +391,75 @@ func TestTCPPacket(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTCPPacketFrom(t *testing.T) {
+	// A header as captured: ACK|PSH, timestamps, SACK-permitted and NOPs,
+	// with a checksum that is not the one of the rebuilt packet.
+	captured, err := hex.DecodeString(
+		"c35001bb1111111122222222901801f6abcd0000" +
+			"0101080a0000000100000002" + "04020101",
+	)
+	require.NoError(t, err)
+	decode := func() *layers.TCP {
+		pkt := gopacket.NewPacket(captured, layers.LayerTypeTCP, gopacket.Default)
+		tcp, ok := pkt.Layer(layers.LayerTypeTCP).(*layers.TCP)
+		require.True(t, ok)
+		return tcp
+	}
+	payload := []byte("real client hello")
+
+	for name, addrs := range familyAddrPorts {
+		t.Run(name, func(t *testing.T) {
+			src := netip.MustParseAddrPort(addrs[0]).Addr()
+			dst := netip.MustParseAddrPort(addrs[1]).Addr()
+			tcp := decode()
+			tcp.Seq = 0x33333333
+
+			p, err := TCPPacketFrom(src, dst, 64, tcp, payload)
+			require.NoError(t, err)
+
+			assert.Equal(t, src, p.Src)
+			assert.Equal(t, dst, p.Dst)
+			assert.Equal(t, uint8(6), p.Proto)
+			assert.Equal(t, uint8(64), p.HopLimit, "the hop limit is the one given")
+			assert.True(t, l4ChecksumValid(p))
+
+			const headerLen = 36
+			require.Len(t, p.L4, headerLen+len(payload))
+			assert.Equal(t, payload, p.L4[headerLen:])
+			assert.Equal(t, uint32(0x33333333), binary.BigEndian.Uint32(p.L4[4:]))
+			// Everything but the sequence number and the checksum is kept.
+			assert.Equal(t, captured[:4], p.L4[:4])
+			assert.Equal(t, captured[8:16], p.L4[8:16])
+			assert.Equal(t, captured[18:], p.L4[18:headerLen])
+
+			assert.Equal(t, uint16(0xabcd), tcp.Checksum, "the caller's header is kept")
+			assert.Equal(t, uint32(0x33333333), tcp.Seq)
+			assert.Equal(t, decode().Options, tcp.Options)
+		})
+	}
+
+	t.Run("ipv4-mapped addresses", func(t *testing.T) {
+		p, err := TCPPacketFrom(
+			netip.MustParseAddr("::ffff:192.0.2.1"),
+			netip.MustParseAddr("::ffff:203.0.113.1"),
+			8, decode(), payload,
+		)
+		require.NoError(t, err)
+		assert.Equal(t, netip.MustParseAddr("192.0.2.1"), p.Src)
+		assert.Equal(t, netip.MustParseAddr("203.0.113.1"), p.Dst)
+		assert.True(t, l4ChecksumValid(p))
+	})
+
+	t.Run("families differ", func(t *testing.T) {
+		_, err := TCPPacketFrom(
+			netip.MustParseAddr("192.0.2.1"),
+			netip.MustParseAddr("2001:db8::2"),
+			8, decode(), payload,
+		)
+		require.ErrorContains(t, err, "differ in family")
+	})
 }
 
 // decodeTCP decodes the TCP segment of p and checks the fields every
