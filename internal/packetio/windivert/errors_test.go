@@ -31,7 +31,7 @@ func TestNewOpenError(t *testing.T) {
 			name:     "not elevated",
 			errno:    windows.ERROR_ACCESS_DENIED,
 			wantKind: ErrNeedsAdmin,
-			wantHint: "run spoofdpi as Administrator",
+			wantHint: "",
 		},
 		{
 			name:     "invalid filter",
@@ -130,10 +130,10 @@ func TestOpenError_Error(t *testing.T) {
 			want: `windivert: load C:\x: not an absolute path (a hint)`,
 		},
 		{
-			name: "open with path",
+			name: "open with path and no hint",
 			err:  newOpenError(`C:\x\WinDivert.dll`, windows.ERROR_ACCESS_DENIED),
 			want: `windivert: open handle (DLL C:\x\WinDivert.dll): ` +
-				windows.ERROR_ACCESS_DENIED.Error() + " (run spoofdpi as Administrator)",
+				windows.ERROR_ACCESS_DENIED.Error(),
 		},
 		{
 			name: "no path and no hint",

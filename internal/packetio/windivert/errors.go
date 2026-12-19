@@ -29,7 +29,8 @@ const (
 // OpenError is the error of loading WinDivert.dll or opening a handle. It
 // unwraps to its cause and, unless the cause is a mistake of the caller,
 // such as an invalid filter, to ErrUnavailable or ErrNeedsAdmin. Its
-// message names the remedy when one is known.
+// message names the remedy when one is known, except for ErrNeedsAdmin,
+// whose callers name it.
 type OpenError struct {
 	// Op is what failed: "load" or "open".
 	Op string
@@ -94,7 +95,9 @@ var openFailures = map[windows.Errno]openFailure{
 		ErrUnavailable,
 		"WinDivert64.sys not found: put it next to WinDivert.dll",
 	},
-	windows.ERROR_ACCESS_DENIED: {ErrNeedsAdmin, "run spoofdpi as Administrator"},
+	// No hint: the callers that wrap ErrNeedsAdmin name the remedy, with
+	// the command to run elevated.
+	windows.ERROR_ACCESS_DENIED: {ErrNeedsAdmin, ""},
 	// An invalid filter, layer, priority or flags.
 	windows.ERROR_INVALID_PARAMETER: {nil, ""},
 	windows.ERROR_INVALID_IMAGE_HASH: {
