@@ -48,6 +48,16 @@ func TestConfig_UnmarshalTOML(t *testing.T) {
 			},
 		},
 		{
+			name: "intercept mode",
+			input: map[string]any{
+				"app": map[string]any{"mode": "intercept"},
+			},
+			assert: func(t *testing.T, c Config) {
+				assert.Equal(t, AppModeIntercept, c.App.Mode)
+				assert.Contains(t, WarnMsgs, "'intercept' mode is an experimental feature")
+			},
+		},
+		{
 			name:    "invalid type",
 			input:   "invalid",
 			wantErr: true,
@@ -853,6 +863,23 @@ func TestConfig_NeedsPickedSafeSNI(t *testing.T) {
 			expect: false,
 		},
 		{
+			name: "quic fakes only, in intercept mode",
+			config: Config{
+				App:           AppOptions{Mode: AppModeIntercept},
+				RuntimeConfig: RuntimeConfig{Desync: quicFakes},
+				Rules:         RuleSets{QUIC: []Rule[DesyncPatch]{quicRule()}},
+			},
+			expect: false,
+		},
+		{
+			name: "tls fakes in intercept mode",
+			config: Config{
+				App:           AppOptions{Mode: AppModeIntercept},
+				RuntimeConfig: RuntimeConfig{Desync: tlsFakes},
+			},
+			expect: true,
+		},
+		{
 			name: "global fakes with a set safe-sni",
 			config: Config{
 				App:           socks5,
@@ -1108,6 +1135,18 @@ func TestConfig_IPFamiliesInUse(t *testing.T) {
 			name:   "tun with global ipv6",
 			config: withFamily(AppModeTUN, IPFamilyIPv4|IPFamilyIPv6, RuleSets{}),
 			expect: IPFamilyIPv4 | IPFamilyIPv6,
+		},
+		{
+			name:   "intercept with global ipv6",
+			config: withFamily(AppModeIntercept, IPFamilyIPv4|IPFamilyIPv6, RuleSets{}),
+			expect: IPFamilyIPv4 | IPFamilyIPv6,
+		},
+		{
+			name: "intercept ignores the rules",
+			config: withFamily(
+				AppModeIntercept, IPFamilyIPv4, rulesWith(IPFamilyIPv4|IPFamilyIPv6),
+			),
+			expect: IPFamilyIPv4,
 		},
 		{
 			name: "tun ignores the rules",

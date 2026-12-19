@@ -132,6 +132,34 @@ func TestMustParseLogLevel(t *testing.T) {
 	}
 }
 
+func TestMustParseServerModeType(t *testing.T) {
+	tcs := []struct {
+		name      string
+		input     string
+		expected  AppModeType
+		wantPanic bool
+	}{
+		{"http", "http", AppModeHTTP, false},
+		{"socks5", "socks5", AppModeSOCKS5, false},
+		{"tun", "tun", AppModeTUN, false},
+		{"intercept", "intercept", AppModeIntercept, false},
+		{"invalid", "invalid", 0, true},
+	}
+
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.wantPanic {
+				assert.Panics(t, func() {
+					MustParseServerModeType(tc.input)
+				})
+			} else {
+				assert.Equal(t, tc.expected, MustParseServerModeType(tc.input))
+				assert.Equal(t, tc.input, tc.expected.String())
+			}
+		})
+	}
+}
+
 func TestMustParseDNSModeType(t *testing.T) {
 	tcs := []struct {
 		name      string

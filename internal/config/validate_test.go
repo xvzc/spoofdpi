@@ -262,6 +262,32 @@ func TestCheckLogLevel(t *testing.T) {
 	}
 }
 
+func TestCheckInterceptSupported(t *testing.T) {
+	tcs := []struct {
+		name    string
+		goos    string
+		mode    AppModeType
+		wantErr bool
+	}{
+		{"intercept mode on Linux", "linux", AppModeIntercept, false},
+		{"intercept mode on macOS", "darwin", AppModeIntercept, true},
+		{"intercept mode on FreeBSD", "freebsd", AppModeIntercept, true},
+		{"intercept mode on Windows", "windows", AppModeIntercept, true},
+		{"tun mode on macOS", "darwin", AppModeTUN, false},
+		{"http mode on Windows", "windows", AppModeHTTP, false},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkInterceptSupported(tc.goos, AppOptions{Mode: tc.mode})
+			if !tc.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err, "intercept mode is supported on Linux only")
+		})
+	}
+}
+
 func TestCheckTUNSupported(t *testing.T) {
 	tcs := []struct {
 		name    string

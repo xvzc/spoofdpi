@@ -100,7 +100,7 @@ var (
 	checkUint8NonZero = int64Range(1, math.MaxUint8)
 	// checkSeqOffset accepts offsets with |N| < 2^32.
 	checkSeqOffset    = int64Range(-math.MaxUint32, math.MaxUint32)
-	checkAppMode      = checkOneOf(availableAppModeValues...)
+	checkAppMode      = checkOneOf(appModeNames...)
 	checkDNSMode      = checkOneOf(availableDNSModeValues...)
 	checkLogLevel     = checkOneOf(availableLogLevelValues...)
 	checkFreeBSDFibID = int64Range(1, 15)
@@ -223,6 +223,9 @@ func (c *Config) Validate() error {
 	if err := checkTUNSupported(runtime.GOOS, c.App); err != nil {
 		return err
 	}
+	if err := checkInterceptSupported(runtime.GOOS, c.App); err != nil {
+		return err
+	}
 	if err := checkFreeBSDFIBSet(runtime.GOOS, c.App); err != nil {
 		return err
 	}
@@ -241,6 +244,16 @@ func checkTUNSupported(goos string, o AppOptions) error {
 		"tun mode is not supported on Windows yet: use http or socks5 mode " +
 			"(--app-mode, or 'mode' in [app])",
 	)
+}
+
+// checkInterceptSupported returns an error when o runs in intercept mode on
+// a goos other than Linux, the only one with the NFQUEUE interface that the
+// mode intercepts packets through.
+func checkInterceptSupported(goos string, o AppOptions) error {
+	if goos == "linux" || o.Mode != AppModeIntercept {
+		return nil
+	}
+	return errors.New("intercept mode is supported on Linux only")
 }
 
 // checkFreeBSDFIBSet returns an error when o runs in tun mode on goos

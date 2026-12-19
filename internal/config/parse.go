@@ -79,16 +79,12 @@ func MustParseLogLevel(s string) zerolog.Level {
 }
 
 func MustParseServerModeType(s string) AppModeType {
-	switch s {
-	case "http":
-		return AppModeHTTP
-	case "socks5":
-		return AppModeSOCKS5
-	case "tun":
-		return AppModeTUN
-	default:
+	i := slices.Index(appModeNames, s)
+	if i < 0 {
 		panic(fmt.Sprintf("cannot parse %q to ServerModeType", s))
 	}
+
+	return AppModeType(i)
 }
 
 func MustParseDNSModeType(s string) DNSModeType {

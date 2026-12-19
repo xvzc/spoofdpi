@@ -1,12 +1,14 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +179,32 @@ func TestCreateCommand_Flags(t *testing.T) {
 			tc.assert(t, capturedCfg)
 		})
 	}
+}
+
+// TestCreateCommand_InterceptMode checks that the hidden intercept mode is
+// accepted as a flag value, runs on Linux only, and stays out of the help.
+func TestCreateCommand_InterceptMode(t *testing.T) {
+	t.Run("flag", func(t *testing.T) {
+		cfg, _, err := runCmd(t, "", "--app-mode", "intercept")
+		if runtime.GOOS != "linux" {
+			assert.EqualError(t, err, "intercept mode is supported on Linux only")
+			return
+		}
+		require.NoError(t, err)
+		assert.Equal(t, AppModeIntercept, cfg.App.Mode)
+	})
+
+	t.Run("help", func(t *testing.T) {
+		var out bytes.Buffer
+		cmd := CreateCommand(
+			func(context.Context, string, *Config) error { return nil },
+			"v0.0.0", "commit", "build",
+		)
+		cmd.Writer = &out
+		require.NoError(t, cmd.Run(context.Background(), []string{"spoofdpi", "--help"}))
+		assert.Contains(t, out.String(), "--app-mode")
+		assert.NotContains(t, out.String(), "intercept")
+	})
 }
 
 func TestCreateCommand_IPFamily(t *testing.T) {

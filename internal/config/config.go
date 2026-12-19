@@ -222,12 +222,12 @@ func (c *Config) NeedsNetworkStack() bool {
 }
 
 // IPFamiliesInUse returns the families that some connection may use: those
-// of the global ip-families and, outside TUN mode, those of every connection
-// rule. TUN mode ignores the rules' ip-families, as the OS and the
-// applications choose the address family there.
+// of the global ip-families and, outside TUN and intercept modes, those of
+// every connection rule. These modes ignore the rules' ip-families, as the
+// OS and the applications choose the address family there.
 func (c *Config) IPFamiliesInUse() IPFamily {
 	families := c.Conn.IPFamilies
-	if c.App.Mode == AppModeTUN {
+	if c.App.Mode == AppModeTUN || c.App.Mode == AppModeIntercept {
 		return families
 	}
 	for _, r := range c.Rules.Conn {
@@ -242,9 +242,9 @@ func (c *Config) IPFamiliesInUse() IPFamily {
 // the base config leaves safe-sni unset and a flow that no rule with its own
 // safe-sni matches can send fakes that carry it. Those are TLS preflight
 // fakes without fake-preflight-data, which are a Client Hello for it, and
-// fake QUIC packets, outside HTTP mode, which has no UDP path. A safe-sni
-// set for the base config is set for every flow without a rule of its own,
-// as the rules inherit it.
+// fake QUIC packets, outside HTTP and intercept modes, which have no UDP
+// path. A safe-sni set for the base config is set for every flow without a
+// rule of its own, as the rules inherit it.
 func (c *Config) NeedsPickedSafeSNI() bool {
 	if c.safeSNISet {
 		return false
@@ -258,7 +258,7 @@ func (c *Config) NeedsPickedSafeSNI() bool {
 	if tlsClientHelloFakes.possible(&c.Desync, withoutSafeSNI(c.Rules.TLS)) {
 		return true
 	}
-	return c.App.Mode != AppModeHTTP &&
+	return c.App.Mode != AppModeHTTP && c.App.Mode != AppModeIntercept &&
 		quicFakes.possible(&c.Desync, withoutSafeSNI(c.Rules.QUIC))
 }
 
@@ -294,6 +294,8 @@ func (c *Config) Finalize() error {
 		AddWarnMsg("'socks5' mode is an experimental feature")
 	case AppModeTUN:
 		AddWarnMsg("'tun' mode is an experimental feature")
+	case AppModeIntercept:
+		AddWarnMsg("'intercept' mode is an experimental feature")
 	}
 
 	return nil

@@ -86,12 +86,19 @@ const (
 	AppModeHTTP AppModeType = iota
 	AppModeSOCKS5
 	AppModeTUN
+	AppModeIntercept
 )
 
-var availableAppModeValues = []string{"http", "socks5", "tun"}
+// appModeNames holds the name of every app mode, indexed by AppModeType.
+// The experimental intercept mode comes last so that
+// availableAppModeValues, which the usage and the help show, can leave it
+// out while the parsers still accept it.
+var appModeNames = []string{"http", "socks5", "tun", "intercept"}
+
+var availableAppModeValues = appModeNames[:AppModeIntercept]
 
 func (t AppModeType) String() string {
-	return availableAppModeValues[t]
+	return appModeNames[t]
 }
 
 func (t AppModeType) MarshalText() ([]byte, error) {
