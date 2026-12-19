@@ -58,20 +58,23 @@ type startupNet struct {
 	// V6 is the IPv6 egress of the host, or nil when it has none.
 	V6 *egress.Egress
 	// Senders are the fake packet senders of the families in use that have
-	// an egress, opened when the config sends fake packets.
+	// an egress, opened when the config sends fake packets or runs in
+	// intercept mode.
 	Senders inject.Senders
 	// FakesOffV4 and FakesOffV6 tell why fake packets are off for IPv4
 	// and IPv6, or are nil when the sender of the family is open. They are
-	// set only when the config sends fake packets.
+	// set only when the senders are opened.
 	FakesOffV4, FakesOffV6 error
 }
 
 // prepareNetwork discovers the egresses of the host and, when cfg sends
-// fake packets, opens their senders (see discoverEgresses and
-// openFakeSenders). The ip-families sets of cfg are left as they are: a
-// family that the host cannot reach fails the connections dialed to it,
-// and a family without a sender gets no fake packets. It fails only when
-// the senders need root, with no sender left open.
+// fake packets or runs in intercept mode, opens their senders (see
+// discoverEgresses and openFakeSenders): intercept mode sends the pieces
+// of each Client Hello through them, with or without fake packets. The
+// ip-families sets of cfg are left as they are: a family that the host
+// cannot reach fails the connections dialed to it, and a family without a
+// sender gets no fake packets. It fails only when the senders need root,
+// with no sender left open.
 func prepareNetwork(
 	logger zerolog.Logger,
 	f routeFinder,
@@ -79,7 +82,7 @@ func prepareNetwork(
 	cfg *config.Config,
 ) (startupNet, error) {
 	n := discoverEgresses(logger, f, cfg.IPFamiliesInUse())
-	if !cfg.NeedsNetworkStack() {
+	if !cfg.NeedsNetworkStack() && cfg.App.Mode != config.AppModeIntercept {
 		return n, nil
 	}
 	err := openFakeSenders(logger, &n, openSender, fakeSenderOptions, cfg)

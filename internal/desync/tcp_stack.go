@@ -18,7 +18,9 @@ import (
 const cursorEntryTTL = 5 * time.Second
 
 // EgressIface is an interface that the traffic of the address families in
-// Fams leaves the host through.
+// Fams leaves the host through. A zero Iface stands for no interface, for a
+// capture that is not bound to one, such as the SYN/ACKs that an
+// Interceptor takes off their path.
 type EgressIface struct {
 	Iface net.Interface
 	Fams  netutil.FamilySet

@@ -2,8 +2,10 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netconfig/sysproxy"
 	"github.com/xvzc/spoofdpi/internal/netconfig/tunroute"
 	"github.com/xvzc/spoofdpi/internal/netutil"
+	"github.com/xvzc/spoofdpi/internal/proxy/intercept"
 	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
@@ -25,6 +28,8 @@ func TestNetworkConfigFatal(t *testing.T) {
 		"the HTTP proxy works without the system proxy")
 	assert.False(t, networkConfigFatal(config.AppModeSOCKS5),
 		"the SOCKS5 proxy works without the system proxy")
+	assert.False(t, networkConfigFatal(config.AppModeIntercept),
+		"the intercept proxy has no network config")
 }
 
 // TUN mode captures a family of the global ip-families that the host has an
@@ -240,4 +245,55 @@ func TestCreateProxy_WithRules(t *testing.T) {
 	assert.NotNil(t, p)
 	assert.False(t, networkConfigFatal(cfg.App.Mode))
 	assert.IsType(t, &sysproxy.Proxy{}, netConfig)
+}
+
+// TestCreateProxy_Intercept checks that intercept mode opens the senders,
+// learns from the interceptor's SYN/ACKs instead of a capture handle, and
+// sets up no UDP stack, even with UDP fake packets configured.
+func TestCreateProxy_Intercept(t *testing.T) {
+	finder := fakeRouteFinder{
+		egress4: directEgress,
+		err6:    errNoRoute6,
+	}
+	opener := &senderOpener{}
+	savedFinder, savedOpeners := osRouteFinder, osStackOpeners
+	t.Cleanup(func() { osRouteFinder, osStackOpeners = savedFinder, savedOpeners })
+	osRouteFinder = finder.finder()
+	osStackOpeners = stackOpeners{
+		sender: opener.open,
+		capture: func(iface *net.Interface) (liveCapture, error) {
+			t.Errorf("intercept mode opened a capture handle on %s", iface.Name)
+			return nil, errors.New("no capture in intercept mode")
+		},
+	}
+
+	tcs := []struct {
+		name   string
+		config func(cfg *config.Config)
+	}{
+		{name: "without fake packets", config: func(*config.Config) {}},
+		{name: "with tcp and udp fake packets", config: func(cfg *config.Config) {
+			cfg.Desync.TLSFakePreflight = 1
+			cfg.Desync.UDPFakePreflight = 1
+			cfg.Desync.SafeSNI = "www.example.com"
+		}},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			opener.opened = nil
+			cfg := config.DefaultConfig()
+			cfg.App.Mode = config.AppModeIntercept
+			cfg.Conn.IPFamilies = config.IPFamilyIPv4
+			tc.config(cfg)
+
+			p, netConfig, err := createProxy(context.Background(), zerolog.Nop(), cfg)
+
+			require.NoError(t, err)
+			assert.IsType(t, &intercept.Proxy{}, p)
+			assert.Equal(t, noNetworkConfig{}, netConfig)
+			assert.Equal(t, []netutil.Family{netutil.FamilyV4}, opener.opened)
+			assert.Equal(t, runtime.GOOS == "linux", opener.pinned[netutil.FamilyV4],
+				"the senders are marked on Linux")
+		})
+	}
 }

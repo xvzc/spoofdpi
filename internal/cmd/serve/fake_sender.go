@@ -16,6 +16,7 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netutil"
 	"github.com/xvzc/spoofdpi/internal/packetio/capture"
 	"github.com/xvzc/spoofdpi/internal/packetio/inject"
+	pktintercept "github.com/xvzc/spoofdpi/internal/packetio/intercept"
 	"github.com/xvzc/spoofdpi/internal/sysnet/egress"
 )
 
@@ -242,7 +243,7 @@ func openFakeSenders(
 			if err == nil {
 				return sender, nil
 			}
-			off = fakeSenderError(err)
+			off = fakeSenderError(err, cfg.App.Mode)
 			if errors.Is(err, inject.ErrNeedsRoot) {
 				needsRoot = off
 				return nil, off
@@ -287,8 +288,10 @@ func closeSenders(senders inject.Senders) {
 // fakeSenderOptions returns the options of the raw sockets of rt's family
 // that fake packets leave through. In TUN mode they are pinned to rt, the
 // egress of that family, like the dialed connections, so that the TUN's
-// routes cannot carry the fakes into the TUN. The proxy modes leave the
-// route to the kernel. Every mode sets IfIndex to rt's interface, which
+// routes cannot carry the fakes into the TUN. In intercept mode they are
+// marked with sockpin.Fwmark, so that the Interceptor lets the packets
+// spoofdpi sends pass, and the kernel routes them. The proxy modes leave
+// the route to the kernel. Every mode sets IfIndex to rt's interface, which
 // Windows tags the packets with. What fails without failing the open is logged to
 // logger.
 func fakeSenderOptions(
@@ -296,13 +299,21 @@ func fakeSenderOptions(
 	cfg *config.Config,
 	rt *egress.Egress,
 ) inject.Options {
-	if cfg.App.Mode != config.AppModeTUN {
+	switch cfg.App.Mode {
+	case config.AppModeTUN:
+		return inject.Options{
+			Control: sockpin.Control(rt, cfg.App.FreebsdFIB),
+			IfIndex: rt.Iface.Index,
+			Logger:  logger,
+		}
+	case config.AppModeIntercept:
+		return inject.Options{
+			Control: pktintercept.SenderControl(sockpin.Fwmark),
+			IfIndex: rt.Iface.Index,
+			Logger:  logger,
+		}
+	default:
 		return inject.Options{IfIndex: rt.Iface.Index, Logger: logger}
-	}
-	return inject.Options{
-		Control: sockpin.Control(rt, cfg.App.FreebsdFIB),
-		IfIndex: rt.Iface.Index,
-		Logger:  logger,
 	}
 }
 
@@ -386,8 +397,13 @@ var runAsPrivileged = func() string {
 }()
 
 // fakeSenderError explains err, a failure to open the sender of fake
-// packets, with what the user can do about missing privileges.
-func fakeSenderError(err error) error {
+// packets in mode, with what the user can do about missing privileges.
+// Intercept mode sends every packet of a desynchronized Client Hello
+// through the senders, so turning fake packets off does not help there.
+func fakeSenderError(err error, mode config.AppModeType) error {
+	if errors.Is(err, inject.ErrNeedsRoot) && mode == config.AppModeIntercept {
+		return fmt.Errorf("fake packet sender: %w; "+runAsPrivileged, err)
+	}
 	if errors.Is(err, inject.ErrNeedsRoot) {
 		return fmt.Errorf(
 			"fake packet sender: %w; "+runAsPrivileged+", or set desync.tls-fake-preflight, "+

@@ -22,8 +22,10 @@ import (
 	"github.com/xvzc/spoofdpi/internal/netconfig/sockpin"
 	"github.com/xvzc/spoofdpi/internal/netconfig/sysproxy"
 	"github.com/xvzc/spoofdpi/internal/netconfig/tunroute"
+	pktintercept "github.com/xvzc/spoofdpi/internal/packetio/intercept"
 	"github.com/xvzc/spoofdpi/internal/proxy"
 	"github.com/xvzc/spoofdpi/internal/proxy/http"
+	"github.com/xvzc/spoofdpi/internal/proxy/intercept"
 	"github.com/xvzc/spoofdpi/internal/proxy/socks5"
 	"github.com/xvzc/spoofdpi/internal/proxy/tun"
 )
@@ -157,7 +159,7 @@ func runApp(
 	serveCtx, stopServer := context.WithCancel(context.WithoutCancel(appctx))
 	defer stopServer()
 	if err := srv.Start(serveCtx); err != nil {
-		return fmt.Errorf("start: %w", err)
+		return fmt.Errorf("start: %w", interceptStartError(err))
 	}
 	// shutdownCtx ends once the start of shutdown is logged, so the log
 	// comes before the ones of restoring the network and stopping the server.
@@ -220,7 +222,7 @@ func runApp(
 // reaches spoofdpi.
 //
 // It is declared here, where it is used, rather than next to the
-// implementations: cmd is its only user, and createProxy picks one of three
+// implementations: cmd is its only user, and createProxy picks one of four
 // implementations by mode. The constructors return their concrete types, so
 // tests use them without type assertions. Move it to the package of the
 // implementations if more users need it.
@@ -247,7 +249,8 @@ type appProxy interface {
 	// handling, including those that have ended: each accepted client conn
 	// of the HTTP and SOCKS5 proxies, which counts an HTTP keep-alive conn
 	// and a SOCKS5 UDP ASSOCIATE once, and each TCP conn and UDP flow of the
-	// TUN device. It only grows.
+	// TUN device, and each Client Hello the intercept proxy desynchronizes.
+	// It only grows.
 	StartedConns() uint64
 }
 
@@ -255,15 +258,15 @@ type appProxy interface {
 // once the proxy has started.
 //
 // It is declared here, where it is used, as appProxy is: createProxy picks
-// tunroute.TUN for the TUN server and sysproxy.Proxy for the HTTP
-// and SOCKS5 proxies.
+// tunroute.TUN for the TUN server, sysproxy.Proxy for the HTTP
+// and SOCKS5 proxies, and noNetworkConfig for the intercept proxy.
 type networkConfigurator interface {
 	// BuildJobs builds the jobs that configure the network for the proxy,
 	// for ApplyJobs. It works only after the proxy's Start. The HTTP and
 	// SOCKS5 proxies have jobs only on darwin and Windows, where it also
 	// starts the PAC server the system proxy points at, which shuts down
 	// when ctx is cancelled; elsewhere it returns none. The TUN server has
-	// jobs on every platform.
+	// jobs on every platform. The intercept proxy has none.
 	BuildJobs(ctx context.Context) ([]netconfig.NetworkJob, error)
 
 	// CheckLeftoversAfterReset warns about the network configuration of
@@ -274,6 +277,7 @@ type networkConfigurator interface {
 var (
 	_ networkConfigurator = (*tunroute.TUN)(nil)
 	_ networkConfigurator = (*sysproxy.Proxy)(nil)
+	_ networkConfigurator = noNetworkConfig{}
 	_ tunroute.Device     = (*tun.Proxy)(nil)
 	_ proxy.NameResolver  = (*dns.Client)(nil)
 )
@@ -281,7 +285,7 @@ var (
 // networkConfigFatal tells whether a failure to set up the network config
 // of mode must end the run. The TUN server has no traffic without its
 // routes, while the HTTP and SOCKS5 proxies still work when only the system
-// proxy fails.
+// proxy fails. The intercept proxy has no network config to fail.
 func networkConfigFatal(mode config.AppModeType) bool {
 	return mode == config.AppModeTUN
 }
@@ -356,14 +360,35 @@ func createProxy(
 	resolver := dns.NewClient(logger, translator)
 	logDNSInfo(logger, cfg.Conn.IPFamilies, &cfg.DNS)
 
-	tcpStack, udpStack, fakesV4, fakesV6 := setupNetworkStack(
-		appctx,
-		logger,
-		startup,
-		osStackOpeners.capture,
-		cfg,
+	var (
+		tcpStack         *desync.TCPStack
+		udpStack         *desync.UDPStack
+		fakesV4, fakesV6 error
+		// q takes the packets of intercept mode off their path, and feeds
+		// the sniffer of its TCP stack.
+		q        *pktintercept.Interceptor
+		logFakes = cfg.NeedsNetworkStack()
 	)
-	if cfg.NeedsNetworkStack() {
+	if cfg.App.Mode == config.AppModeIntercept {
+		q = pktintercept.New(pktintercept.Options{
+			Port:     pktintercept.DefaultPort,
+			QueueNum: pktintercept.DefaultQueueNum,
+			Mark:     sockpin.Fwmark,
+			Logger:   logger,
+		})
+		tcpStack, fakesV4, fakesV6 = setupInterceptStack(appctx, logger, startup, q, cfg)
+		// Intercept mode has no UDP path, so only TCP fake packets count.
+		logFakes = cfg.NeedsTCPStack()
+	} else {
+		tcpStack, udpStack, fakesV4, fakesV6 = setupNetworkStack(
+			appctx,
+			logger,
+			startup,
+			osStackOpeners.capture,
+			cfg,
+		)
+	}
+	if logFakes {
 		logFakePackets(logger, runtime.GOOS, cfg, startup.V4, startup.V6, fakesV4, fakesV6)
 	}
 
@@ -481,6 +506,19 @@ func createProxy(
 			return nil, nil, fmt.Errorf("failed to create sysnet: %w", err)
 		}
 		return p, netConfig, nil
+
+	case config.AppModeIntercept:
+		// The desyncer's cursor source is tcpStack, which reads the store
+		// that the proxy puts the cursor of each Client Hello into.
+		p := intercept.NewProxy(
+			logger,
+			q,
+			tlsDesyncer,
+			policy,
+			startup.Senders,
+			tcpStack.Cursors,
+		)
+		return p, noNetworkConfig{}, nil
 
 	default:
 		return nil, nil, fmt.Errorf("unknown server mode: %s", cfg.App.Mode)

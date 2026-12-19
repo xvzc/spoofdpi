@@ -335,8 +335,8 @@ func TestDiscoverEgresses_NetworkLine(t *testing.T) {
 
 // TestPrepareNetwork checks that startup never edits the ip-families sets,
 // and fails only when the senders need root: senders open only with fake
-// packets, and a family whose sender fails otherwise is warned about and
-// keeps its egress.
+// packets or in intercept mode, and a family whose sender fails otherwise
+// is warned about and keeps its egress.
 func TestPrepareNetwork(t *testing.T) {
 	dual := fakeRouteFinder{egress4: directEgress, egress6: egress6(tunnelEgress)}
 	failed := errors.New("open raw socket: protocol not available")
@@ -353,6 +353,22 @@ func TestPrepareNetwork(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, opener.opened)
 		assert.Equal(t, inject.Senders{}, got.Senders)
+		assert.NoError(t, got.FakesOffV4)
+		assert.NoError(t, got.FakesOffV6)
+	})
+
+	t.Run("intercept mode opens the senders without fake packets", func(t *testing.T) {
+		opener := &senderOpener{}
+		finder := dual
+		cfg := familyConfig(proxyNoFakes, both)
+		cfg.App.Mode = config.AppModeIntercept
+
+		got, err := prepareNetwork(zerolog.Nop(), finder.finder(), opener.open, cfg)
+
+		require.NoError(t, err)
+		assert.Equal(t, []netutil.Family{netutil.FamilyV4, netutil.FamilyV6}, opener.opened)
+		assert.NotNil(t, got.Senders.V4)
+		assert.NotNil(t, got.Senders.V6)
 		assert.NoError(t, got.FakesOffV4)
 		assert.NoError(t, got.FakesOffV6)
 	})
@@ -393,6 +409,21 @@ func TestPrepareNetwork(t *testing.T) {
 		assert.True(t, strings.HasPrefix(err.Error(),
 			"fake packet sender: open raw socket: fake packets need root; "+runAsPrivileged),
 			err)
+	})
+
+	t.Run("intercept senders that need root fail the run", func(t *testing.T) {
+		opener := &senderOpener{fail: map[netutil.Family]error{
+			netutil.FamilyV4: fmt.Errorf("open raw socket: %w", inject.ErrNeedsRoot),
+		}}
+		finder := dual
+		cfg := familyConfig(proxyNoFakes, both)
+		cfg.App.Mode = config.AppModeIntercept
+
+		_, err := prepareNetwork(zerolog.Nop(), finder.finder(), opener.open, cfg)
+
+		require.ErrorIs(t, err, inject.ErrNeedsRoot)
+		assert.EqualError(t, err,
+			"fake packet sender: open raw socket: fake packets need root; "+runAsPrivileged)
 	})
 
 	t.Run("an offline host starts with fake packets off", func(t *testing.T) {

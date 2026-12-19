@@ -53,6 +53,18 @@ func TestFakeSenderOptions(t *testing.T) {
 		assert.NotNil(t, fakeSenderOptions(zerolog.Nop(), cfg, rt6).Control,
 			"TUN mode returns a control for an IPv6 route as well")
 	})
+
+	t.Run("intercept", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.App.Mode = config.AppModeIntercept
+		control := fakeSenderOptions(zerolog.Nop(), cfg, rt).Control
+		if runtime.GOOS != "linux" {
+			assert.Nil(t, control, "only Linux marks the sockets")
+			return
+		}
+		assert.NotNil(t, control,
+			"intercept mode marks the raw sockets, so the interceptor lets them pass")
+	})
 }
 
 func TestFakeSenderOptions_IfIndex(t *testing.T) {
@@ -66,34 +78,65 @@ func TestFakeSenderOptions_IfIndex(t *testing.T) {
 		})
 	}
 
-	t.Run("tun", func(t *testing.T) {
-		cfg := config.DefaultConfig()
-		cfg.App.Mode = config.AppModeTUN
-		assert.Equal(t, 7, fakeSenderOptions(zerolog.Nop(), cfg, rt).IfIndex)
-	})
+	for _, mode := range []config.AppModeType{config.AppModeTUN, config.AppModeIntercept} {
+		t.Run(mode.String(), func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.App.Mode = mode
+			assert.Equal(t, 7, fakeSenderOptions(zerolog.Nop(), cfg, rt).IfIndex)
+		})
+	}
 }
 
 func TestFakeSenderError(t *testing.T) {
 	needsRoot := fmt.Errorf("%w: listen ip4:255: %w", inject.ErrNeedsRoot, syscall.EPERM)
-	err := fakeSenderError(needsRoot)
-	assert.ErrorIs(t, err, inject.ErrNeedsRoot)
-	assert.Contains(t, err.Error(), "fake packet sender: ")
-	assert.Contains(
-		t,
-		err.Error(),
-		runAsPrivileged+", or set desync.tls-fake-preflight, "+
-			"desync.tls-fake-stutter, desync.udp-fake-preflight and desync.quic-fake-preflight "+
-			"to 0, globally and in every [[desync.rules]] entry that sets them",
-	)
-
 	other := errors.New("on eth0: network is unreachable")
-	err = fakeSenderError(other)
-	assert.ErrorIs(t, err, other)
-	assert.Equal(
-		t,
-		"fake packet sender: on eth0: network is unreachable",
-		err.Error(),
-	)
+
+	for _, mode := range []config.AppModeType{
+		config.AppModeHTTP, config.AppModeSOCKS5, config.AppModeTUN,
+	} {
+		t.Run(mode.String(), func(t *testing.T) {
+			err := fakeSenderError(needsRoot, mode)
+			assert.ErrorIs(t, err, inject.ErrNeedsRoot)
+			assert.Equal(
+				t,
+				"fake packet sender: fake packets need root: listen ip4:255: "+
+					syscall.EPERM.Error()+"; "+runAsPrivileged+
+					", or set desync.tls-fake-preflight, "+
+					"desync.tls-fake-stutter, desync.udp-fake-preflight and "+
+					"desync.quic-fake-preflight to 0, globally and in every "+
+					"[[desync.rules]] entry that sets them",
+				err.Error(),
+			)
+
+			err = fakeSenderError(other, mode)
+			assert.ErrorIs(t, err, other)
+			assert.Equal(
+				t,
+				"fake packet sender: on eth0: network is unreachable",
+				err.Error(),
+			)
+		})
+	}
+
+	t.Run("intercept", func(t *testing.T) {
+		err := fakeSenderError(needsRoot, config.AppModeIntercept)
+		assert.ErrorIs(t, err, inject.ErrNeedsRoot)
+		assert.Equal(
+			t,
+			"fake packet sender: fake packets need root: listen ip4:255: "+
+				syscall.EPERM.Error()+"; "+runAsPrivileged,
+			err.Error(),
+			"intercept mode needs the senders without fake packets",
+		)
+
+		err = fakeSenderError(other, config.AppModeIntercept)
+		assert.ErrorIs(t, err, other)
+		assert.Equal(
+			t,
+			"fake packet sender: on eth0: network is unreachable",
+			err.Error(),
+		)
+	})
 }
 
 func TestFakesPinning(t *testing.T) {
