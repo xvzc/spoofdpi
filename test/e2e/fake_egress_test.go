@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,14 +25,24 @@ import (
 // requireUnprivileged).
 func TestFakeEgress_NonRoot(t *testing.T) {
 	requireUnprivileged(t)
+	runNonRoot(t, artifactDir(t, "nonroot"), nonRootErrorTexts,
+		"serve", "--clean", "--no-tui",
+		"--app-mode", "http", "--listen-addr", listenAddr(),
+		"--desync-tls-fake-preflight", "1")
+}
+
+// runNonRoot runs spoofdpi with args, without root, keeps its output in
+// spoofdpi.log in dir, and returns it. It fails t unless spoofdpi exits
+// non-zero within -start-timeout with each of wants in its output, and logs
+// the lines that hold the first of wants.
+func runNonRoot(t *testing.T, dir string, wants []string, args ...string) string {
+	t.Helper()
 	bin := requireBin(t)
-	logPath := filepath.Join(artifactDir(t, "nonroot"), "spoofdpi.log")
+	logPath := filepath.Join(dir, "spoofdpi.log")
 
 	ctx, cancel := context.WithTimeout(context.Background(), *startTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "serve", "--clean", "--no-tui",
-		"--app-mode", "http", "--listen-addr", listenAddr(),
-		"--desync-tls-fake-preflight", "1").CombinedOutput()
+	out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput()
 	if werr := os.WriteFile(logPath, out, 0o644); werr != nil {
 		t.Fatalf("write log: %v", werr)
 	}
@@ -46,16 +57,17 @@ func TestFakeEgress_NonRoot(t *testing.T) {
 	default:
 		t.Logf("exit=%d", exitErr.ExitCode())
 	}
-	for _, want := range nonRootErrorTexts {
+	for _, want := range wants {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
 	}
 	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "fake packets need root") {
+		if strings.Contains(line, wants[0]) {
 			t.Logf("error: %s", strings.TrimSpace(line))
 		}
 	}
+	return string(out)
 }
 
 var portFlag = flag.Int("port", 18089, "proxy listen port")
@@ -89,7 +101,7 @@ type fetched struct {
 func fetchURLs(proxyURL string) []fetched {
 	var fetches []fetched
 	for _, u := range urlsFlag {
-		status, err := fetchStatus(u, proxyURL)
+		status, err := fetchStatus(u, proxyURL, "tcp")
 		host := u
 		if parsed, perr := url.Parse(u); perr == nil && parsed.Host != "" {
 			host = parsed.Host
@@ -100,9 +112,16 @@ func fetchURLs(proxyURL string) []fetched {
 }
 
 // fetchStatus fetches rawURL without following redirects, through proxyURL
-// when it is not empty, and returns the status code.
-func fetchStatus(rawURL, proxyURL string) (int, error) {
+// when it is not empty, over network, "tcp" for either family or "tcp4" or
+// "tcp6" for one, and returns the status code.
+func fetchStatus(rawURL, proxyURL, network string) (int, error) {
 	transport := &http.Transport{DisableKeepAlives: true}
+	if network != "tcp" {
+		dialer := &net.Dialer{}
+		transport.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, addr)
+		}
+	}
 	if proxyURL != "" {
 		u, err := url.Parse(proxyURL)
 		if err != nil {
