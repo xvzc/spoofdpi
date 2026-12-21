@@ -53,6 +53,23 @@ func TestFlowConn_Write(t *testing.T) {
 		assert.Zero(t, c.tmpl.Seq, "the template is not modified")
 	})
 
+	t.Run("every packet pushed", func(t *testing.T) {
+		sender := &injecttest.Sender{}
+		c := newTestConn(sender, 4)
+		c.tmpl.PSH = false
+		_, err := c.Write([]byte("abcdefghij"))
+		require.NoError(t, err)
+
+		sent := sender.Packets()
+		require.Len(t, sent, 3)
+		for _, p := range sent {
+			tcp := decodeTCP(t, p)
+			assert.True(t, tcp.PSH)
+			assert.True(t, tcp.ACK)
+		}
+		assert.False(t, c.tmpl.PSH, "the template is not modified")
+	})
+
 	t.Run("a failed send", func(t *testing.T) {
 		sender := &injecttest.Sender{}
 		c := newTestConn(sender, 4)
@@ -86,6 +103,8 @@ func TestFlowConn_DelayWrites(t *testing.T) {
 		payloads(t, sent))
 	assert.Equal(t, testISN+4, decodeTCP(t, sent[2]).Seq)
 	assert.Equal(t, testISN+2, decodeTCP(t, sent[3]).Seq)
+	assert.True(t, decodeTCP(t, sent[2]).PSH, "held packets are pushed too")
+	assert.True(t, decodeTCP(t, sent[3]).PSH, "held packets are pushed too")
 
 	require.NoError(t, c.flush())
 	assert.Len(t, sender.Packets(), 4, "a flush sends the held packets once")

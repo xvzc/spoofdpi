@@ -16,8 +16,8 @@ var _ desync.SegmentConn = (*flowConn)(nil)
 // flowConn is a flow as the desyncer writes to it: it sends what is written
 // as the TCP packets of the flow, from its first data byte on. Each packet
 // copies the header of the flow's first data packet, its flags, window and
-// options, with the next sequence number, and goes out at that packet's hop
-// limit. Nothing is ever read from it.
+// options, with the next sequence number and PSH set, and goes out at that
+// packet's hop limit. Nothing is ever read from it.
 type flowConn struct {
 	senders  inject.Senders
 	src, dst netip.AddrPort
@@ -53,6 +53,11 @@ func (c *flowConn) Write(b []byte) (int, error) {
 		chunk := b[:min(len(b), c.mss)]
 		header := *c.tmpl
 		header.Seq = c.seq
+		// Each packet is pushed, as the kernel pushes each write. The first
+		// data packet often is not, when the kernel cut a larger write, and
+		// a hop on the way may merge unpushed packets (GRO); some paths then
+		// lose the pieces.
+		header.PSH = true
 		pkt, err := inject.TCPPacketFrom(
 			c.src.Addr(), c.dst.Addr(), c.hopLimit, &header, chunk,
 		)
