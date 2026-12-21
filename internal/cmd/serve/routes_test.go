@@ -396,6 +396,30 @@ func TestPrepareNetwork(t *testing.T) {
 			logLines(t, &buf))
 	})
 
+	t.Run("failed intercept senders warn that the family is not desynchronized",
+		func(t *testing.T) {
+			var buf bytes.Buffer
+			opener := &senderOpener{fail: map[netutil.Family]error{
+				netutil.FamilyV6: failed,
+			}}
+			finder := dual
+			cfg := familyConfig(proxyNoFakes, both)
+			cfg.App.Mode = config.AppModeIntercept
+
+			got, err := prepareNetwork(zerolog.New(&buf), finder.finder(), opener.open, cfg)
+
+			require.NoError(t, err)
+			assert.NotNil(t, got.Senders.V4)
+			assert.Nil(t, got.Senders.V6)
+			assert.ErrorIs(t, got.FakesOffV6, failed)
+			assert.Equal(t, []string{
+				egressInfo, egressInfo,
+				"warn: connections of this family are not desynchronized; " +
+					"restart spoofdpi to desynchronize them",
+			},
+				logLines(t, &buf))
+		})
+
 	t.Run("senders that need root fail the run", func(t *testing.T) {
 		opener := &senderOpener{fail: map[netutil.Family]error{
 			netutil.FamilyV4: fmt.Errorf("open raw socket: %w", inject.ErrNeedsRoot),

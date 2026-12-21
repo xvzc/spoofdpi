@@ -256,11 +256,18 @@ func openFakeSenders(
 				off = errors.New("no usable IPv4 route was found")
 			}
 		}
+		// In intercept mode, the senders also send the pieces of each
+		// Client Hello: without one, the family is not desynchronized.
+		msg := "fake packets are disabled for this family; " +
+			"restart spoofdpi to enable them"
+		if cfg.App.Mode == config.AppModeIntercept {
+			msg = "connections of this family are not desynchronized; " +
+				"restart spoofdpi to desynchronize them"
+		}
 		logger.Warn().
 			Str("family", fam.String()).
 			Err(off).
-			Msg("fake packets are disabled for this family; " +
-				"restart spoofdpi to enable them")
+			Msg(msg)
 		return nil, off
 	}
 	n.Senders.V4, n.FakesOffV4 = openFamily(netutil.FamilyV4, config.IPFamilyIPv4, n.V4)

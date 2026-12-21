@@ -138,7 +138,8 @@ func runApp(
 		Str("syn-ack-timeout", fmt.Sprintf("%dms", cfg.Desync.TLSSynAckTimeout.Milliseconds())).
 		Msg(" fake")
 
-	if cfg.DNS.Timeout > 0 {
+	// Intercept mode uses no resolver: the applications look names up.
+	if cfg.DNS.Timeout > 0 && cfg.App.Mode != config.AppModeIntercept {
 		logger.Info().
 			Str("value", fmt.Sprintf("%dms", cfg.DNS.Timeout.Milliseconds())).
 			Msgf("dns connection timeout")
@@ -358,7 +359,10 @@ func createProxy(
 
 	// --- DNS resolver ---
 	resolver := dns.NewClient(logger, translator)
-	logDNSInfo(logger, cfg.Conn.IPFamilies, &cfg.DNS)
+	// Intercept mode uses no resolver: the applications look names up.
+	if cfg.App.Mode != config.AppModeIntercept {
+		logDNSInfo(logger, cfg.Conn.IPFamilies, &cfg.DNS)
+	}
 
 	var (
 		tcpStack         *desync.TCPStack
