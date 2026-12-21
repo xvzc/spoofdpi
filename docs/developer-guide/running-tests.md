@@ -44,7 +44,7 @@ $ go test -v -run TestCreateCommand_Flags ./internal/config/
 | Root-privileged tests | tests whose name ends in `RequireRoot` | no |
 | End-to-end tests | `test/e2e/`, tagged `e2e`; they run the built binary | no |
 
-Root-privileged and end-to-end tests cover what the others cannot: fake packets sent from raw sockets, the interface they leave through, TUN routes, and the reset after shutdown. They need root and real network access, so they run by hand. Run them after a change to fake packet sending, capture, route lookup, or TUN setup, on every OS the change touches (macOS, Linux, and FreeBSD), and run the end-to-end tests on Windows too after a change to the HTTP or SOCKS5 mode or to startup and shutdown. Windows has no TUN mode, so these do not include TUN tests there.
+Root-privileged and end-to-end tests cover what the others cannot: fake packets sent from raw sockets, the interface they leave through, TUN routes, the packets that intercept mode takes off their path on Linux, and the reset after shutdown. They need root and real network access, so they run by hand. Run them after a change to fake packet sending, capture, route lookup, TUN setup, or intercept mode, on every OS the change touches (macOS, Linux, and FreeBSD), and run the end-to-end tests on Windows too after a change to the HTTP or SOCKS5 mode or to startup and shutdown. Windows has no TUN mode, so these do not include TUN tests there.
 
 A test that needs root calls `testutil.RequireRoot(t)` and ends its name in `RequireRoot`; `RequireRoot` fails a test whose name does not. Without root it skips; `-run RequireRoot` selects it, and `-skip RequireRoot` leaves it out. On Windows, root means an elevated Administrator shell; see [On Windows](#on-windows).
 
@@ -83,15 +83,17 @@ On Windows, run it from an elevated PowerShell with `SPOOFDPI_WINDIVERT_DIR` set
 go test -count=1 -p 1 -run RequireRoot ./internal/...
 ```
 
-Keep `-p 1`: it runs one package at a time. The TUN tests of several packages share `/dev/tun`, and on FreeBSD two packages that create a TUN at the same moment make one of them fail and can leave a stale `/dev/tun0` behind.
+Keep `-p 1`: it runs one package at a time. The TUN tests of several packages share `/dev/tun`, and on FreeBSD two packages that create a TUN at the same moment make one of them fail and can leave a stale `/dev/tun0` behind. On Linux, the intercept tests of `internal/packetio/intercept` and `internal/proxy/intercept` bind the same NFQUEUE queue, 12501, and fail with "in use by another process" when two packages, or a spoofdpi in intercept mode, hold it at once.
 
 Running `sudo -v` first caches your credentials, so the test binaries don't each ask for the password. Without a terminal, such as over a non-interactive SSH session, sudo may not cache them; then set `SUDO_ASKPASS` to a program that prints the password and use `-exec "sudo -A"` instead of `-exec sudo`, or pass `SUDO="sudo -A"` to the make targets, such as `make test-root SUDO="sudo -A"`. Keep `-run RequireRoot`: without it, every test in `./internal/...` runs as root.
+
+On Linux, the intercept tests need Linux 5.12 or later with nftables and NFQUEUE (`nf_tables` and `nfnetlink_queue`). `TestBuildRuleset_MatchesNft_RequireRoot` compares the rules with those that the `nft` command builds, and skips without `nft` or with one too old to read them. Their nftables rules match on conntrack packet counters, which turns on `net.netfilter.nf_conntrack_acct`; the kernel leaves it on after the tests.
 
 On FreeBSD, `TestIPv6Jobs_RequireRoot` needs `net.fibs` of at least 2 and an IPv6 egress with a link-local gateway or no gateway, and skips otherwise. While it runs, it adds an IPv6 default route (`::/0`) to the last FIB.
 
 ## End-to-End Tests
 
-The end-to-end tests run a spoofdpi binary in HTTP proxy mode and in TUN mode with `--desync-tls-fake-preflight 1` and fetch a few sites through it. They check that the fake packets leave through the physical interfaces and never through the TUN, and that TUN mode puts the routes, rules, and interfaces back after SIGINT. The proxy mode test runs the HTTP and SOCKS5 modes without fake packets and without root.
+The end-to-end tests run a spoofdpi binary in HTTP proxy mode, in TUN mode, and on Linux in intercept mode, with `--desync-tls-fake-preflight 1`, and fetch a few sites through it. They check that the fake packets leave through the physical interfaces and never through the TUN, and that TUN mode puts the routes, rules, and interfaces back after SIGINT. In intercept mode, the tests fetch each site with no proxy set, over IPv4 and over IPv6 where the host has a route, check that no segment sent at the host's TTL carries a server name whole, and check that the nftables table and the queue are gone after SIGINT and after SIGKILL; that last test needs `nft`. The proxy mode test runs the HTTP and SOCKS5 modes without fake packets and without root.
 
 Run them with `make test-e2e`, which builds spoofdpi first and then runs the commands below. The tests never build spoofdpi themselves, because the Go toolchain is usually not on root's `PATH` under `sudo`. When you run the commands by hand, build it first, and again after every source change:
 
@@ -106,7 +108,7 @@ Startup without root must fail with a message that names the remedy; the same co
 $ go test -tags e2e -count=1 -timeout 30m -v -run NonRoot ./test/e2e/ -args -bin="$PWD/out/e2e/spoofdpi"
 ```
 
-Proxy mode and TUN mode, as root:
+Proxy mode, TUN mode, and on Linux intercept mode, as root:
 
 ```console
 $ sudo -v

@@ -36,7 +36,8 @@ test:
 
 # Tests named ...RequireRoot. Go builds them as the current user and runs
 # only the test binaries through sudo. -p 1 runs one package at a time:
-# the TUN tests of several packages share /dev/tun.
+# the TUN tests of several packages share /dev/tun, and on Linux the
+# intercept tests of two packages share NFQUEUE queue 12501.
 test-root:
 	$(SUDO) -v
 	go test $(ARGS) -exec "$(SUDO)" -count=1 -p 1 -v -run RequireRoot ./internal/...
